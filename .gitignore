@@ -1,0 +1,8 @@
+# Dependencies
+node_modules/
+
+# Local test assets (.uasset files are not committed)
+samples/
+
+# Editor settings
+.vscode/

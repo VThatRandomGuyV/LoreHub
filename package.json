@@ -1,0 +1,21 @@
+{
+  "name": "lorehub",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "bin": {
+    "lorehub-diff": "src/cli.ts"
+  },
+  "scripts": {
+    "diff": "node --experimental-strip-types --no-warnings src/cli.ts",
+    "test": "node --experimental-strip-types --no-warnings --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}
