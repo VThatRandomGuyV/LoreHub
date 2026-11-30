@@ -151,7 +151,7 @@ Why:
 - **The version-sensitive part is done for 5.8.** We use upstream for the
   package summary and the name/import/export tables. We use its 1012+
   property-tag reader as the reference for our own value decoder, since
-  upstream only annotates bytes. Our decoder (`src/uasset/props.ts` plus
+  upstream only annotates bytes. Our decoder (`packages/uasset-diff/src/uasset/props.ts` plus
   `pins.ts`) came to about 400 lines.
 - **Small, auditable code.** MIT, no runtime dependencies, and we vendor only
   `src/parser/**`. Our local patch is listed in the vendored folder's README.
@@ -171,7 +171,7 @@ samples correctly.
 
 ### 2.3 What we decode ourselves, and what is still unverified
 
-Built in `src/uasset/` and checked against the samples:
+Built in `packages/uasset-diff/src/uasset/` and checked against the samples:
 
 - **Tagged property values**, including structs inside arrays, sets and maps.
   Every property in all four samples decodes. Anything unknown is kept as
@@ -212,7 +212,7 @@ between the two sample saves.
 
 ## 3. Snapshot schema and match keys
 
-Implemented in `src/snapshot.ts`. Run `npm run diff -- snapshot <file>` to
+Implemented in `packages/uasset-diff/src/snapshot.ts`. Run `npm run diff -- snapshot <file>` to
 see one. The field names follow §1.1, plus an explicit `id` used for
 matching:
 
@@ -266,7 +266,7 @@ The diff matches by `id` only. A matched pair whose name differs is a
 an added or removed node are counted on that node's line instead of listed
 one by one.
 
-Identity is validated first (`identityIssues`, `src/snapshot.ts`). In every
+Identity is validated first (`identityIssues`, `packages/uasset-diff/src/snapshot.ts`). In every
 collection above, an id that occurs twice on one side (two Blackboard keys
 pointing at one key-type subobject, two nodes with one GUID, two pins with one
 name and direction) cannot be matched: those entities are left out of the
@@ -313,10 +313,10 @@ into its `props`, and the diff compares those too:
 
 ## 4. Diff output
 
-The diff produces typed **change events** (`src/events.ts`, `diffEvents` in
-`src/diff.ts`). An event is data only: what changed, by identity, with both
-sides' values. Text is a separate layer (`src/format.ts`). `diffFiles` (and
-`--json`) returns a `DiffResult` (`src/cli.ts`) whose `changes` are the events
+The diff produces typed **change events** (`packages/uasset-diff/src/events.ts`, `diffEvents` in
+`packages/uasset-diff/src/diff.ts`). An event is data only: what changed, by identity, with both
+sides' values. Text is a separate layer (`packages/uasset-diff/src/format.ts`). `diffFiles` (and
+`--json`) returns a `DiffResult` (`packages/uasset-diff/src/files.ts`) whose `changes` are the events
 with their `text` rendering attached:
 
 ```jsonc
@@ -335,7 +335,7 @@ with their `text` rendering attached:
 - `op` is one of added, removed, renamed, changed or rewired. `kind` is the
   entity type: key, variable, component, graph, node, pin, link, default,
   property and so on. Together they select one of the event types in
-  `src/events.ts` (entity added/removed, rename, field change, property,
+  `packages/uasset-diff/src/events.ts` (entity added/removed, rename, field change, property,
   pin, link).
 - `id` is the match key from §3, and `name` is the name after the change.
 - `graph`, `owner`, `field`, `before`/`after` and `inherited` appear where

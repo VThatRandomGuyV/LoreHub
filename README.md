@@ -1,6 +1,22 @@
 # LoreHub
 Github clone that uses Epic Games' open-source lore version control. With added support for diffing binary files so PRs and commits don't just say binary file changed lol.
 
+## Layout
+
+An npm workspaces monorepo:
+
+| Path | What |
+|---|---|
+| `packages/core` | Shared contracts: file changes, the file handler interface, the commit report. |
+| `packages/uasset-diff` | The `.uasset` differ. Standalone: no editor, no Lore, no network. |
+| `packages/lore-client` | Reads a Lore revision's changed files through Epic's official Lore SDK. |
+| `apps/cli` | `lorehub-diff` and `lorehub-lore`. |
+| `scripts/` | Development scripts (seeding a Lore test repository). |
+| `docs/` | Design notes, format support, the Lore integration. |
+
+Requires Node 22.6 or newer. Run `npm install` first. `npm test` runs the tests
+and `npm run typecheck` checks types.
+
 ## `lorehub-diff` (spike)
 
 A deterministic CLI that diffs two versions of an Unreal `.uasset` (UE 5.8.4
@@ -22,10 +38,6 @@ An asset type it can't read is reported as unsupported, never as
 snapshot the diff is computed from. The format is described in
 [docs/mcp-research.md §3–4](docs/mcp-research.md#4-diff-output).
 
-Requires Node 22.6 or newer; there are no runtime dependencies.
-`npm test` runs the tests and `npm run typecheck` checks types (`npm install`
-first, for TypeScript).
-
 Sample `.uasset` files go in `samples/`. That folder is git-ignored, so test
 assets stay local. Tests that need a sample are skipped when it's missing,
 and the synthetic tests always run.
@@ -37,4 +49,18 @@ Supported formats, version assumptions and known limitations:
 [docs/format-support.md](docs/format-support.md).
 The `.uasset` table parser is vendored from
 [uassets](https://github.com/1danielcoelho/uassets) (MIT); see
-[vendor/uassets/README.md](vendor/uassets/README.md).
+[packages/uasset-diff/vendor/uassets/README.md](packages/uasset-diff/vendor/uassets/README.md).
+
+## `lorehub-lore` (spike)
+
+A JSON commit report for one revision of a Lore repository: each changed file,
+whether it was added, removed, modified, moved or copied, and, for `.uasset`
+files, the structured diff from `lorehub-diff`.
+
+```
+$ npm run lore -- report --url lore://127.0.0.1:41337/lorehub-test --revision main@2
+```
+
+It talks to Lore only through Epic's official SDK (`@lore-vcs/sdk`, pinned to
+0.14.0). The Lore APIs used, the version assumptions and the limitations are
+in [docs/lore-integration.md](docs/lore-integration.md).

@@ -3,7 +3,7 @@
 What `lorehub-diff` reads, what it assumes about the files, and where its
 answers stop. Design notes and the snapshot schema are in
 [mcp-research.md](mcp-research.md). The output contract (change events) is
-[`src/events.ts`](../src/events.ts).
+[`packages/uasset-diff/src/events.ts`](../packages/uasset-diff/src/events.ts).
 
 ## Input files
 
@@ -12,20 +12,20 @@ answers stop. Design notes and the snapshot schema are in
 | A single editor-saved `.uasset` package: header and export data in one file, properties written as tagged (versioned) properties. | **Cooked packages**: `PKG_FilterEditorOnly` set (editor-only data such as graphs is stripped), or `PKG_UnversionedProperties` set (properties have no tags). Split `.uasset`/`.uexp` files, `.pak` and IoStore (`.utoc`/`.ucas`) containers are cooked formats and are not read. |
 | `FileVersionUE5` from **1012** to **1018**. | Older than 1012: UE 5.3 and earlier use a different property-tag layout. Newer than 1018: not verified, so not decoded on a guess. |
 
-The range lives in `SUPPORTED_UE5_VERSIONS` (`src/uasset/package.ts`) and is
+The range lives in `SUPPORTED_UE5_VERSIONS` (`packages/uasset-diff/src/uasset/package.ts`) and is
 checked before anything is decoded.
 
 ### Version assumptions
 
 | Assumption | Where it matters | Verified on |
 |---|---|---|
-| `FileVersionUE5` 1012 (`PROPERTY_TAG_COMPLETE_TYPE_NAME`) or newer: a property tag stores its full type name as a tree of FNames. | Every property value (`src/uasset/props.ts`) | UE 5.8.4 (CL 58902052), version 1018 |
+| `FileVersionUE5` 1012 (`PROPERTY_TAG_COMPLETE_TYPE_NAME`) or newer: a property tag stores its full type name as a tree of FNames. | Every property value (`packages/uasset-diff/src/uasset/props.ts`) | UE 5.8.4 (CL 58902052), version 1018 |
 | 1011+ (`PROPERTY_TAG_EXTENSION_AND_OVERRIDABLE_SERIALIZATION`): an object's properties start with a one-byte serialization-control preamble. | Every object | 5.8.4 |
 | 1008+ (`ADD_SOFTOBJECTPATH_LIST`): soft object paths in property data are int32 indices into the package's soft-path table. | Soft references | 5.8.4 |
 | 1010+ (`SCRIPT_SERIALIZATION_OFFSET`): exports record where their tagged properties end, so the native data after them can be found. | Graph-node pins; native data hashes | 5.8.4 |
-| Graph-node pins follow the properties in the `UEdGraphPin::SerializeAsOwningNode` layout of 5.8 (PinId, name, friendly name, source index, tooltip, direction, `FEdGraphPinType`, defaults, links, sub-pins, parent, pass-through, persistent GUID, bit field). | Nodes, pins, links (`src/uasset/pins.ts`) | Every node in the 5.8.4 samples parses to its last byte. |
+| Graph-node pins follow the properties in the `UEdGraphPin::SerializeAsOwningNode` layout of 5.8 (PinId, name, friendly name, source index, tooltip, direction, `FEdGraphPinType`, defaults, links, sub-pins, parent, pass-through, persistent GUID, bit field). | Nodes, pins, links (`packages/uasset-diff/src/uasset/pins.ts`) | Every node in the 5.8.4 samples parses to its last byte. |
 | A Base-history `FText` ends with an extra uint32 (0 in every sample). | Text properties | 5.8.4 |
-| FName instance numbers are kept on exports, so `BlackboardKeyType_Bool_0` and `_1` are different objects. | Blackboard key identity | vendored parser patch, see `vendor/uassets/README.md` |
+| FName instance numbers are kept on exports, so `BlackboardKeyType_Bool_0` and `_1` are different objects. | Blackboard key identity | vendored parser patch, see `packages/uasset-diff/vendor/uassets/README.md` |
 
 Files from UE 5.4 to 5.7 fall in the accepted range and use the same
 property-tag format, but no sample from those versions has been tested.
