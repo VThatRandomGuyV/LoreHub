@@ -87,7 +87,8 @@ const short = (path: string): string => path.split(/[.:]/).pop() ?? path;
 /** Human-readable type for a variable or pin, e.g. "float", "Actor (object)", "array<int>". */
 export function typeLabel(t: PinType): string {
   const base = (category: string, sub: string, object: string): string => {
-    if (category === "real") return sub === "None" ? "real" : sub;
+    // The editor shows both as "Float"; Blueprint variables are always double.
+    if (category === "real") return sub === "double" ? "float" : sub === "float" ? "float (single precision)" : "real";
     if (object !== "None" && ["object", "class", "softobject", "softclass", "interface"].includes(category)) {
       return `${short(object)} (${category})`;
     }

@@ -254,13 +254,20 @@ cover (§3.1). They're left out of the example above.
 | Node | `NodeGuid` | (always present) |
 | Pin | direction + pin name, within its node. Not `PinId`: one pin got a new `PinId` between the two sample saves. | n/a |
 | Link | (node GUID, pin name) at both ends | n/a |
-| Blackboard key | key-type subobject name (e.g. `BlackboardKeyType_Bool_0`, unchanged by the rename in the samples) | same array index **and** same `keyType` |
+| Blackboard key | key-type subobject name (e.g. `BlackboardKeyType_Bool_0`). A rename keeps it; a key deleted and re-added gets a new one (`_Object_1` → `_Object_2` in the `BB_Exp-ReplaceLast` experiment). | n/a. An earlier "same index and same `keyType`" fallback turned exactly that delete + add into a false rename, and no real rename ever needed it. |
 | Class default | property path on the CDO. Unreal saves a default only when it differs from the parent class's value, so a property can vanish when it's set back to match the parent. For a bool the new value is then known (the opposite of the old one); for other types it's reported as "reset to the parent class value". | n/a |
 
 The diff matches by `id` first. A matched pair whose name differs is a
 **rename**. Only unmatched items are reported as added or removed. Links on
 an added or removed node are counted on that node's line instead of listed
 one by one.
+
+A variable rename is applied to the "before" graphs before they are compared:
+Get/Set nodes whose `VariableReference.MemberGuid` is the renamed variable get
+the new name in their title, their value pin and the links to that pin. Without
+this, one rename also showed as a title change, a pin removed + added and two
+rewired links on every Get/Set node. An unset variable default (`""`) equals the
+type's zero value, because the editor writes `0.000000` for it during a rename.
 
 ### 3.1 The catch-all: changes no rule covers
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,10 +10,6 @@ import type { Component, GraphNode, Snapshot } from "../src/snapshot.ts";
 import { parsePackageTables } from "../vendor/uassets/src/parser/parser.ts";
 
 const sample = (name: string) => fileURLToPath(new URL(`../samples/${name}`, import.meta.url));
-const ALL = [
-  "BB_AI_Base-Before", "BB_AI_Base-After",
-  "BP_AIBaseController-Before", "BP_AIBaseController-After", "BP_AIBaseController-AfterAdvanced",
-];
 const texts = (r: { changes: { text: string }[] }) => r.changes.map(c => c.text);
 const tables = (bytes: Buffer) =>
   parsePackageTables(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
@@ -22,11 +18,18 @@ const scratch = mkdtempSync(join(tmpdir(), "lorehub-test-"));
 // ── Real samples ───────────────────────────────────────────────────────────
 // samples/ is local-only (git-ignored). Without it these tests are skipped.
 
-const missing = ALL.filter(n => !existsSync(sample(`${n}.uasset`)));
-const sampleTest = (name: string, fn: () => void) =>
-  test(name, { skip: missing.length > 0 && `local samples missing: ${missing.join(", ")}` }, fn);
+// Each test names the samples it needs and is skipped only when one of those is missing.
 
-sampleTest("Blackboard: renamed key is reported as a rename", () => {
+const samplesDir = fileURLToPath(new URL("../samples/", import.meta.url));
+const present = existsSync(samplesDir) ? readdirSync(samplesDir).filter(n => n.endsWith(".uasset")) : [];
+const sampleTest = (name: string, files: string[], fn: () => void) => {
+  const missing = files.map(n => `${n}.uasset`).filter(n => !present.includes(n));
+  test(name, { skip: missing.length > 0 && `local samples missing: ${missing.join(", ")}` }, fn);
+};
+const BB = ["BB_AI_Base-Before", "BB_AI_Base-After"];
+const BP = ["BP_AIBaseController-Before"];
+
+sampleTest("Blackboard: renamed key is reported as a rename", BB, () => {
   const r = diffFiles(sample("BB_AI_Base-Before.uasset"), sample("BB_AI_Base-After.uasset"));
   assert.equal(r.status, "ok");
   assert.deepEqual(r.changes, [{
@@ -36,7 +39,7 @@ sampleTest("Blackboard: renamed key is reported as a rename", () => {
   assert.deepEqual(r.warnings, []);
 });
 
-sampleTest("Blackboard: the export payload is byte-identical, so only name resolution can see the rename", () => {
+sampleTest("Blackboard: the export payload is byte-identical, so only name resolution can see the rename", BB, () => {
   // Why header- or byte-level tools say "No changes": EntryName is an index into
   // the name table, and that index did not move. Only the name table changed.
   const payload = (file: string) => {
@@ -49,13 +52,13 @@ sampleTest("Blackboard: the export payload is byte-identical, so only name resol
   assert.ok(payload("BB_AI_Base-Before.uasset").equals(payload("BB_AI_Base-After.uasset")));
 });
 
-sampleTest("Blueprint: removed Branch node, with its links folded into one line", () => {
+sampleTest("Blueprint: removed Branch node, with its links folded into one line", [...BP, "BP_AIBaseController-After"], () => {
   const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), sample("BP_AIBaseController-After.uasset"));
   assert.deepEqual(texts(r), ["Node removed: Branch [1408,480] (EventGraph, 3 links)"]);
   assert.deepEqual(r.warnings, []);
 });
 
-sampleTest("Blueprint: rewired exec pin is one line; ticked bool default is inferred", () => {
+sampleTest("Blueprint: rewired exec pin is one line; ticked bool default is inferred", [...BP, "BP_AIBaseController-AfterAdvanced"], () => {
   // Edit made in the editor: Branch [1408,480] now drives Branch [992,800] from
   // "else" instead of "then", and Debug Target Player was ticked. Ticking it
   // made the value equal the parent class's, so Unreal stopped saving it.
@@ -71,16 +74,16 @@ sampleTest("Blueprint: rewired exec pin is one line; ticked bool default is infe
   assert.deepEqual(r.warnings, []);
 });
 
-sampleTest("every sample decodes fully and has no changes against itself", () => {
-  for (const name of ALL) {
-    const file = sample(`${name}.uasset`);
+test("every sample decodes fully and has no changes against itself", { skip: present.length === 0 && "no local samples" }, () => {
+  for (const name of present) {
+    const file = sample(name);
     const s = snapshotFile(file);
     assert.deepEqual([s.errors, s.warnings], [[], []], name);
     assert.deepEqual(diffFiles(file, file).changes, [], name);
   }
 });
 
-sampleTest("Blueprint snapshot exposes nodes, pins, links and component properties", () => {
+sampleTest("Blueprint snapshot exposes nodes, pins, links and component properties", BP, () => {
   const bp = snapshotFile(sample("BP_AIBaseController-Before.uasset")).blueprint!;
   const graph = bp.graphs.find(g => g.name === "EventGraph")!;
   assert.equal(graph.nodes.length, 12);
@@ -91,6 +94,82 @@ sampleTest("Blueprint snapshot exposes nodes, pins, links and component properti
   const sight = bp.components.find(c => c.name === "SightPerception")!;
   assert.deepEqual((sight.props!.SensesConfig as { DetectionByAffiliation: unknown }[])[0].DetectionByAffiliation, { bDetectNeutrals: true });
 });
+
+// Experiments on throwaway assets in a UE 5.8.4 test project, edited through the
+// Unreal MCP (EditorToolset) or by hand, saved, and copied as <Asset>-<Case>-Before/After.
+
+const pair = (asset: string, kase: string) => [`${asset}-${kase}-Before`, `${asset}-${kase}-After`];
+const diffPair = (asset: string, kase: string) => {
+  const [a, b] = pair(asset, kase);
+  return diffFiles(sample(`${a}.uasset`), sample(`${b}.uasset`));
+};
+const expectLines = (asset: string, kase: string, lines: string[]) => {
+  const r = diffPair(asset, kase);
+  assert.equal(r.status, "ok");
+  assert.deepEqual(texts(r), lines);
+  assert.deepEqual(r.warnings, []);
+};
+
+sampleTest("experiment: moving a node is not a change", pair("BP_Exp", "MoveNode"), () => {
+  expectLines("BP_Exp", "MoveNode", []);
+});
+
+sampleTest("experiment: renaming a variable is one line, not Get/Set node, pin and link changes", pair("BP_Exp", "RenameVar"), () => {
+  // Renamed in My Blueprint (F2). The Get and Set nodes' titles and value pins follow the
+  // variable's name, and the editor also wrote the unset default as "0.000000".
+  expectLines("BP_Exp", "RenameVar", ["Variable renamed: Health → HitPoints (float)"]);
+});
+
+sampleTest("experiment: a deleted and recreated variable is removed + added (new VarGuid)", pair("BP_Exp", "RecreateVar"), () => {
+  expectLines("BP_Exp", "RecreateVar", ["Variable removed: Ammo (int)", "Variable added: Ammo (int)"]);
+});
+
+sampleTest("experiment: swapping a function call is a node removed + added", pair("BP_Exp", "ChangeCall"), () => {
+  // Neither the MCP nor the editor can change a call node's function in place:
+  // FMax was deleted, FMin created at the same spot and wired the same way.
+  expectLines("BP_Exp", "ChangeCall", ["Node removed: FMax (EventGraph, 2 links)", "Node added: FMin (EventGraph, 2 links)"]);
+});
+
+sampleTest("experiment: an added function is one graph line", pair("BP_Exp", "AddFunction"), () => {
+  expectLines("BP_Exp", "AddFunction", ["Graph added: ComputeDamage (function, 1 node)"]);
+});
+
+sampleTest("experiment: a component property change is one catch-all line", pair("BP_Exp", "ComponentProp"), () => {
+  expectLines("BP_Exp", "ComponentProp", ["Component Lamp: Intensity = 1234.5 (was the default)"]);
+});
+
+sampleTest("experiment: several changes in one save are each reported once; the node move is not", pair("BP_Exp", "Multi"), () => {
+  expectLines("BP_Exp", "Multi", [
+    "Variable added: Shield (float)",
+    "Component Lamp: AttenuationRadius = 750 (was the default)",
+    "Graph added: Heal (function, 1 node)",
+    'Pin default changed: PrintString.InString "ready" → "go" (EventGraph)',
+  ]);
+});
+
+sampleTest("experiment: reordered Blackboard keys (two of the same type swapped) are not renames", pair("BB_Exp", "Reorder"), () => {
+  expectLines("BB_Exp", "Reorder", []);
+});
+
+sampleTest("experiment: a Blackboard key deleted and re-added in the same slot with the same type is removed + added", pair("BB_Exp", "ReplaceLast"), () => {
+  // TargetActor (BlackboardKeyType_Object_1) was the last key; FollowTarget was appended in its
+  // slot and got BlackboardKeyType_Object_2. An index + type fallback called this a rename.
+  expectLines("BB_Exp", "ReplaceLast", ["Key removed: TargetActor (Object)", "Key added: FollowTarget (Object)"]);
+});
+
+sampleTest("experiment: a Blackboard entry overwritten in place keeps its key-type subobject, so it is a rename", pair("BB_Exp", "OverwriteSlot"), () => {
+  // set_properties reused BlackboardKeyType_Bool_1 for the new entry: in the file this is a rename.
+  expectLines("BB_Exp", "OverwriteSlot", ["Key renamed: IsAlerted → IsStunned (Bool)"]);
+});
+
+for (const [asset, kase, cls] of [["M_Exp", "AddExpression", "Material"], ["S_Exp", "RenameMember", "UserDefinedStruct"]]) {
+  sampleTest(`experiment: an edited ${cls} is status unsupported, never "No changes"`, pair(asset, kase), () => {
+    const r = diffPair(asset, kase);
+    assert.equal(r.status, "unsupported");
+    assert.equal(r.identical, false);
+    assert.deepEqual(formatText(r), [`Unsupported asset class ${cls}: files differ, no readable diff`]);
+  });
+}
 
 /** A copy of a sample with 16 bytes flipped at `offset(tables)`. */
 function corrupt(name: string, offset: (t: ReturnType<typeof tables>) => number): string {
@@ -103,7 +182,7 @@ function corrupt(name: string, offset: (t: ReturnType<typeof tables>) => number)
 }
 const exportNamed = (t: ReturnType<typeof tables>, name: string) => t.exports.find(e => t.names[e.objectName] === name)!;
 
-sampleTest("corrupted asset object: status error, no made-up changes", () => {
+sampleTest("corrupted asset object: status error, no made-up changes", BP, () => {
   const bad = corrupt("BP_AIBaseController-Before.uasset", t => Number(exportNamed(t, "BP_AIBaseController").serialOffset) + 8);
   const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), bad);
   assert.equal(r.status, "error");
@@ -111,7 +190,7 @@ sampleTest("corrupted asset object: status error, no made-up changes", () => {
   assert.deepEqual(r.changes, []);
 });
 
-sampleTest("corrupted node pins: status partial, the node is left out instead of losing all its pins", () => {
+sampleTest("corrupted node pins: status partial, the node is left out instead of losing all its pins", BP, () => {
   const bad = corrupt("BP_AIBaseController-Before.uasset", t => {
     const e = t.exports.find(x => t.names[x.objectName] === "K2Node_IfThenElse")!;
     return Number(e.serialOffset) + Number(e.scriptSerializationEndOffset) + 8;
@@ -161,6 +240,34 @@ test("same name with a new GUID is a remove + add, not a rename", () => {
   const a = blueprint({ variables: [{ id: "G1", name: "Health", type: "float", category: "", defaultValue: "" }] });
   const b = blueprint({ variables: [{ id: "G2", name: "Health", type: "int", category: "", defaultValue: "" }] });
   assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), ["Variable removed: Health (float)", "Variable added: Health (int)"]);
+});
+
+test("a variable rename is not also reported on the Get/Set nodes, pins and links that use it", () => {
+  const ref = (name: string) => ({ VariableReference: { MemberName: name, MemberGuid: "G1", bSelfContext: true } });
+  const bp = (v: string, d: string) => blueprint({
+    variables: [{ id: "G1", name: v, type: "float", category: "", defaultValue: d }],
+    graphs: [graph("EventGraph", [
+      { ...node("N1", `Get ${v}`, [{ name: v, direction: "out", type: "float", defaultValue: "0.0", links: ["N2/A"] }], ref(v)), class: "K2Node_VariableGet" },
+      node("N2", "FMin", [{ name: "A", direction: "in", type: "float", defaultValue: "", links: [`N1/${v}`] }]),
+    ])],
+  });
+  assert.deepEqual(texts({ changes: diffSnapshots(bp("Health", ""), bp("HitPoints", "0.000000")) }), ["Variable renamed: Health → HitPoints (float)"]);
+  // A real default change still shows.
+  assert.deepEqual(texts({ changes: diffSnapshots(bp("Health", ""), bp("Health", "100.0")) }), ["Variable Health: default (none) → 100.0"]);
+});
+
+test("a Blackboard key deleted and re-added in the same slot and type is not a rename", () => {
+  const key = (id: string, keyName: string) => ({
+    id, index: 1, keyName, keyType: "Object", baseClass: "Object",
+    enumType: null, isInstanceSynced: false, category: "", description: "",
+  });
+  const bb = (k: ReturnType<typeof key>): Snapshot => ({
+    asset: { path: "/Game/BB", class: "BlackboardData", engine: "5.8.4" },
+    blackboard: { parent: null, keys: [k] }, errors: [], warnings: [],
+  });
+  assert.deepEqual(texts({ changes: diffSnapshots(bb(key("BlackboardKeyType_Object_1", "TargetActor")), bb(key("BlackboardKeyType_Object_2", "FollowTarget"))) }), [
+    "Key removed: TargetActor (Object)", "Key added: FollowTarget (Object)",
+  ]);
 });
 
 test("Blackboard key rename is matched by its key-type subobject", () => {

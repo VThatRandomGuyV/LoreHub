@@ -57,7 +57,7 @@ export interface Change {
 
 interface Matched<T> { pairs: [T, T][]; removed: T[]; added: T[] }
 
-function match<T>(before: T[], after: T[], id: (x: T) => string, fallback?: (a: T, b: T) => boolean): Matched<T> {
+function match<T>(before: T[], after: T[], id: (x: T) => string): Matched<T> {
   const byId = new Map(after.map(x => [id(x), x]));
   const pairs: [T, T][] = [];
   const removed: T[] = [];
@@ -66,17 +66,7 @@ function match<T>(before: T[], after: T[], id: (x: T) => string, fallback?: (a: 
     const b = byId.get(id(a));
     if (b && !used.has(b)) { pairs.push([a, b]); used.add(b); } else removed.push(a);
   }
-  let added = after.filter(b => !used.has(b));
-  if (fallback) {
-    for (const a of [...removed]) {
-      const b = added.find(x => fallback(a, x));
-      if (!b) continue;
-      pairs.push([a, b]);
-      removed.splice(removed.indexOf(a), 1);
-      added = added.filter(x => x !== b);
-    }
-  }
-  return { pairs, removed, added };
+  return { pairs, removed, added: after.filter(b => !used.has(b)) };
 }
 
 const q = (s: string) => JSON.stringify(s);
@@ -177,7 +167,9 @@ function diffProps(out: Change[], scope: PropScope, a: Props | undefined, b: Pro
 
 function diffBlackboard(a: NonNullable<Snapshot["blackboard"]>, b: NonNullable<Snapshot["blackboard"]>, out: Change[]): void {
   field(out, { kind: "blackboard", name: "Blackboard" }, "Blackboard", "parent", a.parent, b.parent);
-  const m = match<BlackboardKey>(a.keys, b.keys, k => k.id, (x, y) => x.index === y.index && x.keyType === y.keyType);
+  // Matched by key-type subobject only. A renamed key keeps its subobject; a key
+  // deleted and re-added in the same slot gets a new one, so it is not a rename.
+  const m = match<BlackboardKey>(a.keys, b.keys, k => k.id);
   const entity = (k: BlackboardKey) => ({ kind: "key" as const, id: k.id, name: k.keyName, type: k.keyType });
   for (const k of m.removed) out.push({ op: "removed", ...entity(k), text: `Key removed: ${k.keyName} (${k.keyType})` });
   for (const k of m.added) out.push({ op: "added", ...entity(k), text: `Key added: ${k.keyName} (${k.keyType})` });
@@ -327,6 +319,52 @@ function diffGraph(ga: Graph, gb: Graph, out: Change[]): void {
   }
 }
 
+const NUMERIC = new Set(["float", "float (single precision)", "int", "int64", "byte"]);
+
+/** An unset variable default equals the type's zero value (the editor writes "0.000000" for it on some edits). */
+function sameDefault(type: string, a: string, b: string): boolean {
+  if (a === b) return true;
+  if (type === "bool") return (a || "false") === (b || "false");
+  if (NUMERIC.has(type)) return Number(a || 0) === Number(b || 0);
+  return false;
+}
+
+/**
+ * The "before" graph with renamed variables already applied to the nodes that
+ * reference them (matched by VarGuid): title, pin and link names. A Get/Set
+ * node's title and value pin are named after its variable, so without this one
+ * rename shows up as a title change, a pin removed + added and rewired links.
+ */
+function renameVariables(g: Graph, renamed: Map<string, { from: string; to: string }>): Graph {
+  if (renamed.size === 0) return g;
+  const hit = new Map<string, { from: string; to: string }>();
+  for (const n of g.nodes) {
+    const ref = n.props?.VariableReference;
+    const r = isObj(ref) && typeof ref.MemberGuid === "string" ? renamed.get(ref.MemberGuid) : undefined;
+    if (r) hit.set(n.id, r);
+  }
+  if (hit.size === 0) return g;
+  const target = (t: string) => {
+    const i = t.indexOf("/"), r = hit.get(t.slice(0, i));
+    return r && t.slice(i + 1) === r.from ? `${t.slice(0, i)}/${r.to}` : t;
+  };
+  return {
+    ...g,
+    nodes: g.nodes.map(n => {
+      const r = hit.get(n.id);
+      const pins = n.pins.map(p => ({ ...p, name: r && p.name === r.from ? r.to : p.name, links: p.links.map(target) }));
+      if (!r) return { ...n, pins };
+      const ref = n.props!.VariableReference as Record<string, Value>;
+      return {
+        ...n,
+        title: n.title.endsWith(` ${r.from}`) ? n.title.slice(0, -r.from.length) + r.to : n.title,
+        pins,
+        props: { ...n.props, VariableReference: { ...ref, MemberName: ref.MemberName === r.from ? r.to : ref.MemberName } },
+      };
+    }),
+  };
+}
+
 function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Snapshot["blueprint"]>, out: Change[]): void {
   field(out, { kind: "blueprint", name: "Blueprint" }, "Blueprint", "parent class", a.parentClass, b.parentClass);
   for (const i of b.interfaces) if (!a.interfaces.includes(i)) out.push({ op: "added", kind: "interface", name: i, text: `Interface added: ${i}` });
@@ -342,9 +380,10 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
     const s = `Variable ${y.name}`;
     field(out, who, s, "type", x.type, y.type);
     field(out, who, s, "category", x.category, y.category);
-    field(out, who, s, "default", x.defaultValue, y.defaultValue);
+    if (!sameDefault(y.type, x.defaultValue, y.defaultValue)) field(out, who, s, "default", x.defaultValue, y.defaultValue);
     diffProps(out, { kind: "property", owner: { kind: "variable", id: y.id, name: y.name }, subject: s, suffix: "" }, x.props, y.props);
   }
+  const renamed = new Map(vars.pairs.filter(([x, y]) => x.name !== y.name).map(([x, y]) => [x.id, { from: x.name, to: y.name }]));
 
   const comps = match(a.components, b.components, c => c.id);
   const compEntity = (c: { id: string; name: string; class: string }) => ({ kind: "component" as const, id: c.id, name: c.name, class: c.class });
@@ -361,12 +400,13 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
 
   const graphs = match(a.graphs, b.graphs, g => g.id);
   const graphEntity = (g: Graph) => ({ kind: "graph" as const, id: g.id, name: g.name, type: g.kind });
-  for (const g of graphs.removed) out.push({ op: "removed", ...graphEntity(g), text: `Graph removed: ${g.name} (${g.kind}, ${g.nodes.length} nodes)` });
-  for (const g of graphs.added) out.push({ op: "added", ...graphEntity(g), text: `Graph added: ${g.name} (${g.kind}, ${g.nodes.length} nodes)` });
+  const nodes = (n: number) => (n === 1 ? "1 node" : `${n} nodes`);
+  for (const g of graphs.removed) out.push({ op: "removed", ...graphEntity(g), text: `Graph removed: ${g.name} (${g.kind}, ${nodes(g.nodes.length)})` });
+  for (const g of graphs.added) out.push({ op: "added", ...graphEntity(g), text: `Graph added: ${g.name} (${g.kind}, ${nodes(g.nodes.length)})` });
   for (const [x, y] of graphs.pairs) {
     if (x.name !== y.name) out.push({ op: "renamed", ...graphEntity(y), before: x.name, after: y.name, text: `Graph renamed: ${x.name} → ${y.name} (${y.kind})` });
     diffProps(out, { kind: "property", owner: { kind: "graph", id: y.id, name: y.name }, subject: `Graph ${y.name}`, suffix: "" }, x.props, y.props);
-    diffGraph(x, y, out);
+    diffGraph(renameVariables(x, renamed), y, out);
   }
 
   diffProps(out, { kind: "default", subject: "", suffix: "" }, a.defaults, b.defaults);
