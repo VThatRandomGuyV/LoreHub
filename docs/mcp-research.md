@@ -197,13 +197,17 @@ Not covered by any sample yet:
 - **FText histories other than None and Base**, e.g. string-table and
   formatted text. These are reported as `$unparsed`.
 - **Component template property changes**, e.g. a mesh asset or a sense
-  config. Component identity, class and parent are diffed; their settings are
-  not.
+  config. They are diffed by the catch-all (§3.1), but no sample changes one.
+- **Native data after the properties** of objects other than graph nodes.
+  It's 4–8 bytes per object in the samples and isn't decoded; only its hash
+  is compared.
 
 Noise we ignore deliberately: pin tooltips and friendly names (the editor
-regenerates them), node positions, compiled bytecode (`ExecuteUbergraph`),
-and generated objects such as `ComponentDelegateBinding_N`, which got a new
-name number between the two sample saves.
+regenerates them), node positions and sizes, compiler messages on nodes,
+which documents were last open, compiled output (generated class,
+`Function`s including `ExecuteUbergraph`, `ComponentDelegateBinding`s), and
+the thumbnail. `ComponentDelegateBinding_N` even got a new name number
+between the two sample saves.
 
 ---
 
@@ -234,9 +238,13 @@ matching:
                                "links": [ "<NodeGuid>/KeyName" ] } ] } ] } ],
     "defaults": { "BehaviorTreeAsset": "/Game/Dev/IA/Base/BT_AI_Main.BT_AI_Main" }
   },
+  "errors": [],
   "warnings": []
 }
 ```
+
+Every entity also has `props`: the saved properties its named fields don't
+cover (§3.1). They're left out of the example above.
 
 | Entity | Match key | When missing |
 |---|---|---|
@@ -253,3 +261,61 @@ The diff matches by `id` first. A matched pair whose name differs is a
 **rename**. Only unmatched items are reported as added or removed. Links on
 an added or removed node are counted on that node's line instead of listed
 one by one.
+
+### 3.1 The catch-all: changes no rule covers
+
+The named fields above are what we know how to describe well. To make sure
+nothing else changes unreported, every entity's remaining saved properties go
+into its `props`, and the diff compares those too:
+
+- **Subobjects are inlined** where they're referenced, with `$class`. For
+  example, a perception component's `SensesConfig[0]` holds the sight config's
+  own properties, and the CDO's `PathFollowingComponent` holds that default
+  subobject's. Other references to the owner's own subobjects are made
+  relative, so renaming a component doesn't change them.
+- **Missing means inherited.** As with class defaults, a property that's saved
+  on one side only equals the inherited value on the other side: the class
+  default for components and nodes, the parent class for the CDO. Bools are
+  resolved; other types say "(was the default)" or "reset to the default".
+- **Array elements** that exist on one side only are reported once each, as
+  added or removed.
+- **Undecoded data is compared, not skipped.** `$unparsed` values keep a hash
+  of their bytes, and `$native` is a hash of an object's native data after the
+  properties. A change to either is reported as "undecoded … changed".
+- **When a node's title changes**, the properties the title is built from
+  (`FunctionReference`, `VariableReference`, …) aren't listed again.
+- Objects no entity claims, other than compiler output, go into
+  `otherObjects` by path. In the samples there are none.
+
+## 4. Diff output
+
+`diffFiles` (and `--json`) returns a `DiffResult` (`src/cli.ts`):
+
+```jsonc
+{
+  "status": "ok",              // ok | partial | unsupported | error
+  "before": { "path": "/Game/Dev/IA/Base/BB_AI_Base", "class": "BlackboardData", "engine": "5.8.4 …" },
+  "after":  { … },
+  "changes": [
+    { "op": "renamed", "kind": "key", "id": "BlackboardKeyType_Bool_0", "name": "JohnPORK", "type": "Bool",
+      "before": "HasLineOfSight", "after": "JohnPORK", "text": "Key renamed: HasLineOfSight → JohnPORK (Bool)" }
+  ],
+  "warnings": []
+}
+```
+
+- `op` is one of added, removed, renamed, changed or rewired. `kind` is the
+  entity type: key, variable, component, graph, node, pin, link, default,
+  property and so on.
+- `id` is the match key from §3, and `name` is the name after the change.
+- `graph`, `owner`, `field`, `before`/`after` and `inherited` appear where
+  they apply. Links have `from`/`to` endpoints, and a rewire's `before` is
+  the endpoint that moved.
+- `text` is the one-line form the CLI prints by default.
+
+| Status | Meaning | Exit code |
+|---|---|---|
+| `ok` | `changes` is the diff; empty means no changes. | 0 |
+| `partial` | Some objects couldn't be decoded (listed in `warnings`) and were left out instead of being reported as removed. | 0 |
+| `unsupported` | The asset class has no snapshot support. `identical` says whether the files' bytes differ at all. Never reported as "No changes". | 3 |
+| `error` | A file can't be read, isn't a `.uasset`, or its asset object can't be decoded. | 1 |

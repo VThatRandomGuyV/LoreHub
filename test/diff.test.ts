@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { diffFiles, snapshotFile } from "../src/cli.ts";
+import { compareSnapshots, diffFiles, formatText, snapshotFile } from "../src/cli.ts";
 import { diffSnapshots } from "../src/diff.ts";
-import type { GraphNode, Snapshot } from "../src/snapshot.ts";
+import type { Component, GraphNode, Snapshot } from "../src/snapshot.ts";
 import { parsePackageTables } from "../vendor/uassets/src/parser/parser.ts";
 
 const sample = (name: string) => fileURLToPath(new URL(`../samples/${name}`, import.meta.url));
@@ -12,6 +14,10 @@ const ALL = [
   "BB_AI_Base-Before", "BB_AI_Base-After",
   "BP_AIBaseController-Before", "BP_AIBaseController-After", "BP_AIBaseController-AfterAdvanced",
 ];
+const texts = (r: { changes: { text: string }[] }) => r.changes.map(c => c.text);
+const tables = (bytes: Buffer) =>
+  parsePackageTables(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+const scratch = mkdtempSync(join(tmpdir(), "lorehub-test-"));
 
 // ── Real samples ───────────────────────────────────────────────────────────
 // samples/ is local-only (git-ignored). Without it these tests are skipped.
@@ -21,9 +27,13 @@ const sampleTest = (name: string, fn: () => void) =>
   test(name, { skip: missing.length > 0 && `local samples missing: ${missing.join(", ")}` }, fn);
 
 sampleTest("Blackboard: renamed key is reported as a rename", () => {
-  const { changes, warnings } = diffFiles(sample("BB_AI_Base-Before.uasset"), sample("BB_AI_Base-After.uasset"));
-  assert.deepEqual(changes, ["Key renamed: HasLineOfSight → JohnPORK (Bool)"]);
-  assert.deepEqual(warnings, []);
+  const r = diffFiles(sample("BB_AI_Base-Before.uasset"), sample("BB_AI_Base-After.uasset"));
+  assert.equal(r.status, "ok");
+  assert.deepEqual(r.changes, [{
+    op: "renamed", kind: "key", id: "BlackboardKeyType_Bool_0", name: "JohnPORK", type: "Bool",
+    before: "HasLineOfSight", after: "JohnPORK", text: "Key renamed: HasLineOfSight → JohnPORK (Bool)",
+  }]);
+  assert.deepEqual(r.warnings, []);
 });
 
 sampleTest("Blackboard: the export payload is byte-identical, so only name resolution can see the rename", () => {
@@ -31,7 +41,7 @@ sampleTest("Blackboard: the export payload is byte-identical, so only name resol
   // the name table, and that index did not move. Only the name table changed.
   const payload = (file: string) => {
     const bytes = readFileSync(sample(file));
-    const t = parsePackageTables(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    const t = tables(bytes);
     const asset = t.exports.find(e => t.names[e.objectName] === "BB_AI_Base")!;
     const start = Number(asset.serialOffset);
     return Buffer.from(bytes.subarray(start, start + Number(asset.serialSize)));
@@ -40,44 +50,85 @@ sampleTest("Blackboard: the export payload is byte-identical, so only name resol
 });
 
 sampleTest("Blueprint: removed Branch node, with its links folded into one line", () => {
-  const { changes, warnings } = diffFiles(
-    sample("BP_AIBaseController-Before.uasset"),
-    sample("BP_AIBaseController-After.uasset"),
-  );
-  assert.deepEqual(changes, ["Node removed: Branch [1408,480] (EventGraph, 3 links)"]);
-  assert.deepEqual(warnings, []);
+  const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), sample("BP_AIBaseController-After.uasset"));
+  assert.deepEqual(texts(r), ["Node removed: Branch [1408,480] (EventGraph, 3 links)"]);
+  assert.deepEqual(r.warnings, []);
 });
 
 sampleTest("Blueprint: rewired exec pin is one line; ticked bool default is inferred", () => {
   // Edit made in the editor: Branch [1408,480] now drives Branch [992,800] from
   // "else" instead of "then", and Debug Target Player was ticked. Ticking it
   // made the value equal the parent class's, so Unreal stopped saving it.
-  const { changes, warnings } = diffFiles(
-    sample("BP_AIBaseController-Before.uasset"),
-    sample("BP_AIBaseController-AfterAdvanced.uasset"),
-  );
-  assert.deepEqual(changes, [
+  const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), sample("BP_AIBaseController-AfterAdvanced.uasset"));
+  assert.deepEqual(texts(r), [
     "Link rewired: Branch [992,800].execute ← Branch [1408,480].else (was Branch [1408,480].then) (EventGraph)",
     "Default changed: bDebugTargetPlayer false → true (now the parent class value)",
   ]);
-  assert.deepEqual(warnings, []);
+  const [link, def] = r.changes;
+  assert.equal(link.op, "rewired");
+  assert.deepEqual([link.from!.pin, link.to!.pin, (link.before as { pin: string }).pin], ["else", "execute", "then"]);
+  assert.deepEqual({ before: def.before, after: def.after, inherited: def.inherited }, { before: false, after: true, inherited: "after" });
+  assert.deepEqual(r.warnings, []);
 });
 
 sampleTest("every sample decodes fully and has no changes against itself", () => {
   for (const name of ALL) {
     const file = sample(`${name}.uasset`);
-    assert.deepEqual(snapshotFile(file).warnings, [], name);
+    const s = snapshotFile(file);
+    assert.deepEqual([s.errors, s.warnings], [[], []], name);
     assert.deepEqual(diffFiles(file, file).changes, [], name);
   }
 });
 
-sampleTest("Blueprint snapshot exposes nodes, pins and links", () => {
+sampleTest("Blueprint snapshot exposes nodes, pins, links and component properties", () => {
   const bp = snapshotFile(sample("BP_AIBaseController-Before.uasset")).blueprint!;
   const graph = bp.graphs.find(g => g.name === "EventGraph")!;
   assert.equal(graph.nodes.length, 12);
   const literal = graph.nodes.find(n => n.title === "MakeLiteralName")!;
   assert.equal(literal.pins.find(p => p.name === "Value")!.defaultValue, "TargetActor");
   assert.deepEqual(bp.components.map(c => c.name), ["DefaultSceneRoot", "SightPerception"]);
+  // The component's sense config is a subobject: inlined where SensesConfig references it.
+  const sight = bp.components.find(c => c.name === "SightPerception")!;
+  assert.deepEqual((sight.props!.SensesConfig as { DetectionByAffiliation: unknown }[])[0].DetectionByAffiliation, { bDetectNeutrals: true });
+});
+
+/** A copy of a sample with 16 bytes flipped at `offset(tables)`. */
+function corrupt(name: string, offset: (t: ReturnType<typeof tables>) => number): string {
+  const bytes = readFileSync(sample(name));
+  const at = offset(tables(bytes));
+  for (let i = at; i < at + 16; i++) bytes[i] ^= 0x5a;
+  const path = join(scratch, `corrupt-${at}-${name}`);
+  writeFileSync(path, bytes);
+  return path;
+}
+const exportNamed = (t: ReturnType<typeof tables>, name: string) => t.exports.find(e => t.names[e.objectName] === name)!;
+
+sampleTest("corrupted asset object: status error, no made-up changes", () => {
+  const bad = corrupt("BP_AIBaseController-Before.uasset", t => Number(exportNamed(t, "BP_AIBaseController").serialOffset) + 8);
+  const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), bad);
+  assert.equal(r.status, "error");
+  assert.match(r.error!, /^after: not a readable \.uasset/);
+  assert.deepEqual(r.changes, []);
+});
+
+sampleTest("corrupted node pins: status partial, the node is left out instead of losing all its pins", () => {
+  const bad = corrupt("BP_AIBaseController-Before.uasset", t => {
+    const e = t.exports.find(x => t.names[x.objectName] === "K2Node_IfThenElse")!;
+    return Number(e.serialOffset) + Number(e.scriptSerializationEndOffset) + 8;
+  });
+  const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), bad);
+  assert.equal(r.status, "partial");
+  assert.equal(r.warnings.length, 1);
+  assert.deepEqual(formatText(r), ["Partial diff: no changes found, but some objects could not be decoded and were left out (see warnings)"]);
+});
+
+test("files that are not .uasset, or missing, are status error", () => {
+  const text = join(scratch, "text.uasset");
+  writeFileSync(text, "hello");
+  const r = diffFiles(text, text);
+  assert.equal(r.status, "error");
+  assert.match(r.error!, /^before: not a readable \.uasset \(Not a UAsset file/);
+  assert.equal(diffFiles(join(scratch, "nope.uasset"), text).status, "error");
 });
 
 // ── Synthetic snapshots (cases the samples don't cover) ───────────────────
@@ -86,23 +137,30 @@ function blueprint(over: Partial<NonNullable<Snapshot["blueprint"]>>): Snapshot 
   return {
     asset: { path: "/Game/BP_Test", class: "Blueprint", engine: "5.8.4" },
     blueprint: { parentClass: "Actor", interfaces: [], variables: [], components: [], graphs: [], defaults: {}, ...over },
+    errors: [],
     warnings: [],
   };
 }
 
-const node = (id: string, title: string, pins: GraphNode["pins"] = []): GraphNode =>
-  ({ id, class: "K2Node_CallFunction", title, pos: [0, 0], comment: "", enabled: true, pins });
+const node = (id: string, title: string, pins: GraphNode["pins"] = [], props: GraphNode["props"] = {}): GraphNode =>
+  ({ id, class: "K2Node_CallFunction", title, pos: [0, 0], comment: "", enabled: true, pins, props });
+const graph = (name: string, nodes: GraphNode[]) => ({ id: "GG", name, kind: "function", nodes });
+const component = (props: Component["props"], name = "SightPerception"): Component =>
+  ({ id: "C1", name, class: "AIPerceptionComponent", parent: null, props });
 
 test("variable rename is matched by VarGuid, not by name", () => {
   const a = blueprint({ variables: [{ id: "G1", name: "Health", type: "float", category: "", defaultValue: "" }] });
   const b = blueprint({ variables: [{ id: "G1", name: "HP", type: "float", category: "", defaultValue: "" }] });
-  assert.deepEqual(diffSnapshots(a, b), ["Variable renamed: Health → HP (float)"]);
+  assert.deepEqual(diffSnapshots(a, b), [{
+    op: "renamed", kind: "variable", id: "G1", name: "HP", type: "float", before: "Health", after: "HP",
+    text: "Variable renamed: Health → HP (float)",
+  }]);
 });
 
 test("same name with a new GUID is a remove + add, not a rename", () => {
   const a = blueprint({ variables: [{ id: "G1", name: "Health", type: "float", category: "", defaultValue: "" }] });
   const b = blueprint({ variables: [{ id: "G2", name: "Health", type: "int", category: "", defaultValue: "" }] });
-  assert.deepEqual(diffSnapshots(a, b), ["Variable removed: Health (float)", "Variable added: Health (int)"]);
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), ["Variable removed: Health (float)", "Variable added: Health (int)"]);
 });
 
 test("Blackboard key rename is matched by its key-type subobject", () => {
@@ -113,24 +171,29 @@ test("Blackboard key rename is matched by its key-type subobject", () => {
   const bb = (keyName: string): Snapshot => ({
     asset: { path: "/Game/BB", class: "BlackboardData", engine: "5.8.4" },
     blackboard: { parent: null, keys: [key(keyName)] },
+    errors: [],
     warnings: [],
   });
-  assert.deepEqual(diffSnapshots(bb("TargetActor"), bb("TargetEnemy")), ["Key renamed: TargetActor → TargetEnemy (Object)"]);
+  assert.deepEqual(texts({ changes: diffSnapshots(bb("TargetActor"), bb("TargetEnemy")) }), ["Key renamed: TargetActor → TargetEnemy (Object)"]);
 });
 
 test("class defaults: only a vanished bool can be resolved; other types say parent value", () => {
   const a = blueprint({ defaults: { Speed: 600, Mode: "Walk", Flag: "true" } });
   const b = blueprint({ defaults: { bCanFly: false } });
-  assert.deepEqual(diffSnapshots(a, b), [
+  const changes = diffSnapshots(a, b);
+  assert.deepEqual(texts({ changes }), [
     "Default reset to the parent class value: Flag (was true)", // a string "true", not a bool
     "Default reset to the parent class value: Mode (was Walk)",
     "Default reset to the parent class value: Speed (was 600)",
     "Default changed: bCanFly true → false (was the parent class value)",
   ]);
+  assert.deepEqual(changes[2], {
+    op: "changed", kind: "default", name: "Speed", before: 600, inherited: "after",
+    text: "Default reset to the parent class value: Speed (was 600)",
+  });
 });
 
 test("component and graph renames, pin defaults and links", () => {
-  const graph = (name: string, nodes: GraphNode[]) => ({ id: "GG", name, kind: "function", nodes });
   const a = blueprint({
     components: [{ id: "C1", name: "Mesh", class: "StaticMeshComponent", parent: null }],
     graphs: [graph("Fire", [
@@ -147,10 +210,86 @@ test("component and graph renames, pin defaults and links", () => {
       node("N2", "SetValueAsObject", [{ name: "KeyName", direction: "in", type: "name", defaultValue: "", links: [] }]),
     ])],
   });
-  assert.deepEqual(diffSnapshots(a, b), [
+  const changes = diffSnapshots(a, b);
+  assert.deepEqual(texts({ changes }), [
     "Component renamed: Mesh → Body (StaticMeshComponent)",
     "Graph renamed: Fire → FireWeapon (function)",
     'Pin default changed: MakeLiteralName.Value "TargetActor" → "TargetEnemy" (FireWeapon)',
     "Link removed: MakeLiteralName.ReturnValue → SetValueAsObject.KeyName (FireWeapon)",
+  ]);
+  assert.deepEqual(changes[3].from, { node: "N1", nodeName: "MakeLiteralName", pin: "ReturnValue" });
+  assert.deepEqual(changes[2].owner, { kind: "node", id: "N1", name: "MakeLiteralName" });
+});
+
+// ── The catch-all: properties no rule covers ──────────────────────────────
+
+test("a component property change is reported, down to a member of an inlined subobject", () => {
+  const sense = (by: Record<string, boolean>, radius?: number) =>
+    ({ SensesConfig: [{ $class: "AISenseConfig_Sight", DetectionByAffiliation: by, ...(radius && { SightRadius: radius }) }] });
+  const a = blueprint({ components: [component(sense({ bDetectNeutrals: true }))] });
+  const b = blueprint({ components: [component(sense({ bDetectNeutrals: true, bDetectEnemies: true }, 2000))] });
+  const changes = diffSnapshots(a, b);
+  assert.deepEqual(texts({ changes }), [
+    "Component SightPerception: SensesConfig[0].DetectionByAffiliation.bDetectEnemies false → true (was the default)",
+    "Component SightPerception: SensesConfig[0].SightRadius = 2000 (was the default)",
+  ]);
+  assert.deepEqual(changes[1], {
+    op: "changed", kind: "property", owner: { kind: "component", id: "C1", name: "SightPerception" },
+    name: "SensesConfig[0].SightRadius", after: 2000, inherited: "before",
+    text: "Component SightPerception: SensesConfig[0].SightRadius = 2000 (was the default)",
+  });
+});
+
+test("array elements added or removed are one line each", () => {
+  const cfg = (n: number) => ({ SensesConfig: Array.from({ length: n }, (_, i) => ({ $class: i ? "AISenseConfig_Hearing" : "AISenseConfig_Sight" })) });
+  assert.deepEqual(texts({ changes: diffSnapshots(blueprint({ components: [component(cfg(1))] }), blueprint({ components: [component(cfg(2))] })) }), [
+    'Component SightPerception: SensesConfig[1] added: {"$class":"AISenseConfig_Hearing"}',
+  ]);
+});
+
+test("node properties: reported, except bookkeeping, and folded into a title change", () => {
+  const call = (fn: string, pure: boolean) => node("N1", fn, [], { bDefaultsToPureFunc: pure, FunctionReference: { MemberName: fn } });
+  const a = blueprint({ graphs: [graph("EventGraph", [call("GetPlayerPawn", false)])] });
+  const b = blueprint({ graphs: [graph("EventGraph", [call("GetPlayerPawn", true)])] });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), ["Node GetPlayerPawn: bDefaultsToPureFunc false → true (EventGraph)"]);
+  const c = blueprint({ graphs: [graph("EventGraph", [call("GetPlayerController", false)])] });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, c) }), ["Node changed: GetPlayerPawn → GetPlayerController (EventGraph)"]);
+});
+
+test("undecoded data is compared by hash, never ignored", () => {
+  const a = blueprint({ components: [component({ Foo: { $unparsed: "StructProperty(Weird)", bytes: 8, hash: "aaaa" }, $native: "1111" })] });
+  const b = blueprint({ components: [component({ Foo: { $unparsed: "StructProperty(Weird)", bytes: 8, hash: "bbbb" }, $native: "2222" })] });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Component SightPerception: undecoded native data changed",
+    "Component SightPerception: Foo changed (undecoded value)",
+  ]);
+});
+
+test("objects that failed to decode are left out, not reported as changed", () => {
+  const a = blueprint({ components: [component({ Speed: 1 })] });
+  const b = blueprint({ components: [component({ $error: "bad tag" })] });
+  b.errors.push("SightPerception_GEN_VARIABLE: bad tag");
+  const r = compareSnapshots(a, b, false);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(r.changes, []);
+});
+
+test("an asset class without snapshot support is status unsupported, never 'No changes'", () => {
+  const mesh = (): Snapshot => ({ asset: { path: "/Game/SM_Rock", class: "StaticMesh", engine: "5.8.4" }, errors: [], warnings: [] });
+  const differ = compareSnapshots(mesh(), mesh(), false);
+  assert.equal(differ.status, "unsupported");
+  assert.deepEqual(formatText(differ), ["Unsupported asset class StaticMesh: files differ, no readable diff"]);
+  assert.deepEqual(formatText(compareSnapshots(mesh(), mesh(), true)), ["Unsupported asset class StaticMesh: files are identical"]);
+});
+
+test("other objects (no entity claims them) are diffed by path", () => {
+  const withTimeline = (len: number): Snapshot => ({
+    ...blueprint({}), otherObjects: { "BP_Test_C.Timeline_0_Template": { $class: "TimelineTemplate", TimelineLength: len } },
+  });
+  assert.deepEqual(texts({ changes: diffSnapshots(withTimeline(5), withTimeline(2.5)) }), [
+    "Object BP_Test_C.Timeline_0_Template: TimelineLength 5 → 2.5",
+  ]);
+  assert.deepEqual(texts({ changes: diffSnapshots(blueprint({}), withTimeline(5)) }), [
+    "Object added: BP_Test_C.Timeline_0_Template (TimelineTemplate)",
   ]);
 });

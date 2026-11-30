@@ -5,14 +5,14 @@
  * The vendored uassets parser reads the property *tags* but keeps nested
  * struct values as raw bytes. This decoder returns real values, recursing
  * into structs, arrays, sets and maps. Any property it cannot decode is kept
- * as `{ $unparsed: <type>, bytes: <n> }`, so one unknown struct never hides
+ * as `{ $unparsed: <type>, bytes: <n>, hash }`, so one unknown struct never hides
  * the rest of an object.
  *
  * Wire format (per tag): FName name ("None" ends the list), FPropertyTypeName
  * type, int32 size, uint8 flags, [int32 arrayIndex], [FGuid propertyGuid],
  * [extension bytes], then `size` bytes of value.
  */
-import { Cursor } from "./cursor.ts";
+import { Cursor, hashBytes } from "./cursor.ts";
 
 export type Value = null | boolean | number | string | Value[] | { [key: string]: Value };
 export type Props = { [key: string]: Value };
@@ -97,7 +97,8 @@ export function readTaggedProps(c: Cursor, ctx: DecodeContext, end: number, isOb
         value = readValue(c, ctx, type, valueEnd, (flags & TAG_NATIVE_SERIALIZE) !== 0, false);
         if (c.pos !== valueEnd) throw new Error("size mismatch");
       } catch {
-        value = { $unparsed: typeString(type), bytes: size };
+        // Keep a hash so a change to a value we cannot read is still detected.
+        value = { $unparsed: typeString(type), bytes: size, hash: hashBytes(c.bytes.subarray(valueStart, valueEnd)) };
       }
     }
     c.pos = valueEnd;

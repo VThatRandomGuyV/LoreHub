@@ -3,11 +3,11 @@
  *
  * The package summary and the name, import and export tables come from the
  * vendored uassets parser. Each export's tagged properties are decoded by
- * ./props.ts. Native data after the properties (e.g. K2Node pins) is not
- * decoded yet.
+ * ./props.ts. Native data after the properties is decoded for graph nodes
+ * (their pins); for every other object only a hash of it is kept.
  */
 import { parsePackageTables } from "../../vendor/uassets/src/parser/parser.ts";
-import { Cursor } from "./cursor.ts";
+import { Cursor, hashBytes } from "./cursor.ts";
 import { readSoftPathInline, readTaggedProps, type DecodeContext, type Props } from "./props.ts";
 import { readNodePins, type Pin } from "./pins.ts";
 
@@ -24,6 +24,8 @@ export interface UObject {
   props: Props;
   /** Graph-node pins (only for objects inside a graph). */
   pins?: Pin[];
+  /** Hash of the native data after the properties, for objects whose native data is not decoded. */
+  native?: string;
   /** Set when the property block or the pins could not be decoded. */
   error?: string;
 }
@@ -102,6 +104,14 @@ export function loadPackage(bytes: Uint8Array): Package {
     } catch (e) {
       obj.error = `pins: ${(e as Error).message}`;
     }
+  });
+
+  exports.forEach((exp, i) => {
+    const obj = objects[i];
+    if (obj.pins) return;
+    const start = Number(exp.serialOffset) + Number(exp.scriptSerializationEndOffset);
+    const end = Number(exp.serialOffset) + Number(exp.serialSize);
+    if (end > start && end <= bytes.byteLength) obj.native = hashBytes(bytes.subarray(start, end));
   });
 
   return {

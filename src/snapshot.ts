@@ -5,24 +5,35 @@
  * docs/mcp-research.md). Every entity carries an `id` used for matching
  * across versions: a GUID where the asset stores one, otherwise the most
  * stable property available.
+ *
+ * Every entity also has `props`: the saved properties its named fields do not
+ * cover, so the diff can report a change nobody wrote a rule for. Subobjects
+ * an object owns (a component's sense config, the CDO's default subobjects)
+ * are inlined where they are referenced, with `$class`. `$native` is a hash
+ * of native data the decoder does not read. `$error` marks an object that
+ * could not be decoded; the diff leaves it out instead of guessing.
  */
 import type { Package, UObject } from "./uasset/package.ts";
-import type { PinType } from "./uasset/props.ts";
-import type { Value } from "./uasset/props.ts";
+import type { PinType, Props, Value } from "./uasset/props.ts";
 
 export interface Snapshot {
   asset: { path: string; class: string; engine: string };
-  blackboard?: { parent: string | null; keys: BlackboardKey[] };
+  blackboard?: { parent: string | null; keys: BlackboardKey[]; props?: Props };
   blueprint?: {
     parentClass: string;
     interfaces: string[];
     variables: Variable[];
     components: Component[];
     graphs: Graph[];
-    /** Class default values (the CDO's saved properties), flattened to "Path.To.Prop" → value. */
-    defaults: Record<string, DefaultValue>;
+    /** Class default values: the CDO's saved properties, i.e. those that differ from the parent class. */
+    defaults: Props;
+    props?: Props;
   };
-  /** Objects or pins the decoder could not read. A diff of those parts may be incomplete. */
+  /** Objects that belong to no entity above, by path in the package (e.g. timelines). */
+  otherObjects?: Record<string, Props>;
+  /** Objects that could not be decoded at all. The diff leaves them out, so it is partial. */
+  errors: string[];
+  /** Property values the decoder could not read. They are still compared, as opaque bytes. */
   warnings: string[];
 }
 
@@ -37,13 +48,13 @@ export interface BlackboardKey {
   isInstanceSynced: boolean;
   category: string;
   description: string;
+  props?: Props;
 }
 
-export type DefaultValue = string | number | boolean | null;
-
-export interface Variable { id: string; name: string; type: string; category: string; defaultValue: string }
-export interface Component { id: string; name: string; class: string; parent: string | null }
-export interface Graph { id: string; name: string; kind: string; nodes: GraphNode[] }
+export interface Variable { id: string; name: string; type: string; category: string; defaultValue: string; props?: Props }
+/** `props` are the component template's saved properties (those that differ from the class default). */
+export interface Component { id: string; name: string; class: string; parent: string | null; props?: Props }
+export interface Graph { id: string; name: string; kind: string; nodes: GraphNode[]; props?: Props }
 export interface GraphNode {
   id: string;
   class: string;
@@ -52,6 +63,7 @@ export interface GraphNode {
   comment: string;
   enabled: boolean;
   pins: GraphPin[];
+  props?: Props;
 }
 export interface GraphPin {
   name: string;
@@ -120,29 +132,83 @@ function nodeTitle(o: UObject): string {
   return member("FunctionReference") || o.className.replace(/^K2Node_/, "");
 }
 
-/** Flatten a property value into "a.b[0].c" → primitive, for class defaults. */
-function flatten(prefix: string, v: Value, out: Record<string, DefaultValue>): void {
-  if (v !== null && typeof v === "object") {
-    if (Array.isArray(v)) {
-      if (v.length === 0) out[prefix] = "[]";
-      v.forEach((x, i) => flatten(`${prefix}[${i}]`, x, out));
-    } else {
-      const keys = Object.keys(v);
-      if (keys.length === 0) out[prefix] = "{}";
-      for (const k of keys) flatten(`${prefix}.${k}`, v[k], out);
+/** Node properties used to build its title. When the title changes, the diff reports only that. */
+export const TITLE_PROPS = [
+  "EventReference", "CustomFunctionName", "DelegatePropertyName", "ComponentPropertyName", "OperationName",
+  "VariableReference", "FunctionReference", "StructType", "TargetType", "MacroGraphReference",
+];
+
+/** Node properties that are editor bookkeeping (layout, compiler state, UI) or covered by a named field. */
+const NODE_COVERED = [
+  "NodeGuid", "NodePosX", "NodePosY", "NodeWidth", "NodeHeight", "NodeComment", "EnabledState", "bUserSetEnabledState",
+  "ErrorType", "ErrorMsg", "bHasCompilerMessage", "bCommentBubbleVisible", "bCommentBubblePinned",
+  "bCommentBubbleMakeVisible", "AdvancedPinDisplay", "bMadeAfterOverridePinRemoval",
+];
+const BLUEPRINT_COVERED = [
+  "ParentClass", "ImplementedInterfaces", "NewVariables", "SimpleConstructionScript", "UbergraphPages",
+  "FunctionGraphs", "MacroGraphs", "DelegateSignatureGraphs", "GeneratedClass", "SkeletonGeneratedClass", "BlueprintGuid",
+  // bookkeeping
+  "LastEditedDocuments", "bLegacyNeedToPurgeSkelRefs", "BlueprintSystemVersion", "CategorySorting",
+];
+
+/** Compiler output: regenerated from the Blueprint on every compile, so diffing it only repeats the source diff. */
+const isCompiled = (o: UObject) =>
+  /(GeneratedClass|Function|DelegateBinding)$/.test(o.className) || o.className === "SimpleConstructionScript";
+
+const without = (p: Props, keys: Iterable<string>): Props => {
+  const drop = new Set(keys);
+  return Object.fromEntries(Object.entries(p).filter(([k]) => !drop.has(k)));
+};
+
+/**
+ * An object's saved properties minus `skip`, with the subobjects it owns
+ * inlined where a property references them (the rest go under `$subobjects`).
+ * Other references to its own descendants are made relative, so renaming the
+ * owner does not change them. Marks every object it uses in `claimed`.
+ */
+function ownedProps(pkg: Package, o: UObject, skip: Iterable<string>, claimed: Set<UObject>): Props {
+  claimed.add(o);
+  const children = new Map(pkg.objects.filter(c => c.outer === o && !claimed.has(c)).map(c => [c.path, c]));
+  const prefix = `${o.path}.`;
+  const inline = (c: UObject): Props => ({ $class: c.className, ...ownedProps(pkg, c, [], claimed) });
+  const rewrite = (v: Value): Value => {
+    if (typeof v === "string") {
+      const child = children.get(v);
+      if (child && !claimed.has(child)) return inline(child);
+      return v.startsWith(prefix) ? v.slice(prefix.length) : v;
     }
-  } else {
-    out[prefix] = v;
+    if (Array.isArray(v)) return v.map(rewrite);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, rewrite(x)]));
+    return v;
+  };
+  const out = rewrite(without(o.props, skip)) as Props;
+  const rest = [...children.values()].filter(c => !claimed.has(c));
+  if (rest.length) out.$subobjects = Object.fromEntries(rest.map(c => [c.name, inline(c)]));
+  if (o.native) out.$native = o.native;
+  if (o.error) out.$error = o.error;
+  return out;
+}
+
+/** Objects no entity claimed (outermost first, with their subobjects inlined), skipping compiler output. */
+function otherObjects(pkg: Package, claimed: Set<UObject>): Record<string, Props> | undefined {
+  const depth = (o: UObject) => { let d = 0; for (let x = o.outer; x; x = x.outer) d++; return d; };
+  const out: Record<string, Props> = {};
+  for (const o of [...pkg.objects].sort((a, b) => depth(a) - depth(b))) {
+    if (claimed.has(o) || isCompiled(o)) continue;
+    out[o.path] = { $class: o.className, ...ownedProps(pkg, o, [], claimed) };
   }
+  return Object.keys(out).length ? out : undefined;
 }
 
 // ── builders ───────────────────────────────────────────────────────────────
 
-function buildBlackboard(pkg: Package, asset: UObject): Snapshot["blackboard"] {
-  const keys = arr(asset.props.Keys).map((raw, index): BlackboardKey => {
-    const k = obj(raw);
-    const keyTypePath = str(k.KeyType, "None");
-    const keyTypeObj = pkg.byPath.get(keyTypePath);
+function buildBlackboard(pkg: Package, asset: UObject, claimed: Set<UObject>): Snapshot["blackboard"] {
+  claimed.add(asset);
+  const entries = arr(asset.props.Keys).map(obj);
+  const keyTypes = entries.map(k => pkg.byPath.get(str(k.KeyType, "None")));
+  for (const t of keyTypes) if (t) claimed.add(t);
+  const keys = entries.map((k, index): BlackboardKey => {
+    const keyTypeObj = keyTypes[index];
     const kp = keyTypeObj?.props ?? {};
     return {
       id: keyTypeObj ? keyTypeObj.name : `#${index}`,
@@ -154,14 +220,23 @@ function buildBlackboard(pkg: Package, asset: UObject): Snapshot["blackboard"] {
       isInstanceSynced: k.bInstanceSynced === true,
       category: str(k.EntryCategory) === "None" ? "" : str(k.EntryCategory),
       description: str(k.EntryDescription),
+      props: {
+        ...without(k, ["EntryName", "KeyType", "EntryCategory", "EntryDescription", "bInstanceSynced"]),
+        ...(keyTypeObj ? ownedProps(pkg, keyTypeObj, ["BaseClass", "EnumType", "EnumName"], claimed) : {}),
+      },
     };
   });
   const parent = str(asset.props.Parent, "None");
-  return { parent: parent === "None" ? null : short(parent), keys };
+  return {
+    parent: parent === "None" ? null : short(parent),
+    keys,
+    props: ownedProps(pkg, asset, ["Keys", "Parent", "bHasSynchronizedKeys"], claimed),
+  };
 }
 
-function buildBlueprint(pkg: Package, bp: UObject): Snapshot["blueprint"] {
+function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snapshot["blueprint"] {
   const p = bp.props;
+  claimed.add(bp);
 
   const variables = arr(p.NewVariables).map((raw): Variable => {
     const v = obj(raw);
@@ -172,20 +247,33 @@ function buildBlueprint(pkg: Package, bp: UObject): Snapshot["blueprint"] {
       type: t.category !== undefined ? typeLabel(t as unknown as PinType) : "?",
       category: str(v.Category),
       defaultValue: str(v.DefaultValue),
+      props: without(v, ["VarName", "VarGuid", "VarType", "Category", "DefaultValue", "FriendlyName"]),
     };
   });
 
-  // Components: SCS nodes. Parent is the SCS node whose ChildNodes contain this one.
+  // Components: SCS nodes, with their component template's properties.
+  // Parent is the SCS node whose ChildNodes contain this one.
   const scs = pkg.byPath.get(str(p.SimpleConstructionScript, "None"));
   const scsNodes = scs ? pkg.objects.filter(o => o.outer === scs && o.className === "SCS_Node") : [];
+  const templateOf = (n: UObject) => pkg.byPath.get(str(n.props.ComponentTemplate, "None"));
+  if (scs) claimed.add(scs);
+  for (const n of scsNodes) { claimed.add(n); const t = templateOf(n); if (t) claimed.add(t); }
   const parentOf = new Map<string, string>();
   for (const n of scsNodes) for (const child of arr(n.props.ChildNodes)) parentOf.set(str(child), str(n.props.InternalVariableName));
-  const components = scsNodes.map((n): Component => ({
-    id: str(n.props.VariableGuid) || `name:${str(n.props.InternalVariableName)}`,
-    name: str(n.props.InternalVariableName),
-    class: short(str(n.props.ComponentClass)),
-    parent: parentOf.get(n.path) ?? (str(n.props.ParentComponentOrVariableName, "None") === "None" ? null : str(n.props.ParentComponentOrVariableName)),
-  }));
+  const components = scsNodes.map((n): Component => {
+    const template = templateOf(n);
+    return {
+      id: str(n.props.VariableGuid) || `name:${str(n.props.InternalVariableName)}`,
+      name: str(n.props.InternalVariableName),
+      class: short(str(n.props.ComponentClass)),
+      parent: parentOf.get(n.path) ?? (str(n.props.ParentComponentOrVariableName, "None") === "None" ? null : str(n.props.ParentComponentOrVariableName)),
+      props: {
+        ...(template ? ownedProps(pkg, template, [], claimed) : {}),
+        ...ownedProps(pkg, n, ["ComponentClass", "ComponentTemplate", "VariableGuid", "InternalVariableName",
+                               "ChildNodes", "ParentComponentOrVariableName"], claimed),
+      },
+    };
+  });
 
   // Graphs, in the order the Blueprint lists them.
   const graphLists: [string, string][] = [
@@ -195,41 +283,46 @@ function buildBlueprint(pkg: Package, bp: UObject): Snapshot["blueprint"] {
     ["DelegateSignatureGraphs", "delegate"],
   ];
   const nodeId = (path: string) => str(pkg.byPath.get(path)?.props.NodeGuid) || path;
-  const graphs: Graph[] = [];
+  const graphObjs: [UObject, string, UObject[]][] = [];
   for (const [prop, kind] of graphLists) {
     for (const ref of arr(p[prop])) {
       const g = pkg.byPath.get(str(ref));
       if (!g) continue;
-      const nodes = arr(g.props.Nodes)
-        .map(r => pkg.byPath.get(str(r)))
-        .filter((n): n is UObject => !!n)
-        .map((n): GraphNode => ({
-          id: str(n.props.NodeGuid) || n.path,
-          class: n.className,
-          title: nodeTitle(n),
-          pos: [num(n.props.NodePosX), num(n.props.NodePosY)],
-          comment: str(n.props.NodeComment),
-          enabled: str(n.props.EnabledState, "ENodeEnabledState::Enabled") !== "ENodeEnabledState::Disabled",
-          pins: (n.pins ?? []).map(pin => ({
-            name: pin.name,
-            direction: pin.direction,
-            type: typeLabel(pin.type),
-            defaultValue: pin.defaultObject !== "None" ? pin.defaultObject : pin.defaultText || pin.defaultValue,
-            links: pin.linkedTo.map(l => {
-              const target = pkg.byPath.get(l.node)?.pins?.find(x => x.id === l.pinId);
-              return `${nodeId(l.node)}/${target ? target.name : l.pinId}`;
-            }).sort(),
-          })),
-        }));
-      graphs.push({ id: str(g.props.GraphGuid) || g.name, name: g.name, kind, nodes });
+      const nodes = arr(g.props.Nodes).map(r => pkg.byPath.get(str(r))).filter((n): n is UObject => !!n);
+      claimed.add(g);
+      for (const n of nodes) claimed.add(n);
+      graphObjs.push([g, kind, nodes]);
     }
   }
+  const graphs = graphObjs.map(([g, kind, nodeObjs]): Graph => ({
+    id: str(g.props.GraphGuid) || g.name,
+    name: g.name,
+    kind,
+    nodes: nodeObjs.map((n): GraphNode => ({
+      id: str(n.props.NodeGuid) || n.path,
+      class: n.className,
+      title: nodeTitle(n),
+      pos: [num(n.props.NodePosX), num(n.props.NodePosY)],
+      comment: str(n.props.NodeComment),
+      enabled: str(n.props.EnabledState, "ENodeEnabledState::Enabled") !== "ENodeEnabledState::Disabled",
+      pins: (n.pins ?? []).map(pin => ({
+        name: pin.name,
+        direction: pin.direction,
+        type: typeLabel(pin.type),
+        defaultValue: pin.defaultObject !== "None" ? pin.defaultObject : pin.defaultText || pin.defaultValue,
+        links: pin.linkedTo.map(l => {
+          const target = pkg.byPath.get(l.node)?.pins?.find(x => x.id === l.pinId);
+          return `${nodeId(l.node)}/${target ? target.name : l.pinId}`;
+        }).sort(),
+      })),
+      props: ownedProps(pkg, n, NODE_COVERED, claimed),
+    })),
+    props: ownedProps(pkg, g, ["Nodes", "GraphGuid"], claimed),
+  }));
 
-  // Class defaults: the CDO's saved properties, minus engine bookkeeping.
-  const defaults: Record<string, DefaultValue> = {};
+  // Class defaults: the CDO's saved properties (and its default subobjects'), minus engine bookkeeping.
   const cdo = pkg.objects.find(o => o.name.startsWith("Default__") && o.outer === null && o.className === str(p.GeneratedClass));
-  const ignored = new Set(["UberGraphFrame"]);
-  for (const [k, v] of Object.entries(cdo?.props ?? {})) if (!ignored.has(k)) flatten(k, v, defaults);
+  const defaults = cdo ? ownedProps(pkg, cdo, ["UberGraphFrame"], claimed) : {};
 
   return {
     parentClass: short(str(p.ParentClass, "None")),
@@ -238,8 +331,12 @@ function buildBlueprint(pkg: Package, bp: UObject): Snapshot["blueprint"] {
     components,
     graphs,
     defaults,
+    props: ownedProps(pkg, bp, BLUEPRINT_COVERED, claimed),
   };
 }
+
+/** Asset classes the snapshot understands. Any other class has no `blackboard` or `blueprint`. */
+export const isSupported = (s: Snapshot) => !!(s.blackboard || s.blueprint);
 
 export function buildSnapshot(pkg: Package): Snapshot {
   const assetName = pkg.packageName.split("/").pop() ?? "";
@@ -247,13 +344,16 @@ export function buildSnapshot(pkg: Package): Snapshot {
     ?? pkg.objects.find(o => o.outer === null);
   const snap: Snapshot = {
     asset: { path: pkg.packageName, class: asset?.className ?? "", engine: pkg.engineVersion },
-    warnings: pkg.objects.filter(o => o.error).map(o => `${o.path}: ${o.error}`),
+    errors: pkg.objects.filter(o => o.error).map(o => `${o.path}: ${o.error}`),
+    warnings: pkg.objects.filter(o => JSON.stringify(o.props).includes('"$unparsed"')).map(o => `${o.path}: some properties not decoded`),
   };
-  const unparsed = (o: UObject) => JSON.stringify(o.props).includes('"$unparsed"');
-  for (const o of pkg.objects) if (unparsed(o)) snap.warnings.push(`${o.path}: some properties not decoded`);
-
   if (!asset) return snap;
-  if (asset.className === "BlackboardData") snap.blackboard = buildBlackboard(pkg, asset);
-  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset);
+  // Everything else hangs off the asset object; without it there is nothing to diff.
+  if (asset.error) throw new Error(`asset object ${asset.path} could not be decoded: ${asset.error}`);
+  const claimed = new Set<UObject>();
+  if (asset.className === "BlackboardData") snap.blackboard = buildBlackboard(pkg, asset, claimed);
+  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed);
+  else return snap;
+  snap.otherObjects = otherObjects(pkg, claimed);
   return snap;
 }

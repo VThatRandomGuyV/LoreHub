@@ -1,3 +1,12 @@
+const int64 = (v: bigint): number | string => (Number.isSafeInteger(Number(v)) ? Number(v) : v.toString());
+
+/** Short, stable hash (FNV-1a, 32-bit hex) of bytes we keep but do not decode. */
+export function hashBytes(bytes: Uint8Array): string {
+  let h = 0x811c9dc5;
+  for (const b of bytes) h = Math.imul(h ^ b, 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 /** Minimal little-endian byte cursor. Every read throws a RangeError past `end`. */
 export class Cursor {
   readonly bytes: Uint8Array;
@@ -25,8 +34,9 @@ export class Cursor {
   u16(): number { return this.view.getUint16(this.take(2), true); }
   i32(): number { return this.view.getInt32(this.take(4), true); }
   u32(): number { return this.view.getUint32(this.take(4), true); }
-  i64(): number { return Number(this.view.getBigInt64(this.take(8), true)); }
-  u64(): number { return Number(this.view.getBigUint64(this.take(8), true)); }
+  /** 64-bit ints are numbers when exactly representable, else decimal strings (flags need every bit). */
+  i64(): number | string { return int64(this.view.getBigInt64(this.take(8), true)); }
+  u64(): number | string { return int64(this.view.getBigUint64(this.take(8), true)); }
   f32(): number { return this.view.getFloat32(this.take(4), true); }
   f64(): number { return this.view.getFloat64(this.take(8), true); }
   bytesOf(n: number): Uint8Array { const at = this.take(n); return this.bytes.subarray(at, at + n); }

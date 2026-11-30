@@ -15,8 +15,12 @@ $ npm run diff -- samples/BP_AIBaseController-Before.uasset samples/BP_AIBaseCon
 Node removed: Branch [1408,480] (EventGraph, 3 links)
 ```
 
-`npm run diff -- snapshot <file.uasset>` prints the normalized JSON snapshot
-the diff is computed from.
+`npm run diff -- --json <before> <after>` prints the same changes as
+structured JSON, with a `status` of `ok`, `partial`, `unsupported` or `error`.
+An asset type it can't read is reported as unsupported, never as
+"No changes". `npm run diff -- snapshot <file.uasset>` prints the normalized
+snapshot the diff is computed from. The format is described in
+[docs/mcp-research.md §3–4](docs/mcp-research.md#4-diff-output).
 
 Requires Node 22.6 or newer; there are no runtime dependencies.
 `npm test` runs the tests and `npm run typecheck` checks types (`npm install`
