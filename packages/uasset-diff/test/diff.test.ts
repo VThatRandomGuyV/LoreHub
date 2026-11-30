@@ -1,18 +1,19 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareSnapshots, diffFiles, formatText, snapshotFile } from "../src/cli.ts";
+import { compareSnapshots, diffFiles, formatText, snapshotFile } from "../src/files.ts";
 import { diffEvents, diffSnapshots } from "../src/diff.ts";
 import { describe as describeEvent } from "../src/format.ts";
 import { checkFormat, SUPPORTED_UE5_VERSIONS } from "../src/uasset/package.ts";
+import { uassetHandler } from "../src/handler.ts";
 import type { Component, GraphNode, Snapshot } from "../src/snapshot.ts";
 import type { Change, Kind } from "../src/events.ts";
 import { parsePackageTables } from "../vendor/uassets/src/parser/parser.ts";
 
-const sample = (name: string) => fileURLToPath(new URL(`../samples/${name}`, import.meta.url));
+const sample = (name: string) => fileURLToPath(new URL(`../../../samples/${name}`, import.meta.url));
 const texts = (r: { changes: { text: string }[] }) => r.changes.map(c => c.text);
 /** The change types whose kind can be K. */
 type OfKind<K extends Kind, C = Change> = C extends { kind: infer CK } ? (K extends CK ? C : never) : never;
@@ -24,13 +25,14 @@ function ofKind<K extends Kind>(c: Change, kind: K): OfKind<K> {
 const tables = (bytes: Buffer) =>
   parsePackageTables(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
 const scratch = mkdtempSync(join(tmpdir(), "lorehub-test-"));
+after(() => rmSync(scratch, { recursive: true, force: true }));
 
 // ── Real samples ───────────────────────────────────────────────────────────
 // samples/ is local-only (git-ignored). Without it these tests are skipped.
 
 // Each test names the samples it needs and is skipped only when one of those is missing.
 
-const samplesDir = fileURLToPath(new URL("../samples/", import.meta.url));
+const samplesDir = fileURLToPath(new URL("../../../samples/", import.meta.url));
 const present = existsSync(samplesDir) ? readdirSync(samplesDir).filter(n => n.endsWith(".uasset")) : [];
 const sampleTest = (name: string, files: string[], fn: () => void) => {
   const missing = files.map(n => `${n}.uasset`).filter(n => !present.includes(n));
@@ -641,4 +643,24 @@ sampleTest("a real Blackboard with two keys sharing one key-type subobject: part
   assert.deepEqual(r.changes, []);
   assert.deepEqual(r.warnings, ["after: duplicate Blackboard key id BlackboardKeyType_Bool_0 (IsSuspicious, HasLineOfSight): left out of the diff"]);
   assert.deepEqual(formatText(r), ["Partial diff: no changes found, but some objects could not be decoded and were left out (see warnings)"]);
+});
+
+// ── The differ as a LoreHub file handler ───────────────────────────────────
+
+test("uassetHandler takes Unreal packages by extension only", () => {
+  assert.deepEqual(["a/BP.uasset", "Map.UMAP", "notes.txt", "BP.uasset.bak"].map(uassetHandler.accepts), [true, true, false, false]);
+});
+
+sampleTest("uassetHandler diffs bytes exactly as diffFiles diffs the files", pair("BP_Exp", "RenameVar"), async () => {
+  const [a, b] = pair("BP_Exp", "RenameVar").map(n => readFileSync(sample(`${n}.uasset`)));
+  const out = await uassetHandler.diff(new Uint8Array(a), new Uint8Array(b), "Content/BP_Exp.uasset");
+  assert.equal(out.status, "ok");
+  assert.deepEqual(out.summary, ["Variable renamed: Health → HitPoints (float)"]);
+  assert.deepEqual(out.result, diffPair("BP_Exp", "RenameVar"));
+});
+
+test("uassetHandler reports unreadable content as status error, without throwing", async () => {
+  const out = await uassetHandler.diff(new TextEncoder().encode("not a package"), new TextEncoder().encode("nor this"), "x.uasset");
+  assert.equal(out.status, "error");
+  assert.match(out.summary[0], /^Error: before: not a readable \.uasset/);
 });
