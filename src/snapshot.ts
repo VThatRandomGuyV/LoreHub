@@ -12,16 +12,29 @@
  * are inlined where they are referenced, with `$class`. `$native` is a hash
  * of native data the decoder does not read. `$error` marks an object that
  * could not be decoded; the diff leaves it out instead of guessing.
+ *
+ * Display fields (`class`, `parentClass`, `type`, ...) use short names. The
+ * full object paths and pin types are kept alongside (`classPath`, `pinType`,
+ * ...), and the diff compares those, so two classes with the same name in
+ * different packages are not taken for one.
+ *
+ * Identity is validated (identityIssues): an id that occurs twice in one
+ * collection cannot be matched, so those entities are left out of the diff.
+ * A collection that could not be fully decoded is listed in `incomplete`: what
+ * was decoded is still compared, but nothing in it is reported as added or
+ * removed, since a missing entity may only have failed to decode.
  */
 import type { Package, UObject } from "./uasset/package.ts";
 import type { PinType, Props, Value } from "./uasset/props.ts";
 
 export interface Snapshot {
   asset: { path: string; class: string; engine: string };
-  blackboard?: { parent: string | null; keys: BlackboardKey[]; props?: Props };
+  blackboard?: { parent: string | null; parentPath?: string | null; keys: BlackboardKey[]; props?: Props };
   blueprint?: {
     parentClass: string;
+    parentClassPath?: string;
     interfaces: string[];
+    interfacePaths?: string[];
     variables: Variable[];
     components: Component[];
     graphs: Graph[];
@@ -31,7 +44,16 @@ export interface Snapshot {
   };
   /** Objects that belong to no entity above, by path in the package (e.g. timelines). */
   otherObjects?: Record<string, Props>;
-  /** Objects that could not be decoded at all. The diff leaves them out, so it is partial. */
+  /**
+   * Collections that could not be fully decoded: "variables", "components",
+   * "graphs", "interfaces", "keys", or "nodes:<graph id>". No additions or
+   * removals are reported in them.
+   */
+  incomplete?: string[];
+  /**
+   * What the diff leaves out, so it is partial: objects that could not be
+   * decoded, duplicate identities, incomplete collections.
+   */
   errors: string[];
   /** Property values the decoder could not read. They are still compared, as opaque bytes. */
   warnings: string[];
@@ -45,19 +67,30 @@ export interface BlackboardKey {
   keyType: string;
   baseClass: string | null;
   enumType: string | null;
+  /** Full object paths of baseClass and enumType. */
+  baseClassPath?: string | null;
+  enumTypePath?: string | null;
   isInstanceSynced: boolean;
   category: string;
   description: string;
   props?: Props;
 }
 
-export interface Variable { id: string; name: string; type: string; category: string; defaultValue: string; props?: Props }
+export interface Variable {
+  id: string; name: string; type: string; category: string; defaultValue: string;
+  /** The full pin type (object paths, container, reference and const flags). */
+  pinType?: PinType;
+  props?: Props;
+}
 /** `props` are the component template's saved properties (those that differ from the class default). */
-export interface Component { id: string; name: string; class: string; parent: string | null; props?: Props }
+export interface Component { id: string; name: string; class: string; classPath?: string; parent: string | null; props?: Props }
 export interface Graph { id: string; name: string; kind: string; nodes: GraphNode[]; props?: Props }
 export interface GraphNode {
   id: string;
+  /** Object path in the package, e.g. "BP_Foo.EventGraph.K2Node_CallFunction_0". */
+  path?: string;
   class: string;
+  classPath?: string;
   title: string;
   pos: [number, number];
   comment: string;
@@ -66,12 +99,17 @@ export interface GraphNode {
   props?: Props;
 }
 export interface GraphPin {
+  /** PinId. Not used for matching: the editor can give a pin a new PinId on save. */
+  id?: string;
   name: string;
   direction: "in" | "out";
   type: string;
+  pinType?: PinType;
   defaultValue: string;
-  /** Linked pins as "<node id>/<pin name>". */
+  /** Linked pins as "<node id>/<pin name>", the form the diff compares. */
   links: string[];
+  /** The same links as saved: the linked node's id and the linked pin's PinId. */
+  linkedPins?: { node: string; pinId: string }[];
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -82,10 +120,20 @@ const obj = (v: Value | undefined): Record<string, Value> =>
   v && typeof v === "object" && !Array.isArray(v) ? v : {};
 const arr = (v: Value | undefined): Value[] => (Array.isArray(v) ? v : []);
 /** Last segment of an object path: "/Script/Engine.Actor" → "Actor". */
-const short = (path: string): string => path.split(/[.:]/).pop() ?? path;
+const shortName = (path: string): string => path.split(/[.:]/).pop() ?? path;
+const short = shortName;
+const isUnparsed = (v: Value | undefined) => !!v && typeof v === "object" && !Array.isArray(v) && "$unparsed" in v;
+/** A list property's elements; null when it is saved but could not be decoded. Unsaved means empty. */
+const list = (v: Value | undefined): Value[] | null => (v === undefined ? [] : Array.isArray(v) ? v : null);
+/** A saved object reference, or null for "None". */
+const refOrNull = (v: Value | undefined): string | null => (v === undefined || str(v, "None") === "None" ? null : str(v));
 
-/** Human-readable type for a variable or pin, e.g. "float", "Actor (object)", "array<int>". */
-export function typeLabel(t: PinType): string {
+/**
+ * Human-readable type for a variable or pin, e.g. "float", "Actor (object)", "array<int>".
+ * `full` keeps object paths ("/Script/Engine.Actor (object)") and the reference and const flags.
+ */
+export function typeLabel(t: PinType, full = false): string {
+  const short = full ? (p: string) => p : shortName;
   const base = (category: string, sub: string, object: string): string => {
     // The editor shows both as "Float"; Blueprint variables are always double.
     if (category === "real") return sub === "double" ? "float" : sub === "float" ? "float (single precision)" : "real";
@@ -96,12 +144,15 @@ export function typeLabel(t: PinType): string {
     return category;
   };
   const inner = base(t.category, t.subCategory, t.subCategoryObject);
-  switch (t.container) {
-    case 1: return `array<${inner}>`;
-    case 2: return `set<${inner}>`;
-    case 3: return `map<${inner}, ${t.value ? base(t.value.category, t.value.subCategory, t.value.subCategoryObject) : "?"}>`;
-    default: return inner;
-  }
+  const label = (() => {
+    switch (t.container) {
+      case 1: return `array<${inner}>`;
+      case 2: return `set<${inner}>`;
+      case 3: return `map<${inner}, ${t.value ? base(t.value.category, t.value.subCategory, t.value.subCategoryObject) : "?"}>`;
+      default: return inner;
+    }
+  })();
+  return full ? `${t.isConst ? "const " : ""}${label}${t.isReference ? "&" : ""}` : label;
 }
 
 /** A deterministic node title (the editor's GetNodeTitle needs the engine). */
@@ -203,49 +254,64 @@ function otherObjects(pkg: Package, claimed: Set<UObject>): Record<string, Props
 
 // ── builders ───────────────────────────────────────────────────────────────
 
-function buildBlackboard(pkg: Package, asset: UObject, claimed: Set<UObject>): Snapshot["blackboard"] {
+/** Records collections that could not be fully decoded. */
+type Incomplete = (scope: string) => void;
+
+function buildBlackboard(pkg: Package, asset: UObject, claimed: Set<UObject>, incomplete: Incomplete): Snapshot["blackboard"] {
   claimed.add(asset);
-  const entries = arr(asset.props.Keys).map(obj);
+  const raw = list(asset.props.Keys);
+  if (raw === null || raw.some(isUnparsed)) incomplete("keys");
+  const entries = (raw ?? []).filter(k => !isUnparsed(k)).map(obj);
   const keyTypes = entries.map(k => pkg.byPath.get(str(k.KeyType, "None")));
   for (const t of keyTypes) if (t) claimed.add(t);
-  const keys = entries.map((k, index): BlackboardKey => {
+  // A key's identity is its key-type subobject. Without one it cannot be matched (never by position).
+  if (keyTypes.some(t => !t)) incomplete("keys");
+  const keys = entries.flatMap((k, index): BlackboardKey[] => {
     const keyTypeObj = keyTypes[index];
-    const kp = keyTypeObj?.props ?? {};
-    return {
-      id: keyTypeObj ? keyTypeObj.name : `#${index}`,
+    if (!keyTypeObj) return [];
+    const kp = keyTypeObj.props;
+    return [{
+      id: keyTypeObj.name,
       index,
       keyName: str(k.EntryName),
-      keyType: keyTypeObj ? keyTypeObj.className.replace(/^BlackboardKeyType_/, "") : "None",
+      keyType: keyTypeObj.className.replace(/^BlackboardKeyType_/, ""),
       baseClass: kp.BaseClass !== undefined ? short(str(kp.BaseClass)) : null,
       enumType: kp.EnumType !== undefined ? short(str(kp.EnumType)) : (kp.EnumName !== undefined ? str(kp.EnumName) : null),
+      baseClassPath: kp.BaseClass !== undefined ? refOrNull(kp.BaseClass) : null,
+      enumTypePath: kp.EnumType !== undefined ? refOrNull(kp.EnumType) : (kp.EnumName !== undefined ? str(kp.EnumName) : null),
       isInstanceSynced: k.bInstanceSynced === true,
       category: str(k.EntryCategory) === "None" ? "" : str(k.EntryCategory),
       description: str(k.EntryDescription),
       props: {
         ...without(k, ["EntryName", "KeyType", "EntryCategory", "EntryDescription", "bInstanceSynced"]),
-        ...(keyTypeObj ? ownedProps(pkg, keyTypeObj, ["BaseClass", "EnumType", "EnumName"], claimed) : {}),
+        ...ownedProps(pkg, keyTypeObj, ["BaseClass", "EnumType", "EnumName"], claimed),
       },
-    };
+    }];
   });
-  const parent = str(asset.props.Parent, "None");
+  const parent = refOrNull(asset.props.Parent);
   return {
-    parent: parent === "None" ? null : short(parent),
+    parent: parent === null ? null : short(parent),
+    parentPath: parent,
     keys,
     props: ownedProps(pkg, asset, ["Keys", "Parent", "bHasSynchronizedKeys"], claimed),
   };
 }
 
-function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snapshot["blueprint"] {
+function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomplete: Incomplete): Snapshot["blueprint"] {
   const p = bp.props;
   claimed.add(bp);
 
-  const variables = arr(p.NewVariables).map((raw): Variable => {
+  const rawVars = list(p.NewVariables);
+  if (rawVars === null || rawVars.some(isUnparsed)) incomplete("variables");
+  const variables = (rawVars ?? []).filter(v => !isUnparsed(v)).map((raw): Variable => {
     const v = obj(raw);
     const t = obj(v.VarType);
+    const pinType = t.category !== undefined ? (t as unknown as PinType) : undefined;
     return {
       id: str(v.VarGuid) || `name:${str(v.VarName)}`,
       name: str(v.VarName),
-      type: t.category !== undefined ? typeLabel(t as unknown as PinType) : "?",
+      type: pinType ? typeLabel(pinType) : "?",
+      ...(pinType && { pinType }),
       category: str(v.Category),
       defaultValue: str(v.DefaultValue),
       props: without(v, ["VarName", "VarGuid", "VarType", "Category", "DefaultValue", "FriendlyName"]),
@@ -254,8 +320,12 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snaps
 
   // Components: SCS nodes, with their component template's properties.
   // Parent is the SCS node whose ChildNodes contain this one.
-  const scs = pkg.byPath.get(str(p.SimpleConstructionScript, "None"));
+  const scsRef = refOrNull(p.SimpleConstructionScript);
+  const scs = scsRef === null ? undefined : pkg.byPath.get(scsRef);
+  if (scsRef !== null && (!scs || scs.error)) incomplete("components");
   const scsNodes = scs ? pkg.objects.filter(o => o.outer === scs && o.className === "SCS_Node") : [];
+  // An SCS node that failed to decode has no VariableGuid: its identity is unknown.
+  if (scsNodes.some(n => n.error && !str(n.props.VariableGuid))) incomplete("components");
   const templateOf = (n: UObject) => pkg.byPath.get(str(n.props.ComponentTemplate, "None"));
   if (scs) claimed.add(scs);
   for (const n of scsNodes) { claimed.add(n); const t = templateOf(n); if (t) claimed.add(t); }
@@ -263,10 +333,12 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snaps
   for (const n of scsNodes) for (const child of arr(n.props.ChildNodes)) parentOf.set(str(child), str(n.props.InternalVariableName));
   const components = scsNodes.map((n): Component => {
     const template = templateOf(n);
+    const classPath = str(n.props.ComponentClass, "None");
     return {
       id: str(n.props.VariableGuid) || `name:${str(n.props.InternalVariableName)}`,
       name: str(n.props.InternalVariableName),
-      class: short(str(n.props.ComponentClass)),
+      class: short(classPath),
+      classPath,
       parent: parentOf.get(n.path) ?? (str(n.props.ParentComponentOrVariableName, "None") === "None" ? null : str(n.props.ParentComponentOrVariableName)),
       props: {
         ...(template ? ownedProps(pkg, template, [], claimed) : {}),
@@ -286,10 +358,23 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snaps
   const nodeId = (path: string) => str(pkg.byPath.get(path)?.props.NodeGuid) || path;
   const graphObjs: [UObject, string, UObject[]][] = [];
   for (const [prop, kind] of graphLists) {
-    for (const ref of arr(p[prop])) {
+    const refs = list(p[prop]);
+    if (refs === null) incomplete("graphs");
+    for (const ref of refs ?? []) {
       const g = pkg.byPath.get(str(ref));
-      if (!g) continue;
-      const nodes = arr(g.props.Nodes).map(r => pkg.byPath.get(str(r))).filter((n): n is UObject => !!n);
+      // A graph that is missing or failed to decode has no GraphGuid and no node list.
+      if (!g || g.error) { incomplete("graphs"); continue; }
+      const graphId = str(g.props.GraphGuid) || g.name;
+      const nodeRefs = list(g.props.Nodes);
+      if (nodeRefs === null) incomplete(`nodes:${graphId}`);
+      const nodes: UObject[] = [];
+      for (const r of nodeRefs ?? []) {
+        const n = pkg.byPath.get(str(r));
+        if (!n) { incomplete(`nodes:${graphId}`); continue; }
+        // A node whose properties failed to decode has no NodeGuid: its identity is unknown.
+        if (n.error && !str(n.props.NodeGuid)) incomplete(`nodes:${graphId}`);
+        nodes.push(n);
+      }
       claimed.add(g);
       for (const n of nodes) claimed.add(n);
       graphObjs.push([g, kind, nodes]);
@@ -301,20 +386,25 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snaps
     kind,
     nodes: nodeObjs.map((n): GraphNode => ({
       id: str(n.props.NodeGuid) || n.path,
+      path: n.path,
       class: n.className,
+      classPath: n.classPath,
       title: nodeTitle(n),
       pos: [num(n.props.NodePosX), num(n.props.NodePosY)],
       comment: str(n.props.NodeComment),
       enabled: str(n.props.EnabledState, "ENodeEnabledState::Enabled") !== "ENodeEnabledState::Disabled",
-      pins: (n.pins ?? []).map(pin => ({
+      pins: (n.pins ?? []).map((pin): GraphPin => ({
+        id: pin.id,
         name: pin.name,
         direction: pin.direction,
         type: typeLabel(pin.type),
+        pinType: pin.type,
         defaultValue: pin.defaultObject !== "None" ? pin.defaultObject : pin.defaultText || pin.defaultValue,
         links: pin.linkedTo.map(l => {
           const target = pkg.byPath.get(l.node)?.pins?.find(x => x.id === l.pinId);
           return `${nodeId(l.node)}/${target ? target.name : l.pinId}`;
         }).sort(),
+        linkedPins: pin.linkedTo.map(l => ({ node: nodeId(l.node), pinId: l.pinId })),
       })),
       props: ownedProps(pkg, n, NODE_COVERED, claimed),
     })),
@@ -325,9 +415,15 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snaps
   const cdo = pkg.objects.find(o => o.name.startsWith("Default__") && o.outer === null && o.className === str(p.GeneratedClass));
   const defaults = cdo ? ownedProps(pkg, cdo, ["UberGraphFrame"], claimed) : {};
 
+  const ifaces = list(p.ImplementedInterfaces);
+  if (ifaces === null || ifaces.some(isUnparsed)) incomplete("interfaces");
+  const interfacePaths = (ifaces ?? []).filter(i => !isUnparsed(i)).map(i => str(obj(i).Interface)).sort();
+  const parentClassPath = str(p.ParentClass, "None");
   return {
-    parentClass: short(str(p.ParentClass, "None")),
-    interfaces: arr(p.ImplementedInterfaces).map(i => short(str(obj(i).Interface))).sort(),
+    parentClass: short(parentClassPath),
+    parentClassPath,
+    interfaces: interfacePaths.map(short).sort(),
+    interfacePaths,
     variables,
     components,
     graphs,
@@ -338,6 +434,45 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>): Snaps
 
 /** Asset classes the snapshot understands. Any other class has no `blackboard` or `blueprint`. */
 export const isSupported = (s: Snapshot) => !!(s.blackboard || s.blueprint);
+
+/** Ids that occur more than once. */
+export function duplicateIds(ids: string[]): Set<string> {
+  const seen = new Set<string>(), dup = new Set<string>();
+  for (const id of ids) (seen.has(id) ? dup : seen).add(id);
+  return dup;
+}
+
+/**
+ * Identity problems in a snapshot. Every collection the diff matches by id
+ * must have unique ids; an id that occurs twice (e.g. two Blackboard keys
+ * sharing one key-type subobject) cannot be matched, so the diff leaves those
+ * entities out. Also describes the incomplete collections.
+ */
+export function identityIssues(s: Snapshot): string[] {
+  const out: string[] = [];
+  const check = (what: string, items: { id: string; name: string }[]) => {
+    for (const id of duplicateIds(items.map(i => i.id))) {
+      const names = items.filter(i => i.id === id).map(i => i.name);
+      out.push(`duplicate ${what} id ${id} (${names.join(", ")}): left out of the diff`);
+    }
+  };
+  if (s.blackboard) check("Blackboard key", s.blackboard.keys.map(k => ({ id: k.id, name: k.keyName })));
+  const bp = s.blueprint;
+  if (bp) {
+    check("variable", bp.variables);
+    check("component", bp.components);
+    check("graph", bp.graphs);
+    for (const g of bp.graphs) {
+      check(`node in ${g.name}`, g.nodes.map(n => ({ id: n.id, name: n.title })));
+      for (const n of g.nodes) check(`pin on ${n.title} in ${g.name}`, n.pins.map(p => ({ id: `${p.direction}:${p.name}`, name: p.name })));
+    }
+  }
+  for (const scope of s.incomplete ?? []) {
+    const graph = scope.startsWith("nodes:") ? bp?.graphs.find(g => g.id === scope.slice("nodes:".length)) : undefined;
+    out.push(`${graph ? `nodes of ${graph.name}` : scope}: not fully decoded, so nothing there is reported as added or removed`);
+  }
+  return out;
+}
 
 export function buildSnapshot(pkg: Package): Snapshot {
   const assetName = pkg.packageName.split("/").pop() ?? "";
@@ -352,9 +487,13 @@ export function buildSnapshot(pkg: Package): Snapshot {
   // Everything else hangs off the asset object; without it there is nothing to diff.
   if (asset.error) throw new Error(`asset object ${asset.path} could not be decoded: ${asset.error}`);
   const claimed = new Set<UObject>();
-  if (asset.className === "BlackboardData") snap.blackboard = buildBlackboard(pkg, asset, claimed);
-  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed);
+  const scopes = new Set<string>();
+  const incomplete: Incomplete = scope => { scopes.add(scope); };
+  if (asset.className === "BlackboardData") snap.blackboard = buildBlackboard(pkg, asset, claimed, incomplete);
+  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed, incomplete);
   else return snap;
+  if (scopes.size) snap.incomplete = [...scopes];
   snap.otherObjects = otherObjects(pkg, claimed);
+  snap.errors.push(...identityIssues(snap));
   return snap;
 }

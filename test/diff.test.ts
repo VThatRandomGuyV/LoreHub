@@ -5,12 +5,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareSnapshots, diffFiles, formatText, snapshotFile } from "../src/cli.ts";
-import { diffSnapshots } from "../src/diff.ts";
+import { diffEvents, diffSnapshots } from "../src/diff.ts";
+import { describe as describeEvent } from "../src/format.ts";
+import { checkFormat, SUPPORTED_UE5_VERSIONS } from "../src/uasset/package.ts";
 import type { Component, GraphNode, Snapshot } from "../src/snapshot.ts";
+import type { Change, Kind } from "../src/events.ts";
 import { parsePackageTables } from "../vendor/uassets/src/parser/parser.ts";
 
 const sample = (name: string) => fileURLToPath(new URL(`../samples/${name}`, import.meta.url));
 const texts = (r: { changes: { text: string }[] }) => r.changes.map(c => c.text);
+/** The change types whose kind can be K. */
+type OfKind<K extends Kind, C = Change> = C extends { kind: infer CK } ? (K extends CK ? C : never) : never;
+/** Narrow a change to one event kind, asserting it is that kind. */
+function ofKind<K extends Kind>(c: Change, kind: K): OfKind<K> {
+  assert.equal(c.kind, kind);
+  return c as OfKind<K>;
+}
 const tables = (bytes: Buffer) =>
   parsePackageTables(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
 const scratch = mkdtempSync(join(tmpdir(), "lorehub-test-"));
@@ -67,18 +77,23 @@ sampleTest("Blueprint: rewired exec pin is one line; ticked bool default is infe
     "Link rewired: Branch [992,800].execute ← Branch [1408,480].else (was Branch [1408,480].then) (EventGraph)",
     "Default changed: bDebugTargetPlayer false → true (now the parent class value)",
   ]);
-  const [link, def] = r.changes;
+  const link = ofKind(r.changes[0], "link"), def = ofKind(r.changes[1], "default");
   assert.equal(link.op, "rewired");
   assert.deepEqual([link.from!.pin, link.to!.pin, (link.before as { pin: string }).pin], ["else", "execute", "then"]);
   assert.deepEqual({ before: def.before, after: def.after, inherited: def.inherited }, { before: false, after: true, inherited: "after" });
   assert.deepEqual(r.warnings, []);
 });
 
+/** Samples that are broken on purpose, with the problems their snapshot must report. */
+const KNOWN_BAD: Record<string, string[]> = {
+  "BB_Exp-SharedKeyType-After.uasset": ["duplicate Blackboard key id BlackboardKeyType_Bool_0 (IsSuspicious, HasLineOfSight): left out of the diff"],
+};
+
 test("every sample decodes fully and has no changes against itself", { skip: present.length === 0 && "no local samples" }, () => {
   for (const name of present) {
     const file = sample(name);
     const s = snapshotFile(file);
-    assert.deepEqual([s.errors, s.warnings], [[], []], name);
+    assert.deepEqual([s.errors, s.warnings], [KNOWN_BAD[name] ?? [], []], name);
     assert.deepEqual(diffFiles(file, file).changes, [], name);
   }
 });
@@ -324,8 +339,8 @@ test("component and graph renames, pin defaults and links", () => {
     'Pin default changed: MakeLiteralName.Value "TargetActor" → "TargetEnemy" (FireWeapon)',
     "Link removed: MakeLiteralName.ReturnValue → SetValueAsObject.KeyName (FireWeapon)",
   ]);
-  assert.deepEqual(changes[3].from, { node: "N1", nodeName: "MakeLiteralName", pin: "ReturnValue" });
-  assert.deepEqual(changes[2].owner, { kind: "node", id: "N1", name: "MakeLiteralName" });
+  assert.deepEqual(ofKind(changes[3], "link").from, { node: "N1", nodeName: "MakeLiteralName", pin: "ReturnValue" });
+  assert.deepEqual(ofKind(changes[2], "pin").owner, { kind: "node", id: "N1", name: "MakeLiteralName" });
 });
 
 // ── The catch-all: properties no rule covers ──────────────────────────────
@@ -399,4 +414,231 @@ test("other objects (no entity claims them) are diffed by path", () => {
   assert.deepEqual(texts({ changes: diffSnapshots(blueprint({}), withTimeline(5)) }), [
     "Object added: BP_Test_C.Timeline_0_Template (TimelineTemplate)",
   ]);
+});
+
+// ── Variable renames: suppress only what the rename caused ────────────────
+
+const vref = (name: string, guid: string, self = true) =>
+  ({ VariableReference: { MemberName: name, MemberGuid: guid, ...(self && { bSelfContext: true }) } });
+/** A Get node for variable `v` (by VarGuid), its value pin linked to `links`. */
+const getNode = (id: string, v: string, guid: string, links: string[], type = "float", self = true): GraphNode =>
+  ({ ...node(id, `Get ${v}`, [{ name: v, direction: "out", type, defaultValue: "0.0", links }], vref(v, guid, self)), class: "K2Node_VariableGet" });
+const sink = (id: string, pin: string, links: string[], title = id): GraphNode =>
+  node(id, title, [{ name: pin, direction: "in", type: "float", defaultValue: "", links }]);
+const fvar = (id: string, name: string, defaultValue = "", type = "float") => ({ id, name, type, category: "", defaultValue });
+const bpWith = (vars: ReturnType<typeof fvar>[], nodes: GraphNode[]) => blueprint({ variables: vars, graphs: [graph("EventGraph", nodes)] });
+
+test("rename regression: two variables renamed at once, including a swap of names", () => {
+  const a = bpWith([fvar("G1", "Health"), fvar("G2", "Armor"), fvar("G3", "Ammo")], [
+    getNode("N1", "Health", "G1", ["S/A"]), getNode("N2", "Armor", "G2", ["S/B"]),
+    { ...node("S", "Add", [{ name: "A", direction: "in", type: "float", defaultValue: "", links: ["N1/Health"] },
+                           { name: "B", direction: "in", type: "float", defaultValue: "", links: ["N2/Armor"] }]) },
+  ]);
+  const b = bpWith([fvar("G1", "Armor"), fvar("G2", "Health"), fvar("G3", "Bullets")], [
+    getNode("N1", "Armor", "G1", ["S/A"]), getNode("N2", "Health", "G2", ["S/B"]),
+    { ...node("S", "Add", [{ name: "A", direction: "in", type: "float", defaultValue: "", links: ["N1/Armor"] },
+                           { name: "B", direction: "in", type: "float", defaultValue: "", links: ["N2/Health"] }]) },
+  ]);
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Variable renamed: Health → Armor (float)",
+    "Variable renamed: Armor → Health (float)",
+    "Variable renamed: Ammo → Bullets (float)",
+  ]);
+});
+
+test("rename regression: rename plus a default change keeps the default change", () => {
+  const a = bpWith([fvar("G1", "Health", "100")], [getNode("N1", "Health", "G1", ["S/A"]), sink("S", "A", ["N1/Health"])]);
+  const b = bpWith([fvar("G1", "HitPoints", "200")], [getNode("N1", "HitPoints", "G1", ["S/A"]), sink("S", "A", ["N1/HitPoints"])]);
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Variable renamed: Health → HitPoints (float)",
+    "Variable HitPoints: default 100 → 200",
+  ]);
+});
+
+test("rename regression: rename plus rewiring a Get node keeps the rewire", () => {
+  const a = bpWith([fvar("G1", "Health")], [getNode("N1", "Health", "G1", ["S1/A"]), sink("S1", "A", ["N1/Health"]), sink("S2", "B", [])]);
+  const b = bpWith([fvar("G1", "HitPoints")], [getNode("N1", "HitPoints", "G1", ["S2/B"]), sink("S1", "A", []), sink("S2", "B", ["N1/HitPoints"])]);
+  const changes = diffSnapshots(a, b);
+  assert.deepEqual(texts({ changes }), [
+    "Variable renamed: Health → HitPoints (float)",
+    "Link rewired: Get HitPoints.HitPoints → S2.B (was S1.A) (EventGraph)",
+  ]);
+  const link = ofKind(changes[1], "link");
+  assert.deepEqual([link.end, link.before], ["to", { node: "S1", nodeName: "S1", pin: "A" }]);
+});
+
+test("rename regression: rename plus a type change keeps the type change, on the variable and on its pins", () => {
+  // The pin type line is the type change showing on the node, not rename noise.
+  const a = bpWith([fvar("G1", "Health")], [getNode("N1", "Health", "G1", [])]);
+  const b = bpWith([fvar("G1", "HitPoints", "", "int")], [getNode("N1", "HitPoints", "G1", [], "int")]);
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Variable renamed: Health → HitPoints (int)",
+    "Variable HitPoints: type float → int",
+    "Pin type changed: Get HitPoints.HitPoints float → int (EventGraph)",
+  ]);
+});
+
+test("rename regression: a reference to another class's variable with the same VarGuid is not rewritten", () => {
+  // A duplicated Blueprint keeps its VarGuids, so N2 (reading the other class's Health) shares G1.
+  const other = (title: string) => getNode("N2", title, "G1", [], "float", false);
+  const a = bpWith([fvar("G1", "Health")], [getNode("N1", "Health", "G1", []), other("Health")]);
+  const b = bpWith([fvar("G1", "HitPoints")], [getNode("N1", "HitPoints", "G1", []), other("Health")]);
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), ["Variable renamed: Health → HitPoints (float)"]);
+});
+
+// ── Identity validation ───────────────────────────────────────────────────
+
+test("duplicate variable GUIDs: those variables are left out, the rest is diffed, status partial", () => {
+  const a = bpWith([fvar("G1", "Health"), fvar("G1", "Health2"), fvar("G2", "Ammo")], []);
+  const b = bpWith([fvar("G1", "Health"), fvar("G2", "Bullets")], []);
+  const r = compareSnapshots(a, b, false);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(texts(r), ["Variable renamed: Ammo → Bullets (float)"]);
+  assert.deepEqual(r.warnings, ["before: duplicate variable id G1 (Health, Health2): left out of the diff"]);
+});
+
+test("Blackboard keys sharing one key-type subobject: left out, never paired by position", () => {
+  // What the MCP's array insert produced: IsSuspicious and HasLineOfSight both point at Bool_0.
+  const key = (id: string, keyName: string, index: number) => ({
+    id, index, keyName, keyType: "Bool", baseClass: null, enumType: null, isInstanceSynced: false, category: "", description: "",
+  });
+  const bb = (...keys: ReturnType<typeof key>[]): Snapshot => ({
+    asset: { path: "/Game/BB", class: "BlackboardData", engine: "5.8.4" }, blackboard: { parent: null, keys }, errors: [], warnings: [],
+  });
+  const r = compareSnapshots(
+    bb(key("BlackboardKeyType_Bool_1", "IsStunned", 1), key("BlackboardKeyType_Bool_0", "HasLineOfSight", 2)),
+    bb(key("BlackboardKeyType_Bool_0", "IsSuspicious", 1), key("BlackboardKeyType_Bool_0", "HasLineOfSight", 2)), false);
+  assert.equal(r.status, "partial");
+  // Bool_1 is in neither entry after the change, so that key really is gone. Bool_0 is ambiguous.
+  assert.deepEqual(texts(r), ["Key removed: IsStunned (Bool)"]);
+  assert.deepEqual(r.warnings, ["after: duplicate Blackboard key id BlackboardKeyType_Bool_0 (IsSuspicious, HasLineOfSight): left out of the diff"]);
+});
+
+test("duplicate node GUIDs and duplicate pins are reported and left out", () => {
+  const pinA = { name: "A", direction: "in" as const, type: "float", defaultValue: "", links: [] };
+  const a = bpWith([], [node("N1", "Add", [pinA, { ...pinA, defaultValue: "1" }]), node("N2", "Foo"), node("N2", "Bar")]);
+  const b = bpWith([], [node("N1", "Add", []), node("N2", "Foo")]);
+  const r = compareSnapshots(a, b, false);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(texts(r), []);
+  assert.deepEqual(formatText(r), ["Partial diff: no changes found, but some objects could not be decoded and were left out (see warnings)"]);
+  assert.deepEqual(r.warnings, [
+    "before: duplicate node in EventGraph id N2 (Foo, Bar): left out of the diff",
+    "before: duplicate pin on Add in EventGraph id in:A (A, A): left out of the diff",
+  ]);
+});
+
+// ── Incomplete decoding never invents additions or removals ───────────────
+
+test("an incomplete collection reports no additions or removals, and the result is partial", () => {
+  const a = bpWith([fvar("G1", "Health"), fvar("G2", "Ammo")], []);
+  const b: Snapshot = { ...bpWith([fvar("G1", "HitPoints")], []), incomplete: ["variables"] }; // Ammo failed to decode
+  const r = compareSnapshots(a, b, false);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(texts(r), ["Variable renamed: Health → HitPoints (float)"]);
+  assert.deepEqual(r.warnings, ["after: variables: not fully decoded, so nothing there is reported as added or removed"]);
+  assert.deepEqual(formatText(r).at(-1), "Partial diff: some objects could not be decoded and were left out (see warnings)");
+});
+
+test("an incomplete node list reports no nodes added or removed, and no links to unmatched nodes", () => {
+  const a = bpWith([], [node("N1", "Foo", [{ name: "then", direction: "out", type: "exec", defaultValue: "", links: ["N2/execute"] }]),
+                       node("N2", "Bar", [{ name: "execute", direction: "in", type: "exec", defaultValue: "", links: ["N1/then"] }])]);
+  const b: Snapshot = { ...bpWith([], [node("N1", "Foo", [{ name: "then", direction: "out", type: "exec", defaultValue: "", links: [] }])]),
+                        incomplete: ["nodes:GG"] };
+  const r = compareSnapshots(a, b, false);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(texts(r), []);
+  assert.deepEqual(r.warnings, ["after: nodes of EventGraph: not fully decoded, so nothing there is reported as added or removed"]);
+});
+
+sampleTest("a node whose properties fail to decode is not reported as removed + added", BP, () => {
+  // Without a NodeGuid the node's identity is unknown. Before, this showed as
+  // "Node removed: Branch [1408,480]" plus "Node added: Branch [0,0]".
+  const bad = corrupt("BP_AIBaseController-Before.uasset", t => {
+    const e = t.exports.find(x => t.names[x.objectName] === "K2Node_IfThenElse")!;
+    return Number(e.serialOffset) + Number(e.scriptSerializationStartOffset) + 1;
+  });
+  const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), bad);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(r.changes, []);
+  assert.ok(r.warnings.some(w => /nodes of EventGraph: not fully decoded/.test(w)), r.warnings.join("\n"));
+  assert.deepEqual(formatText(r), ["Partial diff: no changes found, but some objects could not be decoded and were left out (see warnings)"]);
+});
+
+// ── Package format ─────────────────────────────────────────────────────────
+
+test("only editor-saved, versioned packages in the verified version range are decoded", () => {
+  const ok = { fileVersionUE5: SUPPORTED_UE5_VERSIONS.max, packageFlags: 0x40000 };
+  checkFormat(ok);
+  assert.throws(() => checkFormat({ ...ok, fileVersionUE5: SUPPORTED_UE5_VERSIONS.max + 1 }), /newer than the newest verified format/);
+  assert.throws(() => checkFormat({ ...ok, fileVersionUE5: SUPPORTED_UE5_VERSIONS.min - 1 }), /older than UE 5\.4/);
+  assert.throws(() => checkFormat({ ...ok, packageFlags: 0x80000000 | 0 }), /cooked package/);
+  assert.throws(() => checkFormat({ ...ok, packageFlags: 0x2000 }), /unversioned properties/);
+});
+
+sampleTest("a package newer than the verified format is status error, not a guess", BP, () => {
+  const bytes = readFileSync(sample("BP_AIBaseController-Before.uasset"));
+  bytes.writeInt32LE(SUPPORTED_UE5_VERSIONS.max + 1, 16); // FileVersionUE5 (after tag, legacy, UE3 and UE4 versions)
+  const path = join(scratch, "newer.uasset");
+  writeFileSync(path, bytes);
+  const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), path);
+  assert.equal(r.status, "error");
+  assert.match(r.error!, /^after: not a readable \.uasset \(package format UE5 1019 is newer than the newest verified format/);
+});
+
+// ── Full references ────────────────────────────────────────────────────────
+
+test("references are compared as full paths and shown short unless that hides the change", () => {
+  const comp = (classPath: string): Component => ({ ...component({}, "Mesh"), class: classPath.split(".").pop()!, classPath });
+  const bpc = (c: Component) => blueprint({ components: [c] });
+  const sameName = diffSnapshots(bpc(comp("/Game/A/Foo.Foo_C")), bpc(comp("/Game/B/Foo.Foo_C")));
+  assert.deepEqual(texts({ changes: sameName }), ["Component Mesh: class /Game/A/Foo.Foo_C → /Game/B/Foo.Foo_C"]);
+  const renamedClass = diffSnapshots(bpc(comp("/Script/Engine.StaticMeshComponent")), bpc(comp("/Script/Engine.SkeletalMeshComponent")));
+  assert.deepEqual(texts({ changes: renamedClass }), ["Component Mesh: class StaticMeshComponent → SkeletalMeshComponent"]);
+  const ev = ofKind(renamedClass[0], "component");
+  assert.deepEqual([ev.op === "changed" && ev.before, ev.op === "changed" && ev.after], ["/Script/Engine.StaticMeshComponent", "/Script/Engine.SkeletalMeshComponent"]);
+
+  const struct = (object: string) => ({ category: "struct", subCategory: "", subCategoryObject: object, container: 0, isReference: false, isConst: false });
+  const v = (object: string) => blueprint({ variables: [{ ...fvar("G1", "Stats", "", "S_Stats"), pinType: struct(object) }] });
+  assert.deepEqual(texts({ changes: diffSnapshots(v("/Game/A/S_Stats.S_Stats"), v("/Game/B/S_Stats.S_Stats")) }), [
+    "Variable Stats: type /Game/A/S_Stats.S_Stats → /Game/B/S_Stats.S_Stats",
+  ]);
+});
+
+// ── Events and text are separate layers ───────────────────────────────────
+
+test("diffEvents returns data only; the text layer renders it", () => {
+  const a = bpWith([fvar("G1", "Health", "100")], [getNode("N1", "Health", "G1", ["S1/A"]), sink("S1", "A", ["N1/Health"]), sink("S2", "B", [])]);
+  const b = bpWith([fvar("G1", "HitPoints", "200")], [getNode("N1", "HitPoints", "G1", ["S2/B"]), sink("S1", "A", []), sink("S2", "B", ["N1/HitPoints"])]);
+  const events = diffEvents(a, b);
+  assert.equal(events.length, 3);
+  for (const e of events) assert.equal("text" in e, false);
+  assert.deepEqual(diffSnapshots(a, b).map(c => c.text), events.map(describeEvent));
+});
+
+sampleTest("snapshots keep pin ids, saved links and full references", ["BP_Exp-RenameVar-Before", ...BP], () => {
+  const bp = snapshotFile(sample("BP_AIBaseController-Before.uasset")).blueprint!;
+  assert.match(bp.parentClassPath!, /^\/Script\/\w+\.AIBaseController$/); // a C++ class in the project's module
+  assert.equal(bp.components.find(c => c.name === "SightPerception")!.classPath, "/Script/AIModule.AIPerceptionComponent");
+  const nodes = bp.graphs.flatMap(g => g.nodes);
+  for (const n of nodes) {
+    assert.match(n.classPath!, /^\/Script\/\w+\.\w+$/, n.title);
+    for (const p of n.pins) {
+      assert.match(p.id!, /^[0-9A-F]{8}(-[0-9A-F]{8}){3}$/, `${n.title}.${p.name}`);
+      assert.equal(p.linkedPins!.length, p.links.length);
+      assert.ok(p.pinType);
+    }
+  }
+  const health = snapshotFile(sample("BP_Exp-RenameVar-Before.uasset")).blueprint!.variables.find(v => v.name === "Health")!;
+  assert.deepEqual([health.type, health.pinType?.category, health.pinType?.subCategory], ["float", "real", "double"]);
+});
+
+sampleTest("a real Blackboard with two keys sharing one key-type subobject: partial, no false rename", pair("BB_Exp", "SharedKeyType"), () => {
+  // Made by inserting a Bool key mid-array with the MCP's set_properties, which pointed the new
+  // entry (IsSuspicious) at HasLineOfSight's existing BlackboardKeyType_Bool_0.
+  const r = diffPair("BB_Exp", "SharedKeyType");
+  assert.equal(r.status, "partial");
+  assert.deepEqual(r.changes, []);
+  assert.deepEqual(r.warnings, ["after: duplicate Blackboard key id BlackboardKeyType_Bool_0 (IsSuspicious, HasLineOfSight): left out of the diff"]);
+  assert.deepEqual(formatText(r), ["Partial diff: no changes found, but some objects could not be decoded and were left out (see warnings)"]);
 });

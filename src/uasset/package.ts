@@ -18,6 +18,8 @@ export interface UObject {
   name: string;
   /** Class name, e.g. "K2Node_CallFunction". */
   className: string;
+  /** Full class path, e.g. "/Script/BlueprintGraph.K2Node_CallFunction". */
+  classPath: string;
   /** Path inside the package, e.g. "BP_Foo.EventGraph.K2Node_Event_0". */
   path: string;
   outer: UObject | null;
@@ -38,9 +40,33 @@ export interface Package {
   byPath: Map<string, UObject>;
 }
 
+/**
+ * Package formats this decoder reads (see docs/format-support.md). FileVersionUE5
+ * 1012 (PROPERTY_TAG_COMPLETE_TYPE_NAME) is UE 5.4; 1018 is the newest seen, in
+ * the UE 5.8.4 samples. Outside that range the layouts are unverified, so the
+ * file is refused instead of decoded on a guess.
+ */
+export const SUPPORTED_UE5_VERSIONS = { min: 1012, max: 1018 } as const;
+const PKG_UNVERSIONED_PROPERTIES = 0x00002000;
+const PKG_FILTER_EDITOR_ONLY = 0x80000000;
+
+/** Throws when the package is not an editor-saved, versioned-property package in the supported range. */
+export function checkFormat(header: { fileVersionUE5: number; packageFlags: number }): void {
+  const v = header.fileVersionUE5;
+  if ((header.packageFlags & PKG_FILTER_EDITOR_ONLY) !== 0) {
+    throw new Error("cooked package (editor-only data stripped); only editor-saved assets can be diffed");
+  }
+  if ((header.packageFlags & PKG_UNVERSIONED_PROPERTIES) !== 0) {
+    throw new Error("unversioned properties (cooked package); only editor-saved assets can be diffed");
+  }
+  if (v < SUPPORTED_UE5_VERSIONS.min) throw new Error(`package format UE5 ${v} is older than UE 5.4 (${SUPPORTED_UE5_VERSIONS.min}) and not supported`);
+  if (v > SUPPORTED_UE5_VERSIONS.max) throw new Error(`package format UE5 ${v} is newer than the newest verified format (${SUPPORTED_UE5_VERSIONS.max}, UE 5.8.4)`);
+}
+
 export function loadPackage(bytes: Uint8Array): Package {
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const { header, names, imports, exports } = parsePackageTables(buffer);
+  checkFormat(header);
 
   const fname = (index: number, number: number) =>
     (names[index] ?? `<name#${index}>`) + (number ? `_${number - 1}` : "");
@@ -68,11 +94,13 @@ export function loadPackage(bytes: Uint8Array): Package {
   const objects: UObject[] = exports.map((exp, i) => {
     const index = i + 1;
     const classIndex = exp.classIndex;
-    const className = classIndex === 0 ? "Class" : objectPath(classIndex).split(".").pop()!;
+    const classPath = classIndex === 0 ? "Class" : objectPath(classIndex);
+    const className = classPath.split(".").pop()!;
     const obj: UObject = {
       index,
       name: fname(exp.objectName, exp.objectNameNumber),
       className,
+      classPath,
       path: objectPath(index),
       outer: null,
       props: {},

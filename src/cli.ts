@@ -10,24 +10,29 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { loadPackage } from "./uasset/package.ts";
-import { buildSnapshot, isSupported, type Snapshot } from "./snapshot.ts";
-import { diffSnapshots, type Change } from "./diff.ts";
+import { buildSnapshot, identityIssues, isSupported, type Snapshot } from "./snapshot.ts";
+import { diffSnapshots } from "./diff.ts";
+import type { Change } from "./events.ts";
 
 export type Status = "ok" | "partial" | "unsupported" | "error";
 
 export interface DiffResult {
   /**
    * ok: `changes` is the diff (empty means no changes).
-   * partial: as ok, but some objects could not be decoded and were left out (see `warnings`).
+   * partial: as ok, but something was left out (see `warnings`): objects that could not be
+   *   decoded, entities whose id is not unique, or collections not fully decoded (where nothing
+   *   is reported as added or removed). Empty `changes` then means none found, not none.
    * unsupported: the asset class has no snapshot support; `identical` says whether the files differ at all.
    * error: a file could not be read or decoded; see `error`.
    */
   status: Status;
   before: Snapshot["asset"] | null;
   after: Snapshot["asset"] | null;
+  /** Typed change events (see events.ts), each with its `text` rendering. */
   changes: Change[];
-  /** Objects left out of the diff (status "partial"), then property values compared only as bytes. */
+  /** What was left out of the diff (status "partial"), then property values compared only as bytes. */
   warnings: string[];
+  /** Whether the two files are byte-identical. Set whenever both files were read. */
   identical?: boolean;
   error?: string;
 }
@@ -64,13 +69,17 @@ export function diffFiles(before: string, after: string): DiffResult {
 
 /** Diff two decoded snapshots. `identical` says whether the files' bytes are equal. */
 export function compareSnapshots(a: Snapshot, b: Snapshot, identical: boolean): DiffResult {
-  const side = (s: Snapshot, name: string) => [...s.errors, ...s.warnings].map(w => `${name}: ${w}`);
+  // Identity is validated here too, so a snapshot not built by buildSnapshot is held to the same rules.
+  const leftOut = (s: Snapshot) => [...new Set([...s.errors, ...identityIssues(s)])];
+  const la = leftOut(a), lb = leftOut(b);
+  const side = (issues: string[], s: Snapshot, name: string) => [...issues, ...s.warnings].map(w => `${name}: ${w}`);
   const result: DiffResult = {
-    status: a.errors.length || b.errors.length ? "partial" : "ok",
+    status: la.length || lb.length ? "partial" : "ok",
     before: a.asset,
     after: b.asset,
     changes: [],
-    warnings: [...side(a, "before"), ...side(b, "after")],
+    warnings: [...side(la, a, "before"), ...side(lb, b, "after")],
+    identical,
   };
   if (a.asset.class === b.asset.class && !(isSupported(a) && isSupported(b))) {
     return { ...result, status: "unsupported", identical };

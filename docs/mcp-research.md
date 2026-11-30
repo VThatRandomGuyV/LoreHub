@@ -186,18 +186,17 @@ Built in `src/uasset/` and checked against the samples:
     soft-path table.
   - The table's sub-path is a UTF-8 string with no NUL terminator.
 
+Since then, Blueprint variables and component template property changes
+are covered by the experiment samples (`BP_Exp-*`, made in a 5.8.4 test project
+through the Unreal MCP). Supported formats, version assumptions and known
+limitations are collected in [format-support.md](format-support.md).
+
 Not covered by any sample yet:
 
-- **Blueprint variables** (`NewVariables`). The type reader for
-  `FEdGraphPinType` is shared with pins, which are verified, but no sample
-  has a user variable. The `Health → HP` case is tested only on a synthetic
-  snapshot.
 - **Map-typed pins and variables.** The value-type layout comes from engine
   source.
 - **FText histories other than None and Base**, e.g. string-table and
   formatted text. These are reported as `$unparsed`.
-- **Component template property changes**, e.g. a mesh asset or a sense
-  config. They are diffed by the catch-all (§3.1), but no sample changes one.
 - **Native data after the properties** of objects other than graph nodes.
   It's 4–8 bytes per object in the samples and isn't decoded; only its hash
   is compared.
@@ -239,12 +238,17 @@ matching:
     "defaults": { "BehaviorTreeAsset": "/Game/Dev/IA/Base/BT_AI_Main.BT_AI_Main" }
   },
   "errors": [],
-  "warnings": []
+  "warnings": [],
+  "identical": false
 }
 ```
 
 Every entity also has `props`: the saved properties its named fields don't
-cover (§3.1). They're left out of the example above.
+cover (§3.1). They're left out of the example above, as are the full
+references kept beside each short name (`parentClassPath`, `interfacePaths`,
+`classPath`, `pinType`, `baseClassPath`, …), each pin's `id` (PinId) and its
+`linkedPins` (linked node id + PinId, as saved). The diff compares the full
+references, so two classes with the same name in different packages differ.
 
 | Entity | Match key | When missing |
 |---|---|---|
@@ -257,17 +261,30 @@ cover (§3.1). They're left out of the example above.
 | Blackboard key | key-type subobject name (e.g. `BlackboardKeyType_Bool_0`). A rename keeps it; a key deleted and re-added gets a new one (`_Object_1` → `_Object_2` in the `BB_Exp-ReplaceLast` experiment). | n/a. An earlier "same index and same `keyType`" fallback turned exactly that delete + add into a false rename, and no real rename ever needed it. |
 | Class default | property path on the CDO. Unreal saves a default only when it differs from the parent class's value, so a property can vanish when it's set back to match the parent. For a bool the new value is then known (the opposite of the old one); for other types it's reported as "reset to the parent class value". | n/a |
 
-The diff matches by `id` first. A matched pair whose name differs is a
+The diff matches by `id` only. A matched pair whose name differs is a
 **rename**. Only unmatched items are reported as added or removed. Links on
 an added or removed node are counted on that node's line instead of listed
 one by one.
 
+Identity is validated first (`identityIssues`, `src/snapshot.ts`). In every
+collection above, an id that occurs twice on one side (two Blackboard keys
+pointing at one key-type subobject, two nodes with one GUID, two pins with one
+name and direction) cannot be matched: those entities are left out of the
+diff, named in `warnings`, and the status is `partial`. A collection that
+could not be fully decoded is listed in the snapshot's `incomplete`, and
+nothing in it is reported as added or removed (see
+[format-support.md](format-support.md#what-the-result-guarantees)).
+
 A variable rename is applied to the "before" graphs before they are compared:
-Get/Set nodes whose `VariableReference.MemberGuid` is the renamed variable get
-the new name in their title, their value pin and the links to that pin. Without
-this, one rename also showed as a title change, a pin removed + added and two
-rewired links on every Get/Set node. An unset variable default (`""`) equals the
-type's zero value, because the editor writes `0.000000` for it during a rename.
+Get/Set nodes with a self-context `VariableReference` whose `MemberGuid` is
+the renamed variable get the new name in their title, their value pin and the
+links to that pin. Nothing else is rewritten, so a default change, a type
+change or a rewired link in the same save is still reported. A reference to
+another class's variable is left alone even when the GUID matches, since a
+duplicated Blueprint keeps its VarGuids. Without this, one rename also showed
+as a title change, a pin removed + added and two rewired links on every
+Get/Set node. An unset variable default (`""`) equals the type's zero value,
+because the editor writes `0.000000` for it during a rename.
 
 ### 3.1 The catch-all: changes no rule covers
 
@@ -296,7 +313,11 @@ into its `props`, and the diff compares those too:
 
 ## 4. Diff output
 
-`diffFiles` (and `--json`) returns a `DiffResult` (`src/cli.ts`):
+The diff produces typed **change events** (`src/events.ts`, `diffEvents` in
+`src/diff.ts`). An event is data only: what changed, by identity, with both
+sides' values. Text is a separate layer (`src/format.ts`). `diffFiles` (and
+`--json`) returns a `DiffResult` (`src/cli.ts`) whose `changes` are the events
+with their `text` rendering attached:
 
 ```jsonc
 {
@@ -313,16 +334,23 @@ into its `props`, and the diff compares those too:
 
 - `op` is one of added, removed, renamed, changed or rewired. `kind` is the
   entity type: key, variable, component, graph, node, pin, link, default,
-  property and so on.
+  property and so on. Together they select one of the event types in
+  `src/events.ts` (entity added/removed, rename, field change, property,
+  pin, link).
 - `id` is the match key from §3, and `name` is the name after the change.
 - `graph`, `owner`, `field`, `before`/`after` and `inherited` appear where
-  they apply. Links have `from`/`to` endpoints, and a rewire's `before` is
-  the endpoint that moved.
-- `text` is the one-line form the CLI prints by default.
+  they apply. Links have `from`/`to` endpoints; a rewire's `end` says which
+  end moved and `before` is where it was.
+- Reference fields (class, parent, base class, enum, type) carry full object
+  paths in `before`/`after`; the text shows short names unless that would
+  make the two sides look the same.
+- `text` is the one-line form the CLI prints by default. It is a rendering,
+  not part of the contract.
+- `identical` says whether the two files are byte-identical.
 
 | Status | Meaning | Exit code |
 |---|---|---|
 | `ok` | `changes` is the diff; empty means no changes. | 0 |
-| `partial` | Some objects couldn't be decoded (listed in `warnings`) and were left out instead of being reported as removed. | 0 |
+| `partial` | Something was left out (listed in `warnings`): objects that couldn't be decoded, entities whose id isn't unique, or collections not fully decoded, where nothing is reported as added or removed. Empty `changes` means none found, and the text says so. | 0 |
 | `unsupported` | The asset class has no snapshot support. `identical` says whether the files' bytes differ at all. Never reported as "No changes". | 3 |
-| `error` | A file can't be read, isn't a `.uasset`, or its asset object can't be decoded. | 1 |
+| `error` | A file can't be read, isn't a `.uasset`, is cooked or outside the supported format range (see [format-support.md](format-support.md)), or its asset object can't be decoded. | 1 |

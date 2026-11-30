@@ -1,81 +1,70 @@
 /**
- * Diff two snapshots into a list of structured changes, each with a
- * one-line `text` for humans.
+ * Diff two snapshots into typed change events (events.ts). Text is a separate
+ * layer (format.ts); `diffSnapshots` attaches it for callers that want both.
  *
  * Entities are matched by `id` (a GUID, or the Blackboard key-type
- * subobject), never by name, so a rename is reported as a rename and not as
- * remove + add. Only unmatched entities are reported as added or removed.
+ * subobject), never by name or position, so a rename is reported as a rename
+ * and an unrelated entity in the same place is not. Only unmatched entities
+ * are reported as added or removed.
+ *
+ * What the diff will not do on incomplete information:
+ * - An id that occurs twice on either side is left out of matching entirely
+ *   (the snapshot reports it; see identityIssues).
+ * - In a collection the snapshot marks `incomplete`, nothing is reported as
+ *   added or removed, since a missing entity may only have failed to decode.
+ * - A node that failed to decode is not compared, and links are reported only
+ *   between nodes matched and decoded on both sides.
  *
  * After the named fields, every matched entity's remaining saved properties
  * (`props`) are compared too, so a change nobody wrote a rule for is still
  * reported, as a "property" change, instead of being missed.
  */
-import type { Props, Value } from "./uasset/props.ts";
-import { TITLE_PROPS, type BlackboardKey, type Graph, type GraphNode, type Snapshot } from "./snapshot.ts";
+import type { PinType, Props, Value } from "./uasset/props.ts";
+import { TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot } from "./snapshot.ts";
+import type { Change, ChangeEvent, Endpoint, FieldEvent, GraphRef, Owner, PropertyEvent } from "./events.ts";
+import { describe } from "./format.ts";
 
-export type Op = "added" | "removed" | "renamed" | "changed" | "rewired";
-export type Kind =
-  | "asset" | "blackboard" | "key" | "blueprint" | "interface" | "variable" | "component"
-  | "graph" | "node" | "pin" | "link" | "default" | "property" | "object";
-
-/** The entity a pin or property belongs to. */
-export interface Owner { kind: Kind; id?: string; name: string }
-export interface GraphRef { id: string; name: string }
-export interface Endpoint { node: string; nodeName: string; pin: string }
-
-export interface Change {
-  op: Op;
-  kind: Kind;
-  /** Stable id of the entity (GUID, key-type subobject, or object path), when it has one. */
-  id?: string;
-  /** The entity's name after the change (before it, if removed). For properties and defaults: the property path. */
-  name: string;
-  /** The graph a node, pin or link is in. */
-  graph?: GraphRef;
-  /** For pins: their node. For properties: the entity they belong to. */
-  owner?: Owner;
-  /** For "changed" on a named field: which one. */
-  field?: string;
-  before?: unknown;
-  after?: unknown;
-  /**
-   * Properties and class defaults are saved only when they differ from the
-   * inherited value (parent class or class default). This names the side
-   * that was not saved, i.e. that holds the inherited value.
-   */
-  inherited?: "before" | "after";
-  /** Entity details: key or variable type, component or node class, link count. */
-  type?: string;
-  class?: string;
-  links?: number;
-  /** For links: the link (after the change; before it, if removed). */
-  from?: Endpoint;
-  to?: Endpoint;
-  /** One line for humans. */
-  text: string;
-}
+export type { Change, ChangeEvent, Endpoint, GraphRef, Kind, Op, Owner } from "./events.ts";
 
 interface Matched<T> { pairs: [T, T][]; removed: T[]; added: T[] }
 
+/** Pair by id. Ids that are not unique on either side cannot be paired, so those items are left out. */
 function match<T>(before: T[], after: T[], id: (x: T) => string): Matched<T> {
-  const byId = new Map(after.map(x => [id(x), x]));
+  const dup = new Set([...duplicateIds(before.map(id)), ...duplicateIds(after.map(id))]);
+  const byId = new Map(after.filter(x => !dup.has(id(x))).map(x => [id(x), x]));
   const pairs: [T, T][] = [];
   const removed: T[] = [];
-  const used = new Set<T>();
   for (const a of before) {
+    if (dup.has(id(a))) continue;
     const b = byId.get(id(a));
-    if (b && !used.has(b)) { pairs.push([a, b]); used.add(b); } else removed.push(a);
+    if (b) pairs.push([a, b]); else removed.push(a);
   }
-  return { pairs, removed, added: after.filter(b => !used.has(b)) };
+  const paired = new Set(pairs.map(([, b]) => b));
+  return { pairs, removed, added: after.filter(b => !dup.has(id(b)) && !paired.has(b)) };
 }
 
-const q = (s: string) => JSON.stringify(s);
+/** In an incomplete collection, unmatched items are unknown, not added or removed. */
+const unlessIncomplete = <T>(m: Matched<T>, incomplete: boolean): Matched<T> => (incomplete ? { ...m, removed: [], added: [] } : m);
 
-/** A named field of an entity changed. */
-function field(out: Change[], who: Omit<Change, "op" | "text">, subject: string, label: string, a: unknown, b: unknown, suffix = ""): void {
-  if (a === b) return;
-  const fmt = (v: unknown) => (v === null || v === "" ? "(none)" : typeof v === "string" ? v : JSON.stringify(v));
-  out.push({ op: "changed", ...who, field: label, before: a, after: b, text: `${subject}: ${label} ${fmt(a)} → ${fmt(b)}${suffix}` });
+type Who = Omit<FieldEvent, "op" | "field" | "before" | "after">;
+
+function field(out: ChangeEvent[], who: Who, name: string, a: unknown, b: unknown): void {
+  if (a !== b) out.push({ op: "changed", ...who, field: name, before: a, after: b });
+}
+
+/** Full references when both sides have them (a snapshot built from a file always does), else the display labels. */
+function refs<T>(labelA: T, labelB: T, fullA: T | undefined, fullB: T | undefined): [T, T] {
+  return fullA !== undefined && fullB !== undefined ? [fullA, fullB] : [labelA, labelB];
+}
+
+/** A type change, compared on the full pin type when both sides have it. Null when unchanged. */
+function typeChange(labelA: string, labelB: string, a?: PinType, b?: PinType): [string, string] | null {
+  if (a && b) {
+    if (same(a as unknown as Value, b as unknown as Value)) return null;
+    const fa = typeLabel(a, true), fb = typeLabel(b, true);
+    return fa !== fb ? [fa, fb] : [JSON.stringify(a), JSON.stringify(b)];
+  }
+  return labelA === labelB ? null : [labelA, labelB];
 }
 
 // ── Properties (the catch-all) ─────────────────────────────────────────────
@@ -95,17 +84,7 @@ function same(a: Value | undefined, b: Value | undefined): boolean {
   return false;
 }
 
-const show = (v: unknown): string => (isUnparsed(v) ? "(undecoded)" : typeof v === "string" ? v : JSON.stringify(v));
-
-interface PropScope {
-  kind: "default" | "property";
-  owner?: Owner;
-  graph?: GraphRef;
-  /** Text before the path, e.g. "Component SightPerception". */
-  subject: string;
-  /** Text after, e.g. " (EventGraph)". */
-  suffix: string;
-}
+interface PropScope { kind: "default" | "property"; owner?: Owner; graph?: GraphRef }
 
 /**
  * Compare two property trees. A property saved on one side only was not saved
@@ -113,39 +92,33 @@ interface PropScope {
  * is still known (it's the opposite one). Array elements that exist on one
  * side only were added or removed.
  */
-function diffProps(out: Change[], scope: PropScope, a: Props | undefined, b: Props | undefined): void {
-  const defaults = scope.kind === "default";
-  const was = defaults ? "the parent class value" : "the default";
-  const head = defaults ? "Default changed: " : `${scope.subject}: `;
+function diffProps(out: ChangeEvent[], scope: PropScope, a: Props | undefined, b: Props | undefined): void {
   const base = { kind: scope.kind, ...(scope.owner && { owner: scope.owner }), ...(scope.graph && { graph: scope.graph }) };
-  const emit = (op: Op, name: string, text: string, rest: Partial<Change>) =>
-    out.push({ op, ...base, name, ...rest, text: text + scope.suffix } as Change);
+  const emit = (op: PropertyEvent["op"], name: string, rest: Partial<PropertyEvent>) => out.push({ op, ...base, name, ...rest } as PropertyEvent);
 
   const walk = (path: string, x: Value | undefined, y: Value | undefined, inArray: boolean): void => {
     if (same(x, y) || failed(x) || failed(y)) return;
-    const native = path === "$native" || path.endsWith(".$native");
-    if (native) {
-      const at = path === "$native" ? "" : `${path.slice(0, -".$native".length)} `;
-      emit("changed", path, `${head}${at}undecoded native data changed`, { before: x, after: y });
+    if (path === "$native" || path.endsWith(".$native")) {
+      emit("changed", path, { before: x, after: y });
       return;
     }
     if (x === undefined || y === undefined) {
       if (inArray) {
-        if (x === undefined) emit("added", path, defaults ? `Default added: ${path} = ${show(y)}` : `${head}${path} added: ${show(y)}`, { after: y });
-        else emit("removed", path, defaults ? `Default removed: ${path} (was ${show(x)})` : `${head}${path} removed (was ${show(x)})`, { before: x });
+        if (x === undefined) emit("added", path, { after: y });
+        else emit("removed", path, { before: x });
         return;
       }
       if (x === undefined) {
-        if (typeof y === "boolean") emit("changed", path, `${head}${path} ${!y} → ${y} (was ${was})`, { before: !y, after: y, inherited: "before" });
-        else emit("changed", path, defaults ? `Default set: ${path} = ${show(y)} (was ${was})` : `${head}${path} = ${show(y)} (was ${was})`, { after: y, inherited: "before" });
+        if (typeof y === "boolean") emit("changed", path, { before: !y, after: y, inherited: "before" });
+        else emit("changed", path, { after: y, inherited: "before" });
       } else {
-        if (typeof x === "boolean") emit("changed", path, `${head}${path} ${x} → ${!x} (now ${was})`, { before: x, after: !x, inherited: "after" });
-        else emit("changed", path, defaults ? `Default reset to ${was}: ${path} (was ${show(x)})` : `${head}${path} reset to ${was} (was ${show(x)})`, { before: x, inherited: "after" });
+        if (typeof x === "boolean") emit("changed", path, { before: x, after: !x, inherited: "after" });
+        else emit("changed", path, { before: x, inherited: "after" });
       }
       return;
     }
     if (isUnparsed(x) || isUnparsed(y)) {
-      emit("changed", path, `${head}${path} changed (undecoded value)`, { before: x, after: y });
+      emit("changed", path, { before: x, after: y });
       return;
     }
     if (isObj(x) && isObj(y)) {
@@ -158,36 +131,33 @@ function diffProps(out: Change[], scope: PropScope, a: Props | undefined, b: Pro
       for (let i = 0; i < Math.max(x.length, y.length); i++) walk(`${path}[${i}]`, x[i], y[i], true);
       return;
     }
-    emit("changed", path, `${head}${path} ${show(x)} → ${show(y)}`, { before: x, after: y });
+    emit("changed", path, { before: x, after: y });
   };
   walk("", a ?? {}, b ?? {}, false);
 }
 
 // ── Blackboard ─────────────────────────────────────────────────────────────
 
-function diffBlackboard(a: NonNullable<Snapshot["blackboard"]>, b: NonNullable<Snapshot["blackboard"]>, out: Change[]): void {
-  field(out, { kind: "blackboard", name: "Blackboard" }, "Blackboard", "parent", a.parent, b.parent);
+function diffBlackboard(a: NonNullable<Snapshot["blackboard"]>, b: NonNullable<Snapshot["blackboard"]>, out: ChangeEvent[], incomplete: (scope: string) => boolean): void {
+  field(out, { kind: "blackboard", name: "Blackboard" }, "parent", ...refs(a.parent, b.parent, a.parentPath, b.parentPath));
   // Matched by key-type subobject only. A renamed key keeps its subobject; a key
   // deleted and re-added in the same slot gets a new one, so it is not a rename.
-  const m = match<BlackboardKey>(a.keys, b.keys, k => k.id);
+  const m = unlessIncomplete(match<BlackboardKey>(a.keys, b.keys, k => k.id), incomplete("keys"));
   const entity = (k: BlackboardKey) => ({ kind: "key" as const, id: k.id, name: k.keyName, type: k.keyType });
-  for (const k of m.removed) out.push({ op: "removed", ...entity(k), text: `Key removed: ${k.keyName} (${k.keyType})` });
-  for (const k of m.added) out.push({ op: "added", ...entity(k), text: `Key added: ${k.keyName} (${k.keyType})` });
+  for (const k of m.removed) out.push({ op: "removed", ...entity(k) });
+  for (const k of m.added) out.push({ op: "added", ...entity(k) });
   for (const [x, y] of m.pairs) {
     const who = entity(y);
-    if (x.keyName !== y.keyName) {
-      out.push({ op: "renamed", ...who, before: x.keyName, after: y.keyName, text: `Key renamed: ${x.keyName} → ${y.keyName} (${y.keyType})` });
-    }
-    const s = `Key ${y.keyName}`;
-    field(out, who, s, "type", x.keyType, y.keyType);
-    field(out, who, s, "base class", x.baseClass, y.baseClass);
-    field(out, who, s, "enum", x.enumType, y.enumType);
-    field(out, who, s, "instance synced", x.isInstanceSynced, y.isInstanceSynced);
-    field(out, who, s, "category", x.category, y.category);
-    field(out, who, s, "description", x.description, y.description);
-    diffProps(out, { kind: "property", owner: { kind: "key", id: y.id, name: y.keyName }, subject: s, suffix: "" }, x.props, y.props);
+    if (x.keyName !== y.keyName) out.push({ op: "renamed", ...who, before: x.keyName, after: y.keyName });
+    field(out, who, "type", x.keyType, y.keyType);
+    field(out, who, "base class", ...refs(x.baseClass, y.baseClass, x.baseClassPath, y.baseClassPath));
+    field(out, who, "enum", ...refs(x.enumType, y.enumType, x.enumTypePath, y.enumTypePath));
+    field(out, who, "instance synced", x.isInstanceSynced, y.isInstanceSynced);
+    field(out, who, "category", x.category, y.category);
+    field(out, who, "description", x.description, y.description);
+    diffProps(out, { kind: "property", owner: { kind: "key", id: y.id, name: y.keyName } }, x.props, y.props);
   }
-  diffProps(out, { kind: "property", owner: { kind: "blackboard", name: "Blackboard" }, subject: "Blackboard", suffix: "" }, a.props, b.props);
+  diffProps(out, { kind: "property", owner: { kind: "blackboard", name: "Blackboard" } }, a.props, b.props);
 }
 
 // ── Blueprint ──────────────────────────────────────────────────────────────
@@ -209,26 +179,16 @@ function links(g: Graph): Set<string> {
   return s;
 }
 
-function countLinks(n: GraphNode): number {
-  return n.pins.reduce((sum, p) => sum + p.links.length, 0);
-}
+const countLinks = (n: GraphNode) => n.pins.reduce((sum, p) => sum + p.links.length, 0);
 
-function diffGraph(ga: Graph, gb: Graph, out: Change[]): void {
-  const where = ` (${gb.name})`;
+function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: boolean): void {
   const graph: GraphRef = { id: gb.id, name: gb.name };
   const labelA = labeler(ga), labelB = labeler(gb);
-  const m = match<GraphNode>(ga.nodes, gb.nodes, n => n.id);
+  const m = unlessIncomplete(match<GraphNode>(ga.nodes, gb.nodes, n => n.id), incompleteNodes);
 
-  const plural = (n: number) => (n === 1 ? "1 link" : `${n} links`);
   const nodeEntity = (n: GraphNode, label: string) => ({ kind: "node" as const, id: n.id, name: label, graph, class: n.class });
-  for (const n of m.removed) {
-    const l = countLinks(n);
-    out.push({ op: "removed", ...nodeEntity(n, labelA(n)), links: l, text: `Node removed: ${labelA(n)} (${gb.name}${l ? `, ${plural(l)}` : ""})` });
-  }
-  for (const n of m.added) {
-    const l = countLinks(n);
-    out.push({ op: "added", ...nodeEntity(n, labelB(n)), links: l, text: `Node added: ${labelB(n)} (${gb.name}${l ? `, ${plural(l)}` : ""})` });
-  }
+  for (const n of m.removed) out.push({ op: "removed", ...nodeEntity(n, labelA(n)), links: countLinks(n) });
+  for (const n of m.added) out.push({ op: "added", ...nodeEntity(n, labelB(n)), links: countLinks(n) });
 
   // A node that failed to decode on either side has unknown pins and links: leave it out.
   const broken = new Set([...ga.nodes, ...gb.nodes].filter(n => failed(n.props)).map(n => n.id));
@@ -237,34 +197,34 @@ function diffGraph(ga: Graph, gb: Graph, out: Change[]): void {
     const s = labelB(y);
     const who = nodeEntity(y, s);
     const owner: Owner = { kind: "node", id: y.id, name: s };
-    if (x.title !== y.title) out.push({ op: "changed", ...who, field: "title", before: labelA(x), after: s, text: `Node changed: ${labelA(x)} → ${s}${where}` });
-    if (x.class !== y.class) field(out, who, `Node ${s}`, "class", x.class, y.class, where);
-    if (x.enabled !== y.enabled) out.push({ op: "changed", ...who, field: "enabled", before: x.enabled, after: y.enabled, text: `Node ${y.enabled ? "enabled" : "disabled"}: ${s}${where}` });
-    if (x.comment !== y.comment) out.push({ op: "changed", ...who, field: "comment", before: x.comment, after: y.comment, text: `Node ${s}: comment ${q(x.comment)} → ${q(y.comment)}${where}` });
+    if (x.title !== y.title) out.push({ op: "changed", ...who, field: "title", before: labelA(x), after: s });
+    field(out, who, "class", ...refs(x.class, y.class, x.classPath, y.classPath));
+    if (x.enabled !== y.enabled) out.push({ op: "changed", ...who, field: "enabled", before: x.enabled, after: y.enabled });
+    if (x.comment !== y.comment) out.push({ op: "changed", ...who, field: "comment", before: x.comment, after: y.comment });
 
+    // Pins are matched by direction and name. PinId is kept in the snapshot but not used:
+    // the editor can assign a new one on save.
     const pins = match(x.pins, y.pins, p => `${p.direction}:${p.name}`);
     const pinEntity = (name: string) => ({ kind: "pin" as const, name, graph, owner });
-    for (const p of pins.removed) out.push({ op: "removed", ...pinEntity(p.name), type: p.type, text: `Pin removed: ${s}.${p.name}${where}` });
-    for (const p of pins.added) out.push({ op: "added", ...pinEntity(p.name), type: p.type, text: `Pin added: ${s}.${p.name} (${p.type})${where}` });
+    for (const p of pins.removed) out.push({ op: "removed", ...pinEntity(p.name), type: p.type });
+    for (const p of pins.added) out.push({ op: "added", ...pinEntity(p.name), type: p.type });
     for (const [pa, pb] of pins.pairs) {
-      if (pa.type !== pb.type) {
-        out.push({ op: "changed", ...pinEntity(pb.name), field: "type", before: pa.type, after: pb.type, text: `Pin type changed: ${s}.${pb.name} ${pa.type} → ${pb.type}${where}` });
-      }
+      const t = typeChange(pa.type, pb.type, pa.pinType, pb.pinType);
+      if (t) out.push({ op: "changed", ...pinEntity(pb.name), field: "type", before: t[0], after: t[1] });
       if (pa.defaultValue !== pb.defaultValue) {
-        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue,
-          text: `Pin default changed: ${s}.${pb.name} ${q(pa.defaultValue)} → ${q(pb.defaultValue)}${where}` });
+        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue });
       }
     }
 
     // When the title changed, the properties it is built from changed with it: one line is enough.
     const skip = x.title !== y.title ? TITLE_PROPS : [];
     const drop = (p: Props | undefined) => Object.fromEntries(Object.entries(p ?? {}).filter(([k]) => !skip.includes(k)));
-    diffProps(out, { kind: "property", owner, graph, subject: `Node ${s}`, suffix: where }, drop(x.props), drop(y.props));
+    diffProps(out, { kind: "property", owner, graph }, drop(x.props), drop(y.props));
   }
 
-  // Links. Links on added/removed nodes are already counted on that node's line.
-  const gone = new Set(m.removed.map(n => n.id));
-  const fresh = new Set(m.added.map(n => n.id));
+  // Links, only between nodes matched and decoded on both sides. Links on an
+  // added or removed node are counted on that node's line.
+  const known = new Set(m.pairs.filter(([x, y]) => !broken.has(x.id) && !broken.has(y.id)).map(([, y]) => y.id));
   const nodeA = new Map(ga.nodes.map(n => [n.id, n]));
   const nodeB = new Map(gb.nodes.map(n => [n.id, n]));
   const endpoints = (key: string) => {
@@ -281,9 +241,9 @@ function diffGraph(ga: Graph, gb: Graph, out: Change[]): void {
     return { from: f, to: t, name: `${pinText(f)} → ${pinText(t)}` };
   };
   const la = links(ga), lb = links(gb);
-  const skipLink = (k: string, nodes: Set<string>) => endpoints(k).some(([n]) => nodes.has(n) || broken.has(n));
-  const removedLinks = [...la].filter(k => !lb.has(k) && !skipLink(k, gone));
-  let addedLinks = [...lb].filter(k => !la.has(k) && !skipLink(k, fresh));
+  const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
+  const removedLinks = [...la].filter(k => !lb.has(k) && between(k));
+  let addedLinks = [...lb].filter(k => !la.has(k) && between(k));
 
   // A removed and an added link that share one end are a rewire, not two changes.
   for (const r of removedLinks) {
@@ -294,29 +254,18 @@ function diffGraph(ga: Graph, gb: Graph, out: Change[]): void {
     };
     const a = addedLinks.find(sameEnd);
     if (!a) {
-      const l = link(r, nodeA, labelA);
-      out.push({ op: "removed", kind: "link", ...l, graph, text: `Link removed: ${l.name}${where}` });
+      out.push({ op: "removed", kind: "link", ...link(r, nodeA, labelA), graph });
       continue;
     }
     addedLinks = addedLinks.filter(k => k !== a);
     const l = link(a, nodeB, labelB);
     const [, aTo] = endpoints(a);
-    if (aTo.join("/") === rTo.join("/")) {
-      // The input stayed; its source moved.
-      const was = endpoint(nodeA, labelA, rFrom);
-      out.push({ op: "rewired", kind: "link", ...l, graph, before: was,
-        text: `Link rewired: ${pinText(l.to)} ← ${pinText(l.from)} (was ${pinText(was)})${where}` });
-    } else {
-      // The output stayed; its target moved.
-      const was = endpoint(nodeA, labelA, rTo);
-      out.push({ op: "rewired", kind: "link", ...l, graph, before: was,
-        text: `Link rewired: ${pinText(l.from)} → ${pinText(l.to)} (was ${pinText(was)})${where}` });
-    }
+    // The input stayed and its source moved ("from"), or the output stayed and its target moved ("to").
+    const end = aTo.join("/") === rTo.join("/") ? "from" : "to";
+    const before = end === "from" ? endpoint(nodeA, labelA, rFrom) : endpoint(nodeA, labelA, rTo);
+    out.push({ op: "rewired", kind: "link", ...l, graph, end, before });
   }
-  for (const k of addedLinks) {
-    const l = link(k, nodeB, labelB);
-    out.push({ op: "added", kind: "link", ...l, graph, text: `Link added: ${l.name}${where}` });
-  }
+  for (const k of addedLinks) out.push({ op: "added", kind: "link", ...link(k, nodeB, labelB), graph });
 }
 
 const NUMERIC = new Set(["float", "float (single precision)", "int", "int64", "byte"]);
@@ -330,20 +279,28 @@ function sameDefault(type: string, a: string, b: string): boolean {
 }
 
 /**
- * The "before" graph with renamed variables already applied to the nodes that
- * reference them (matched by VarGuid): title, pin and link names. A Get/Set
- * node's title and value pin are named after its variable, so without this one
- * rename shows up as a title change, a pin removed + added and rewired links.
+ * The "before" graph with renamed variables applied to the Get/Set nodes that
+ * reference them: title, value pin and the links to that pin. These follow the
+ * variable's name, so without this one rename also shows as a title change, a
+ * pin removed + added and rewired links on every such node.
+ *
+ * Only a self-context reference (`bSelfContext`) whose MemberGuid is the
+ * renamed variable's VarGuid is rewritten. A reference to another class's
+ * variable is left alone even if the GUID matches (a duplicated Blueprint keeps
+ * its VarGuids). Nothing else is rewritten, so every other change on those
+ * nodes (a rewired link, a pin default, a type change) is still reported.
  */
 function renameVariables(g: Graph, renamed: Map<string, { from: string; to: string }>): Graph {
   if (renamed.size === 0) return g;
   const hit = new Map<string, { from: string; to: string }>();
   for (const n of g.nodes) {
     const ref = n.props?.VariableReference;
-    const r = isObj(ref) && typeof ref.MemberGuid === "string" ? renamed.get(ref.MemberGuid) : undefined;
-    if (r) hit.set(n.id, r);
+    if (!n.class.startsWith("K2Node_Variable") || !isObj(ref) || ref.bSelfContext !== true || typeof ref.MemberGuid !== "string") continue;
+    const r = renamed.get(ref.MemberGuid);
+    if (r && ref.MemberName === r.from) hit.set(n.id, r);
   }
   if (hit.size === 0) return g;
+  const valuePin = (r: { from: string }, p: { name: string; type: string }) => p.name === r.from && p.type !== "exec";
   const target = (t: string) => {
     const i = t.indexOf("/"), r = hit.get(t.slice(0, i));
     return r && t.slice(i + 1) === r.from ? `${t.slice(0, i)}/${r.to}` : t;
@@ -352,86 +309,93 @@ function renameVariables(g: Graph, renamed: Map<string, { from: string; to: stri
     ...g,
     nodes: g.nodes.map(n => {
       const r = hit.get(n.id);
-      const pins = n.pins.map(p => ({ ...p, name: r && p.name === r.from ? r.to : p.name, links: p.links.map(target) }));
+      const pins = n.pins.map(p => ({ ...p, name: r && valuePin(r, p) ? r.to : p.name, links: p.links.map(target) }));
       if (!r) return { ...n, pins };
       const ref = n.props!.VariableReference as Record<string, Value>;
       return {
         ...n,
         title: n.title.endsWith(` ${r.from}`) ? n.title.slice(0, -r.from.length) + r.to : n.title,
         pins,
-        props: { ...n.props, VariableReference: { ...ref, MemberName: ref.MemberName === r.from ? r.to : ref.MemberName } },
+        props: { ...n.props, VariableReference: { ...ref, MemberName: r.to } },
       };
     }),
   };
 }
 
-function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Snapshot["blueprint"]>, out: Change[]): void {
-  field(out, { kind: "blueprint", name: "Blueprint" }, "Blueprint", "parent class", a.parentClass, b.parentClass);
-  for (const i of b.interfaces) if (!a.interfaces.includes(i)) out.push({ op: "added", kind: "interface", name: i, text: `Interface added: ${i}` });
-  for (const i of a.interfaces) if (!b.interfaces.includes(i)) out.push({ op: "removed", kind: "interface", name: i, text: `Interface removed: ${i}` });
+function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Snapshot["blueprint"]>, out: ChangeEvent[], incomplete: (scope: string) => boolean): void {
+  field(out, { kind: "blueprint", name: "Blueprint" }, "parent class", ...refs(a.parentClass, b.parentClass, a.parentClassPath, b.parentClassPath));
+  if (!incomplete("interfaces")) {
+    const [ia, ib] = refs(a.interfaces, b.interfaces, a.interfacePaths, b.interfacePaths);
+    for (const i of ib) if (!ia.includes(i)) out.push({ op: "added", kind: "interface", name: i });
+    for (const i of ia) if (!ib.includes(i)) out.push({ op: "removed", kind: "interface", name: i });
+  }
 
-  const vars = match(a.variables, b.variables, v => v.id);
+  const vars = unlessIncomplete(match(a.variables, b.variables, v => v.id), incomplete("variables"));
   const varEntity = (v: { id: string; name: string; type: string }) => ({ kind: "variable" as const, id: v.id, name: v.name, type: v.type });
-  for (const v of vars.removed) out.push({ op: "removed", ...varEntity(v), text: `Variable removed: ${v.name} (${v.type})` });
-  for (const v of vars.added) out.push({ op: "added", ...varEntity(v), text: `Variable added: ${v.name} (${v.type})` });
+  for (const v of vars.removed) out.push({ op: "removed", ...varEntity(v) });
+  for (const v of vars.added) out.push({ op: "added", ...varEntity(v) });
   for (const [x, y] of vars.pairs) {
     const who = varEntity(y);
-    if (x.name !== y.name) out.push({ op: "renamed", ...who, before: x.name, after: y.name, text: `Variable renamed: ${x.name} → ${y.name} (${y.type})` });
-    const s = `Variable ${y.name}`;
-    field(out, who, s, "type", x.type, y.type);
-    field(out, who, s, "category", x.category, y.category);
-    if (!sameDefault(y.type, x.defaultValue, y.defaultValue)) field(out, who, s, "default", x.defaultValue, y.defaultValue);
-    diffProps(out, { kind: "property", owner: { kind: "variable", id: y.id, name: y.name }, subject: s, suffix: "" }, x.props, y.props);
+    if (x.name !== y.name) out.push({ op: "renamed", ...who, before: x.name, after: y.name });
+    const t = typeChange(x.type, y.type, x.pinType, y.pinType);
+    if (t) field(out, who, "type", t[0], t[1]);
+    field(out, who, "category", x.category, y.category);
+    if (!sameDefault(y.type, x.defaultValue, y.defaultValue)) field(out, who, "default", x.defaultValue, y.defaultValue);
+    diffProps(out, { kind: "property", owner: { kind: "variable", id: y.id, name: y.name } }, x.props, y.props);
   }
   const renamed = new Map(vars.pairs.filter(([x, y]) => x.name !== y.name).map(([x, y]) => [x.id, { from: x.name, to: y.name }]));
 
-  const comps = match(a.components, b.components, c => c.id);
+  const comps = unlessIncomplete(match(a.components, b.components, c => c.id), incomplete("components"));
   const compEntity = (c: { id: string; name: string; class: string }) => ({ kind: "component" as const, id: c.id, name: c.name, class: c.class });
-  for (const c of comps.removed) out.push({ op: "removed", ...compEntity(c), text: `Component removed: ${c.name} (${c.class})` });
-  for (const c of comps.added) out.push({ op: "added", ...compEntity(c), text: `Component added: ${c.name} (${c.class})` });
+  for (const c of comps.removed) out.push({ op: "removed", ...compEntity(c) });
+  for (const c of comps.added) out.push({ op: "added", ...compEntity(c) });
   for (const [x, y] of comps.pairs) {
     const who = compEntity(y);
-    if (x.name !== y.name) out.push({ op: "renamed", ...who, before: x.name, after: y.name, text: `Component renamed: ${x.name} → ${y.name} (${y.class})` });
-    const s = `Component ${y.name}`;
-    field(out, who, s, "class", x.class, y.class);
-    field(out, who, s, "parent", x.parent, y.parent);
-    diffProps(out, { kind: "property", owner: { kind: "component", id: y.id, name: y.name }, subject: s, suffix: "" }, x.props, y.props);
+    if (x.name !== y.name) out.push({ op: "renamed", ...who, before: x.name, after: y.name });
+    field(out, who, "class", ...refs(x.class, y.class, x.classPath, y.classPath));
+    field(out, who, "parent", x.parent, y.parent);
+    diffProps(out, { kind: "property", owner: { kind: "component", id: y.id, name: y.name } }, x.props, y.props);
   }
 
-  const graphs = match(a.graphs, b.graphs, g => g.id);
+  const graphs = unlessIncomplete(match(a.graphs, b.graphs, g => g.id), incomplete("graphs"));
   const graphEntity = (g: Graph) => ({ kind: "graph" as const, id: g.id, name: g.name, type: g.kind });
-  const nodes = (n: number) => (n === 1 ? "1 node" : `${n} nodes`);
-  for (const g of graphs.removed) out.push({ op: "removed", ...graphEntity(g), text: `Graph removed: ${g.name} (${g.kind}, ${nodes(g.nodes.length)})` });
-  for (const g of graphs.added) out.push({ op: "added", ...graphEntity(g), text: `Graph added: ${g.name} (${g.kind}, ${nodes(g.nodes.length)})` });
+  for (const g of graphs.removed) out.push({ op: "removed", ...graphEntity(g), nodes: g.nodes.length });
+  for (const g of graphs.added) out.push({ op: "added", ...graphEntity(g), nodes: g.nodes.length });
   for (const [x, y] of graphs.pairs) {
-    if (x.name !== y.name) out.push({ op: "renamed", ...graphEntity(y), before: x.name, after: y.name, text: `Graph renamed: ${x.name} → ${y.name} (${y.kind})` });
-    diffProps(out, { kind: "property", owner: { kind: "graph", id: y.id, name: y.name }, subject: `Graph ${y.name}`, suffix: "" }, x.props, y.props);
-    diffGraph(renameVariables(x, renamed), y, out);
+    if (x.name !== y.name) out.push({ op: "renamed", ...graphEntity(y), before: x.name, after: y.name });
+    diffProps(out, { kind: "property", owner: { kind: "graph", id: y.id, name: y.name } }, x.props, y.props);
+    diffGraph(renameVariables(x, renamed), y, out, incomplete(`nodes:${y.id}`));
   }
 
-  diffProps(out, { kind: "default", subject: "", suffix: "" }, a.defaults, b.defaults);
-  diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" }, subject: "Blueprint", suffix: "" }, a.props, b.props);
+  diffProps(out, { kind: "default" }, a.defaults, b.defaults);
+  diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } }, a.props, b.props);
 }
 
-function diffOtherObjects(a: Snapshot["otherObjects"], b: Snapshot["otherObjects"], out: Change[]): void {
+function diffOtherObjects(a: Snapshot["otherObjects"], b: Snapshot["otherObjects"], out: ChangeEvent[]): void {
   const x = a ?? {}, y = b ?? {};
   const cls = (p: Props) => (typeof p.$class === "string" ? p.$class : "?");
-  for (const path of Object.keys(x)) if (!(path in y)) out.push({ op: "removed", kind: "object", id: path, name: path, class: cls(x[path]), text: `Object removed: ${path} (${cls(x[path])})` });
-  for (const path of Object.keys(y)) if (!(path in x)) out.push({ op: "added", kind: "object", id: path, name: path, class: cls(y[path]), text: `Object added: ${path} (${cls(y[path])})` });
+  for (const path of Object.keys(x)) if (!(path in y)) out.push({ op: "removed", kind: "object", id: path, name: path, class: cls(x[path]) });
+  for (const path of Object.keys(y)) if (!(path in x)) out.push({ op: "added", kind: "object", id: path, name: path, class: cls(y[path]) });
   for (const path of Object.keys(y)) {
-    if (path in x) diffProps(out, { kind: "property", owner: { kind: "object", id: path, name: path }, subject: `Object ${path}`, suffix: "" }, x[path], y[path]);
+    if (path in x) diffProps(out, { kind: "property", owner: { kind: "object", id: path, name: path } }, x[path], y[path]);
   }
 }
 
-export function diffSnapshots(a: Snapshot, b: Snapshot): Change[] {
-  const out: Change[] = [];
+/** The diff as events. */
+export function diffEvents(a: Snapshot, b: Snapshot): ChangeEvent[] {
+  const out: ChangeEvent[] = [];
   if (a.asset.class !== b.asset.class) {
-    out.push({ op: "changed", kind: "asset", name: b.asset.path, field: "class", before: a.asset.class, after: b.asset.class,
-      text: `Asset class changed: ${a.asset.class} → ${b.asset.class}` });
+    out.push({ op: "changed", kind: "asset", name: b.asset.path, field: "class", before: a.asset.class, after: b.asset.class });
     return out;
   }
-  if (a.blackboard && b.blackboard) diffBlackboard(a.blackboard, b.blackboard, out);
-  if (a.blueprint && b.blueprint) diffBlueprint(a.blueprint, b.blueprint, out);
+  const incomplete = (scope: string) => !!(a.incomplete?.includes(scope) || b.incomplete?.includes(scope));
+  if (a.blackboard && b.blackboard) diffBlackboard(a.blackboard, b.blackboard, out, incomplete);
+  if (a.blueprint && b.blueprint) diffBlueprint(a.blueprint, b.blueprint, out, incomplete);
   diffOtherObjects(a.otherObjects, b.otherObjects, out);
   return out;
+}
+
+/** The diff as events, each with its text rendering. */
+export function diffSnapshots(a: Snapshot, b: Snapshot): Change[] {
+  return diffEvents(a, b).map(e => ({ ...e, text: describe(e) }));
 }

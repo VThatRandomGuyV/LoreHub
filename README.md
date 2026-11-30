@@ -33,6 +33,8 @@ and the synthetic tests always run.
 Renames are detected by GUID (variables, components, graphs, nodes) or by the
 Blackboard key's type subobject, never by name, so a rename is not reported
 as remove + add. Research and design notes: [docs/mcp-research.md](docs/mcp-research.md).
+Supported formats, version assumptions and known limitations:
+[docs/format-support.md](docs/format-support.md).
 The `.uasset` table parser is vendored from
 [uassets](https://github.com/1danielcoelho/uassets) (MIT); see
 [vendor/uassets/README.md](vendor/uassets/README.md).

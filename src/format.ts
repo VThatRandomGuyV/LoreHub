@@ -1,0 +1,107 @@
+/**
+ * Text rendering of change events: one line per event. Presentation only;
+ * nothing here decides what changed.
+ */
+import type { ChangeEvent, Endpoint, Kind, Owner } from "./events.ts";
+import type { Value } from "./uasset/props.ts";
+
+const LABEL: Partial<Record<Kind, string>> = {
+  key: "Key", variable: "Variable", component: "Component", graph: "Graph", node: "Node",
+  interface: "Interface", object: "Object", pin: "Pin", link: "Link",
+};
+
+const q = (s: unknown) => JSON.stringify(s);
+const isObj = (v: unknown): v is Record<string, Value> => !!v && typeof v === "object" && !Array.isArray(v);
+const isUnparsed = (v: unknown) => isObj(v) && "$unparsed" in v;
+const show = (v: unknown): string => (isUnparsed(v) ? "(undecoded)" : typeof v === "string" ? v : JSON.stringify(v));
+const none = (v: unknown) => (v === null || v === undefined || v === "" ? "(none)" : typeof v === "string" ? v : JSON.stringify(v));
+
+/** Object paths inside a value, e.g. "/Script/Engine.Actor" or "/Game/AI/BP_Foo.BP_Foo_C". */
+const OBJECT_PATH = /\/[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)*\.[A-Za-z0-9_]+(?:[.:][A-Za-z0-9_]+)*/g;
+const shortRefs = (s: string) => s.replace(OBJECT_PATH, p => p.split(/[.:]/).pop()!);
+/** Fields whose values are object references or types built from them. */
+const REF_FIELDS = new Set(["class", "parent", "parent class", "base class", "enum", "type"]);
+
+/** Short names for display, unless shortening makes the two sides look equal. */
+function pair(field: string, a: unknown, b: unknown): [string, string] {
+  if (REF_FIELDS.has(field) && typeof a === "string" && typeof b === "string") {
+    const sa = shortRefs(a), sb = shortRefs(b);
+    if (sa !== sb) return [sa, sb];
+  }
+  return [none(a), none(b)];
+}
+
+const ownerSubject = (o: Owner) => (o.kind === "blackboard" || o.kind === "blueprint" ? o.name : `${LABEL[o.kind] ?? o.kind} ${o.name}`);
+const subject = (kind: Kind, name: string) => (kind === "blackboard" || kind === "blueprint" ? name : `${LABEL[kind] ?? kind} ${name}`);
+const pin = (e: Endpoint) => `${e.nodeName}.${e.pin}`;
+const plural = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);
+
+export function describe(e: ChangeEvent): string {
+  const where = e.graph ? ` (${e.graph.name})` : "";
+  switch (e.kind) {
+    case "link": {
+      if (e.op === "rewired") {
+        const was = e.before ? pin(e.before) : "?";
+        return e.end === "from"
+          ? `Link rewired: ${pin(e.to)} ← ${pin(e.from)} (was ${was})${where}`
+          : `Link rewired: ${pin(e.from)} → ${pin(e.to)} (was ${was})${where}`;
+      }
+      return `Link ${e.op}: ${pin(e.from)} → ${pin(e.to)}${where}`;
+    }
+    case "pin": {
+      const at = `${e.owner.name}.${e.name}`;
+      if (e.op === "removed") return `Pin removed: ${at}${where}`;
+      if (e.op === "added") return `Pin added: ${at} (${e.type})${where}`;
+      if (e.field === "type") { const [a, b] = pair("type", e.before, e.after); return `Pin type changed: ${at} ${a} → ${b}${where}`; }
+      return `Pin default changed: ${at} ${q(e.before)} → ${q(e.after)}${where}`;
+    }
+    case "property":
+    case "default":
+      return describeProperty(e as Extract<ChangeEvent, { kind: "property" | "default" }>) + where;
+  }
+  switch (e.op) {
+    case "added":
+    case "removed": {
+      const what = `${LABEL[e.kind]} ${e.op}: ${e.kind === "interface" ? shortRefs(e.name) : e.name}`;
+      if (e.kind === "graph") return `${what} (${e.type}, ${plural(e.nodes ?? 0, "node")})`;
+      if (e.kind === "node") return `${what} (${e.graph?.name}${e.links ? `, ${plural(e.links, "link")}` : ""})`;
+      if (e.kind === "interface") return what;
+      return `${what} (${e.kind === "component" || e.kind === "object" ? e.class : e.type})`;
+    }
+    case "renamed":
+      return `${LABEL[e.kind]} renamed: ${e.before} → ${e.after} (${e.kind === "component" ? e.class : e.type})`;
+    case "changed": {
+      if (e.kind === "asset") return `Asset class changed: ${e.before} → ${e.after}`;
+      if (e.kind === "node" && e.field === "title") return `Node changed: ${e.before} → ${e.after}${where}`;
+      if (e.kind === "node" && e.field === "enabled") return `Node ${e.after ? "enabled" : "disabled"}: ${e.name}${where}`;
+      if (e.kind === "node" && e.field === "comment") return `Node ${e.name}: comment ${q(e.before)} → ${q(e.after)}${where}`;
+      const [a, b] = pair(e.field, e.before, e.after);
+      return `${subject(e.kind, e.name)}: ${e.field} ${a} → ${b}${where}`;
+    }
+  }
+  const unknown: never = e;
+  return JSON.stringify(unknown);
+}
+
+function describeProperty(e: Extract<ChangeEvent, { kind: "property" | "default" }>): string {
+  const defaults = e.kind === "default";
+  const was = defaults ? "the parent class value" : "the default";
+  const head = defaults ? "Default changed: " : `${e.owner ? ownerSubject(e.owner) : ""}: `;
+  const path = e.name;
+  if (path === "$native" || path.endsWith(".$native")) {
+    const at = path === "$native" ? "" : `${path.slice(0, -".$native".length)} `;
+    return `${head}${at}undecoded native data changed`;
+  }
+  if (e.op === "added") return defaults ? `Default added: ${path} = ${show(e.after)}` : `${head}${path} added: ${show(e.after)}`;
+  if (e.op === "removed") return defaults ? `Default removed: ${path} (was ${show(e.before)})` : `${head}${path} removed (was ${show(e.before)})`;
+  if (e.inherited === "before") {
+    if (typeof e.after === "boolean") return `${head}${path} ${e.before} → ${e.after} (was ${was})`;
+    return defaults ? `Default set: ${path} = ${show(e.after)} (was ${was})` : `${head}${path} = ${show(e.after)} (was ${was})`;
+  }
+  if (e.inherited === "after") {
+    if (typeof e.before === "boolean") return `${head}${path} ${e.before} → ${e.after} (now ${was})`;
+    return defaults ? `Default reset to ${was}: ${path} (was ${show(e.before)})` : `${head}${path} reset to ${was} (was ${show(e.before)})`;
+  }
+  if (isUnparsed(e.before) || isUnparsed(e.after)) return `${head}${path} changed (undecoded value)`;
+  return `${head}${path} ${show(e.before)} → ${show(e.after)}`;
+}
