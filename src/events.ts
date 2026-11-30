@@ -1,0 +1,112 @@
+/**
+ * Change events: the diff's output contract.
+ *
+ * An event is data only. It names what changed by stable identity (`id`: a
+ * GUID, a Blackboard key-type subobject, or an object path) and carries the
+ * values on both sides. Text for humans is a separate layer (format.ts) and is
+ * never needed to interpret an event.
+ *
+ * Object references in `before`/`after` of reference fields (class, parent,
+ * base class, enum, type) are full paths when the snapshot has them, e.g.
+ * "/Script/Engine.Actor". The text layer shortens them for display.
+ */
+import type { Value } from "./uasset/props.ts";
+
+export type Op = "added" | "removed" | "renamed" | "changed" | "rewired";
+export type Kind =
+  | "asset" | "blackboard" | "key" | "blueprint" | "interface" | "variable" | "component"
+  | "graph" | "node" | "pin" | "link" | "default" | "property" | "object";
+
+/** The entity a pin or property belongs to. */
+export interface Owner { kind: Kind; id?: string; name: string }
+export interface GraphRef { id: string; name: string }
+/** One end of a link. `nodeName` is the node's label (title, plus position when the title is not unique). */
+export interface Endpoint { node: string; nodeName: string; pin: string }
+
+interface Base {
+  /** Stable id of the entity, when it has one. */
+  id?: string;
+  /** The entity's name after the change (before it, if removed). For properties and defaults: the property path. */
+  name: string;
+  /** The graph a node, pin or link is in. */
+  graph?: GraphRef;
+}
+
+/** An entity that exists on one side only. */
+export interface EntityEvent extends Base {
+  op: "added" | "removed";
+  kind: "key" | "variable" | "component" | "graph" | "node" | "interface" | "object";
+  /** Key or variable type label; for graphs, the graph kind. */
+  type?: string;
+  /** Component, node or object class. */
+  class?: string;
+  /** Nodes: links on the node (they are not listed one by one). */
+  links?: number;
+  /** Graphs: node count. */
+  nodes?: number;
+}
+
+/** Same id on both sides, different name. */
+export interface RenameEvent extends Base {
+  op: "renamed";
+  kind: "key" | "variable" | "component" | "graph";
+  before: string;
+  after: string;
+  type?: string;
+  class?: string;
+}
+
+/** A named field of a matched entity changed. */
+export interface FieldEvent extends Base {
+  op: "changed";
+  kind: "asset" | "blackboard" | "key" | "blueprint" | "variable" | "component" | "node";
+  /** e.g. "type", "class", "parent class", "default", "title", "enabled", "comment". */
+  field: string;
+  before: unknown;
+  after: unknown;
+  type?: string;
+  class?: string;
+}
+
+/**
+ * A saved property no named field covers (the catch-all), or a class default.
+ * Properties are saved only when they differ from the inherited value (class
+ * default or parent class); `inherited` names the side that was not saved.
+ */
+export interface PropertyEvent extends Base {
+  op: "added" | "removed" | "changed";
+  kind: "property" | "default";
+  owner?: Owner;
+  before?: Value;
+  after?: Value;
+  inherited?: "before" | "after";
+}
+
+export interface PinEvent extends Base {
+  op: "added" | "removed" | "changed";
+  kind: "pin";
+  owner: Owner;
+  graph: GraphRef;
+  /** Added/removed pins: the pin type label. */
+  type?: string;
+  field?: "type" | "default";
+  before?: unknown;
+  after?: unknown;
+}
+
+export interface LinkEvent extends Base {
+  op: "added" | "removed" | "rewired";
+  kind: "link";
+  graph: GraphRef;
+  /** The link after the change (before it, if removed). */
+  from: Endpoint;
+  to: Endpoint;
+  /** Rewired: the end that moved, and where it was. */
+  end?: "from" | "to";
+  before?: Endpoint;
+}
+
+export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | PropertyEvent | PinEvent | LinkEvent;
+
+/** An event with its text rendering, as the CLI's JSON output carries it. */
+export type Change = ChangeEvent & { text: string };
