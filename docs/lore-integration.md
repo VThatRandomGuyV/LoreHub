@@ -123,7 +123,7 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
 | Component | Version tested | Assumption |
 |---|---|---|
 | `@lore-vcs/sdk` | 0.14.0 (pinned exactly) | The arguments and event fields above. Lore is pre-1.0: "APIs and protocols may still evolve before we reach a 1.0 stable release" ([FAQ](https://github.com/EpicGames/lore/blob/main/docs/faq.md)). Upgrade the SDK together with the server and re-run the live tests. |
-| Lore server (`loreserver`) | 0.14.0, local demo mode (self-signed certificate, no authentication) | Same release line as the SDK. No compatibility across minor versions is assumed. |
+| Lore server (`loreserver`) | 0.14.0, local demo mode (self-signed certificate, no authentication); 0.14.0+2389 on a Linux LAN host, systemd service with a persistent store (self-signed certificate, no authentication) | Same release line as the SDK. No compatibility across minor versions is assumed. The SDK accepted the self-signed certificate on both without configuration. |
 | Lore C library | the prebuilt `lorelib` shipped in `@lore-vcs/sdk-<platform>` 0.14.0 | Prebuilt for Windows x64, Linux x64/arm64 and macOS arm64 only, per the SDK's optional dependencies. |
 | `koffi` (the SDK's FFI layer) | 2.16.2 | Installed with `--ignore-scripts`: its install script is not needed, and its bundled prebuilt binary loads. |
 | Node.js | 22.12 | 22.6 or newer, for `--experimental-strip-types`. |
@@ -134,9 +134,14 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
   staged as a deletion plus an addition is listed as `removed` + `added`, as in
   the test repository. LoreHub does not infer a move from equal content hashes.
   In the same test revision, a new Blueprint has exactly the same bytes as the
-  old version of another one. A move staged with `lore file stage move` should
-  come through as `MOVE`; that path is unit-tested with Lore's event shape but
-  has not been seen live.
+  old version of another one. A move staged with `lore file stage move` comes
+  through as `MOVE` and is listed as `moved` with `previousPath`; this was
+  verified live (`lore` CLI 0.14.0+2389). A plain move has `contentChanged:
+  false` and is skipped. A move followed by an edit, committed together, has a
+  new content hash and is diffed. `lore file stage move <from> <to>` does not
+  move the file itself: the file must already be at `<to>` on disk. After it,
+  `lore stage <to>` printed "No changes staged" for the edit, but the commit
+  still recorded the edited content.
 - **Merge revisions** are listed against their first parent only.
 - **First revisions** are read through the revision delta, which has no content
   addresses. That doesn't matter today (added files are not diffed), but any
@@ -148,8 +153,9 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
   against an existing instance with `--instance`.
 - **Authentication** is Lore's own: the SDK uses whatever Lore's token store or
   `LORE_IDENTITY_TOKEN` / `LORE_ACCESS_TOKEN` provide. LoreHub adds no
-  authentication of its own. Only an unauthenticated local server has been
-  tested.
+  authentication of its own. Only servers without authentication have been
+  tested (a local demo server and a remote LAN server); a server that requires
+  login has not.
 - **Contents are read whole into memory**, one file at a time, through a temp
   file. There is no size limit or streaming.
 - **No retries.** A Lore failure is reported once, with Lore's error code and
