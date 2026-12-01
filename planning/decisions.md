@@ -15,8 +15,11 @@ Accepted entries describe existing owner-approved direction or implementation ac
 | D008 | Accepted | Precompute reports in a background worker; optional separate host, single-host deployment remains supported | Responsive web UI and accessible self-hosting. |
 | D009 | Accepted | Permanent planning branch; implementation branches never merge it; owner approves main merges | Independent review and clean main history. |
 | D010 | Proposed | Fastify, PostgreSQL/JSONB, Drizzle, Node runner, React/Vite | Candidate minimal stack; not yet selected. |
-| D011 | Proposed | Database-backed durable jobs and authenticated API polling/leases | Avoid extra broker and direct worker DB access; define contract first. |
+| D011 | Deferred proposal | Database-backed durable jobs and authenticated API polling/leases | Avoid extra broker and direct worker DB access; revisit after usable browser and measured needs. |
 | D012 | Deferred | Blackboard key ordering and inferred function replacements | Document limitations; preserve accurate raw events first. |
+
+| D013 | Accepted | Product-first milestone: read-only repository browser, history and commit pages before durable distributed jobs | Owner agreed on 2026-11-30. Validate actual user workflow and SDK/metadata needs before committing to infrastructure. |
+| D014 | Accepted | Browser-facing API may use lore-client for read-only metadata; heavy semantic report processing stays separate | A runner-only SDK design would unnecessarily complicate browsing; preserve the existing SDK wrapper boundary. |
 
 ## Governance
 Owner has final authority. Reviewer maintains planning, records evidence and proposals; implementation agent may propose changes but not edit planning. Public implementation docs live on main and evolve via normal feature/docs PRs. Do not publish private infrastructure data, credentials or private game assets. Record decisions explicitly before changing approved boundaries.
