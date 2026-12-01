@@ -25,5 +25,13 @@ Maintained by the independent reviewer with owner approval. Date: 2026-11-30. Co
 - Owner agreed to defer the distributed report pipeline and prioritize a minimal read-only Lore-backed browser and commit detail. Preserve the proposal for later; do not implement or merge it as the current architecture.
 - No change to the long-term optional remote-runner direction or existing technical debt. Stack choices remain unapproved.
 
+## Repository browser SDK probe — implementation-session report
+- Reported live read-only probe on a small sandbox with a Windows SDK client: repositoryList returns IDs/names (118 ms); branchList returns name/latest revision/creation time (28 ms); revisionHistory returns messages/timestamps (25 ms for small history); storage tree resolution/listing returns entry names, types, sizes and hashes (0–7 ms per step). These timings are not reviewer-measured and do not establish scalability.
+- fileHistory reportedly works for directories (8–37 ms per entry); defer the optional last-change column rather than make N+1 calls on initial navigation. A content hash alone cannot establish last-change identity across paths, branches or revisions.
+- Author is empty and branch creator unknown on the unauthenticated test server; authenticated author attribution remains untested. Visibility is not supplied by Lore in the probe; avoid invented authors or privacy badges.
+- Storage handle lifecycle is a design requirement: close in finally with the correct SDK argument; investigate safe concurrency and cleanup on failure. Probe reported a Windows file lock when closing incorrectly. Move-history continuity was inferred, not confirmed.
+- Reviewer recommendation (not a new approved decision): minimal read-only API and UI first; use server-side configured targets and revision-pinned reads. Preserve sanitized probe code/results and test real repository browsing; do not start caching, distributed jobs or accounts solely to fill optional UI fields.
+- Evidence: owner-shared implementation-session screenshot; raw probe script and logs not independently inspected. No new application changes reviewed.
+
 ## Next review gate
 Approve a minimal browser design covering actual Lore SDK read APIs, repository/branch/path/revision identity, pagination, trusted target configuration, API/UI boundaries and acceptance tests against the real sandbox server. Keep durable queues and runner registration out of scope. Review the code and evidence before merge.
