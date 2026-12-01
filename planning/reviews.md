@@ -40,5 +40,12 @@ Maintained by the independent reviewer with owner approval. Date: 2026-11-30. Co
 - Recommend allowing owner-approved scratch-only pushes for freshness and pagination tests. No writes to real repositories. Default limits are provisional, not benchmarks.
 - Evidence: source and PR docs inspected, no tests executed by reviewer. No PR approval or merge performed. Product-first roadmap and deferred runner milestone unchanged.
  
+## PR #5 — Second review (2026-12-01)
+- Reviewed revised proposal, findings and probe at `b4cb0bf`. All six prior review points addressed at design/probe level. Reported live evidence supports inclusive hash-based history pagination, remote branch heads and new hash reads from an existing bare clone. Revision numbers repeat across branches. Revised probe resolves roots per tree, checks closes and tracks late opens; no late operation was observed.
+- Verdict: recommend merging proposal and starting lore-client browsing after owner approval. No further design-only round required. Stack recommended for owner approval, not independently finalized here.
+- Implementation review checks: verify actual cloned repository ID against expected ID before marking complete; handle stale name-to-ID mapping and same-name recreation (including cache URLs); keep directory navigation pinned to a revision; bind continuation cursors to anchor or accurately document semantics; stop launching new SDK work after timeout and keep resources until cleanup; recover stale lock files and suspect mirrors safely; enforce loopback on API and dev server. Test these at the relevant implementation stage rather than expand scope.
+- Probe limitations: late cleanup has not been exercised; scratch-push guard is opt-in plus name suffix, not authorization. Use only explicitly approved scratch targets. PR description still describes older read-only probe and should be refreshed.
+- Unreachable-server mapping, merge history traversal, cross-process ordinary calls and Linux client remain unverified. Reviewer inspected the three files but did not execute tests, formally approve the PR or merge it.
+ 
 ## Next review gate
 Approve a minimal browser design covering actual Lore SDK read APIs, repository/branch/path/revision identity, pagination, trusted target configuration, API/UI boundaries and acceptance tests against the real sandbox server. Keep durable queues and runner registration out of scope. Review the code and evidence before merge.
