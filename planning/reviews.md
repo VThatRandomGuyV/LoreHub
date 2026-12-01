@@ -33,5 +33,12 @@ Maintained by the independent reviewer with owner approval. Date: 2026-11-30. Co
 - Reviewer recommendation (not a new approved decision): minimal read-only API and UI first; use server-side configured targets and revision-pinned reads. Preserve sanitized probe code/results and test real repository browsing; do not start caching, distributed jobs or accounts solely to fill optional UI fields.
 - Evidence: owner-shared implementation-session screenshot; raw probe script and logs not independently inspected. No new application changes reviewed.
 
+## PR #5 — Repository browser proposal (2026-12-01)
+- Reviewed all three changed files at head `9b20327`: browser design, SDK findings and probe. Design only; no application implementation. General stack and package boundaries recommended for owner approval.
+- Changes requested before implementation: pin history pagination and navigation to an immutable revision; verify cursor and branch semantics live; bind bare clones to server/repository identity and serialize first-use creation; prove freshness after pushes; bound queued work and ensure timed-out native operations retain ownership of resources until cleanup. Enforce loopback-only unauthenticated development access rather than merely warning on external bind. Do not assume a raw path/name is safe as a filesystem key.
+- Probe caveats: tree-close results are ignored; parallel test resolves a root node ID on one tree and reuses it for other handles; timed-out storage opens can leave a late handle untracked. Correct or qualify these before relying on them as general production guarantees.
+- Recommend allowing owner-approved scratch-only pushes for freshness and pagination tests. No writes to real repositories. Default limits are provisional, not benchmarks.
+- Evidence: source and PR docs inspected, no tests executed by reviewer. No PR approval or merge performed. Product-first roadmap and deferred runner milestone unchanged.
+ 
 ## Next review gate
 Approve a minimal browser design covering actual Lore SDK read APIs, repository/branch/path/revision identity, pagination, trusted target configuration, API/UI boundaries and acceptance tests against the real sandbox server. Keep durable queues and runner registration out of scope. Review the code and evidence before merge.
