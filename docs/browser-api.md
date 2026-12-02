@@ -1,0 +1,173 @@
+# LoreHub browser API (`apps/api`)
+
+Step 3 of the repository browser milestone (`docs/design/repository-browser.md`,
+section 9): a read-only JSON API over lore-client's `LoreBrowser`
+(`docs/lore-browser-client.md`), and its contract in `packages/api-types`.
+There is no web app yet, and no database, runner or authentication.
+
+## Running
+
+```sh
+cp apps/api/lorehub.config.example.json lorehub.config.json   # edit the server URL; git-ignored
+LOREHUB_CONFIG=lorehub.config.json npm run api
+# LoreHub API listening on http://127.0.0.1:4300
+```
+
+`LOREHUB_LOG_LEVEL` sets the log level (default `info`; `silent`, `warn`, ...).
+
+### Configuration
+
+| Key | Default | Rule |
+|---|---|---|
+| `listen.host` | `127.0.0.1` | Only `127.0.0.1`, `::1` or `localhost`: there is no authentication. |
+| `listen.port` | `4300` | 1 to 65535. |
+| `dataDir` | `.lorehub-data` | Relative to the configuration file's directory. Only one process may use it. |
+| `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
+| `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
+
+Unknown keys are refused, so a typo can't silently fall back to a default.
+The whole configuration, limits included, is checked before the data
+directory is touched. Exit codes: 2 for a missing or invalid configuration,
+1 when startup fails (data directory in use, port taken, invalid limits).
+
+### Shutdown
+
+On SIGINT or SIGTERM, the server stops accepting connections and finishes
+in-flight HTTP requests. It then closes the `LoreBrowser`, which waits for
+every Lore operation, including timed-out ones whose native calls are still
+running, before it releases the data directory lock. A second signal only
+reports what is still running. Nothing bounds the wait, because native calls
+can't be cancelled.
+
+A process killed outright leaves its lock file, and the next start refuses
+with a message that names the old process and says whether it still seems to
+run. Remove the lock file by hand once no LoreHub server uses the directory.
+On Windows, a signal sent from another process (`kill`, Task Manager) ends
+Node immediately; only Ctrl+C in its console takes the graceful path. The
+graceful path (`startApi().stop()`) is covered by tests.
+
+## Security
+
+- **Loopback only, in three places:**
+  - **At startup:** the configuration refuses any other listen host, and the
+    bound address is checked again after listening.
+  - **Per request, peer address:** it must be loopback (127.0.0.0/8 or `::1`,
+    also IPv4-mapped).
+  - **Per request, Host header:** it must be exactly `127.0.0.1:<port>`,
+    `localhost:<port>` or `[::1]:<port>`, case-insensitively, which blocks DNS
+    rebinding.
+
+  Otherwise the answer is 403 `forbidden_host`, for unknown routes too, before
+  anything else runs.
+- **Clients never supply URLs or local paths:** they name a configured server
+  id. `/api/servers` returns ids and labels only.
+- **File content is untrusted:** `/blob` always sends
+  `application/octet-stream`, `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: default-src 'none'; sandbox` and
+  `Content-Disposition: attachment`.
+- **Error messages are client-safe:** Lore's diagnostic detail, which may
+  contain local paths, is logged and never sent.
+- No request body is accepted (1 KiB body limit), and only GET (and the HEAD
+  Fastify adds for it) is routed.
+
+## Endpoints
+
+All under `/api`, read only. `rev` and `cursor` are full 64-character
+lower-case hashes. Branch names and paths go in query parameters. Each
+parameter may be given once.
+
+| Endpoint | Response (`@lorehub/api-types`) | Cache |
+|---|---|---|
+| `GET /health` | `Health`: Lore operations running, queued, and timed out but still running | `no-store` |
+| `GET /servers` | `ServerSummary[]` | `no-store` |
+| `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name | `no-store` |
+| `GET /repos/{server}/{repo}` | `RepositoryDetail` | `no-store` |
+| `GET /repos/{server}/{repo}/branches` | `BranchSummary[]`, default first | `no-store` |
+| `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch` | `no-store` |
+| `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) | immutable |
+| `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` | immutable |
+| `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) | immutable |
+| `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes; header `X-LoreHub-Repository-Id` | immutable |
+
+"Immutable" is `Cache-Control: private, max-age=31536000, immutable`, an HTTP
+header for the browser; there is no server-side cache. Every error is
+`no-store`. The Lore calls behind each endpoint are listed in
+`docs/lore-browser-client.md`.
+
+**History paging:** a page starts at `cursor`, or at `rev`, and includes it.
+Follow `nextCursor` for older pages. Pages depend only on their start hash, so
+they don't shift when someone pushes. A branch's history is
+`/resolve?branch=` followed by `/history/{revision}`.
+
+**Repository identity:** URLs name repositories by name. Responses for a hash
+carry `repositoryId` (`HistoryPage`, `RevisionDetail`, `TreeListing`,
+`ResolvedBranch`, and the blob header), and repository listings carry `id`. A
+client can therefore tell a cached response from a repository that was later
+replaced under the same name.
+
+## Errors
+
+`{ "error": { "code": string, "message": string } }`
+
+| HTTP | Code |
+|---|---|
+| 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request |
+| 403 | `forbidden_host` |
+| 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `revision_not_found`, `path_not_found` |
+| 409 | `not_a_directory`, `not_a_file` |
+| 413 | `too_large` (folder entries or file size over the limits) |
+| 500 | `internal_error`: a bug, logged with details |
+| 502 | `lore_unavailable` (Lore code 28), `lore_error` (any other Lore failure) |
+| 503 | `busy`, with `Retry-After: 1`: the queue is full, or the server is shutting down |
+| 504 | `timeout` |
+
+`not_found` and `internal_error` were added to the proposal's list. The
+proposal had no code for an unknown route or for an unexpected failure.
+
+## Structure
+
+| File | Role |
+|---|---|
+| `packages/api-types/src/index.ts` | The contract: types only. |
+| `apps/api/src/config.ts` | Loading and validating the configuration. |
+| `apps/api/src/server.ts` | `buildServer`: the `RepositoryBrowser` interface, loopback checks, routes, input checks, error mapping, headers. |
+| `apps/api/src/main.ts` | `startApi` (open, listen, verify the bound address, `stop()`) and `main` (configuration, signals). |
+
+The API reaches Lore only through `RepositoryBrowser`, which `LoreBrowser`
+implements; it never imports the SDK. Input is checked in the API and again in
+lore-client.
+
+## Tests
+
+- **`config.test.ts`:**
+  - defaults, and the example file;
+  - only loopback listen hosts;
+  - unknown keys and invalid values;
+  - `main` exits with 2 or 1 before creating a data directory.
+- **`server.test.ts`:** through Fastify's `inject` with a fake browser:
+  - the peer address and Host checks (unknown routes too), and a real socket
+    with a foreign Host header;
+  - each endpoint's call and cache headers;
+  - blob headers;
+  - 400 before any browser call;
+  - every error code's status, `no-store` and `Retry-After`;
+  - 500 and 404 handling.
+
+  With a real `LoreBrowser` over fake Lore calls: a stalled call gives 504,
+  then 503 `busy` while it holds its slot, then health returns to zero; and
+  Lore messages carrying local paths never reach a response.
+- **`main.test.ts`:**
+  - a real listen;
+  - a second instance on the same data directory refused;
+  - an idempotent `stop()` releasing the lock;
+  - a port in use failing startup and releasing the lock.
+- **`api-live.test.ts`**, with `LOREHUB_LORE_URL`: navigation from repository
+  list to branch, history pages, folder listing, file bytes and revision
+  details, and error codes from a real server (including an unreachable one).
+
+## Known limitations
+
+- No authentication. Loopback only, by design, until the security work of a
+  later milestone.
+- The production web app is not served yet (B-5); that comes with step 4.
+- Not run on Linux (T004).

@@ -1,0 +1,13 @@
+{
+  "name": "@lorehub/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Read-only HTTP API of the LoreHub repository browser (loopback only).",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@lorehub/api-types": "0.0.0",
+    "@lorehub/lore-client": "0.0.0",
+    "fastify": "5.12.8"
+  }
+}

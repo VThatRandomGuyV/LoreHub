@@ -1,0 +1,11 @@
+{
+  "name": "@lorehub/api-types",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The JSON contract of the LoreHub browser API, as TypeScript types only.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

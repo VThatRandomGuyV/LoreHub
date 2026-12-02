@@ -1,0 +1,269 @@
+// Route tests through Fastify's inject, with a fake RepositoryBrowser; and, for limits and
+// timeouts, a real LoreBrowser over fake Lore calls. No Lore server needed.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { InjectOptions } from "fastify";
+import { BrowseError, LoreBrowser, LoreCallError, type BrowseErrorCode, type BrowseSession } from "@lorehub/lore-client";
+import { allowedHosts, buildServer, isLoopbackAddress, type RepositoryBrowser } from "../src/server.ts";
+
+const PORT = 4300;
+const HOST = `127.0.0.1:${PORT}`;
+const ID = "01a22fa2fca773059f7dec58cbf7d177";
+const h = (n: number) => n.toString(16).padStart(64, "a");
+const SERVERS = [{ id: "local", label: "Local Lore", url: "lore://127.0.0.1:41337" }];
+
+/** A fake browser: records calls, returns canned data, or throws what `fail` says. */
+function fakeBrowser() {
+  const calls: string[] = [];
+  let fail: Error | null = null;
+  const go = async <T>(call: string, value: T): Promise<T> => {
+    calls.push(call);
+    if (fail) throw fail;
+    return value;
+  };
+  const browser: RepositoryBrowser = {
+    stats: () => ({ running: 1, queued: 2, timedOutStillRunning: 3 }),
+    repositories: s => go(`repositories ${s}`, [{ server: s, name: "game", id: ID }]),
+    repository: (s, n) => go(`repository ${s} ${n}`, { server: s, name: n, id: ID, description: "", defaultBranch: "main", createdAt: 5 }),
+    branches: (s, n) => go(`branches ${s} ${n}`, { repositoryId: ID, branches: [{ name: "main", id: "b", latestRevision: h(3), createdAt: null, isDefault: true }] }),
+    resolveBranch: (s, n, b) => go(`resolve ${s} ${n} ${b}`, { repositoryId: ID, branch: b, revision: h(3) }),
+    history: (s, n, a, p) => go(`history ${s} ${n} ${a.slice(0, 4)} ${p.cursor?.slice(0, 4) ?? "-"} ${p.limit}`,
+      { repositoryId: ID, anchor: a, revisions: [], nextCursor: null }),
+    revision: (s, n, r) => go(`revision ${s} ${n}`, { repositoryId: ID, revision: r, number: 3, parents: [], message: "m", timestamp: 1, author: null, base: null, changes: [], warnings: [], incomplete: false }),
+    tree: (s, n, r, p) => go(`tree ${s} ${n} "${p}"`, { repositoryId: ID, revision: r, path: p, entries: [] }),
+    blob: (s, n, r, p) => go(`blob ${s} ${n} "${p}"`, { repositoryId: ID, size: 5, bytes: new TextEncoder().encode("<b>x") }),
+  };
+  return { browser, calls, setFail: (e: Error | null) => { fail = e; } };
+}
+
+function setup(t: { after(fn: () => unknown): void }, browser = fakeBrowser()) {
+  const app = buildServer({ browser: browser.browser, servers: SERVERS, port: PORT });
+  t.after(() => app.close());
+  const get = (url: string, extra: Partial<InjectOptions> = {}) =>
+    app.inject({ method: "GET", url, headers: { host: HOST }, ...extra } as InjectOptions);
+  return { app, get, ...browser };
+}
+
+const errorOf = (body: string) => (JSON.parse(body) as { error: { code: string; message: string } }).error;
+
+// ---------------------------------------------------------------- loopback
+
+test("loopback addresses: 127.0.0.0/8 and ::1, also IPv4-mapped; nothing else", () => {
+  for (const a of ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"]) assert.ok(isLoopbackAddress(a), a);
+  for (const a of ["192.0.2.5", "::ffff:192.0.2.5", "0.0.0.0", "::", "", undefined, "128.0.0.1", "127.0.0.1.evil"]) assert.ok(!isLoopbackAddress(a), String(a));
+  assert.deepEqual([...allowedHosts(4300)], ["127.0.0.1:4300", "localhost:4300", "[::1]:4300"]);
+});
+
+test("requests from a non-loopback peer are refused before anything else, unknown routes included", async t => {
+  const { get, calls } = setup(t);
+  for (const url of ["/api/servers", "/api/servers/local/repositories", "/nothing-here"]) {
+    const r = await get(url, { remoteAddress: "192.168.1.20" });
+    assert.equal(r.statusCode, 403, url);
+    assert.equal(errorOf(r.body).code, "forbidden_host");
+  }
+  assert.equal((await get("/api/servers", { remoteAddress: "::ffff:127.0.0.1" })).statusCode, 200);
+  assert.deepEqual(calls, []);
+});
+
+test("the Host header must name the loopback listen address and port (DNS rebinding)", async t => {
+  const { get, calls } = setup(t);
+  for (const host of ["evil.example:4300", "evil.example", "127.0.0.1", "127.0.0.1:9999", "localhost:80", "[::1]:1", "127.0.0.1:4300.evil.example"]) {
+    const r = await get("/api/servers/local/repositories", { headers: { host } });
+    assert.equal(r.statusCode, 403, host);
+  }
+  for (const host of ["127.0.0.1:4300", "localhost:4300", "LocalHost:4300", "[::1]:4300"]) {
+    assert.equal((await get("/api/servers", { headers: { host } })).statusCode, 200, host);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("over a real socket: the server answers 127.0.0.1 and refuses a foreign Host header", async t => {
+  const port = await new Promise<number>(resolve => {
+    const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
+  });
+  const app = buildServer({ browser: fakeBrowser().browser, servers: SERVERS, port });
+  t.after(() => app.close());
+  await app.listen({ host: "127.0.0.1", port });
+  const status = (host: string) => new Promise<number>((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path: "/api/health", headers: { host } }, res => { res.resume(); resolve(res.statusCode!); });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(await status(`127.0.0.1:${port}`), 200);
+  assert.equal(await status(`rebound.example:${port}`), 403);
+});
+
+// ---------------------------------------------------------------- routes
+
+test("health and servers come from the process, not Lore", async t => {
+  const { get, calls } = setup(t);
+  const health = await get("/api/health");
+  assert.deepEqual(health.json(), { ok: true, loreCallsRunning: 1, loreCallsQueued: 2, timedOutStillRunning: 3 });
+  assert.deepEqual((await get("/api/servers")).json(), [{ id: "local", label: "Local Lore" }]);
+  assert.equal(JSON.stringify((await get("/api/servers")).json()).includes("lore://"), false, "server URLs are never sent");
+  assert.deepEqual(calls, []);
+});
+
+test("each endpoint calls the browser once with its parameters, with the right cache headers", async t => {
+  const { get, calls } = setup(t);
+  const cases: [string, string, string][] = [
+    ["/api/servers/local/repositories", "repositories local", "no-store"],
+    ["/api/repos/local/game", "repository local game", "no-store"],
+    ["/api/repos/local/game/branches", "branches local game", "no-store"],
+    ["/api/repos/local/game/resolve?branch=feature%2Fx", "resolve local game feature/x", "no-store"],
+    [`/api/repos/local/game/history/${h(3)}`, "history local game aaaa - 30", "private, max-age=31536000, immutable"],
+    [`/api/repos/local/game/history/${h(3)}?cursor=${h(1)}&limit=2`, "history local game aaaa aaaa 2", "private, max-age=31536000, immutable"],
+    [`/api/repos/local/game/revisions/${h(3)}`, "revision local game", "private, max-age=31536000, immutable"],
+    [`/api/repos/local/game/tree/${h(3)}`, `tree local game ""`, "private, max-age=31536000, immutable"],
+    [`/api/repos/local/game/tree/${h(3)}?path=Content%2FAI`, `tree local game "Content/AI"`, "private, max-age=31536000, immutable"],
+    [`/api/repos/local/game/blob/${h(3)}?path=Docs/notes.txt`, `blob local game "Docs/notes.txt"`, "private, max-age=31536000, immutable"],
+  ];
+  for (const [url, call, cache] of cases) {
+    calls.length = 0;
+    const r = await get(url);
+    assert.equal(r.statusCode, 200, url);
+    assert.deepEqual(calls, [call], url);
+    assert.equal(r.headers["cache-control"], cache, url);
+    assert.equal(r.headers["x-content-type-options"], "nosniff", url);
+  }
+  assert.deepEqual((await get("/api/repos/local/game/branches")).json(), [{ name: "main", id: "b", latestRevision: h(3), createdAt: null, isDefault: true }]);
+  assert.equal((await get(`/api/repos/local/game/tree/${h(3)}`)).json().repositoryId, ID);
+});
+
+test("file content is served as untrusted bytes, never interpreted", async t => {
+  const { get } = setup(t);
+  const r = await get(`/api/repos/local/game/blob/${h(3)}?path=Docs/a%20b.html`);
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.headers["content-type"], "application/octet-stream");
+  assert.equal(r.headers["content-length"], "4");
+  assert.equal(r.headers["x-content-type-options"], "nosniff");
+  assert.equal(r.headers["content-security-policy"], "default-src 'none'; sandbox");
+  assert.equal(r.headers["content-disposition"], "attachment; filename*=UTF-8''a%20b.html");
+  assert.equal(r.headers["x-lorehub-repository-id"], ID);
+  assert.equal(r.body, "<b>x");
+});
+
+test("invalid input is 400 bad_request and never reaches the browser", async t => {
+  const { get, calls } = setup(t);
+  const urls = [
+    "/api/repos/local/game/history/main@2",
+    `/api/repos/local/game/history/${"0".repeat(64)}`,
+    `/api/repos/local/game/history/${h(3).toUpperCase()}`,
+    `/api/repos/local/game/history/${h(3)}?cursor=abc`,
+    `/api/repos/local/game/history/${h(3)}?limit=0`,
+    `/api/repos/local/game/history/${h(3)}?limit=101`,
+    `/api/repos/local/game/history/${h(3)}?limit=1.5`,
+    `/api/repos/local/game/history/${h(3)}?limit=1&limit=2`,
+    `/api/repos/local/game/tree/${h(3)}?path=../secret`,
+    `/api/repos/local/game/tree/${h(3)}?path=%2Fetc`,
+    `/api/repos/local/game/tree/${h(3)}?path=a%5Cb`,
+    `/api/repos/local/game/tree/${h(3)}?path=a//b`,
+    `/api/repos/local/game/tree/${h(3)}?path=a&path=b`,
+    `/api/repos/local/game/blob/${h(3)}`,
+    `/api/repos/local/game/blob/${h(3)}?path=`,
+    "/api/repos/local/game/resolve",
+  ];
+  for (const url of urls) {
+    const r = await get(url);
+    assert.equal(r.statusCode, 400, url);
+    assert.equal(errorOf(r.body).code, "bad_request", url);
+    assert.equal(r.headers["cache-control"], "no-store", url);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("browser errors map to the documented status codes, with no-store and client-safe messages", async t => {
+  const fake = fakeBrowser();
+  const { get } = setup(t, fake);
+  const expected: [BrowseErrorCode, number][] = [
+    ["bad_request", 400], ["unknown_server", 404], ["repository_not_found", 404], ["branch_not_found", 404],
+    ["revision_not_found", 404], ["path_not_found", 404], ["not_a_directory", 409], ["not_a_file", 409],
+    ["too_large", 413], ["busy", 503], ["lore_unavailable", 502], ["lore_error", 502], ["timeout", 504],
+  ];
+  for (const [code, status] of expected) {
+    fake.setFail(new BrowseError(code, `message for ${code}`, { detail: "C:\\Users\\someone\\.lorehub-data\\clones\\x" }));
+    const r = await get(`/api/repos/local/game/tree/${h(3)}`); // an immutable route: errors must still be no-store
+    assert.equal(r.statusCode, status, code);
+    assert.deepEqual(r.json(), { error: { code, message: `message for ${code}` } });
+    assert.equal(r.headers["cache-control"], "no-store", code);
+    assert.equal(r.headers["retry-after"], code === "busy" ? "1" : undefined, code);
+    assert.ok(!r.body.includes("Users"), code);
+  }
+});
+
+test("unexpected errors are 500 internal_error without details; unknown routes and methods are 404 not_found", async t => {
+  const fake = fakeBrowser();
+  const { get, app } = setup(t, fake);
+  fake.setFail(new Error("secret detail at C:\\data"));
+  const r = await get("/api/repos/local/game");
+  assert.equal(r.statusCode, 500);
+  assert.deepEqual(r.json(), { error: { code: "internal_error", message: "unexpected server error" } });
+  for (const [method, url] of [["GET", "/api/nope"], ["GET", "/"], ["POST", "/api/servers"], ["DELETE", "/api/repos/local/game"]] as const) {
+    const res = await app.inject({ method, url, headers: { host: HOST } });
+    assert.equal(res.statusCode, 404, `${method} ${url}`);
+    assert.equal(errorOf(res.body).code, "not_found");
+  }
+});
+
+// ---------------------------------------------------------------- limits and timeouts through a real LoreBrowser
+
+test("a stalled Lore call: 504 for its caller, 503 busy while it keeps its slot, then the slot is freed", async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), "lorehub-api-test-"));
+  let release!: () => void;
+  const stalled = new Promise<void>(r => { release = r; });
+  const session = (): BrowseSession => ({
+    branches: async () => { await stalled; return []; },
+    repository: async () => ({ id: ID, name: "game", remoteUrl: "", defaultBranchName: "main", description: "", created: 0 }),
+  }) as unknown as BrowseSession;
+  const browser = LoreBrowser.open({
+    dataDir, servers: [{ id: "local", url: "lore://127.0.0.1:41337" }],
+    limits: { maxConcurrentLoreCalls: 1, maxQueuedLoreCalls: 0, requestTimeoutMs: 100 },
+    lockEnvironment: { pid: 1, hostname: "test", isAlive: () => true },
+    lister: async () => [{ id: ID, name: "game" }],
+    cloner: async (_url, path) => { mkdirSync(path, { recursive: true }); return { repositoryId: ID }; },
+    session,
+  });
+  const app = buildServer({ browser, servers: SERVERS, port: PORT });
+  t.after(async () => { await app.close(); await browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  const get = (url: string) => app.inject({ method: "GET", url, headers: { host: HOST } });
+
+  const t0 = performance.now();
+  const first = await get("/api/repos/local/game/branches");
+  assert.equal(first.statusCode, 504);
+  assert.equal(errorOf(first.body).code, "timeout");
+  assert.ok(performance.now() - t0 < 2000);
+  assert.deepEqual((await get("/api/health")).json(), { ok: true, loreCallsRunning: 1, loreCallsQueued: 0, timedOutStillRunning: 1 });
+
+  const busy = await get("/api/repos/local/game/branches");
+  assert.equal(busy.statusCode, 503);
+  assert.equal(busy.headers["retry-after"], "1");
+
+  release();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual((await get("/api/health")).json(), { ok: true, loreCallsRunning: 0, loreCallsQueued: 0, timedOutStillRunning: 0 });
+});
+
+test("Lore failures carrying local paths never reach the response body", async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), "lorehub-api-test-"));
+  const browser = LoreBrowser.open({
+    dataDir, servers: [{ id: "local", url: "lore://127.0.0.1:41337" }],
+    lockEnvironment: { pid: 1, hostname: "test", isAlive: () => true },
+    lister: async (_url, workingDirectory) => { throw new LoreCallError("repository list", 28, `Disconnected; in ${workingDirectory}`); },
+  });
+  const app = buildServer({ browser, servers: SERVERS, port: PORT });
+  t.after(async () => { await app.close(); await browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  for (const url of ["/api/servers/local/repositories", "/api/repos/local/game", "/api/servers/elsewhere/repositories"]) {
+    const r = await app.inject({ method: "GET", url, headers: { host: HOST } });
+    assert.ok(!r.body.includes(dataDir) && !r.body.includes(dataDir.replaceAll("\\", "/")), url);
+    assert.ok(!r.body.includes("Disconnected"), url);
+  }
+  const r = await app.inject({ method: "GET", url: "/api/servers/local/repositories", headers: { host: HOST } });
+  assert.deepEqual([r.statusCode, errorOf(r.body).code], [502, "lore_unavailable"]);
+  const unknown = await app.inject({ method: "GET", url: "/api/servers/elsewhere/repositories", headers: { host: HOST } });
+  assert.deepEqual([unknown.statusCode, errorOf(unknown.body).code], [404, "unknown_server"]);
+});
