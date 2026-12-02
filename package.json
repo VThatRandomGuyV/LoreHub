@@ -14,8 +14,10 @@
     "diff": "node --experimental-strip-types --no-warnings apps/cli/src/lorehub-diff.ts",
     "lore": "node --experimental-strip-types --no-warnings apps/cli/src/lorehub-lore.ts",
     "api": "node --experimental-strip-types --no-warnings apps/api/src/main.ts",
+    "web:dev": "npm run dev --workspace @lorehub/web",
+    "web:build": "npm run build --workspace @lorehub/web",
     "test": "node --experimental-strip-types --no-warnings --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p apps/web && tsc --noEmit -p apps/web/tsconfig.node.json"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

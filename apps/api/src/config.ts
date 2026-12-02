@@ -15,6 +15,9 @@ import type { BrowseLimits, ServerTarget } from "@lorehub/lore-client";
 /** The only hosts the API may listen on. There is no authentication in this milestone. */
 export const LOOPBACK_LISTEN_HOSTS = ["127.0.0.1", "::1", "localhost"] as const;
 
+/** Server ids that would collide with the web app's URLs (/api/..., /assets/...), whose routes start with a server id. */
+export const RESERVED_SERVER_IDS = ["api", "assets"] as const;
+
 export interface ConfiguredServer extends ServerTarget { label: string }
 
 export interface ApiConfig {
@@ -23,6 +26,8 @@ export interface ApiConfig {
   dataDir: string;
   servers: ConfiguredServer[];
   limits: Partial<BrowseLimits>;
+  /** The built web app to serve (absolute), or null for the default, apps/web/dist, when it exists. */
+  webDir: string | null;
 }
 
 export class ConfigError extends Error {
@@ -68,7 +73,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -88,11 +93,17 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     if (!isObject(s)) throw new ConfigError(`servers[${i}] must be an object`);
     onlyKeys(s, ["id", "label", "url"], `servers[${i}]`);
     if (typeof s.id !== "string") throw new ConfigError(`servers[${i}].id must be a string`);
+    if ((RESERVED_SERVER_IDS as readonly string[]).includes(s.id.toLowerCase())) {
+      throw new ConfigError(`servers[${i}].id must not be ${RESERVED_SERVER_IDS.map(r => `"${r}"`).join(" or ")}: the web app's URLs start with the server id`);
+    }
     if (typeof s.url !== "string") throw new ConfigError(`servers[${i}].url must be a string`);
     const label = field(s, "label", `servers[${i}].`) ?? s.id;
     if (typeof label !== "string" || label.trim() === "" || label.length > 100) throw new ConfigError(`servers[${i}].label must be a non-empty string of at most 100 characters`);
     return { id: s.id, label, url: s.url };
   });
+
+  const webDir = field(json, "webDir", "");
+  if (webDir !== undefined && (typeof webDir !== "string" || webDir.trim() === "")) throw new ConfigError("webDir must be a non-empty path");
 
   const limits = field(json, "limits", "") ?? {};
   if (!isObject(limits)) throw new ConfigError("limits must be an object");
@@ -105,5 +116,6 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     dataDir: resolve(baseDir, dataDir),
     servers,
     limits: limits as Partial<BrowseLimits>,
+    webDir: webDir === undefined ? null : resolve(baseDir, webDir as string),
   };
 }

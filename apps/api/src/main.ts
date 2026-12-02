@@ -14,11 +14,16 @@
  * is still running. Killing the process outright leaves the lock file, which
  * must then be removed by hand (docs/lore-browser-client.md, Lock).
  */
-import { pathToFileURL } from "node:url";
+import { existsSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { LoreBrowser, observeLoreCalls } from "@lorehub/lore-client";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildServer, isLoopbackAddress } from "./server.ts";
+import { loadWebApp, type WebApp } from "./web.ts";
+
+/** Where `npm run web:build` puts the web app; served when it exists and no webDir is configured. */
+export const DEFAULT_WEB_DIR = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 
 /**
  * A native Lore call at least this long is logged as a warning; every call is logged at
@@ -29,6 +34,8 @@ export const SLOW_LORE_CALL_MS = 5000;
 export interface RunningApi {
   /** The bound address, e.g. http://127.0.0.1:4300. */
   url: string;
+  /** Whether the web app is served (false: API only, the build was not found). */
+  servesWebApp: boolean;
   browser: LoreBrowser;
   /**
    * Stop accepting connections, finish in-flight HTTP requests, then close the
@@ -45,6 +52,11 @@ export interface RunningApi {
  * closes it again, so a later start can take the directory.
  */
 export async function startApi(config: ApiConfig, logLevel = "info"): Promise<RunningApi> {
+  // The web app first, before the data directory is locked: a configured webDir must load;
+  // the default build is optional (API only when it hasn't been built).
+  const webDir = config.webDir ?? DEFAULT_WEB_DIR;
+  const web: WebApp | null = config.webDir !== null || existsSync(webDir) ? loadWebApp(webDir) : null;
+
   // LoreBrowser diagnostics go to the server's log once it exists.
   let log = (message: string) => console.warn(message);
   const browser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
@@ -68,7 +80,7 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
   };
 
   try {
-    const built = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel } });
+    const built = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel }, web });
     server = built;
     log = message => built.log.warn(message);
     // Each native call's duration (operation names only, never paths).
@@ -85,7 +97,7 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
       throw new Error(`bound to a non-loopback address (${JSON.stringify(address)})`);
     }
     const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
-    return { url: `http://${host}:${address.port}`, browser, stop };
+    return { url: `http://${host}:${address.port}`, servesWebApp: web !== null, browser, stop };
   } catch (e) {
     await stop();
     throw e;
@@ -114,6 +126,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     return 1;
   }
   console.log(`LoreHub API listening on ${api.url}`);
+  console.log(api.servesWebApp ? `LoreHub web app at ${api.url}/` : "web app not built (npm run web:build): serving the API only");
 
   return new Promise<number>(resolve => {
     let signalled = false;

@@ -1,0 +1,136 @@
+// The web app's API client: response checks, repository identity across responses, error
+// mapping. A fake fetch stands in for the API; no server, no DOM.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ApiFailure, apiPaths, createApi } from "../src/lib/api.ts";
+import { IdentityMismatchError, RepositoryIdentities } from "../src/lib/identity.ts";
+
+const ID = "01a22fa2fca773059f7dec58cbf7d177";
+const OTHER = "ffffffffffffffffffffffffffffffff";
+const h = (n: number) => n.toString(16).padStart(64, "a");
+
+type Reply = { status?: number; body?: unknown; raw?: string; type?: string; headers?: Record<string, string> };
+
+function fakeApi(routes: Record<string, Reply | (() => Reply)>) {
+  const requested: Array<{ url: string; init: RequestInit }> = [];
+  const identities = new RepositoryIdentities();
+  const fetchImpl = async (url: string, init: RequestInit) => {
+    requested.push({ url, init });
+    const route = routes[url];
+    if (!route) throw new TypeError("Failed to fetch");
+    const r = typeof route === "function" ? route() : route;
+    const body = r.raw ?? JSON.stringify(r.body);
+    return new Response(body, { status: r.status ?? 200, headers: { "content-type": r.type ?? "application/json; charset=utf-8", ...r.headers } });
+  };
+  return { api: createApi(fetchImpl, identities), identities, requested };
+}
+
+const tree = (id: string, rev = h(1), path = "") => ({ body: { repositoryId: id, revision: rev, path, entries: [{ name: "a.txt", path: path ? `${path}/a.txt` : "a.txt", kind: "file", size: 3, contentId: "x" }] } });
+const branches = (id: string) => ({ body: { repositoryId: id, branches: [{ name: "main", id: "b", latestRevision: h(1), createdAt: null, isDefault: true }] } });
+
+test("URLs encode server, repository and query values; the root path is left out", () => {
+  assert.equal(apiPaths.repository("local", "my game/x"), "/api/repos/local/my%20game%2Fx");
+  assert.equal(apiPaths.tree("local", "g", h(1), ""), `/api/repos/local/g/tree/${h(1)}`);
+  assert.equal(apiPaths.tree("local", "g", h(1), "Content/A B&c"), `/api/repos/local/g/tree/${h(1)}?path=Content%2FA+B%26c`);
+  assert.equal(apiPaths.history("local", "g", h(1), null, 30), `/api/repos/local/g/history/${h(1)}?limit=30`);
+  assert.equal(apiPaths.history("local", "g", h(1), h(2), 30), `/api/repos/local/g/history/${h(1)}?cursor=${h(2)}&limit=30`);
+});
+
+test("requests are same-origin, uncached and refuse redirects", async () => {
+  const { api, requested } = fakeApi({ "/api/servers": { body: [{ id: "local", label: "Local" }] } });
+  assert.deepEqual(await api.servers(), [{ id: "local", label: "Local" }]);
+  const init = requested[0]!.init;
+  assert.deepEqual([init.credentials, init.cache, init.redirect], ["same-origin", "no-store", "error"]);
+});
+
+test("the first repository id seen is expected from every later response about that repository", async () => {
+  let id = ID;
+  const { api, identities } = fakeApi({
+    [apiPaths.branches("local", "game")]: () => branches(id),
+    [apiPaths.tree("local", "game", h(1), "")]: () => tree(id),
+    [apiPaths.blob("local", "game", h(1), "a.txt")]: () => ({ raw: "abc", type: "application/octet-stream", headers: { "x-lorehub-repository-id": id } }),
+    [apiPaths.tree("local", "other", h(1), "")]: () => tree(OTHER),
+  });
+  await api.branches("local", "game");
+  await api.tree("local", "game", h(1), "");
+  assert.equal(identities.get("local", "game"), ID);
+
+  id = OTHER; // the repository was replaced under the same name
+  await assert.rejects(api.tree("local", "game", h(1), ""), (e: unknown) =>
+    e instanceof IdentityMismatchError && e.expected === ID && e.actual === OTHER && e.repo === "game" && e.server === "local");
+  await assert.rejects(api.blob("local", "game", h(1), "a.txt"), IdentityMismatchError, "the blob header is checked too");
+  await assert.rejects(api.branches("local", "game"), IdentityMismatchError);
+
+  await api.tree("local", "other", h(1), ""); // other repositories are independent
+
+  identities.forget("local", "game"); // "start over"
+  assert.equal((await api.tree("local", "game", h(1), "")).repositoryId, OTHER);
+});
+
+test("the repository list's ids are checked too, and forgetServer resets them", async () => {
+  let id = ID;
+  const { api, identities } = fakeApi({ "/api/servers/local/repositories": () => ({ body: [{ server: "local", name: "game", id }] }) });
+  await api.repositories("local");
+  id = OTHER;
+  await assert.rejects(api.repositories("local"), IdentityMismatchError);
+  identities.forgetServer("local");
+  assert.equal((await api.repositories("local"))[0]!.id, OTHER);
+});
+
+test("a response must answer the request: revision, folder, anchor and start of page", async () => {
+  const { api } = fakeApi({
+    [apiPaths.tree("local", "g", h(1), "")]: tree(ID, h(2)),
+    [apiPaths.tree("local", "g", h(1), "Docs")]: tree(ID, h(1), "Other"),
+    [apiPaths.history("local", "g", h(1), null, 30)]: { body: { repositoryId: ID, anchor: h(9), revisions: [], nextCursor: null } },
+    [apiPaths.history("local", "g", h(1), h(2), 30)]: { body: { repositoryId: ID, anchor: h(1), revisions: [{ revision: h(3), number: 1, parents: [], message: null, timestamp: null, author: null }], nextCursor: null } },
+    [apiPaths.repository("local", "g")]: { body: { server: "local", name: "other", id: ID, description: "", defaultBranch: "main", createdAt: null } },
+  });
+  for (const p of [api.tree("local", "g", h(1), ""), api.tree("local", "g", h(1), "Docs"), api.history("local", "g", h(1), null, 30),
+    api.history("local", "g", h(1), h(2), 30), api.repository("local", "g")]) {
+    await assert.rejects(p, (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response");
+  }
+});
+
+test("malformed responses become invalid_response, never a crash later", async () => {
+  const bad: Reply[] = [
+    { raw: "not json" },
+    { raw: "<html>", type: "text/html" },
+    { body: { repositoryId: ID, revision: h(1), path: "", entries: [{ name: 5 }] } },
+    { body: { repositoryId: "not-an-id", revision: h(1), path: "", entries: [] } },
+    { body: { repositoryId: ID, revision: "abc", path: "", entries: [] } },
+    { body: { repositoryId: ID, revision: h(1), path: "", entries: [{ name: "a", path: "a", kind: "socket", size: 1, contentId: "" }] } },
+    { body: [] },
+  ];
+  for (const reply of bad) {
+    const { api } = fakeApi({ [apiPaths.tree("local", "g", h(1), "")]: reply });
+    await assert.rejects(api.tree("local", "g", h(1), ""), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", JSON.stringify(reply));
+  }
+  const { api } = fakeApi({ [apiPaths.blob("local", "g", h(1), "a")]: { raw: "x", type: "application/octet-stream" } });
+  await assert.rejects(api.blob("local", "g", h(1), "a"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", "a blob without its repository id");
+});
+
+test("API errors keep their code, status and message; unknown error bodies and network failures are told apart", async () => {
+  const { api } = fakeApi({
+    "/api/servers/local/repositories": { status: 502, body: { error: { code: "lore_unavailable", message: "could not connect to the Lore server" } } },
+    "/api/servers/x/repositories": { status: 500, raw: "<html>proxy error</html>", type: "text/html" },
+    "/api/servers/y/repositories": { status: 418, body: { error: { code: "teapot", message: "?" } } },
+  });
+  await assert.rejects(api.repositories("local"), (e: unknown) =>
+    e instanceof ApiFailure && e.code === "lore_unavailable" && e.status === 502 && e.message === "could not connect to the Lore server");
+  await assert.rejects(api.repositories("x"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response" && e.status === 500);
+  await assert.rejects(api.repositories("y"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response");
+  await assert.rejects(api.repositories("unrouted"), (e: unknown) => e instanceof ApiFailure && e.code === "network" && e.status === null);
+});
+
+test("a cancelled request is passed through, not reported as a network failure", async () => {
+  const controller = new AbortController();
+  const api = createApi(async () => { controller.abort(); throw new DOMException("aborted", "AbortError"); }, new RepositoryIdentities());
+  await assert.rejects(api.servers(controller.signal), (e: unknown) => e instanceof DOMException && e.name === "AbortError");
+});
+
+test("file bytes arrive unchanged with the repository id from the header", async () => {
+  const bytes = new Uint8Array([0, 1, 2, 255]);
+  const api = createApi(async () => new Response(bytes, { headers: { "content-type": "application/octet-stream", "x-lorehub-repository-id": ID } }), new RepositoryIdentities());
+  const blob = await api.blob("local", "g", h(1), "bin/x.dat");
+  assert.deepEqual([blob.repositoryId, [...blob.bytes]], [ID, [0, 1, 2, 255]]);
+});

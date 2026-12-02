@@ -10,12 +10,27 @@ An npm workspaces monorepo:
 | `packages/core` | Shared contracts: file changes, the file handler interface, the commit report. |
 | `packages/uasset-diff` | The `.uasset` differ. Standalone: no editor, no Lore, no network. |
 | `packages/lore-client` | Reads a Lore revision's changed files through Epic's official Lore SDK. |
+| `packages/api-types` | The browser API's JSON contract (types only). |
+| `apps/api` | The read-only browser API (`docs/browser-api.md`); also serves the web app. |
+| `apps/web` | The repository browser web app (`docs/web-app.md`). |
 | `apps/cli` | `lorehub-diff` and `lorehub-lore`. |
 | `scripts/` | Development scripts (seeding a Lore test repository). |
 | `docs/` | Design notes, format support, the Lore integration. |
 
-Requires Node 22.6 or newer. Run `npm install` first. `npm test` runs the tests
-and `npm run typecheck` checks types.
+Requires Node 22.6 or newer (22.12 or newer to build the web app). Run
+`npm install` first. `npm test` runs the tests and `npm run typecheck` checks
+types.
+
+## Repository browser (private, loopback only)
+
+```sh
+cp apps/api/lorehub.config.example.json lorehub.config.json   # set your Lore server; git-ignored
+npm run web:build
+LOREHUB_CONFIG=lorehub.config.json npm run api                # open http://127.0.0.1:4300/
+```
+
+There is no authentication: the API and the dev server listen on loopback only.
+See `docs/web-app.md` and `docs/browser-api.md`.
 
 ## `lorehub-diff` (spike)
 
