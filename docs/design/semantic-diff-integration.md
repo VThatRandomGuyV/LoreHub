@@ -1,10 +1,25 @@
 # Proposal: semantic diff reports on revision pages
 
-Status: **Proposed, not approved.** For independent review and owner decision
-before any API or UI implementation. Code baseline: main `324420e` (PR #9),
-plus the browser follow-ups in the same PR as this document. Choices marked
-**SD-n** are decisions requested in section 12. They are not approved by being
-written here.
+Status: **Proposed, revised after the review of PR #11 (F018–F025). Not
+approved.** For independent review and owner decision before any generator,
+API or UI implementation.
+
+- Code baseline: main `324420e` (PR #9), plus the browser follow-ups in PR #11.
+- Decisions marked **SD-n** are requested in section 13. They are not approved
+  by being written here.
+
+**Changes since the first version (`5e9ec7f`)**
+
+| Finding | Change | Sections |
+|---|---|---|
+| F018 | Reports are replaceable by an explicit command, and every stored report carries a generation id. The UI treats a lookup as per-visit data (fetched on entry, fixed during the visit, "Reload report"), not as immutable revision data. | 4, 5.6, 9.4 |
+| F019 | The file budget and the size check run *before* content is read: core options plus a lazy size from the revision tree. The parent owns the work directory, kills and *waits for* the worker, then cleans up. Limits are classed as hard, pre-checks or post-checks, and native-memory and disk risks are stated as open. | 3, 5.3, 5.4, 8 |
+| F020 | Report lookups resolve the name to an id with a fresh `repositoryList` (no TTL map). The page reconciles the lookup's id with the revision detail's. A test covers recreation inside the 30 s map TTL. | 4.2, 7.1, 14 |
+| F021 | Bounded reads through a file descriptor; trusted store ownership; no links at any level; an aggregate response-byte budget; a global parse semaphore; byte-budgeted caches. Identity fields are never truncated. | 5.7, 7.2, 7.4, 8 |
+| F022 | A validation table: unique entries, coherent kind, `contentChanged`, move and copy sources, processing and handler status. Events report the original count and the shown count. Events keep the graph id. | 6, 7.3 |
+| F023 | Text diffs tell apart identical bytes, BOM changes, line-ending-only changes and final-newline changes. Myers is bounded in lines, edit distance, trace memory and wall time. | 9.5 |
+| F024 | Operational diagnostics never enter a stored report: outcomes carry codes with fixed messages. Repository content and diagnostics are separated. Publication fails closed if a forbidden string appears. | 5.5, 7.5, 11 |
+| F025 | The expected repository id is given up front. The lock is taken before any Lore call. The worker verifies identity before listing or reading, and the parent rechecks it before publishing. Processor version and limit profile are separate, and limits only ever produce explicit limit-coded outcomes. | 4.3, 5.2, 5.6 |
 
 ## 1. Goal and scope
 
@@ -18,163 +33,346 @@ Show the existing semantic diff of a revision on its revision page:
 
 **In scope**
 
-- Reading reports produced by the **existing** report code. That code is
-  `loreReport` in `apps/cli`, which runs `openRevision` (lore-client),
-  `buildCommitReport` (core) and `uassetHandler` (uasset-diff).
-- Generating reports only by an explicit, bounded local command, run in its
-  own process. A page request never generates a report.
+- Reports produced by the **existing** report code: `loreReport` in
+  `apps/cli`, which runs `openRevision` (lore-client), `buildCommitReport`
+  (core) and `uassetHandler` (uasset-diff).
+- Small, additive options in core and lore-client so that the limits apply
+  before content is read (section 3).
+- Generation only by an explicit local command, in its own process. A page
+  request never generates a report.
 - One read-only API endpoint, the revision page UI, and client-side text
   diffs over the existing blob endpoint.
 
-**Out of scope** (owner restrictions)
+**Out of scope**
 
 - PostgreSQL, Drizzle, durable job queues, remote runners.
 - Automatic revision discovery, authentication.
 - New Unreal parser features, and any second differ.
-- Any HTTP endpoint that writes or starts work, in the first implementation.
-  SD-9 describes an optional later trigger.
+- Any HTTP endpoint that writes or starts work (SD-9, deferred).
 
 **Unchanged**
 
-- The loopback-only rules (bind, peer address, Host header).
-- No-store HTTP responses.
-- The package boundaries in `docs/design/repository-browser.md`, section 2.
-- The `lorehub.commit-report/v1` schema.
+- The loopback-only rules and no-store responses.
+- The package boundaries of `docs/design/repository-browser.md`, section 2.
+
+The design is sized for a private, manually operated prototype on one
+machine. Where a hard guarantee would need OS-level infrastructure (cgroups,
+job objects, quotas), the design says so and leaves the risk open rather than
+building that infrastructure now.
 
 ## 2. What exists today
 
-| Piece | Where | What it gives this design |
+| Piece | Where | Relevant behaviour |
 |---|---|---|
-| `CommitReport` v1 | `packages/core/src/index.ts` | Repository id, revision, parents, `base` (first parent), files sorted by path with `kind`, `previousPath`, `contentChanged`, `processing.status` (`diffed`, `skipped`, `unsupported`, `error`) and the handler output. Report `status` is `ok`, `partial` or `error`. |
-| `HandlerOutput` | core | `status` (`ok`, `partial`, `unsupported`, `error`), `summary` lines, `warnings`, and `result`: for `.uasset`/`.umap`, the differ's `DiffResult`. |
-| `DiffResult` | `packages/uasset-diff/src/files.ts` | `before`/`after` asset (`path`, `class`, `engine`), `changes`: typed events (`events.ts`) each with its `text`, `warnings`, `identical`. |
-| `loreReport(target)` | `apps/cli/src/lorehub-lore.ts` | A complete report for a URL and revision specifier, via a temporary bare clone. It reads content lazily: only files a handler accepts, only when content changed. |
-| `openRevision` | `packages/lore-client/src/revision.ts` | The same change listing that `GET /revisions/{rev}` uses (`listChanges`), so a report's file list matches the revision page's changed paths when made by the same lore-client. |
-| Blob endpoint | `apps/api` | File bytes at a revision, up to `maxBlobBytes` (5 MiB), identity-checked by the web client. |
-| `serverKey(url)` | `packages/lore-client/src/mirrors.ts` | A stable 16-hex key for a canonical server URL, already used for clone directories. |
-
-Gaps this design closes:
-
-- Reports exist only on stdout.
-- Nothing bounds a report run's memory, file size or time (T001, T002).
-- `source.server` and `repository.url` carry the Lore server address, which the
-  browser API never exposes.
-- Nothing ties a report to the immutable revision, its baseline and the
-  processing version.
+| `CommitReport` v1 | `packages/core/src/index.ts` | Repository id, revision, parents, `base`, files sorted by path with `kind`, `previousPath`, `contentChanged`, `before`/`after`, `processing` (`diffed`, `skipped`, `unsupported`, `error`) and the handler output. Free-text `reason`s include exception messages (`could not read the previous version: ${message}`). |
+| `processChange` | core | Picks the handler by path, **then reads both versions whole** (`before.read()`, `after.read()`), then calls the handler. A wrapper around a handler therefore runs only after content is in memory (F019). |
+| `openRevision` | `packages/lore-client/src/revision.ts` | Makes its own `mkdtemp` directory, a temporary bare clone inside it, `close()` removes it. `read()` writes the content with `fileWrite` and reads the file whole. No size is known before the write. |
+| `classify` | `packages/lore-client/src/classify.ts` | `added`/`removed` always have `contentChanged: true`. `moved`/`copied` always have a source path. `modified` can have `contentChanged: false`. |
+| `withRevisionTree` + `treeResolve`/`treeNodeInfo` | `packages/lore-client/src/tree.ts`, `sdk.ts` | Give a file's size before reading. The blob endpoint already refuses oversized files this way. The same `LoreSession` class backs `openRevision`. |
+| `uassetHandler` / `DiffResult` | `packages/uasset-diff` | Typed events (`events.ts`) with `text`. `graph` is `{ id, name }`. `error` is a message from decoding bytes. |
+| Name→id map | `LoreBrowser.idFor` | Cached per server for `repositoryMapTtlMs` (30 s). `repositories()` refreshes it. |
+| `decodeText` | `apps/web/src/lib/text.ts` | `TextDecoder` with the default `ignoreBOM: false`, which strips a UTF-8 BOM silently (F023). |
+| Identity registry | `apps/web/src/lib/identity.ts` | Every response's repository id is checked against the tab's first id. A mismatch replaces every view of the repository. |
 
 ## 3. Architecture
 
 ```text
-operator ──▶ npm run lore -- report … --store <dir>        (explicit, local)
-               │ parent: limits, kill on timeout
-               └─▶ worker process: loreReport() ──▶ Lore server (temporary bare clone)
-                                  │
+operator ──▶ npm run lore -- report … --store <dir>
+               parent process (no SDK): args, store checks, lock, work dir, publication
+               │  fork (IPC), --max-old-space-size
+               └─▶ worker process: openRevision({ workDir, size checks }) + buildCommitReport({ budgets })
+                                  └──▶ Lore server (temporary bare clone in the work dir)
+                                  │ writes report.json into the work dir, exits
+               parent: kill/wait, bounded read, validate, sanitize check, envelope, atomic rename
                                   ▼
-                       reports directory (JSON files, one per key)
+                 <reportsDir>/<serverKey>/<repositoryId>/<revision>/<processorVersion>.json
                                   │ read only
-Browser ──/api──▶ apps/api ── reports.ts: locate, bound, validate, project
-   │                  └── LoreBrowser.repositoryId(): name → Lore repository id (repositoryList)
-   └── text diffs: two /blob reads (existing), diffed in the browser
+Browser ──/api──▶ apps/api ─ reports.ts: fresh id, bounded fd read, validate, project, budget
+   └── text diffs: two existing /blob reads, diffed in the browser
 ```
 
-| Unit | Change | May import | Must not import |
+| Unit | Change (additive) | May import | Must not import |
 |---|---|---|---|
-| `packages/core` | none | | |
+| `packages/core` | `buildCommitReport(input, handlers, options?)`: `maxHandledFiles`, `maxFileBytes`. `FileVersion.size?()`. `processing.code` (section 5.5). Existing behaviour without options is unchanged. | nothing new | a VCS, a parser |
 | `packages/uasset-diff` | none | | |
-| `packages/lore-client` | `openRevision` gains an optional `maxFileBytes` (section 8). `LoreBrowser.repositoryId(server, name)` exposes the existing name→id map. | (as today) | |
-| `apps/cli` | `report --store` writes a stored report through a bounded worker process (section 5). | core, lore-client, uasset-diff (as today) | apps/api |
+| `packages/lore-client` | `openRevision(target, { workDir, expectedRepositoryId })`. `FileVersion.size()` from the revision tree. A post-write size check in `read()`. | (as today) | |
+| `apps/cli` | `report --store`: parent and worker, store, publication (section 5). | core, lore-client, uasset-diff (as today) | apps/api |
 | `packages/api-types` | `ReportLookup` and related types (section 6). | nothing | |
-| `apps/api` | `reports.ts`: read, validate and project stored reports. A new route and the `reportsDir` configuration. | api-types, lore-client, core (types). **SD-6:** `@lorehub/uasset-diff` as a type-only import, to detect drift in the event shape at compile time. | uasset-diff at runtime, the SDK, apps/cli |
-| `apps/web` | Report panel on the revision page, per-file summaries, event lists, text diffs. | api-types | anything else (as today) |
+| `apps/api` | `reports.ts`, a route, configuration (`reportsDir`, report limits). The fresh id resolution uses the existing `LoreBrowser.repositories()`. | api-types, lore-client, core (types). **SD-6:** `@lorehub/uasset-diff` type-only. | uasset-diff at runtime, the SDK, apps/cli |
+| `apps/web` | Report panel, file summaries, events, `lib/textdiff.ts`. | api-types | anything else |
 
 The API never parses binary assets and never runs a handler. The differ stays
-independent of Lore and UI. The API's own clones and lock are untouched,
-because generation uses its own temporary clone in another process (rule 1 of
-the browser design: clones are not shared across processes).
+independent of Lore and UI. The API's clones and data-directory lock are
+untouched, because generation uses its own clone in another process.
 
-## 4. Identity: repository, revision, baseline, processor
+## 4. Identity
 
-A stored report is identified by:
+### 4.1 Report key and generation
 
 ```
-(serverKey, repositoryId, revision, processorVersion)
+key        = (serverKey, repositoryId, revision, processorVersion)
+generation = random 128-bit id, assigned by the parent at publication
 ```
 
-- **`serverKey`**: `serverKey(canonicalServerUrl(url))` of the Lore server the
-  report was made from. The API computes it from its configured server's URL.
-  If a configured server id is pointed at another URL, its old reports no
-  longer match.
-- **`repositoryId`**: the Lore repository id (32 hex) the report's clone
-  actually had (`report.repository.id`), not the name. A repository deleted
-  and recreated under the same name gets a new id, so old reports never match
-  it.
-- **`revision`**: the full 64-hex hash. Revision numbers and branch specifiers
-  are refused (**SD-2**). A revision hash is immutable, and so are its parents.
-- **`processorVersion`**: a decimal string constant in the generator, `"1"` to
-  start. It is bumped whenever a change could alter a report for the same
-  input: handler behaviour, classification, report shape or limits that change
-  outcomes. The API reads only the current version. It names other versions
-  present, so the UI can say a report exists from another version (**SD-8**).
+- **`serverKey`**: `serverKey(canonicalServerUrl(url))`. The API computes it
+  from the configured server's URL. Pointing a server id at another URL makes
+  its old reports unmatched.
+- **`repositoryId`**: the Lore repository id (32 hex), given by the operator
+  and verified on the clone (section 4.3). Never the name.
+- **`revision`**: the full 64-hex hash (SD-2). The hash fixes the parents, so
+  the base is not part of the key. The base is still checked (section 7.3).
+- **`processorVersion`**: a decimal constant in the generator. It is bumped
+  when code changes could alter a report for the same input and limit profile:
+  handler behaviour, classification, report shape or outcome codes (SD-8).
+- **`generation`**: identifies one stored file. Replacing a report (section
+  5.6) gives it a new generation. The API's cache and every response carry it,
+  so "which report am I looking at" is always answerable (F018).
 
-**Baseline.** The comparison base is the revision's first parent, as everywhere
-else (D006, T014). It is recorded as `report.revision.base` and checked twice:
+### 4.2 Lookup identity (F020)
 
-- the API requires `base === parents[0] ?? null` within the report;
-- the web app requires the report's `base` to equal `RevisionDetail.base` from
-  Lore.
+- **Fresh resolution.** A lookup resolves the repository name through a fresh
+  `repositoryList` (`LoreBrowser.repositories(server)`), never through the
+  30-second map. Within the TTL, a repository recreated under the same name
+  would otherwise still map to its old id, and that old id's report would be
+  served under the new repository. This is one listing call per lookup,
+  through the existing limiter. Lookups happen once per revision-page visit
+  (section 9.4).
+- **Exact key.** The report file is found by the freshly resolved id. The
+  stored report's own `repository.id` must equal it (section 7.3).
+- **Reconciliation in the browser.** The lookup's `repositoryId` is checked by
+  the tab's identity registry, like every response. The revision page also
+  requires `lookup.repositoryId === revisionDetail.repositoryId`, because
+  `/revisions/{rev}` is still served through the TTL map and a clone.
+  - **They differ:** the registry records a conflict (or has one already), and
+    `RepoGuard` replaces the page. No report is shown next to the other
+    repository's changed paths.
+  - **The registry has no id yet** (the report lookup is the tab's first
+    response): the explicit equality check is what catches the race.
 
-Any mismatch makes the report `invalid` (section 7). Merge revisions keep the
-existing warning: changes are listed against the first parent. A first
-revision has `base: null`, and every file is `added`.
+### 4.3 Generation identity and ordering (F025)
 
-**Repository identity in the browser.** The lookup response carries
-`repositoryId`. The web client checks it against the tab's recorded id like
-every other response (F012): a mismatch shows the existing conflict view, and
-start-over drops cached reports with the rest of the repository's data.
+Identity is fixed before any expensive work and verified twice:
 
-## 5. Generating reports (explicit, bounded, out of process)
+1. **Up front.** The operator passes `--repository-id <32 hex>` with
+   `--store` (SD-12). The web page's "how to generate" text fills it in from
+   the id the page shows. The full key is therefore known before any Lore call,
+   and the lock (section 5.2) can be keyed by it.
+2. **In the worker, before listing or reading.** Right after the clone,
+   `session.repository().id` must equal the expected id, and
+   `session.revision(hash)` must return that hash. Otherwise the worker stops
+   with `identity_mismatch` or `revision_not_found`. No changes are listed and
+   no content is read.
+3. **In the parent, before publication.** The worker's report must have
+   `repository.id`, `revision.id` and `base === parents[0] ?? null` matching
+   the key. Otherwise nothing is published.
 
-**SD-1:** in this milestone, reports are made only by an explicit command. No
-HTTP request generates one.
+## 5. Generating reports
+
+### 5.1 Command
 
 ```sh
-npm run lore -- report --url lore://<host>:<port>/<repository> --revision <64-hex hash> --store <reports directory>
+npm run lore -- report --url lore://<host>:<port>/<repository> \
+  --repository-id <32 hex> --revision <64 hex> --store <reports directory> \
+  [--replace] [--max-file-mib N] [--max-files N] [--timeout-s N] [--heap-mib N]
 ```
 
-The command reuses `loreReport` unchanged in a worker process. It adds only
-the following.
+- **`--store` requires** `--repository-id` and a full hash, and refuses
+  `--instance`. Stored reports must come from a server whose key the API can
+  compute.
+- **Without `--store`**, the command prints to stdout exactly as today.
+- **Exit codes:**
+  - `0` published;
+  - `1` generation failed (nothing published);
+  - `2` usage;
+  - `3` refused: lock held, report exists without `--replace`, or the store is
+    untrusted;
+  - `4` published or failed, but cleanup is incomplete (the leftover work
+    directory is printed).
 
-1. **Arguments.** With `--store`, `--revision` must be a full hash. Without
-   `--store`, the command prints to stdout exactly as today. `--instance` and
-   `--store` cannot be combined: stored reports must come from a server whose
-   key the API can compute.
-2. **Worker process.** The parent spawns itself as a worker with
-   `--max-old-space-size` and kills it on the wall-clock limit. This is the
-   only reliable stop for native SDK calls (T002). Each worker gets a fresh
-   temporary directory, removed by the parent whatever happens.
-3. **Limits** (section 8): file size per version, number of files handed to a
-   handler, wall clock, heap, output size.
-4. **Sanitizing.** The command removes `source.server` and `repository.url`
-   from the stored report. It replaces its temporary directory and the user's
-   home directory, wherever they occur in `reason`, `warnings` and `error`, by
-   `<temp>` and `<home>`. A test checks that no such path survives.
-5. **Only `ok` and `partial` are stored.** An `error` report (the changes could
-   not be listed: unreachable server, unknown revision) is printed and exits 1,
-   with nothing stored. It describes the attempt, not the revision.
-6. **Atomic, immutable writes.** The command writes `<key>.json.tmp-<random>`
-   and renames it to `<processorVersion>.json`. An existing report for the same
-   key is kept, and the command says so, unless `--replace` is given. One
-   writer at a time per key: an exclusive `<key>.lock` file is created with the
-   `wx` flag. A stale lock is reported and needs manual removal, like the
-   browser's data-directory lock (D016).
+### 5.2 Sequence
 
-### Store layout
+**Parent** (no SDK import):
+
+1. Validate the arguments and compute the key. Check the store (section
+   5.7).
+2. **Lock before any Lore call.** Create
+   `<reportsDir>/.locks/<serverKey>-<repositoryId>-<revision>-<processorVersion>.lock`
+   with `wx`. It records the parent's pid, start time and generation id. A held
+   lock exits 3. A stale lock (its pid no longer running) is *reported, not
+   removed*: the operator deletes it, as with the browser's data-directory
+   lock (D016).
+3. If the report exists and `--replace` was not given, release the lock and
+   exit 3, before any heavy work.
+4. Create a work directory `<reportsDir>/.work/<generation>/` (section 5.3).
+5. Fork the worker with IPC, `--max-old-space-size`, the work directory, the
+   key and the limits. Start the wall-clock timer.
+
+**Worker:**
+
+6. `openRevision(target, { workDir, expectedRepositoryId })`: a bare clone
+   into `workDir`, then the identity checks of section 4.3 step 2.
+7. `buildCommitReport(changes, [uassetHandler], { maxHandledFiles, maxFileBytes })`
+   (section 5.4).
+8. Write `workDir/report.json` and exit 0. Errors are written as
+   `workDir/failure.json` with a code from section 5.5, and the worker exits 1.
+   The worker also exits as soon as its IPC channel disconnects, so it never
+   outlives a parent that was killed.
+
+**Parent:**
+
+9. Wait for the worker's `exit` (section 5.3). Read `report.json` with the
+   bounded read of section 7.2 (at most `maxStoredBytes`).
+10. Validate it as the API would (section 7.3), plus the key, and status `ok`
+    or `partial`.
+11. Apply the diagnostic rules (section 5.5). Then search the serialized
+    report for forbidden strings: the server URL, the work directory, the home
+    directory, the OS temp directory. Any hit means nothing is published (exit
+    1).
+12. **Publish.** Wrap the report in the envelope (section 5.8). Write it to
+    `<final dir>/<processorVersion>.json.tmp-<generation>` and `fsync`.
+    - **Check under the lock.** Without `--replace`, the target must still be
+      absent. The per-key lock is what makes this check safe against other
+      generators: rename itself replaces an existing file on both platforms
+      (libuv uses `MOVEFILE_REPLACE_EXISTING` on Windows).
+    - **Rename** the temporary file onto the target. On `EPERM` or `EBUSY`,
+      retry up to 10 times, 100 ms apart. On Windows, a rename over a file
+      that any process has open fails with `EPERM`: Node doesn't open files
+      for shared deletion (checked with Node 22.12 on Windows 11). The API
+      holds a report open only for one bounded read (section 7.2), so a short
+      retry is enough. If it still fails, the temporary file is removed and
+      the old report, if any, stays. On POSIX, a reader with the old file open
+      keeps reading the old content.
+13. **Finally, always:** stop the worker if it is alive, wait for its exit,
+    remove the work directory, and remove the lock *only if it still holds this
+    generation id*.
+
+### 5.3 Process ownership, termination and cleanup (F019)
+
+- **The parent owns the work directory.** It creates it, passes it to the
+  worker, and removes it.
+  - `openRevision` gains a `workDir` option. With it, `openRevision` makes no
+    `mkdtemp` of its own, and `close()` removes only what it created inside.
+  - The work directory lives under `<reportsDir>/.work/`, so leftovers are
+    found in one known place and are never served (the API reads only the
+    pattern-checked key path).
+- **Termination.** On the wall-clock limit, SIGINT/SIGTERM to the parent, or
+  a worker IPC protocol error, the parent kills the worker's whole process
+  tree:
+  - **Windows:** `taskkill /PID <pid> /T /F`.
+  - **POSIX:** the worker is spawned as a process-group leader (`detached`) and
+    killed with `process.kill(-pid, "SIGKILL")`.
+- **Waiting.** The parent then waits for the worker's `exit` event, up to
+  30 s. A native call can't be interrupted, but process exit releases its
+  memory and file handles (to be verified, risk R5).
+- **Cleanup.** Only after exit does the parent remove the work directory,
+  with `fs.rm` and `maxRetries` for Windows file-handle lag.
+  - If the worker doesn't exit within 30 s, or removal fails, the parent
+    prints the leftover path, releases the lock and exits 4.
+  - The next run warns about leftover `.work` entries but doesn't delete them
+    automatically: a still-running orphan could own them.
+
+### 5.4 Limits: what is hard and what is a check (F019)
+
+The file budget and the size check run before content is read, in core's
+`processChange`. Both are additive options; without them core behaves as
+today.
+
+| Order in `processChange` | Step | Outcome when hit |
+|---|---|---|
+| 1 | Kind added/removed, or content unchanged → `skipped` | as today |
+| 2 | No handler accepts the path → `unsupported` | as today |
+| 3 | **File budget:** this is file number `maxHandledFiles + 1` that a handler would compare | `error`, code `file_limit`; nothing read |
+| 4 | **Pre-read size:** `before.size()` / `after.size()` (lore-client: the tree entry's size at the base and at the revision) is over `maxFileBytes` | `error`, code `size_limit`; nothing read |
+| 5 | `read()`: `fileWrite` to the work directory, then a **post-write check** of the written size before reading it into memory | over: `error`, code `size_limit`; the file is deleted, nothing read into memory |
+| 6 | Handler | as today |
+
+Limit classes:
+
+| Limit | Class | What it bounds | What it does not bound |
+|---|---|---|---|
+| Wall clock (default 10 min) | **Hard**: the process tree is killed | total time | |
+| Worker JS heap (default 1 GiB) | **Hard for JS**: V8 aborts the worker | JS heap | native allocations by lorelib |
+| Files compared (default 500) | **Pre-check**, before hydration | number of downloads and parses | the bare clone's own size |
+| File size, pre-read (default 64 MiB) | **Pre-check** from tree metadata, before download | per-file download, disk and memory, when the tree size is right | a tree entry whose size is wrong |
+| File size, post-write | **Post-check**, after download | memory (the file is never read into the heap) | network, disk and native memory already used by that download |
+| Stored report (default 16 MiB) | **Check** at the parent before publication | store and API input | worker memory used to build it |
+| Native memory | **None** in-process | | lorelib allocations; needs OS limits (job object, cgroup) in a later deployment |
+| Disk | **None** in-process; a free-space pre-check (`fs.statfs`) refuses to start below 2 GiB free | starting on a nearly full disk | growth of the bare clone and temporary files during the run |
+
+### 5.5 Diagnostics: content versus operational text (F024)
+
+Two kinds of text are kept apart:
+
+- **Repository-authored content** may be stored and shown, as text, through
+  `visibleName`/`visibleMessage`:
+  - paths and previous paths;
+  - asset, graph, node, pin, variable and key names;
+  - event `text` and handler `summary`/`warnings` derived from asset data;
+  - lore-client's report warnings (fixed templates plus a path or hash).
+- **Operational diagnostics** are never stored:
+  - Lore error messages and codes;
+  - filesystem and exception messages, stacks;
+  - server URLs, local paths, process details.
+
+  The worker writes them to the generator's stderr (the operator's console)
+  and nowhere else.
+
+The mechanism is codes, not string substitution:
+
+- **Core sets `processing.code`** on every outcome that isn't `diffed`. These
+  codes are generic, not Lore-specific:
+
+  | Group | Codes |
+  |---|---|
+  | `skipped` | `added`, `removed`, `unchanged` |
+  | `unsupported` | `no_handler`, `handler_unsupported` |
+  | `error` | `no_content`, `read_failed`, `file_limit`, `size_limit`, `handler_threw`, `handler_error` |
+
+- **The generator replaces every `reason`** with the fixed English message for
+  its code. Today's reasons carry exception text, and those exceptions are
+  printed to stderr instead.
+- **`handler_error`.** For the uasset differ, the stored summary becomes the
+  fixed message "The file could not be read as a supported Unreal package".
+  `DiffResult.error` is dropped. It comes from decoding bytes, not from the
+  environment, but it is free text and isn't needed to show the outcome.
+- **Fail closed (section 5.2, step 11).** The forbidden-string check is a
+  last line of defence. Publication fails rather than substituting.
+- **The API never echoes stored free text it didn't project** (section 7.5).
+
+### 5.6 Replacement, processor versions and limit profiles (F018, F025)
+
+- **One current report per key.** `--replace` publishes a new generation
+  atomically. The old file is gone. There is no history.
+  - Typical uses: after a transient `read_failed`, or with higher limits after
+    `file_limit` or `size_limit` outcomes.
+  - Without `--replace`, an existing report is never overwritten.
+- **Processor version versus limit profile.**
+  - `processorVersion` is about code: same input + same code = same outcome
+    for every file not stopped by a limit.
+  - The limit profile (`maxHandledFiles`, `maxFileBytes`, wall clock, heap) is
+    *not* part of the key. It is recorded in the envelope, because limits can
+    change a report in only two explicit ways:
+    - files stopped by a limit carry `file_limit` or `size_limit` instead of a
+      comparison;
+    - wall clock, heap and stored-size limits publish nothing at all.
+
+  So two reports for the same key that differ because of limits differ only
+  in limit-coded files, which the UI labels, plus the envelope's profile.
+  Nothing silently changes meaning.
+- **Bump rule.** A code change that changes outcomes or adds an outcome code
+  bumps `processorVersion`. Old reports then show as "from another version"
+  (section 9.1) until regenerated.
+- **The frontend never assumes a report is immutable** (section 9.4). A
+  replacement is seen on the next visit or on "Reload report".
+
+### 5.7 Store layout and ownership (F021)
 
 ```text
-<reportsDir>/<serverKey>/<repositoryId>/<revision>/<processorVersion>.json
+<reportsDir>/
+  .locks/<key>.lock
+  .work/<generation>/                     worker clone, content files, report.json
+  <serverKey>/<repositoryId>/<revision>/<processorVersion>.json
 ```
-
-Every path segment is checked by pattern before use:
 
 | Segment | Pattern |
 |---|---|
@@ -183,468 +381,561 @@ Every path segment is checked by pattern before use:
 | `revision` | `^[0-9a-f]{64}$` |
 | `processorVersion` | `^[1-9][0-9]{0,5}$` |
 
-No name, path or other string from a request or a report becomes part of a
-filesystem path. `reportsDir` defaults to `.lorehub-reports/` next to the
-configuration file and is git-ignored. Reports contain repository paths and
-names, so they are never committed.
+No other string ever becomes part of a path.
 
-### Stored file
+- **Location.** `reportsDir` defaults to `.lorehub-reports/` next to the API
+  configuration file and is git-ignored. It is resolved with `realpath` once,
+  at generator start and at API startup.
+- **Ownership (trust model).** The store is written only by the generator,
+  running as the same OS user as the API.
+  - **POSIX:** both refuse a store whose root, or any directory below it, is a
+    link, isn't owned by the current user, or is group- or world-writable. The
+    generator creates directories with mode `0700`.
+  - **Windows:** ownership and ACLs are not checked; the store must be under a
+    directory only that user can write. This is documented, not verified.
+- **No links anywhere below the root.** Every path component is `lstat`ed:
+  - it must be a directory (or the final regular file);
+  - Node reports Windows junctions as symbolic links (checked with Node 22.12
+    on Windows 11), so they are refused too;
+  - a link gives `invalid` with reason `store_link` in the API, and exit 3 in
+    the generator.
+- **What the trust model doesn't cover.** A local attacker who can write the
+  store can still race the path checks. This proposal doesn't defend against
+  that.
 
-The `CommitReport` is wrapped unchanged (schema `lorehub.commit-report/v1`), so
-no report schema version bump is needed:
+### 5.8 Stored file
 
 ```jsonc
 {
   "schema": "lorehub.stored-report/v1",
-  "key": { "server": "<serverKey>", "repositoryId": "<32 hex>", "revision": "<64 hex>", "processorVersion": "1" },
-  "processor": {
-    "version": "1",
-    "handlers": ["uasset-diff"],
-    "client": "@lore-vcs/sdk 0.14.0"
-  },
-  "generatedAt": 1796183137576,          // ms
+  "key": { "server": "<16 hex>", "repositoryId": "<32 hex>", "revision": "<64 hex>", "processorVersion": "1" },
+  "generation": "<32 hex>",
+  "processor": { "version": "1", "handlers": ["uasset-diff"], "client": "@lore-vcs/sdk 0.14.0" },
+  "limits": { "maxHandledFiles": 500, "maxFileBytes": 67108864, "timeoutMs": 600000, "heapMiB": 1024 },
+  "generatedAt": 1796183137576,
   "durationMs": 8123,
-  "limits": { "maxFileBytes": 67108864, "maxHandledFiles": 500, "timeoutMs": 600000, "heapMiB": 1024 },
-  "report": { "schema": "lorehub.commit-report/v1", "...": "source.server and repository.url removed" }
+  "report": { "schema": "lorehub.commit-report/v1", "...": "source.server and repository.url removed; reasons replaced per 5.5" }
 }
 ```
 
-## 6. API contract
+The `CommitReport` stays `lorehub.commit-report/v1`, with
+`processing.code` as an additive optional field (SD-11).
 
-### Endpoint
+## 6. API contract
 
 | Method and path | Response | Lore calls | Errors |
 |---|---|---|---|
-| `GET /api/repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup` | `repositoryList` only when the name→id map is stale (the existing map with its TTL). No clone, no content. | `bad_request` (hash), `unknown_server`, `repository_not_found`, `busy`, `timeout`, `lore_unavailable`, `lore_error` |
+| `GET /api/repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup` | one `repositoryList` (fresh) | `bad_request`, `unknown_server`, `repository_not_found`, `busy` (Lore limiter **or** report-read queue full), `timeout`, `lore_unavailable`, `lore_error` |
 
-- **No report is not an error.** A missing or unusable report is a normal
-  page state, answered 200 with `state: "missing"` or `"invalid"`. The web
-  client therefore doesn't retry it or show it as a failure, and it stays
-  separate from real errors.
-- **Headers and checks as everywhere else:** `Cache-Control: no-store`,
-  loopback peer and Host checks. There is no request body.
-
-### Types (`packages/api-types`)
+Headers are as everywhere else: `no-store`, loopback checks, no body. "No
+report" and "unusable report" are normal states, answered 200.
 
 ```ts
 export type ProcessingStatus = "diffed" | "skipped" | "unsupported" | "error";
+export type ProcessingCode =
+  | "added" | "removed" | "unchanged" | "no_handler" | "handler_unsupported"
+  | "no_content" | "read_failed" | "file_limit" | "size_limit" | "handler_threw" | "handler_error"
+  | "malformed_output";            // set by the API (7.3) when stored handler output fails validation
 
-/** One stored report lookup. Every variant carries the repository id it was looked up for. */
+export type InvalidReason =
+  | "too_large" | "not_regular_file" | "store_link" | "store_untrusted" | "changed_while_reading"
+  | "malformed_json" | "wrong_schema" | "key_mismatch" | "baseline_mismatch" | "status_not_storable"
+  | "inconsistent_entries" | "too_large_to_show" | "unreadable";
+
 export type ReportLookup =
   | { state: "available"; repositoryId: string; revision: string; report: RevisionReport }
   | { state: "missing"; repositoryId: string; revision: string; otherProcessorVersions: string[] }
-  | { state: "invalid"; repositoryId: string; revision: string; reason: string };
+  | { state: "invalid"; repositoryId: string; revision: string; reason: InvalidReason };
 
 export interface RevisionReport {
-  /** First parent the report compared against; null for a first revision. */
+  generation: string;                       // 32 hex; changes when the report is replaced
   base: string | null;
   processor: { version: string; handlers: string[]; generatedAt: number; durationMs: number };
-  /** ok: everything listed was processed as far as handlers allow. partial: see files and warnings. */
+  limits: { maxHandledFiles: number; maxFileBytes: number };
   status: "ok" | "partial";
-  warnings: string[];
-  /** Files per processing status; partial counts diffed files whose handler output was partial. */
-  coverage: { diffed: number; partial: number; skipped: number; unsupported: number; error: number };
-  /** Sorted by path, as in the report. */
-  files: ReportFile[];
-  /** True when the API cut events or strings to its response limits (section 8). */
+  warnings: string[];                       // repository content (5.5); display-truncated
+  coverage: { diffed: number; partial: number; skipped: number; unsupported: number; error: number; limited: number };
+  files: ReportFile[];                      // sorted by path; every stored file is present (never dropped)
+  /** True when events, summaries or display strings were cut to the response budget (8). */
   limited: boolean;
 }
 
 export interface ReportFile {
-  path: string;
-  previousPath?: string;
+  path: string;                             // identity: never truncated
+  previousPath?: string;                    // identity: never truncated
   kind: ChangeKind;
   contentChanged: boolean;
   processing: ProcessingStatus;
+  code: ProcessingCode | null;              // null only for diffed; the UI words outcomes by code
   handler: string | null;
-  /** Why the file was skipped, unsupported or failed; null when diffed. */
-  reason: string | null;
-  /** Present when a handler produced output (diffed, and handler-reported unsupported or error). */
   semantic: SemanticDiff | null;
 }
 
 export interface SemanticDiff {
   status: "ok" | "partial" | "unsupported" | "error";
-  /** Asset class after the change (before it, if only that side decoded), e.g. "Blueprint", "BlackboardData". */
   assetClass: string | null;
-  /** The handler's text lines (one per change, or why there is none). */
   summary: string[];
   warnings: string[];
-  /** Typed events, projected; at most the per-file limit. */
   events: SemanticEvent[];
-  /** All events in the stored report for this file. */
+  /** Events in the stored report for this file (the differ's count). */
   eventCount: number;
-  /** Whether the two versions are byte-identical; null if unknown. */
+  /** events.length; less than eventCount when the response budget cut them. */
+  eventsShown: number;
   identical: boolean | null;
 }
 
-/** A change event (uasset-diff events.ts), reduced to what the page groups and shows. */
 export interface SemanticEvent {
-  op: string;        // added | removed | renamed | changed | rewired (unknown values are shown, not dropped)
-  kind: string;      // asset | blackboard | key | blueprint | interface | variable | component | graph | node | pin | link | default | property | object
-  name: string;
-  graph: string | null;
-  text: string;      // the differ's own rendering; the page never re-derives it
+  op: string;
+  kind: string;
+  name: string;                             // display: may be truncated
+  graph: { id: string; name: string } | null; // id groups (identity: never truncated), name labels
+  text: string;                             // display: may be truncated
 }
 ```
 
-The projection deliberately leaves out several things:
+Projected out: `source`, URLs, content ids, raw property values, snapshot
+details, and the free-text `reason`. The UI words each outcome from its
+`code`.
 
-- `source`;
-- `before`/`after` content ids;
-- raw property values (they are in `text`);
-- snapshot details.
+## 7. Lookup and validation (API)
 
-The contract stays narrow, and nothing that might identify the server or a
-local path reaches the browser.
+### 7.1 Order
 
-### Additions to existing contracts
+1. Validate the parameters. Resolve the id with a fresh `repositoryList`
+   (section 4.2).
+2. Check the store's root and path components (section 5.7). If there is no
+   report file: `missing`, plus `otherProcessorVersions` from the revision
+   directory (names matching the version pattern only).
+3. Read it boundedly (section 7.2). Look in the cache by
+   `(key, dev, ino, size, mtimeMs)` from `fstat`. On a miss: parse, validate
+   (section 7.3), project (section 7.4), and cache it (section 8).
+4. Answer. Detail of any `invalid` goes to the server log only.
 
-- `RepositoryBrowser` (`apps/api`) gains `repositoryId(server, name)`.
-- `ApiConfig` gains `reportsDir` (string, default `.lorehub-reports`, resolved
-  against the configuration file) and `limits.maxReportBytes`. Unknown keys
-  stay refused.
-- No new `ErrorCode`.
+### 7.2 Bounded read (F021)
 
-## 7. Validation (API, on every lookup)
+1. `lstat` the final path: a regular file, not a link.
+2. `open` with `O_RDONLY | O_NOFOLLOW` where the platform defines
+   `O_NOFOLLOW` (POSIX). On Windows the `lstat` and the trust model stand in
+   for it.
+3. `fstat` the descriptor. `dev`/`ino` must equal the `lstat`'s, or the file
+   was replaced in between: retry once, then `changed_while_reading`. It must
+   be a regular file of at most `maxStoredBytes`.
+4. Read through the descriptor into a buffer of `size + 1` bytes until EOF.
+   Reading more than `size` bytes, or more than the limit, gives
+   `changed_while_reading` or `too_large`. The file is never read by path
+   (`readFile`).
+5. Close the descriptor in `finally`.
 
-In order. The first failure gives `state: "invalid"` with a client-safe
-`reason`, and the full detail goes to the log only.
+The generator reads `report.json` with the same function.
 
-1. Resolve `repositoryId` for (server, name) via the name→id map. Build the
-   directory from the four checked segments. No file there gives `missing`,
-   with `otherProcessorVersions` from the directory listing (names matching the
-   version pattern only).
-2. Check the file with `lstat`: a regular file (no link), size at most
-   `maxReportBytes`. Otherwise `invalid` ("larger than the report size
-   limit").
-3. Parse the JSON. Then check the envelope:
-   - `schema` is `lorehub.stored-report/v1`;
-   - `key` equals the lookup key exactly;
-   - `processor.version` equals `key.processorVersion`.
-4. Check the report:
-   - `schema` is `lorehub.commit-report/v1`;
-   - `status` is `ok` or `partial`;
-   - `repository.id` and `revision.id` equal the key;
-   - `parents` is a list of full hashes;
-   - `base` equals `parents[0] ?? null`.
-5. Check the shape of every file: `path` is a valid repository path (the
-   browser path rules), `kind` is known, `previousPath` appears only for moves
-   and copies, `processing.status` is known.
-6. Project and bound handler output by handler id:
-   - **`uasset-diff`:** `result.changes[]` entries must have string
-     `op`/`kind`/`name`/`text` and an optional `graph.name`. Unknown `op` or
-     `kind` values are kept: they are shown by their `text`.
-   - **Other handlers:** `summary` and `warnings` only.
+### 7.3 Validation (F022)
 
-   Malformed handler output for one file makes that file `processing: "error"`
-   with reason "stored handler output is malformed". The report becomes
-   `partial` rather than wholly invalid.
-7. Apply the response limits (section 8) and set `limited`.
+Two levels of failure:
 
-The web client checks the response like any other (F014): shape first, then
-that it answers the request (revision), then `identities.check` with
-`repositoryId`. Finally it compares `report.base` with `RevisionDetail.base`
-(section 4).
+- **Whole report `invalid`:** structure or identity can't be trusted.
+- **One file downgraded:** only that file's handler output is bad. It becomes
+  `error`/`malformed_output` and the report `partial`.
 
-**Reconciling with the revision page.** The page's changed paths come from Lore
-(`RevisionDetail.changes`). Report files are matched to them by
-`(kind, path, previousPath)`:
+**Envelope and report**
 
-- **Matched entries** get their summary inline.
-- **Changed paths with no report entry** say "Not in the report".
-- **Report entries with no changed path** are listed in a warning ("The report
-  lists N paths that Lore does not list for this revision"). They are never
-  merged into the path list.
+| Rule | On failure |
+|---|---|
+| `schema` is `lorehub.stored-report/v1`; `key` equals the lookup key exactly; `processor.version` equals `key.processorVersion`; `generation` is 32 hex | `wrong_schema` / `key_mismatch` |
+| `report.schema` is `lorehub.commit-report/v1` | `wrong_schema` |
+| `report.repository.id`, `report.revision.id` equal the key | `key_mismatch` |
+| `parents` is a list of 0–2 full hashes, no duplicates; `base === parents[0] ?? null` | `baseline_mismatch` |
+| `status` is `ok` or `partial`, and is `partial` if any file is `error`, `malformed_output` or handler `partial` | `status_not_storable` / `inconsistent_entries` |
 
-Mismatches are expected only when the report and the API ran different
-lore-client versions; the `processorVersion` bump rule should prevent them.
+**Files**
 
-## 8. Processing and memory limits
+| Rule | On failure |
+|---|---|
+| `files` sorted by path. `path` and `previousPath` are valid repository paths (browser path rules) of at most 4,096 UTF-8 bytes. | `inconsistent_entries` |
+| No two entries with the same `(kind, path, previousPath)`. No two non-removed entries with the same `path`. No two removed entries with the same `path`. A removed and a non-removed entry may share a path (file↔directory replacement). | `inconsistent_entries` |
+| `added`: `contentChanged` true, no `previousPath`, `after` only. `removed`: `contentChanged` true, no `previousPath`, `before` only. `modified`: no `previousPath`, both sides. `moved`/`copied`: `previousPath` present and ≠ `path`, both sides. Matches `classify` (section 2). | `inconsistent_entries` |
+| `processing` coherent with `kind`: `skipped` only with code `added`/`removed` for those kinds, or `unchanged` with `contentChanged: false`. `diffed` only with `contentChanged: true`, a `handler` and output status `ok`/`partial`. `unsupported`: `no_handler` without handler output, or `handler_unsupported` with output status `unsupported`. `error`: one of the error codes. Output only where the code implies a handler ran. | `inconsistent_entries` |
+| `code` present and in the enumeration (SD-11) | `inconsistent_entries` |
 
-All provisional, configurable, and to be measured on the sandbox before they
-become defaults (as B-6).
+**Handler output, per file (uasset-diff)**
 
-| Where | Limit | Proposed default | Enforced by | On excess |
-|---|---|---|---|---|
-| Generation | Wall clock per report | 10 min | parent kills the worker process (tree on Windows via `taskkill /T`, process group on Linux) | nothing stored; exit 1, "timed out" |
-| Generation | Worker JS heap | 1 GiB | `--max-old-space-size` | worker dies; nothing stored; exit 1 |
-| Generation | Native memory (lorelib) | none in-process | not enforceable from Node; container or OS limits in later deployment | documented risk |
-| Generation | Bytes of one file version read into memory | 64 MiB | `openRevision({ maxFileBytes })`: size checked after `fileWrite`, before reading (**SD-7**) | that file `error` "over the file size limit"; report `partial` |
-| Generation | Files handed to a handler per report | 500 | generator wrapper around the handler list | later files `error` "over the report's file limit"; report `partial` |
-| Generation | Stored file size | 16 MiB | generator, before writing | nothing stored; exit 1 |
-| Generation | Concurrency | 1 per key (lock); the operator runs one at a time | lock file | second run refused |
-| Generation | Disk | a temporary bare clone per run (T009) | none in-process | documented; `--instance` stays CLI-only |
-| API | Stored report read | `maxReportBytes` 16 MiB | `lstat` before reading | `invalid` |
-| API | Parse and validate cost | about 16 MiB of JSON per lookup at most | size limit; one lookup at a time per key (single-flight) | |
-| API | Parsed reports kept in memory | 32 MiB of projections, least recently used, keyed by key plus file size and mtime | `reports.ts` cache | evicted; re-read on demand |
-| API | Events per file in a response | 1,000 (`eventCount` keeps the total) | projection | `limited: true` |
-| API | Events per response | 10,000 | projection | `limited: true`, later files' events cut |
-| API | One string (name, text, reason, warning) | 2,000 characters | projection | cut with `…` |
-| Browser | Events rendered per file at first | 200, then "Show all" up to the response limit | component | |
-| Browser | Text diff input | each side ≤ 1 MiB and ≤ 10,000 lines | `lib/textdiff.ts` | "Too large for an inline diff", with links to both files |
-| Browser | Text diff work | at most 2,000 changed lines (edit distance) | bounded Myers algorithm after trimming the common prefix and suffix | "Too many changes for an inline diff" |
-| Browser | Text diffs computed at once | only the one the user opens | on demand, never for every file | |
+The output is downgraded to `malformed_output` when any of these fail:
 
-Two cost notes:
+- `result.changes` is an array;
+- every event has string `op`/`kind`/`name`/`text`;
+- `graph` is absent, or `{ id: string ≤ 128 chars, name: string }`;
+- `summary` and `warnings` are string arrays.
 
-- **Lookups are cheap.** A page request does at most one cached `repositoryList`
-  call, one `lstat`, one bounded read and parse, and a projection. A cache hit
-  needs only the `lstat` and the name→id map.
-- **Diffs run in the browser.** A text diff reuses the existing blob reads, so
-  the API process does no diffing. The diff runs on the main thread: a Web
-  Worker would need a CSP `worker-src` change. With the limits above, the worst
-  case is roughly 20,000 × 2,000 steps, about 0.1–0.3 s. This is to be
-  measured.
+Unknown `op` or `kind` values are kept: they are shown by their `text`.
+
+### 7.4 Projection and the response budget (F021, F022)
+
+The response is built against a byte budget (`maxResponseBytes`, default
+4 MiB, counted as UTF-8 of the serialized JSON while building):
+
+1. **The identity part first:** every file entry's path, previous path, kind,
+   status, code, handler, counts and `eventCount`, and every graph id.
+   - It is never truncated.
+   - If it alone exceeds half the budget, the lookup is `invalid` with reason
+     `too_large_to_show`. Identity is not cut to make it fit.
+2. **Display data** fills the rest, file by file in path order:
+   - summaries, warnings and events, up to 1,000 events per file;
+   - each display string (`name`, `text`, summary or warning lines) cut to
+     2,000 characters with `…`;
+   - when the budget runs out, later files get no events (`eventsShown: 0`,
+     `eventCount` kept);
+   - `limited: true` whenever anything was cut.
+
+### 7.5 What the API returns as text
+
+- **Stored repository content:** only the projected fields above.
+- **Its own conditions:** fixed `InvalidReason` codes. The UI owns the
+  wording.
+- **Never:** filesystem errors, parse errors or stored free text outside the
+  projection. Those go to the server log.
+
+## 8. Limits and budgets (provisional, SD-10)
+
+| Where | Limit | Default | Kind |
+|---|---|---|---|
+| Generator | wall clock / worker heap | 10 min / 1 GiB | hard (kill) / hard for JS |
+| Generator | files compared / file size | 500 / 64 MiB | pre-checks before reading (section 5.4) |
+| Generator | stored file | 16 MiB (`maxStoredBytes`) | check before publication |
+| Generator | free disk at start | 2 GiB | pre-check |
+| Generator | concurrency | one per key (lock); the operator runs one at a time | lock |
+| API | stored file read | 16 MiB (`maxStoredBytes`) | hard: bounded descriptor read |
+| API | reads and parses across all keys | 1 at a time, 4 waiting, then `busy` (503, `Retry-After: 1`); single-flight per key | hard |
+| API | transient memory of one parse | ≈ 16 MiB buffer + parsed object (estimate ≤ 10×) | bounded by the size limit × concurrency 1; to be measured |
+| API | projection cache | 32 MiB of serialized projections, LRU, entries ≤ `maxResponseBytes` | hard (byte-accounted) |
+| API | response | 4 MiB (`maxResponseBytes`); 1,000 events per file; 2,000 characters per display string | hard (budgeted build) |
+| Browser | report data | per visit only (section 9.4): at most the reports of mounted pages | |
+| Browser | events rendered at first | 200 per file, then "Show all" | |
+| Browser | text diff | section 9.5 | hard (abort) |
 
 ## 9. UI behaviour (revision page)
 
-The existing page stays as it is: message, metadata, warnings, and changed
-paths grouped by kind. The report adds:
+The existing page stays: message, metadata, warnings, and changed paths
+grouped by kind. The report adds a panel, an inline summary per changed path
+and expandable details. Changed paths never wait for the report.
 
-- one panel above the changed paths;
-- an inline summary on each changed path;
-- an expandable detail per path.
-
-Changed paths never wait for the report.
-
-### Report panel states
+### 9.1 Report panel
 
 | State | Shown |
 |---|---|
-| Loading | "Looking for a semantic report…" (`role="status"`) inside the panel only. |
-| `available` | "Semantic report · processor v1 · generated <time>" and the coverage line, e.g. "3 compared (1 partial) · 2 not supported · 1 failed · 4 not compared". Report warnings follow in a list. A "partial" badge explains that some changes may be missing: an empty or short list is not proof that nothing changed. |
-| `missing` | "No semantic report for this revision." It names `otherProcessorVersions` if any. A collapsible "How to generate one" shows the command with the server id, repository name and full hash filled in, and `<Lore URL of server "id">` and `<reports directory>` as placeholders: the browser never learns them. A "Check again" button looks again. |
-| `invalid` | Amber note: "A stored report exists but can't be used: <reason>." Changed paths are shown without summaries. |
-| API error | The existing `ErrorView` inside the panel, with "Try again" for transient codes. |
-| Identity conflict | Handled by `RepoGuard`, as for every response. |
-| Base mismatch | Treated as `invalid`: "The report compared against a different revision". |
+| Loading | "Looking for a semantic report…" in the panel only. |
+| `available` | "Semantic report · processor v1 · generated <time> · <first 8 of generation>", the coverage line, report warnings, and a "Reload report" button. If any file is limit-coded: "N files were not compared because of this report's limits (500 files, 64 MiB per file)". A partial badge explains that a short list is not proof that nothing changed. |
+| `missing` | "No semantic report for this revision", plus "a report from processor version X exists" if any. "How to generate one" shows the command with server id, repository name, `--repository-id` and hash filled in, and the Lore URL and reports directory as placeholders. "Check again" button. |
+| `invalid` | Amber note with the wording for the `InvalidReason`. Changed paths are shown without summaries. |
+| API error | The existing `ErrorView` inside the panel. |
+| Identity conflict, or `lookup.repositoryId ≠ revisionDetail.repositoryId` | `RepoGuard` conflict view (section 4.2). |
+| `report.base ≠ revisionDetail.base` | Treated as `invalid`: "The report compared against a different revision". |
 
-### Per-file summary (inline badge, from processing and handler status)
+### 9.2 Per-file summary (worded by code, never by free text)
 
-| Report entry | Badge and text |
+| Entry | Text |
 |---|---|
-| `diffed`, handler `ok`, events > 0 | "N changes" (expandable). |
-| `diffed`, handler `ok`, 0 events, `identical: false` | "No semantic changes (bytes differ in data LoreHub does not compare)". The differ deliberately ignores node positions and similar data (`docs/format-support.md`). |
-| `diffed`, handler `ok`, 0 events, `identical: true` | "No changes". |
-| `diffed`, handler `partial` | "Partial: N changes found; some data could not be decoded" plus the warnings. Never "no changes". |
-| `unsupported`, no handler | "Not compared: no semantic diff for this file type". A text diff is offered if the file is text. |
-| `unsupported` from the handler (e.g. a material) | "Not supported: <assetClass>; <summary line>". The summary says whether the bytes differ. |
-| `error` | "Failed: <reason>". The text is never a change list. |
-| `skipped`, kind `added` / `removed` | "Added" / "Removed", with a link to the file at the revision or the base. Not compared: there is only one side. |
-| `skipped`, kind `moved` or `copied`, content unchanged | "Moved from <previousPath>, content unchanged". |
-| `moved` or `copied` with changed content | The moved path with the diffed, unsupported or error badge above. The text diff compares `previousPath` at the base with `path` at the revision. |
-| No report entry | "Not in the report". |
+| `diffed`, handler `ok`, `eventCount` > 0 | "N changes" (expandable). |
+| `diffed`, `ok`, 0 events, `identical: false` | "No semantic changes (bytes differ in data LoreHub does not compare)". |
+| `diffed`, `ok`, 0 events, `identical: true` | "No changes". |
+| `diffed`, handler `partial` | "Partial: N changes found; some data could not be decoded" plus warnings. Never "no changes". |
+| `no_handler` | "Not compared: no semantic diff for this file type" (text diff offered if text). |
+| `handler_unsupported` | "Not supported: <assetClass>" plus whether the bytes differ. |
+| `file_limit` / `size_limit` | "Not compared: over this report's file limit" / "… larger than this report's size limit". Never "Failed". |
+| `read_failed` / `no_content` | "Not compared: the content could not be read when the report was made". |
+| `handler_threw` / `handler_error` / `malformed_output` | "Failed: the file could not be read as a supported Unreal package" / "… the stored result is malformed". |
+| `added` / `removed` | "Added" / "Removed", with a link to the file at the revision or the base. |
+| `unchanged` with kind moved/copied | "Moved (or copied) from <previousPath>, content unchanged". |
+| No report entry | "Not in the report". Report entries that match no changed path are listed in a warning, never merged (match key `(kind, path, previousPath)`). |
 
-### Semantic events (expanded file)
+### 9.3 Semantic events
 
-- **Order and grouping.** Events keep the differ's order and are grouped for
-  reading only; the text is the differ's own `text`.
-  - **Blueprint** (`assetClass` ends in `Blueprint`):
-    - "Class": events of kind `blueprint`, `interface`, `asset`, `default` and
-      `property`;
-    - then "Variables", "Components";
-    - then one group per graph name (`graph`, `node`, `pin`, `link`).
-  - **Blackboard** (`BlackboardData`): "Keys" (`key`), then "Properties"
-    (`blackboard`, `property`, `object`).
-  - **Anything else**, unknown kinds included: "Other changes", in order.
-- **Op markers.** Each event has a marker for its `op`: `+` added, `−`
-  removed, `→` renamed or rewired, `~` changed. The marker is text, so the
-  meaning does not rely on colour.
-- **Text only.** Names and text are untrusted repository data. They are
-  rendered as text nodes through `visibleName`/`visibleMessage` (invisible
-  characters shown as `‹U+XXXX›`), never as HTML.
-- **Limits.** "Showing 200 of N" with "Show all". When `limited`: "The API
-  shows at most 1,000 events per file; the stored report has N."
-- **Not shown in this milestone:** visual graph rendering, and inferred
-  replacements or moves (D003).
+- **Grouping and order.** Events keep the differ's order and are grouped for
+  reading only, by kind. Graph groups are keyed by `graph.id` and labelled
+  with `graph.name`: two graphs with the same name stay separate, and a
+  repeated name is labelled with a short id (F022).
+  - **Blueprint:**
+    - "Class": `blueprint`, `interface`, `asset`, `default`, `property`;
+    - "Variables";
+    - "Components";
+    - one group per graph.
+  - **Blackboard:** "Keys", then "Properties".
+  - **Unknown kinds:** "Other changes".
+- **Op markers.** Text markers (`+`, `−`, `→`, `~`) per `op`, so the meaning
+  doesn't rely on colour.
+- **Text only.** Everything is rendered as text through
+  `visibleName`/`visibleMessage`.
+- **Limits.** "Showing 200 of N" with "Show all". When
+  `eventsShown < eventCount`: "The page received N of M events; the stored
+  report has M".
 
-### Text diffs
+### 9.4 Caching and refresh (F018)
 
-- **On demand.** "Show text diff" is offered when the file was modified, or
-  moved or copied with changed content, and the base is not null. There is no
-  report requirement: text files are `unsupported` in reports.
-- **Data.** Two existing blob queries:
-  `(base, previousPath ?? path)` and `(rev, path)`. They are cached as revision
-  data and identity-checked.
-- **Decoding.** Both sides must decode as text under the existing rule (UTF-8,
-  no NUL byte); otherwise "Binary file; no text diff". A bidi warning is shown
-  if either side contains bidi controls.
-- **Output.** A unified line diff with 3 lines of context, line numbers for
-  both sides, `+`/`−` markers in the text, collapsed unchanged runs. No syntax
-  highlighting, no word-level diff.
-- **States:**
-  - loading ("Reading both versions…");
-  - `too_large` from the API (5 MiB) or over the inline limits: links to both
-    files;
-  - identical text ("No text changes; the files differ only in line
-    endings"): line endings are compared after splitting, so this case is
-    stated rather than hidden;
-  - errors through `ErrorView`.
+- **Per-visit lookups.** A report lookup is mutable data. It can appear, be
+  replaced or turn invalid. It is cached like branch lists:
+  - key `["repo", server, repo, "live", "report", rev, visit]`;
+  - `staleTime: Infinity` within the visit, `gcTime: 0`;
+  - fetched on every entry to the revision page, back and forward included;
+  - fixed while the page is open, with no polling;
+  - refetched only by "Reload report" or "Check again".
+- **Start-over** drops it with the rest of the repository (`["repo", server,
+  repo]`).
+- **Generation id on screen.** The page shows the report's generation id, so
+  a replacement is visible as a different id after reload.
+- **Text diffs** use the existing immutable blob queries. They don't depend on
+  the report.
 
-### Caching (web)
+### 9.5 Text diffs (F023)
 
-- **Lookup key.** The lookup lives under
-  `["repo", server, repo, "rev", rev, "report"]`, so start-over drops it with
-  the rest.
-- **`available`** is immutable for its key and kept like other revision data.
-  `gcTime` is 5 min, because a projection can be several MiB.
-- **`missing` and `invalid`** have `staleTime` 0 and `gcTime` 0. They are
-  asked again on every visit and by "Check again". There is no polling.
-- **Text diff results** are memoized per (both blobs' bytes) while the file is
-  expanded, and not cached beyond the blob queries (`gcTime` 30 s).
+- **When offered.** On demand ("Show text diff"), for `modified` files and for
+  `moved`/`copied` files with changed content, when the base isn't null.
+- **Data.** Two existing blob queries: `(base, previousPath ?? path)` and
+  `(rev, path)`. Only the opened file's two blobs are fetched.
+
+Pipeline, in `apps/web/src/lib/textdiff.ts` (pure, unit-tested):
+
+1. **Bytes.** If the two sides are byte-identical: "Identical bytes" and no
+   diff. A modified file normally differs, but the case is explicit.
+2. **BOM.** A leading UTF-8 BOM (`EF BB BF`) is detected and removed on each
+   side, and its presence recorded. The text is then decoded with
+   `TextDecoder("utf-8", { fatal: true, ignoreBOM: true })`; the default
+   `decodeText` would strip the BOM silently. A NUL byte or invalid UTF-8
+   gives "Binary file; no text diff". UTF-16 BOMs fall here.
+3. **Lines with their terminators.** Each line is `{ text, eol }`, with `eol`
+   one of `"\n"`, `"\r\n"`, `"\r"` or `""`. Only the last line can have `""`,
+   which means no final newline.
+4. **The diff runs on `text` only**, so terminators never become changes in
+   the hunks. Non-content differences are reported separately, above the
+   hunks:
+   - **BOM:** "Byte order mark added" / "removed".
+   - **Line endings:** for lines matched as equal, a differing `eol` (other
+     than the final-newline case) is counted: "Line endings changed on N lines
+     (CRLF → LF)", or "(mixed)", with up to 5 example line numbers.
+   - **Final newline:** a final-newline difference is shown on the last line
+     pair as git does, with "\ No newline at end of file" on the side lacking
+     it, and is counted as a change.
+   - **Only non-content differences:** "No changes to the text: only line
+     endings / the final newline / the byte order mark changed".
+5. **Bounded Myers diff:**
+   - **Preparation:** the common prefix and suffix are trimmed, and lines are
+     interned to integers.
+   - **Size:** at most 10,000 lines per side after trimming. Over that: "Too
+     large for an inline diff", with links to both files.
+   - **Edit distance:** `D ≤ 2,000`. Over that: "Too many changes for an
+     inline diff".
+   - **Trace memory:** one `Int32Array(2d + 1)` per step `d`, so at most
+     `(D + 1)²` entries: 4,004,001 × 4 bytes ≈ 16 MiB at `D = 2,000`. This is
+     the backtracking trace, freed after the script is built.
+   - **Time:** at most `(N + M) · D` snake steps (≤ 4·10⁷), plus a wall-time
+     budget of 150 ms checked every 32 `d` steps (`performance.now()`). Over
+     budget: "Too many changes for an inline diff". The main thread is never
+     held much past the budget.
+   - **Determinism:** ties prefer deletions before insertions, so the same
+     inputs always give the same script.
+6. **Output.** A unified diff with 3 lines of context, both line numbers, and
+   `+`/`−` markers as text. A bidi warning appears if either side has bidi
+   controls.
 
 ## 10. Security
 
-- **No new attack surface over HTTP.**
-  - The only new route is a read-only GET under the existing loopback peer and
-    Host checks.
-  - No client-supplied path, URL or command reaches the filesystem or a
-    process.
-  - The store path is built only from pattern-checked ids, and links are
-    refused.
-- **Stored reports are untrusted input.** They are written by a local operator,
-  but they can be edited, truncated or produced by another version.
-  - Every field is validated and projected. Only known fields are copied, so
-    nothing else from the file reaches a response.
-  - JSON parsing is bounded by size.
-  - No `eval`, no HTML.
-- **Nothing private reaches the browser.**
-  - The generator drops the server URL and sanitizes local paths.
-  - The API projection excludes `source` and URLs in any case.
-  - Lore error detail stays in logs.
-- **Asset bytes are parsed only in the worker process**, with the limits of
-  section 8. The API process never decodes `.uasset` data.
+- **No new attack surface over HTTP.** The only new route is a read-only GET
+  under the existing loopback peer and Host checks. Store paths are built only
+  from pattern-checked ids. No links, and a trusted store (section 5.7).
+- **Stored reports are untrusted input.** Everything is read boundedly,
+  validated and projected (section 7). No `eval`, no HTML.
+- **Diagnostics stay local** (sections 5.5 and 7.5). Stored text is
+  repository content or fixed messages. The API adds only enumerated codes.
+- **Asset bytes are parsed only in the worker process.**
 - **Private sandbox only.** Reports contain repository names, paths and
-  Blueprint identifiers. The reports directory is git-ignored. The existing
-  rule stands: no real project data until the operational security gates
-  (T005).
+  identifiers. The reports directory is git-ignored. No real project data
+  until the operational gates (T005).
 
-## 11. Risks
+## 11. Risks and limitations
 
-| Risk | Effect | Mitigation |
+| # | Risk | Status |
 |---|---|---|
-| Report and Lore listing disagree (different lore-client versions) | Summaries on the wrong paths | Match by `(kind, path, previousPath)`, warn on differences, bump `processorVersion` on classification changes. |
-| Stale processor output after differ improvements | Old semantics shown as current | Only the current `processorVersion` is read; other versions are named, not shown. |
-| Large Blueprint diffs | Slow page, big responses | Per-file and per-response event caps, "Show all", LRU of projections. |
-| JSON parse on the request thread | Event-loop pause on a cache miss | 16 MiB cap, single-flight, cache. Measure; move parsing to a worker thread if needed. |
-| Killing the worker leaves native work or files behind | Disk or temporary leftovers | Kill the process tree; the parent removes the temporary directory; verify on Windows and Linux (report-pipeline Q-2). |
-| Native memory is unbounded | Machine pressure on very large assets | Per-file size limit; OS or container limits in later deployment. |
-| A fresh temporary clone per run is slow (T002 first-clone ~10 s, T009) | Slow generation | Acceptable for explicit runs; reuse of clones belongs to the runner milestone. |
-| Text diff CPU on the main thread | UI jank on large files | Size and edit-distance limits; on demand only. |
-| Partial or unsupported read as "no changes" | Misleading review | Wording rules in section 9; "no changes" only for `ok` with `identical: true`. |
-| Supported formats are limited (UE 5.8.4 tested, `docs/format-support.md`) | Many assets unsupported | Shown explicitly as unsupported; no parser work in this milestone. |
-| Linux and authenticated Lore untested (T003, T004) | Generation may fail there | Unchanged; Windows plus the unauthenticated sandbox only. |
+| R1 | Native (lorelib) memory is unbounded during generation | **Open.** The JS heap limit doesn't cover it; per-file pre-checks reduce it. OS-level limits belong to a later deployment. |
+| R2 | Disk use of the bare clone and temporary files is unbounded during a run | **Open.** Free-space pre-check only. Files over the pre-read size are never downloaded. |
+| R3 | A tree entry's size can disagree with the content written | Post-write check keeps memory bounded; that download's disk and network are already spent. |
+| R4 | The trust model doesn't stop a local attacker who can write the store | Accepted for a single-user private prototype (section 5.7). Windows ACLs not checked. |
+| R5 | Killing the worker leaves native threads or open handles | Tree kill and wait for exit; verify on Windows and Linux in the generator PR (report-pipeline Q-2). Cleanup failures surface as exit 4. |
+| R6 | One fresh `repositoryList` per lookup adds latency (first call per process ~10 s, T002) | Accepted for per-visit lookups; measure. Lookups that are cached at the server still pay it, by design (F020). |
+| R7 | Parse memory per lookup | Concurrency 1 and a 16 MiB cap bound it. Measure the real multiplier with large Blueprint reports. |
+| R8 | Report and Lore listing disagree (different lore-client versions) | Match by `(kind, path, previousPath)`, warn, never merge. Bump `processorVersion` on classification changes. |
+| R9 | Text diff on the main thread | Bounded at about 150 ms per diff. A Web Worker would need a CSP `worker-src` change and is not proposed. |
+| R10 | Formats limited (UE 5.8.4 tested) | Shown as unsupported; no parser work. |
+| R11 | Linux and authenticated Lore untested (T003, T004) | Unchanged. |
 
-## 12. Decisions requested
+## 12. Not changed by the review
 
-| ID | Decision | Proposal |
-|---|---|---|
-| SD-1 | Report source in this milestone | Explicit local command writing a git-ignored reports directory; the API only reads. No HTTP trigger. |
-| SD-2 | Stored reports only for full revision hashes | Yes. |
-| SD-3 | Store layout and key (section 5), envelope `lorehub.stored-report/v1` around an unchanged `CommitReport` v1 | Yes; no report schema bump. |
-| SD-4 | `GET …/revisions/{rev}/report` answering 200 `ReportLookup` (available, missing, invalid) rather than 404 for "no report" | Yes. |
-| SD-5 | Text diffs computed in the browser from the existing blob endpoint, with a small in-house bounded Myers line diff (`apps/web/src/lib/textdiff.ts`, unit-tested) rather than a new dependency | In-house, about 150 lines. The alternative is the `diff` (jsdiff) package. |
-| SD-6 | `apps/api` imports `@lorehub/uasset-diff` as types only, to keep the event projection in step with `events.ts` | Yes, type-only. The alternative is a duplicated structural type with no compile-time check. |
-| SD-7 | `maxFileBytes` in `openRevision`, reported as file `error` with a reason, no new processing status (as report-pipeline D-4) | Yes. |
-| SD-8 | `processorVersion` constant, bumped by hand on behaviour changes; only the current version is shown | Yes. |
-| SD-9 | Later, optional: a button that starts the same bounded command from the API (`POST …/report`, one at a time). It needs CSRF defence beyond the Host check: exact `Origin` match, `Sec-Fetch-Site: same-origin`, a required custom header and a JSON content type. It also needs a "generating" and "failed" state. | Not in this milestone. Decide after SD-1 is in use. |
-| SD-10 | Limits in section 8 as provisional defaults | Yes; measure on the sandbox, as B-6. |
+- **SD-1** (manual command only), **SD-2** (full hash), **SD-4** (lookup
+  states) and **SD-6** (type-only import) keep their direction. The reviewer
+  recommended them.
+- The three-PR order (generator, API, web) is kept.
 
-## 13. Acceptance criteria
+## 13. Decisions requested
 
-**Generation** (`apps/cli`, unit and live):
+| ID | Decision | Proposal | Revised? Rationale and trade-off |
+|---|---|---|---|
+| SD-1 | Report source | Explicit local command; the API only reads; no HTTP trigger. | Unchanged. |
+| SD-2 | Stored reports for full hashes only | Yes. | Unchanged. |
+| SD-3 | Store and key | Key `(serverKey, repositoryId, revision, processorVersion)` plus a generation id. Envelope around `CommitReport` v1. Trusted store, no links. One current report per key; explicit `--replace`. | **Revised (F018, F021).** A generation id instead of claiming immutability. *Trade-off:* no report history. Keeping replaced files would need retention rules and isn't needed for a manual prototype. |
+| SD-4 | Lookup answers 200 `ReportLookup` (available, missing, invalid) | Yes. `invalid` carries an enumerated reason. | Clarified (F024): reasons are codes, not text. |
+| SD-5 | Text diff | In-house bounded Myers in `lib/textdiff.ts`, with the BOM, line-ending and final-newline rules and the line, distance, memory and time limits of section 9.5. | **Revised (F023).** *Trade-off:* about 200 lines to maintain versus the `diff` (jsdiff) package. jsdiff 5.1+ offers `timeout` and `maxEditLength`, which would cover the time and distance bounds. But its line mode treats terminators as content (`stripTrailingCr` drops them without reporting the difference), so the BOM, line-ending and final-newline rules would still be ours, around a dependency. |
+| SD-6 | `apps/api` imports uasset-diff types only | Yes. | Unchanged. |
+| SD-7 | Size limits | Pre-read size check from the revision tree plus a post-write check. Outcomes coded `size_limit` (status `error`, no new status). | **Revised (F019).** The pre-check bounds download and disk per file; the post-check alone only guarded memory. *Trade-off:* two extra tree resolutions per compared file (a few ms each in the probe). |
+| SD-8 | Processor version | A code-behaviour version, bumped by hand. Limits are a recorded profile, not part of the key, and can only produce limit-coded outcomes. | **Revised (F025).** *Trade-off:* reports under different limits share a key. That's acceptable because the differences are explicit per file and in the envelope. |
+| SD-9 | HTTP trigger for generation | Deferred. | Unchanged. |
+| SD-10 | Limits and budgets (sections 5.4 and 8) as provisional defaults | Yes; measure in the generator and API PRs. | **Revised (F019, F021):** adds response, cache, concurrency and free-disk budgets, and classes every limit as hard or a check. |
+| SD-11 | *New.* Core additions: `buildCommitReport` options (`maxHandledFiles`, `maxFileBytes`), `FileVersion.size?()`, and `processing.code`, kept in `commit-report/v1` as optional additive fields | Yes, additive in v1. | Needed for F019 (budgets before hydration) and F024 (controlled diagnostics). *Alternative:* a v2 schema with a dedicated `limited` status. That's cleaner for future consumers but needs a version migration with no consumer asking for it yet. |
+| SD-12 | *New.* `--repository-id` required with `--store` | Yes. | Needed for F025: the lock key and the identity check are fixed before any Lore call. *Trade-off:* the operator must supply the id (the UI's command text includes it). The alternative is an extra `repositoryList` in the parent, which imports the SDK into the parent and still needs a recheck. |
 
-1. `report --store` with a short hash, a branch specifier or `--instance` is
-   refused (exit 2) and writes nothing.
-2. Against the seeded `lorehub-test` revision 2, a report is stored with:
-   - status `partial`;
-   - the corrupted asset as `error`;
-   - the material as handler `unsupported`;
-   - both readable assets as `diffed` with typed events;
-   - the text file as `unsupported` with "no handler";
-   - the added and removed files as `skipped`.
+## 14. Acceptance criteria
 
-   The stored path matches the key.
-3. No stored file contains the Lore server URL, the temporary directory or the
-   home directory (string search over the file).
-4. A second run for the same key keeps the first report unless `--replace` is
-   given. Two concurrent runs: one is refused by the lock.
-5. With `maxFileBytes` below a sample's size, that file is `error` "over the
-   file size limit" and the report is `partial`.
-6. With a test hook that never finishes, the worker is killed at the wall-clock
-   limit, nothing is stored, the temporary directory is gone and the command
-   exits 1.
-7. An `error` report (unreachable server) is not stored.
+The finding each criterion covers is in brackets.
 
-**API** (route tests with committed synthetic fixtures; no private assets):
+**Generator** (PR 1; unit tests unless marked live):
 
-8. Responses for each state:
-   - `missing` when there is no file, listing `otherProcessorVersions`;
-   - `available` with a correct projection, coverage counts and
-     `limited: false`.
-9. `invalid` for each of these:
-   - over `maxReportBytes`;
-   - a link instead of a file;
-   - malformed JSON;
-   - a wrong envelope schema or key;
-   - a wrong repository id or revision;
-   - `base` not equal to the first parent;
-   - status `error`.
+1. `--store` refuses a short hash, a branch specifier, `--instance`, or a
+   missing or invalid `--repository-id` (exit 2), and writes nothing.
+2. **Live:** against the seeded `lorehub-test` revision 2, the stored report
+   is `partial`, with:
+   - the corrupted asset `handler_error`;
+   - the material `handler_unsupported`;
+   - the readable assets `diffed` with typed events;
+   - the text file `no_handler`;
+   - the added and removed files `added` and `removed`.
 
-   Each case is covered by its own test.
-10. Malformed handler output for one file makes that file `error`, not the
-    whole report.
-11. Event, string and per-response limits set `limited` and keep `eventCount`.
-12. No response contains `source`, a Lore URL or a fixture's local path. All
-    responses are `no-store` and pass the loopback checks.
-13. A recreated repository (new id for the same name) never returns the old
-    report.
+   The path matches the key. [F025]
+3. **Live:** a wrong `--repository-id` stops the worker with
+   `identity_mismatch` before any change listing or content read; this is
+   observed through `observeLoreCalls`. Nothing is published. [F025]
+4. Core: with `maxHandledFiles: 1` and two handled files, the second is
+   `error`/`file_limit` and its `read()` is never called. With `maxFileBytes`
+   below `size()`, the file is `size_limit` and `read()` is never called.
+   [F019]
+5. lore-client: a `size()` under the limit but a written file over it gives
+   `size_limit`. The written file is deleted and never read into memory.
+   [F019]
+6. A test worker that never finishes is killed at the wall-clock limit (tree
+   kill). The parent waits for its exit, removes the work directory and
+   releases the lock. Exit 1, nothing published. [F019]
+7. A test worker that keeps a file open in the work directory after the kill:
+   cleanup retries. A leftover gives exit 4 with the path printed. [F019]
+8. Killing the parent (IPC disconnect) makes the worker exit. [F019]
+9. A held lock gives exit 3 before any Lore call. A stale lock is reported,
+   not removed. A finishing run doesn't remove a lock holding another
+   generation id. [F025]
+10. An existing report without `--replace`: exit 3 before any Lore call. A
+    report that appears while a run is in progress (a test creates it under
+    the run's feet) is not overwritten without `--replace`. With `--replace`:
+    a new generation id, and the old content is gone. [F018, F025]
+11. Every stored `reason` is the fixed message for its code. No stored file
+    contains the server URL, the work, home or temp directory, or an injected
+    Lore error message. A report containing such a string is not published.
+    [F024]
+12. A worker report whose `repository.id`, `revision.id` or `base` disagrees
+    with the key is not published. [F025]
+13. A store with a link, or (POSIX) a group-writable directory, is refused
+    with exit 3. [F021]
 
-**Web** (Vitest component tests over the fake API, as in `docs/web-app.md`,
-Tests):
+**API** (PR 2; route tests with committed synthetic fixtures, no private
+assets):
 
-14. Every panel state renders as in section 9. Changed paths are visible while
-    the report is still loading, and when it is missing, invalid or failed.
-15. Every row of the per-file badge table renders its wording. Partial and
-    unsupported never read as "No changes".
-16. Blueprint and Blackboard grouping. Unknown kinds go to "Other changes".
-    Names with bidi or zero-width characters are shown as `‹U+XXXX›`. Event
-    text with HTML is shown literally.
-17. A report whose `base` differs from `RevisionDetail.base` is shown as
-    invalid. A report `repositoryId` that differs from the recorded one shows
-    the identity conflict.
-18. Report entries and changed paths that don't match are reported as in
-    section 7, never merged.
-19. `missing` is asked again on a new visit and on "Check again". `available`
-    is not refetched within the session. Start-over drops it.
-20. Text diff:
-    - correct hunks for an edit, an insertion at the start and at the end, and
-      a move with an edit (previous path at the base);
-    - the binary, too-large, too-many-changes, identical-text and bidi cases;
-    - only the opened file's two blobs are fetched.
-21. `lib/textdiff.ts` unit tests: a minimal edit script on known cases, the
-    edit-distance bound respected, and determinism.
+14. `missing` with `otherProcessorVersions`. `available` with a correct
+    projection, coverage including `limited`, the generation id and
+    `limited: false`.
+15. **Recreation inside the TTL:** the fake browser's `repositories()`
+    returns a new id for the same name within 30 s of a listing that returned
+    the old one. The lookup uses the new id and never returns the old id's
+    report. The route calls the fresh listing on every lookup. [F020]
+16. Each `InvalidReason` has its own test. [F021, F022]
+    - **Store:** link file, link or junction directory, a file over the limit,
+      a file that grows during the read (`changed_while_reading`), a file
+      replaced between `lstat` and `open`.
+    - **Content:** malformed JSON, wrong schema or key, base not equal to the
+      first parent, status `error`, status `ok` with an error file.
+17. `inconsistent_entries` for each of these:
+    - duplicate keys and duplicate paths;
+    - `added` with `previousPath` or `contentChanged: false`;
+    - `moved` without `previousPath` or with `previousPath === path`;
+    - `skipped` with `contentChanged: true` on `modified`;
+    - `diffed` without a handler;
+    - an unknown code;
+    - an invalid or over-long path.
+
+    Malformed handler output (including an over-long graph id) downgrades only
+    that file to `malformed_output`. [F022]
+18. **Response budget.**
+    - A report whose events exceed the budget keeps every file entry with
+      untruncated path, previous path and graph ids, keeps `eventCount`, sets
+      `eventsShown` and `limited`, and serializes within `maxResponseBytes`.
+    - A report whose identity part alone exceeds half the budget is
+      `too_large_to_show`.
+    - Display strings are cut at 2,000 characters.
+
+    [F021, F022]
+19. Concurrency: with one parse in progress and 4 waiting, the next lookup of
+    another key gets `busy`. Two lookups of the same key share one parse. The
+    cache never exceeds its byte budget. Replacing the file (new ino or mtime)
+    is not served from the cache. [F021, F018]
+20. No response contains `source`, a URL, a fixture path, or a filesystem or
+    parse error text. Every response is `no-store` and passes the loopback
+    checks. [F024]
+
+**Web** (PR 3; Vitest component tests over the fake API, `docs/web-app.md`):
+
+21. Every panel state and every per-file wording row of section 9 renders as
+    specified. Limit codes never read as "Failed". Partial and unsupported
+    never read as "No changes". [F019, F022]
+22. A report lookup is fetched on every entry to the page (also back and
+    forward) and fixed within the visit. "Reload report" shows a replaced
+    report (new generation id). Start-over drops it. [F018]
+23. `lookup.repositoryId ≠ revisionDetail.repositoryId`, with no id recorded
+    beforehand, shows the conflict view, not the report. [F020]
+24. Two graphs with the same name are grouped separately by id. "N of M
+    events" appears when `eventsShown < eventCount`. Bidi and zero-width
+    characters in names are made visible. HTML in event text is shown
+    literally. [F022]
+25. `lib/textdiff.ts` unit tests [F023]:
+    - identical bytes;
+    - CRLF→LF only, and mixed line endings;
+    - a final newline added and removed;
+    - a BOM added and removed;
+    - an edit with a line-ending change on other lines;
+    - insertions at the start and end;
+    - determinism;
+    - the 10,000-line, `D`, and wall-time aborts. The time abort is forced with
+      an injected clock; the trace size is checked at `D`.
+26. Text diff component: only the opened file's two blobs are fetched. Moves
+    use the previous path at the base. Binary, too-large and
+    only-non-content-changes states render. [F023]
 
 **End to end** (live, sandbox):
 
-22. Generate the `lorehub-test` revision 2 report, start the API with
-    `reportsDir`, and open the revision page in the built app. The coverage
-    line, the two Blueprint/Blackboard event lists, the failed and unsupported
-    files, and a text diff of the edited text file are all shown.
+27. Generate the `lorehub-test` revision 2 report, start the API with
+    `reportsDir`, and open the revision page in the built app. The panel,
+    coverage, events, failed and unsupported files, and a text diff of the
+    edited text file are shown. Then `--replace` and "Reload report" show the
+    new generation. Record lookup latency, parse time and report size, to
+    calibrate SD-10.
+28. **Optional, with owner approval for a scratch repository:** recreate a
+    scratch repository under the same name and check that its old report is
+    no longer shown. [F020]
 
-## 14. Implementation order
+## 15. Implementation order (unchanged sequence)
 
-Each step is its own PR, reviewed before the next:
+Each step is its own PR, reviewed before the next.
 
-1. **Generator.** `maxFileBytes` in `openRevision`, `report --store` with the
-   worker process, limits, sanitizing, lock and atomic write. Criteria 1–7.
-2. **API.** `reportsDir` configuration, `LoreBrowser.repositoryId`,
-   `reports.ts` (validation, projection, cache), the route and api-types.
-   Criteria 8–13.
-3. **Web.** `lib/textdiff.ts`, the report panel, per-file summaries, event
-   lists and text diffs. Criteria 14–21, then the end-to-end check 22 and
-   timing and size measurements for the limits.
+1. **Generator.** Core options and codes (SD-11), lore-client `workDir`,
+   `size()` and post-write check, the CLI parent and worker, lock, store
+   checks, publication and diagnostics. Criteria 1–13. Verify termination and
+   cleanup on Windows; on Linux when available (T004).
+2. **API.** Configuration (`reportsDir`, `maxStoredBytes`,
+   `maxResponseBytes`, read concurrency, cache budget), `reports.ts` (fresh
+   id, bounded read, validation, projection, cache), the route and api-types.
+   Criteria 14–20.
+3. **Web.** `lib/textdiff.ts`, the report panel, summaries, events, text
+   diffs and per-visit lookups. Criteria 21–26, then 27 (and 28 if approved),
+   with measurements for SD-10.
 
-SD-9 (an HTTP trigger), shared report caching, durable jobs and runners stay
-for later milestones, after this one is accepted.
+SD-9 (an HTTP trigger), report history, durable jobs and runners stay for
+later milestones.
