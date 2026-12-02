@@ -105,7 +105,8 @@ Vite. `npm run typecheck` covers both the Node packages and the web app.
 ### SDK calls
 
 7. **Handles only within one operation.** lore-client's `withRevisionTree`
-   opens storage, loads the tree, runs the operation and closes the tree and
+   opens storage (with the server as the handle's remote, found necessary in
+   step 2: see the findings, "Reading trees from a bare clone"), loads the tree, runs the operation and closes the tree and
    then the storage handle in `finally`. It checks every close result. A
    failed close is logged and counted, and the clone is marked suspect: no new
    storage handles are opened on it until it is recreated. No handle outlives
@@ -264,8 +265,8 @@ name and a revision in the same call, so there is no shortcut.
 | Any other Lore failure (code kept in the log, not the message) | 502 | `lore_error` |
 | Request timeout | 504 | `timeout` |
 
-Codes 79, 87 and 89 were seen live. The code for an unreachable server hasn't
-been recorded yet. Step 2 records it by pointing a live test at a closed port.
+Codes 79, 87 and 89 were seen live. An unreachable server gives code 28, recorded
+in step 2 by a live test against a closed port.
 
 ## 5. Configuration and security
 
@@ -334,7 +335,7 @@ designed for every page, using the API's error codes.
 |---|---|---|
 | Q-1 | Does a bare clone see revisions pushed after it was made? | **Settled.** Reads by hash work at once, and only the clone's own branch pointer is stale. Rule 6 uses `branchList` location 1. |
 | Q-2 | Does an ordinary call in one process block another process for its duration? | Open. Not needed, because the server owns its clones (rule 1). |
-| Q-3 | Lore error codes | Partly settled: 79, 87 and 89 seen. The code for an unreachable server is recorded in step 2. |
+| Q-3 | Lore error codes | **Settled in step 2:** 79, 87 and 89 seen; an unreachable server gives 28, and cloning an unknown repository name gives 79 (`docs/lore-sdk-browsing.md`). |
 | Q-4 | History paging and branch semantics | **Settled:** start revision included, `limit + 1` paging, branch and revision can't be combined, history crosses branch points, numbers repeat across branches. |
 | Q-5 | Linux SDK behavior (T004) if the API runs on Linux | Open. Run the probe and the live tests on Linux before deploying there. |
 | Q-6 | Which parent history follows after a merge | Open. Needs a merge in the scratch repository; test before merges matter to the UI. |

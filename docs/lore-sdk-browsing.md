@@ -39,7 +39,7 @@ Timings come from these tiny repositories and say nothing about large ones.
 | History | `revisionHistory({ revision, length })` or `({ branch, length })` | Each entry (hash, number, parents) is followed by `METADATA` events with the keys `message` (string), `timestamp` (ms) and `branch`. One call covers a page. Paging is described below. | 21–26 ms |
 | Revision details | `revisionInfo({ revision, delta: true, metadata: true })` | Same metadata, plus the delta against the parent, directories included. | 26–50 ms |
 | Author | `revisionTreeInfo` | `authorIdentity` was **empty**. Branch `creator` was `""` or `<unknown>`. No metadata key holds an author. | 2 ms |
-| Folder listing | `storageOpen` → `revisionTreeLoad` → `revisionTreeResolvePath` → `revisionTreeListChildren` | Per child: name, `kind` (0 directory, 1 file), size, content address. A directory's hash changes whenever anything below it changes. | 0–8 ms per step |
+| Folder listing | `storageOpen` **with the server as `remoteConfig`** → `revisionTreeLoad` → `revisionTreeResolvePath` → `revisionTreeListChildren` | Per child: name, `kind` (0 directory, 1 file), size, content address. A directory's hash changes whenever anything below it changes. Without a remote, a fresh bare clone can't list or resolve anything below the root (see [Reading trees from a bare clone](#reading-trees-from-a-bare-clone)). | 0–8 ms per step |
 | File content | `fileWrite` by path and revision, already used by `lore-client` | | |
 | Per-path history | `fileHistory({ path, length })` | Works on files **and** directories. Each entry has revision, number, action, path, `fromPath`, size and address, followed by the same metadata. Follows moves: a moved file's history shows the move (action 3, with `fromPath`), then the older revision under its old path. Asking for the old path returns the same history. | 8–37 ms per path |
 
@@ -99,6 +99,54 @@ revision.
   new head). It reflects local state and isn't reliable for "latest"; use
   `branchList` location 1.
 
+## Reading trees from a bare clone
+
+Found on 2026-12-01 while implementing the browser (step 2), with a fresh bare
+clone of `lorehub-test` for each run.
+
+| Before loading the tree | Storage handle | Root resolves | Root lists | `Content/AI/BB_Exp.uasset` resolves |
+|---|---|---|---|---|
+| nothing | plain | yes (node 0) | **no** (code 3, "parent node id is unknown or not a directory") | **no** (code 3, "path does not resolve to a node") |
+| `revisionInfo` without delta or metadata | plain | yes | no | no |
+| `revisionInfo` with metadata, or with delta | plain | yes | yes | yes |
+| nothing | `hasRemoteConfig: true`, `remoteConfig: { remoteUrl: "lore://host:port" }` | yes | **yes** | **yes**, first revision too (about 40 ms in all) |
+| nothing | `remoteUrl: "http://host:port"` | yes | no | no: "protocol http was not recognized", after 4.6 s |
+
+- **A storage handle without a remote reads only the local store.** A bare
+  clone holds almost no tree data, so trees loaded from such a handle fail
+  below the root until some other call has fetched that revision's tree.
+  `revisionInfo` with metadata or delta does so as a side effect, on this tiny
+  repository. That is why the probe and the first runs of the live tests
+  passed: a listing or `revisionInfo` call always came first. It also explains
+  the unreproduced failure in experiment 3b.
+- **The browser opens storage with the server as its remote** (`lore://host:port`).
+  The tree then fetches what it needs on demand. This was verified for nested
+  folders, files and an older revision on a brand-new clone. The handle is
+  closed exactly as before; deleting the data directory right after operations
+  that failed inside an open tree still works.
+- Not measured: how much tree data a remote handle fetches on a large
+  repository, and whether the local store keeps it. Lore's `cache` global says
+  that without it only "state fragments" fetched from the server are kept.
+
+## Other observations during implementation (2026-12-01)
+
+- **Unreachable server:** `repositoryList` against a closed port or an unknown
+  host fails with code **28** ("Disconnected from server"): after 2 s for a
+  closed port on the local host, at once for an unknown host. A failed connection
+  did not slow later calls to a working server (4 runs).
+- **Unknown repository name when cloning:** code **79** ("Not found"), not 89.
+- **Path that doesn't exist:** `revisionTreeResolvePath` fails with code 3
+  ("path does not resolve to a node"). `revisionTreeListChildren` on a file
+  node also fails with code 3, so the browser checks the node's kind with
+  `revisionTreeNodeInfo` first. `fileWrite` by a missing path gives code 82.
+- **One slow clone:** one bare clone of `lorehub-test` took 30 s, right after
+  two failed connections in the same process. It did not reproduce in 6 later
+  attempts (52–88 ms). The cause is unknown. Clones run inside the browser's
+  limiter and timeout like any other call.
+- **Shared store:** the browser clones with `useSharedStore: DISABLED`, so a
+  clone keeps its data in its own directory whatever the machine's shared-store
+  setting. On this machine cloning takes the same time either way (81–88 ms).
+
 ## Storage handles and concurrency
 
 Corrected run of 2026-12-01. Every tree close and storage close result is now
@@ -110,7 +158,7 @@ still releases what it opens when it completes.
 | 1 | One process opens a second storage handle on a clone while the first is open | Opens at once (1–2 ms). |
 | 2 | One process makes ordinary calls (`revisionHistory`, `fileHistory`) while it holds a storage handle | Not blocked. |
 | 3 | One process loads 3 trees of the same revision from one storage handle, resolves the root on each tree and runs 21 listings in parallel | 21/21 succeed in 8 ms. The root was node 0 on every tree. All 3 trees and the storage handle closed successfully. |
-| 3b | The same listing with call id 0 or 7, and with the resolved root or an unresolved node 0 | All four succeed. The very first run (2026-11-30), with unresolved node 0 and call ids 0 to 19, had every listing fail. That failure **did not reproduce** and its cause is unknown. Always resolve the path and check each result. |
+| 3b | The same listing with call id 0 or 7, and with the resolved root or an unresolved node 0 | All four succeed. The very first run (2026-11-30), with unresolved node 0 and call ids 0 to 19, had every listing fail. That failure did not reproduce in the probe; it is explained in [Reading trees from a bare clone](#reading-trees-from-a-bare-clone). Always resolve the path and check each result. |
 | 4 | One process: 20 `revisionHistory` calls in parallel versus one after another | 29 ms in parallel, 335 ms sequentially, all succeed. SDK calls run concurrently within a process. |
 | 5 | **Another process** holds a storage handle on the clone for 6 s | This process's `revisionHistory` on the same clone **waits until the other process releases it** (6,044 ms). |
 | 6 | Another process closes its storage handle but keeps a revision tree open | `storageOpen` here still waits for that process (6,031 ms): an open tree keeps the claim, as the SDK documentation says. |

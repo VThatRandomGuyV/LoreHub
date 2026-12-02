@@ -1,0 +1,557 @@
+/**
+ * Read-only repository browsing through Lore: repository list, details,
+ * branches, hash-anchored history, revision details with changed paths, folder
+ * listings and file content. See docs/design/repository-browser.md, sections 3
+ * and 4, and docs/lore-browser-client.md.
+ *
+ * Every operation:
+ * - runs through the Limiter (bounded concurrency, bounded queue, a deadline);
+ * - stops starting Lore calls once its caller timed out, and still releases what
+ *   it holds when its native call completes;
+ * - reads by revision hash. A branch is resolved to a hash with `branchList`
+ *   location 1 (the server's heads), so clones are never synced;
+ * - makes only the Lore calls listed for it, and reads content only for the file
+ *   requested.
+ *
+ * Results carry the Lore repository id they were read from, so a caller can tell
+ * a repository apart from another one later created under the same name.
+ */
+import { randomBytes } from "node:crypto";
+import { readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type { FileChangeKind } from "@lorehub/core";
+import { BrowseError, OperationAbandoned } from "./errors.ts";
+import { Limiter, type LimiterEvent, type LimiterStats, type Operation } from "./limiter.ts";
+import { MirrorIdentityError, MirrorStore, canonicalServerUrl, type Cloner, type LockEnvironment, type Mirror, type ServerTarget } from "./mirrors.ts";
+import { listChanges, sdkVersion } from "./revision.ts";
+import { BranchLocation, LoreCallError, LoreErrorCodes, LoreSession, listRepositories, type RepositoryListing, type RevisionWithMetadata, type TreeNode } from "./sdk.ts";
+import { withRevisionTree } from "./tree.ts";
+
+// ---------------------------------------------------------------- configuration
+
+export interface BrowseLimits {
+  /** Largest file the blob operation returns, checked before reading. */
+  maxBlobBytes: number;
+  /** Most entries a folder listing returns. */
+  maxTreeEntries: number;
+  /** Lore operations running at once. */
+  maxConcurrentLoreCalls: number;
+  /** Lore operations waiting to start; one more is refused with `busy`. */
+  maxQueuedLoreCalls: number;
+  /** How long a caller waits for an operation, from arrival. */
+  requestTimeoutMs: number;
+  /** How long a repository name to id mapping is trusted before it is looked up again. */
+  repositoryMapTtlMs: number;
+}
+
+/** Provisional defaults from the proposal; not benchmarks. */
+export const DEFAULT_LIMITS: BrowseLimits = {
+  maxBlobBytes: 5 * 1024 * 1024,
+  maxTreeEntries: 5000,
+  maxConcurrentLoreCalls: 8,
+  maxQueuedLoreCalls: 32,
+  requestTimeoutMs: 30_000,
+  repositoryMapTtlMs: 30_000,
+};
+
+export const MAX_HISTORY_LIMIT = 100;
+export const DEFAULT_HISTORY_LIMIT = 30;
+
+export interface BrowserOptions {
+  /** The server-owned data directory (clones, lock, temp files). Only one process may use it. */
+  dataDir: string;
+  /** Configured servers. Clients name a server by id; the URL never comes from a client. */
+  servers: ServerTarget[];
+  limits?: Partial<BrowseLimits>;
+  /** Diagnostics for the server log. Messages may contain local paths; never send them to a client. */
+  log?: (message: string) => void;
+  /** Tests only: replaces the Lore clone. */
+  cloner?: Cloner;
+  /** Tests only: replaces the data directory lock's process checks. */
+  lockEnvironment?: LockEnvironment;
+  /** Tests only: replaces `repositoryList`. */
+  lister?: (url: string, workingDirectory: string, guard: () => void) => Promise<RepositoryListing[]>;
+  /** Tests only: replaces the Lore session on a clone. */
+  session?: (clonePath: string, guard: () => void) => BrowseSession;
+}
+
+/** The LoreSession calls browsing makes on a clone. */
+export type BrowseSession = Pick<LoreSession,
+  | "repository" | "branches" | "history" | "revisionWithMetadata" | "delta" | "diff" | "writeContent"
+  | "storageOpen" | "storageClose" | "treeLoad" | "treeClose" | "treeResolve" | "treeNodeInfo" | "treeChildren">;
+
+// ---------------------------------------------------------------- results
+
+export interface RepositoryRef { server: string; id: string; name: string }
+
+export interface RepositoryInfo extends RepositoryRef {
+  description: string;
+  defaultBranch: string;
+  createdAt: number | null;
+}
+
+export interface Branch {
+  name: string;
+  id: string;
+  /** From the server's branch list (location 1), never the clone's own pointer. */
+  latestRevision: string;
+  createdAt: number | null;
+  isDefault: boolean;
+}
+
+/** The server's branches of one repository. */
+export interface BranchList { repositoryId: string; branches: Branch[] }
+
+export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
+
+/** One revision with its Lore metadata. `author` is null: Lore provides none (docs/lore-sdk-browsing.md). */
+export interface RevisionSummary {
+  /** Full hash: the identifier. */
+  revision: string;
+  /** Position in its line of history; repeats across branches. For display only. */
+  number: number;
+  /** Zero hashes removed: 0, 1 or 2 entries. */
+  parents: string[];
+  message: string | null;
+  timestamp: number | null;
+  author: null;
+}
+
+/**
+ * A page of history, newest first. `anchor` is the revision the browsing started from;
+ * the page itself starts at the cursor (or the anchor) and includes it. The cursor alone
+ * determines the page: it is the hash of the next revision to show, not checked to be an
+ * ancestor of the anchor. Any cursor still yields the true history of that revision.
+ */
+export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null }
+
+export interface ChangedPath { path: string; previousPath?: string; kind: FileChangeKind; contentChanged: boolean }
+
+export interface RevisionDetail extends RevisionSummary {
+  repositoryId: string;
+  /** First parent: the side changes are listed against. Null for a first revision. */
+  base: string | null;
+  /** Sorted by path. */
+  changes: ChangedPath[];
+  warnings: string[];
+  /** Some entry could not be classified. */
+  incomplete: boolean;
+}
+
+export type EntryKind = "directory" | "file" | "link";
+
+export interface TreeEntry { name: string; path: string; kind: EntryKind; size: number; contentId: string }
+
+/** Directories first, then by name. */
+export interface TreeListing { repositoryId: string; revision: string; path: string; entries: TreeEntry[] }
+
+export interface Blob { repositoryId: string; revision: string; path: string; size: number; bytes: Uint8Array }
+
+export interface BrowserStats extends LimiterStats {
+  clones: Record<string, { state: string; inFlight: number }>;
+}
+
+// ---------------------------------------------------------------- validation
+
+const HASH = /^[0-9a-f]{64}$/;
+const ZERO_HASH = /^0+$/;
+
+export function isRevisionHash(value: unknown): value is string {
+  return typeof value === "string" && HASH.test(value) && !ZERO_HASH.test(value);
+}
+
+function requireHash(value: unknown, what: string): string {
+  if (!isRevisionHash(value)) throw new BrowseError("bad_request", `${what} must be a full 64-character lower-case revision hash`);
+  return value;
+}
+
+/**
+ * A repository path: relative to the root, `/`-separated. "" (the root) only when
+ * `allowRoot`. Refused: a leading `/`, `\`, NUL, empty, `.` or `..` segments.
+ */
+export function validatePath(path: unknown, allowRoot: boolean): string {
+  if (typeof path !== "string") throw new BrowseError("bad_request", "path must be a string");
+  if (path === "") {
+    if (allowRoot) return path;
+    throw new BrowseError("bad_request", "path must name a file");
+  }
+  if (path.includes("\\") || path.includes("\0")) throw new BrowseError("bad_request", "path must not contain a backslash or NUL");
+  if (path.startsWith("/")) throw new BrowseError("bad_request", "path must be relative to the repository root");
+  for (const segment of path.split("/")) {
+    if (segment === "" || segment === "." || segment === "..") throw new BrowseError("bad_request", "path must not contain empty, '.' or '..' segments");
+  }
+  return path;
+}
+
+function requireName(value: unknown, what: string): string {
+  if (typeof value !== "string" || value === "" || value.length > 255 || /[\0-\x1f]/.test(value)) {
+    throw new BrowseError("bad_request", `${what} must be a non-empty name without control characters`);
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------- mapping (pure)
+
+const nonZero = (hashes: readonly string[]) => hashes.filter(h => !ZERO_HASH.test(h));
+const timeOrNull = (t: number) => (t > 0 ? t : null);
+
+export function toRevisionSummary(r: RevisionWithMetadata): RevisionSummary {
+  const message = r.metadata.message;
+  const timestamp = r.metadata.timestamp;
+  return {
+    revision: r.revision,
+    number: r.revisionNumber,
+    parents: nonZero(r.parents),
+    message: typeof message === "string" ? message : null,
+    timestamp: typeof timestamp === "number" ? timestamp : null,
+    author: null,
+  };
+}
+
+/** A history page from `limit + 1` entries starting at the cursor: `limit` shown, the extra one's hash the next cursor. */
+export function toHistoryPage(repositoryId: string, anchor: string, entries: RevisionWithMetadata[], limit: number): HistoryPage {
+  return {
+    repositoryId,
+    anchor,
+    revisions: entries.slice(0, limit).map(toRevisionSummary),
+    nextCursor: entries.length > limit ? entries[limit].revision : null,
+  };
+}
+
+const ENTRY_KINDS: Record<number, EntryKind> = { 0: "directory", 1: "file", 2: "link" };
+
+export function toTreeEntries(parentPath: string, children: TreeNode[]): TreeEntry[] {
+  const entries = children.map((c): TreeEntry => ({
+    name: c.name,
+    path: parentPath ? `${parentPath}/${c.name}` : c.name,
+    kind: ENTRY_KINDS[c.kind] ?? "link",
+    size: c.size,
+    contentId: `${c.address.hash}-${c.address.context}`,
+  }));
+  const rank = (k: EntryKind) => (k === "directory" ? 0 : 1);
+  // Code-unit order: deterministic and locale-independent.
+  return entries.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** A Lore failure as a client-safe BrowseError. Lore's message goes into `detail` only. */
+export function toBrowseError(e: unknown): BrowseError {
+  if (e instanceof BrowseError) return e;
+  if (e instanceof OperationAbandoned) return new BrowseError("timeout", "the operation timed out");
+  if (e instanceof MirrorIdentityError) return new BrowseError("repository_not_found", "the repository was replaced by another one with the same name", { detail: e.message });
+  if (e instanceof LoreCallError) {
+    const extra = { loreCode: e.code, detail: e.message };
+    switch (e.code) {
+      case LoreErrorCodes.DISCONNECTED: return new BrowseError("lore_unavailable", "could not connect to the Lore server", extra);
+      case LoreErrorCodes.REPOSITORY_NOT_FOUND: return new BrowseError("repository_not_found", "repository not found", extra);
+      case LoreErrorCodes.BRANCH_NOT_FOUND: return new BrowseError("branch_not_found", "branch not found", extra);
+      case LoreErrorCodes.NOT_FOUND:
+        return e.operation === "repository clone"
+          ? new BrowseError("repository_not_found", "repository not found", extra)
+          : new BrowseError("revision_not_found", "revision not found", extra);
+      default: return new BrowseError("lore_error", `Lore ${e.operation} failed (code ${e.code})`, extra);
+    }
+  }
+  return new BrowseError("lore_error", "unexpected error while reading from Lore", { detail: e instanceof Error ? e.stack ?? e.message : String(e) });
+}
+
+/** Errors that mean the name no longer maps to the repository id LoreHub had for it. */
+function repositoryGone(e: unknown): boolean {
+  if (e instanceof MirrorIdentityError) return true;
+  if (!(e instanceof LoreCallError)) return false;
+  return e.code === LoreErrorCodes.REPOSITORY_NOT_FOUND || (e.code === LoreErrorCodes.NOT_FOUND && e.operation === "repository clone");
+}
+
+// ---------------------------------------------------------------- the browser
+
+interface RepositoryMap { byName: Map<string, string>; fetchedAt: number }
+
+interface RepoContext { session: BrowseSession; mirror: Mirror; repositoryId: string; serverUrl: string }
+
+export class LoreBrowser {
+  readonly limits: BrowseLimits;
+  private readonly servers: Map<string, ServerTarget>;
+  private readonly mirrors: MirrorStore;
+  private readonly limiter: Limiter;
+  private readonly maps = new Map<string, RepositoryMap>();
+  private readonly log: (message: string) => void;
+  private readonly lister: NonNullable<BrowserOptions["lister"]>;
+  private readonly session: NonNullable<BrowserOptions["session"]>;
+
+  private closing: Promise<void> | null = null;
+
+  private constructor(options: BrowserOptions, limits: BrowseLimits, limiter: Limiter, mirrors: MirrorStore) {
+    this.limits = limits;
+    this.limiter = limiter;
+    this.mirrors = mirrors;
+    this.log = options.log ?? (() => {});
+    this.lister = options.lister ?? listRepositories;
+    this.session = options.session ?? ((path, guard) => new LoreSession(path, guard));
+    this.servers = new Map(options.servers.map(s => [s.id, s]));
+  }
+
+  /**
+   * Validates the whole configuration first, then takes the data directory (throws if
+   * another process holds it). Call close() on shutdown.
+   */
+  static open(options: BrowserOptions): LoreBrowser {
+    const limits = validateOptions(options);
+    const log = options.log ?? (() => {});
+    const limiter = new Limiter(
+      { maxConcurrent: limits.maxConcurrentLoreCalls, maxQueued: limits.maxQueuedLoreCalls },
+      event => log(describe(event)),
+    );
+    const mirrors = MirrorStore.open(options.dataDir, { cloner: options.cloner, lockEnvironment: options.lockEnvironment, sdkVersion: sdkVersion(), log });
+    return new LoreBrowser(options, limits, limiter, mirrors);
+  }
+
+  /**
+   * Shuts down. New operations are refused at once (`busy`) and queued ones are
+   * rejected without starting. The data directory stays locked until every running
+   * operation has settled, including those whose callers already timed out and whose
+   * native Lore calls are still running, and until any clone creation has finished.
+   * Idempotent: every call returns the same promise.
+   */
+  close(): Promise<void> {
+    if (!this.closing) {
+      this.closing = (async () => {
+        try {
+          await this.limiter.close();
+        } finally {
+          await this.mirrors.close();
+        }
+      })();
+    }
+    return this.closing;
+  }
+
+  stats(): BrowserStats {
+    return { ...this.limiter.stats(), clones: this.mirrors.usage() };
+  }
+
+  serverIds(): string[] {
+    return [...this.servers.keys()];
+  }
+
+  /** `repositoryList`: the server's repositories, sorted by name. Also refreshes the name to id map. */
+  async repositories(serverId: string): Promise<RepositoryRef[]> {
+    const server = this.server(serverId);
+    return this.run("repository list", async op => {
+      const list = await this.refreshMap(server, op);
+      return list.map(r => ({ server: server.id, id: r.id, name: r.name }))
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    });
+  }
+
+  /** `repositoryInfo` on the clone (made on first use). */
+  async repository(serverId: string, name: string): Promise<RepositoryInfo> {
+    return this.run("repository info", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+      const info = await session.repository();
+      if (info.id !== repositoryId) throw new MirrorIdentityError(repositoryId, info.id);
+      return {
+        server: serverId, id: info.id, name: info.name, description: info.description,
+        defaultBranch: info.defaultBranchName, createdAt: timeOrNull(info.created),
+      };
+    }));
+  }
+
+  /**
+   * `branchList`, server entries (location 1) only, archived excluded, default branch first;
+   * `repositoryInfo` on the clone gives the default branch's name.
+   */
+  async branches(serverId: string, name: string): Promise<BranchList> {
+    return this.run("branch list", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+      const info = await session.repository();
+      const branches = (await session.branches())
+        .filter(b => b.location === BranchLocation.REMOTE && !b.archived)
+        .map(b => ({ name: b.name, id: b.id, latestRevision: b.latest, createdAt: timeOrNull(b.created), isDefault: b.name === info.defaultBranchName }));
+      branches.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      return { repositoryId, branches };
+    }));
+  }
+
+  /** `branchList` location 1: the branch's latest revision on the server. */
+  async resolveBranch(serverId: string, name: string, branch: string): Promise<ResolvedBranch> {
+    requireName(branch, "branch");
+    return this.run("branch resolve", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+      const matches = (await session.branches()).filter(b => b.location === BranchLocation.REMOTE && b.name === branch);
+      const found = matches.find(b => !b.archived) ?? matches[0];
+      if (!found || !isRevisionHash(found.latest)) throw new BrowseError("branch_not_found", "branch not found");
+      return { repositoryId, branch: found.name, revision: found.latest };
+    }));
+  }
+
+  /** `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })`. See HistoryPage for the cursor's meaning. */
+  async history(serverId: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number } = {}): Promise<HistoryPage> {
+    requireHash(anchor, "revision");
+    const cursor = page.cursor == null ? null : requireHash(page.cursor, "cursor");
+    const limit = page.limit ?? DEFAULT_HISTORY_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HISTORY_LIMIT) throw new BrowseError("bad_request", `limit must be an integer from 1 to ${MAX_HISTORY_LIMIT}`);
+    return this.run("revision history", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+      const entries = await session.history(cursor ?? anchor, limit + 1);
+      if (entries.length === 0) throw new BrowseError("revision_not_found", "revision not found");
+      return toHistoryPage(repositoryId, anchor, entries, limit);
+    }));
+  }
+
+  /**
+   * `revisionInfo` with metadata, then the changed paths against the first parent
+   * (`revisionDiff`, or `revisionInfo` with delta for a first revision). No content is read.
+   */
+  async revision(serverId: string, name: string, revision: string): Promise<RevisionDetail> {
+    requireHash(revision, "revision");
+    return this.run("revision detail", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+      const r = await session.revisionWithMetadata(revision);
+      if (ZERO_HASH.test(r.revision)) throw new BrowseError("revision_not_found", "revision not found");
+      const summary = toRevisionSummary(r);
+      const base = summary.parents[0] ?? null;
+      const warnings: string[] = [];
+      if (summary.parents.length > 1) warnings.push(`merge revision: changes are listed against the first parent ${base}`);
+      const listed = await listChanges(session, r.revision, base);
+      warnings.push(...listed.warnings);
+      const changes = listed.changes.map((c): ChangedPath => c.type === "root"
+        ? { path: c.path, kind: "added", contentChanged: true }
+        : { path: c.path, ...(c.previousPath !== undefined && { previousPath: c.previousPath }), kind: c.kind, contentChanged: c.contentChanged });
+      changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      return { ...summary, repositoryId, base, changes, warnings, incomplete: listed.incomplete };
+    }));
+  }
+
+  /** A folder of `revision`: resolve the path, check it is a directory, list its children. "" is the root. */
+  async tree(serverId: string, name: string, revision: string, path = ""): Promise<TreeListing> {
+    requireHash(revision, "revision");
+    validatePath(path, true);
+    return this.run("tree listing", op => this.withRepository(op, serverId, name, ({ session, mirror, repositoryId, serverUrl }) =>
+      withRevisionTree(session, { serverUrl, repositoryId, revision }, async tree => {
+        const node = await session.treeResolve(tree, path);
+        if (node === null) throw new BrowseError("path_not_found", "path not found in this revision");
+        if (path !== "" && (await session.treeNodeInfo(tree, node)).kind !== 0) throw new BrowseError("not_a_directory", "path is not a directory");
+        const children = await session.treeChildren(tree, node);
+        if (children.length > this.limits.maxTreeEntries) {
+          throw new BrowseError("too_large", `the folder has ${children.length} entries, more than the limit of ${this.limits.maxTreeEntries}`);
+        }
+        return { repositoryId, revision, path, entries: toTreeEntries(path, children) };
+      }, detail => mirror.markSuspect(detail))));
+  }
+
+  /**
+   * One file of `revision`: resolve the path and check it is a file within the size limit
+   * (before reading), close the tree, then `fileWrite` by the node's content address into
+   * a temp file in the data directory, which is removed before returning.
+   */
+  async blob(serverId: string, name: string, revision: string, path: string): Promise<Blob> {
+    requireHash(revision, "revision");
+    validatePath(path, false);
+    const max = this.limits.maxBlobBytes;
+    return this.run("file content", op => this.withRepository(op, serverId, name, async ({ session, mirror, repositoryId, serverUrl }) => {
+      const node = await withRevisionTree(session, { serverUrl, repositoryId, revision }, async tree => {
+        const id = await session.treeResolve(tree, path);
+        if (id === null) throw new BrowseError("path_not_found", "path not found in this revision");
+        return session.treeNodeInfo(tree, id);
+      }, detail => mirror.markSuspect(detail));
+      if (node.kind !== 1) throw new BrowseError("not_a_file", "path is not a file");
+      if (node.size > max) throw new BrowseError("too_large", `the file is ${node.size} bytes, more than the limit of ${max}`);
+      const out = join(this.mirrors.tempDir, `blob-${randomBytes(8).toString("hex")}`);
+      try {
+        await session.writeContent(`${node.address.hash}-${node.address.context}`, out);
+        const size = statSync(out).size;
+        if (size > max) throw new BrowseError("too_large", `the file is ${size} bytes, more than the limit of ${max}`);
+        const bytes = new Uint8Array(readFileSync(out));
+        return { repositoryId, revision, path, size: bytes.length, bytes };
+      } finally {
+        rmSync(out, { force: true });
+      }
+    }));
+  }
+
+  // ------------------------------------------------------------ internals
+
+  private server(id: string): ServerTarget {
+    const server = typeof id === "string" ? this.servers.get(id) : undefined;
+    if (!server) throw new BrowseError("unknown_server", "no server is configured with this id");
+    return server;
+  }
+
+  private run<T>(label: string, fn: (op: Operation) => Promise<T>): Promise<T> {
+    return this.limiter.run(async op => {
+      try {
+        return await fn(op);
+      } catch (e) {
+        const error = toBrowseError(e);
+        if (error.code === "lore_error" || error.code === "lore_unavailable") this.log(`${label}: ${error.message}${error.detail ? ` (${error.detail})` : ""}`);
+        throw error;
+      }
+    }, this.limits.requestTimeoutMs, label);
+  }
+
+  /** `repositoryList`; replaces the server's name to id map. */
+  private async refreshMap(server: ServerTarget, op: Operation): Promise<RepositoryListing[]> {
+    const list = await this.lister(canonicalServerUrl(server.url), this.mirrors.tempDir, () => op.check());
+    this.maps.set(server.id, { byName: new Map(list.map(r => [r.name, r.id])), fetchedAt: performance.now() });
+    return list;
+  }
+
+  /** The repository id for `name`, from the map while it is fresh, otherwise from a new `repositoryList`. */
+  private async idFor(server: ServerTarget, name: string, op: Operation, forceRefresh: boolean): Promise<string> {
+    const map = this.maps.get(server.id);
+    const fresh = map && performance.now() - map.fetchedAt < this.limits.repositoryMapTtlMs;
+    if (!forceRefresh && fresh && map.byName.has(name)) return map.byName.get(name)!;
+    await this.refreshMap(server, op);
+    const id = this.maps.get(server.id)!.byName.get(name);
+    if (!id) throw new BrowseError("repository_not_found", "repository not found");
+    return id;
+  }
+
+  /**
+   * Runs `fn` on the clone of repository `name`. If the clone or a call says the repository
+   * is gone, or the clone turns out to be another repository, the name is looked up once more
+   * and, if it now maps to a different id, `fn` runs again on that repository's clone.
+   */
+  private async withRepository<T>(op: Operation, serverId: string, name: string, fn: (ctx: RepoContext) => Promise<T>): Promise<T> {
+    const server = this.server(serverId);
+    requireName(name, "repository");
+    let id = await this.idFor(server, name, op, false);
+    for (let attempt = 0; ; attempt++) {
+      op.check();
+      try {
+        return await this.mirrors.use(server, { id, name }, mirror =>
+          fn({ session: this.session(mirror.path, () => op.check()), mirror, repositoryId: id, serverUrl: canonicalServerUrl(server.url) }),
+        () => op.check());
+      } catch (e) {
+        if (attempt > 0 || !repositoryGone(e)) throw e;
+        const next = await this.idFor(server, name, op, true);
+        if (next === id) throw e;
+        this.log(`repository name now maps to a different id; retrying with the new repository`);
+        id = next;
+      }
+    }
+  }
+}
+
+/** Checks the whole configuration and returns the effective limits. Throws before anything touches the disk. */
+function validateOptions(options: BrowserOptions): BrowseLimits {
+  if (!options || typeof options !== "object") throw new Error("browser options are required");
+  if (typeof options.dataDir !== "string" || options.dataDir.trim() === "") throw new Error("dataDir must be a non-empty path");
+  if (!Array.isArray(options.servers)) throw new Error("servers must be a list");
+  const ids = new Set<string>();
+  for (const s of options.servers) {
+    if (!s || typeof s.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id)) throw new Error(`server id "${s?.id}" must be 1 to 64 letters, digits, '-' or '_'`);
+    if (ids.has(s.id)) throw new Error(`server id "${s.id}" is configured twice`);
+    ids.add(s.id);
+    if (typeof s.url !== "string") throw new Error(`server "${s.id}" needs a url`);
+    canonicalServerUrl(s.url); // throws on an invalid URL
+  }
+  const limits: BrowseLimits = { ...DEFAULT_LIMITS, ...options.limits };
+  for (const key of Object.keys(limits) as (keyof BrowseLimits)[]) {
+    if (!(key in DEFAULT_LIMITS)) throw new Error(`unknown limit "${key}"`);
+    const v = limits[key];
+    const min = key === "maxQueuedLoreCalls" || key === "repositoryMapTtlMs" ? 0 : 1;
+    if (!Number.isSafeInteger(v) || v < min) throw new Error(`limit ${key} must be an integer of at least ${min} (got ${String(v)})`);
+  }
+  return limits;
+}
+
+function describe(event: LimiterEvent): string {
+  return event.type === "timed_out_running"
+    ? `${event.label}: caller timed out after ${event.elapsedMs} ms; the operation keeps its slot until its Lore call completes`
+    : `${event.label}: timed-out operation settled after ${event.elapsedMs} ms (${event.ok ? "ok" : `failed: ${String(event.error)}`}); slot released`;
+}

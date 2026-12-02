@@ -181,6 +181,10 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
   revision 1 (seven files) and revision 2, which has one change of every kind:
   two Unreal assets with readable diffs, a material, a removed file, a file
   moved on disk, an added file, a corrupted asset and an edited text file.
+- **Browsing tests** (`packages/lore-client/test/browse-live.test.ts`) use the
+  same `LOREHUB_LORE_URL`, plus optional `LOREHUB_LORE_MOVE_URL` and
+  `LOREHUB_LORE_SCRATCH_URL` (the latter pushes). See
+  `docs/lore-browser-client.md`.
 
 ## Sources
 
