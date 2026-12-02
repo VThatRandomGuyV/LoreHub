@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-01 · Merged baseline: `324420e` (PR #9; PR #10 governance also merged); PR #11 `5e9ec7f` open, browser fixes source-review pass, semantic report design changes requested.
+Last reviewed: 2026-12-01 · Merged baseline: `324420e` (PR #9); PR #11 `c5b13e6` second-reviewed, merge recommended, owner decisions pending.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -59,4 +59,4 @@ Repository identity across servers; canonical revision and base resolution; job 
 Enforce authentication and repository authorization, least privilege, verified TLS and tested backup/restore before using real data. Public mode should expose only explicitly designated content, never administrative APIs or private source data. Private deployment specifics are not part of this public planning branch.
 
 ## Proposed semantic report milestone (PR #11; not approved)
-Manual CLI worker -> filesystem report envelope -> read-only API projection -> revision page. No database, queue, runner, automatic discovery, auth, or new parser. Text diffs on demand via existing blob endpoint. Direction recommended; F018–F025 must be addressed in design before implementation. See reviews.md. Native memory and disk limits remain open, not solved by JS heap or post-write file checks.
+Manual CLI worker -> filesystem report envelope -> read-only API projection -> revision page. No database, queue, runner, automatic discovery, auth, or new parser. Text diffs on demand via existing blob endpoint. Revised design addresses F018–F025; merge and implementation recommended subject to owner approval of SD-1–SD-12 (SD-9 deferred). Reports are replaceable and use per-visit lookups; fresh repository ID resolution, pre-hydration limits, parent-owned worker directories, bounded reads and projection, coded diagnostics, and graph IDs are proposed. Implementation review gates remain. See reviews.md. Native memory and disk limits remain open, not solved by JS heap or post-write file checks.

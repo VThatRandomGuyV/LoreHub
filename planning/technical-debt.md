@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-01. Merged baseline `324420e` (PR #9); PR #11 open at `5e9ec7f`, browser fixes source-reviewed, design revisions required. Priorities are reviewer recommendations, not a claim of reproduction.
+Last reviewed: 2026-12-01. Merged baseline `324420e` (PR #9); PR #11 `c5b13e6` second-reviewed, merge recommended. Priorities are reviewer recommendations, not a claim of reproduction.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -23,7 +23,7 @@ Last reviewed: 2026-12-01. Merged baseline `324420e` (PR #9); PR #11 open at `5e
 | T017 | Medium (proposed) | Repository identity across reloads and shared name-based URLs | Explicit durable identity and server binding before authorization/public access; do not confuse with current PR #9 mismatch blocker. |
 
 ## PR #9 and #11 follow-ups
-F011–F015 addressed in merged PR #9. F016/F017 resolved at source level in open PR #11; real route/component suite committed but not merged or independently executed. T016 remains open for broader real browser/live and CI evidence. F018–F025 are design review findings, not implemented defects. See reviews.md.
+F011–F015 addressed in merged PR #9. F016/F017 resolved at source level in open PR #11; real route/component suite committed but not merged or independently executed. T016 remains open for broader real browser/live and CI evidence. F018–F025 addressed at design level in revised PR #11; not implemented or tested. See reviews.md.
 
 ## T002 evidence
 PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch resolve timeout after 30.2 s (11 tests cancelled). PR #9 reports first list 9,596 ms, later 9–15 ms; first clone 10,723 ms, later 82 ms in one Windows process. Cause unproven; no timeout increase. Repeat across fresh processes and Linux, capture slow calls and distinguish timeout response from native cancellation. No reviewer measurements.
@@ -34,4 +34,4 @@ PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch 
 - Do not conflate a live test from a Windows client to a Linux server with running the SDK/runner on Linux.
 
 ## Proposed report milestone debt boundaries
-Native memory and disk quotas, hard termination and cleanup evidence (T001/T002), temporary-clone cost (T009), per-file coverage (T007), first-parent reconciliation (T014), cache budgets and durable identity (T015/T017) remain open. F018–F025 define required design corrections. Do not mark them resolved until implementation is reviewed and merged with evidence.
+Native memory and disk quotas, hard termination and cleanup evidence (T001/T002), temporary-clone cost (T009), per-file coverage (T007), first-parent reconciliation (T014), cache budgets and durable identity (T015/T017) remain open. F018–F025 addressed in design; implementation checkpoints remain in reviews.md. Native/external memory and disk not hard-bounded. Do not mark technical debt resolved until implementation is reviewed and merged with evidence.
