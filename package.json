@@ -13,6 +13,7 @@
   "scripts": {
     "diff": "node --experimental-strip-types --no-warnings apps/cli/src/lorehub-diff.ts",
     "lore": "node --experimental-strip-types --no-warnings apps/cli/src/lorehub-lore.ts",
+    "api": "node --experimental-strip-types --no-warnings apps/api/src/main.ts",
     "test": "node --experimental-strip-types --no-warnings --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },

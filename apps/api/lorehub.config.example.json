@@ -1,0 +1,15 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 4300 },
+  "dataDir": ".lorehub-data",
+  "servers": [
+    { "id": "local", "label": "Local Lore", "url": "lore://127.0.0.1:41337" }
+  ],
+  "limits": {
+    "maxBlobBytes": 5242880,
+    "maxTreeEntries": 5000,
+    "maxConcurrentLoreCalls": 8,
+    "maxQueuedLoreCalls": 32,
+    "requestTimeoutMs": 30000,
+    "repositoryMapTtlMs": 30000
+  }
+}

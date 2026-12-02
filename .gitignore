@@ -9,3 +9,6 @@ samples/
 
 # LoreHub browser data directory (server-owned clones, lock, temp files)
 .lorehub-data/
+
+# Local API configuration (copy apps/api/lorehub.config.example.json)
+lorehub.config.json

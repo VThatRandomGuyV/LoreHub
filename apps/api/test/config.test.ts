@@ -1,0 +1,85 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ConfigError, loadConfig, parseConfig } from "../src/config.ts";
+import { main } from "../src/main.ts";
+
+const base = resolve("/srv/lorehub");
+const minimal = { servers: [{ id: "local", url: "lore://127.0.0.1:41337" }] };
+
+test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label = id, no limits", () => {
+  assert.deepEqual(parseConfig(minimal, base), {
+    listen: { host: "127.0.0.1", port: 4300 },
+    dataDir: join(base, ".lorehub-data"),
+    servers: [{ id: "local", label: "local", url: "lore://127.0.0.1:41337" }],
+    limits: {},
+  });
+});
+
+test("the example configuration is valid", () => {
+  const example = fileURLToPath(new URL("../lorehub.config.example.json", import.meta.url));
+  const config = loadConfig(example);
+  assert.equal(config.listen.host, "127.0.0.1");
+  assert.equal(config.servers[0].label, "Local Lore");
+});
+
+test("only loopback listen hosts are accepted: there is no authentication", () => {
+  for (const host of ["127.0.0.1", "::1", "localhost"]) {
+    assert.equal(parseConfig({ ...minimal, listen: { host, port: 1 } }, base).listen.host, host);
+  }
+  for (const host of ["0.0.0.0", "::", "192.168.1.10", "", "LOCALHOST", "127.0.0.2", 5]) {
+    assert.throws(() => parseConfig({ ...minimal, listen: { host, port: 4300 } }, base), /listen.host must be one of/, String(host));
+  }
+});
+
+test("invalid values and unknown keys are refused", () => {
+  const bad: [unknown, RegExp][] = [
+    [[], /JSON object/],
+    [{ ...minimal, extra: 1 }, /unknown key "extra" in the configuration/],
+    [{ ...minimal, listen: { host: "127.0.0.1", port: 0 } }, /listen.port/],
+    [{ ...minimal, listen: { host: "127.0.0.1", port: 70000 } }, /listen.port/],
+    [{ ...minimal, listen: { host: "127.0.0.1", prot: 1 } }, /unknown key "prot" in listen/],
+    [{ ...minimal, dataDir: "" }, /dataDir/],
+    [{ servers: [] }, /at least one Lore server/],
+    [{}, /at least one Lore server/],
+    [{ servers: [{ id: "a", url: "lore://h:1", token: "x" }] }, /unknown key "token" in servers\[0\]/],
+    [{ servers: [{ id: "a" }] }, /servers\[0\].url/],
+    [{ servers: [{ id: "a", url: "lore://h:1", label: "" }] }, /label/],
+    [{ ...minimal, limits: [] }, /limits must be an object/],
+  ];
+  for (const [json, message] of bad) assert.throws(() => parseConfig(json, base), (e: unknown) => e instanceof ConfigError && message.test(e.message), message.source);
+});
+
+test("loadConfig reports unreadable files and invalid JSON", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-config-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.throws(() => loadConfig(join(dir, "missing.json")), /cannot read/);
+  writeFileSync(join(dir, "bad.json"), "{");
+  assert.throws(() => loadConfig(join(dir, "bad.json")), /not valid JSON/);
+  writeFileSync(join(dir, "ok.json"), JSON.stringify({ ...minimal, dataDir: "data" }));
+  assert.equal(loadConfig(join(dir, "ok.json")).dataDir, join(dir, "data"));
+});
+
+test("main refuses to start without a configuration or with a non-loopback host, before touching the data directory", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-main-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (m: string) => errors.push(String(m));
+  try {
+    assert.equal(await main({}), 2);
+    writeFileSync(join(dir, "c.json"), JSON.stringify({ ...minimal, listen: { host: "0.0.0.0", port: 4300 }, dataDir: "data" }));
+    assert.equal(await main({ LOREHUB_CONFIG: join(dir, "c.json") }), 2);
+    writeFileSync(join(dir, "d.json"), JSON.stringify({ ...minimal, dataDir: "data", limits: { maxConcurrentLoreCalls: 0 } }));
+    assert.equal(await main({ LOREHUB_CONFIG: join(dir, "d.json") }), 1);
+  } finally {
+    console.error = original;
+  }
+  assert.match(errors[0], /set LOREHUB_CONFIG/);
+  assert.match(errors[1], /listen.host must be one of/);
+  assert.match(errors[2], /maxConcurrentLoreCalls/);
+  assert.throws(() => rmSync(join(dir, "data"), { recursive: false }), /ENOENT/, "no data directory was created");
+});
