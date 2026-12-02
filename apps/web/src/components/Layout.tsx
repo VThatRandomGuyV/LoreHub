@@ -56,7 +56,7 @@ export function PinNotice({ server, repo, rev, branch, latest }: { server: strin
     <p className="mb-3 text-xs text-neutral-600">
       Revision <Link to={routes.revision(server, repo, rev, branch)} className="font-mono hover:underline" title={rev}>{shortHash(rev)}</Link>
       {branch && <> · reached from branch <span className="font-medium">{visibleName(branch)}</span></>}
-      {latest && <> (its head when this page loaded)</>}
+      {latest && <> (its head when you opened this view)</>}
       {branch && !latest && <> · <Link to={routes.files(server, repo, branch)} className="hover:underline">latest on {visibleName(branch)}</Link></>}
     </p>
   );

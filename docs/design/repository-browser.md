@@ -330,22 +330,32 @@ not committed; the repository has an example with placeholders only.
 
 ## 6. Web app
 
-Routes (React Router). The branch is resolved once per page load, and the
-resulting hash goes into the links the page renders:
+Routes (React Router). The branch is resolved to the server's current head each
+time the user enters the files page (changed in review of step 4, F011: "once per
+page load" let a cached head go stale), and the resulting hash goes into the links
+the page renders:
 
 | Route | Page | Data (TanStack Query) |
 |---|---|---|
 | `/` | Servers and their repositories | `/servers`, `/servers/{s}/repositories` |
 | `/{server}/{repo}?branch=&path=` | Files: branch selector, folder listing, README below the root listing | `/repos/…`, `/branches` (gives the hash), `/tree/{hash}`, `/blob/{hash}?path=README.md` only when the listing contains it |
+| `/{server}/{repo}/tree/{rev}?path=` | Files pinned to a revision: the same view, read by hash; `branch` only as context. Added in step 4 so folder links stay pinned | `/branches` (selector only), `/tree/{rev}`, the root README's `/blob/{rev}` |
 | `/{server}/{repo}/blob/{rev}?path=` | One file: text with line numbers if it decodes as UTF-8 and has no NUL bytes; otherwise size and a download link | `/blob/{rev}` |
 | `/{server}/{repo}/history/{rev}` | History from `rev`: message, number, time, "Author not recorded by Lore", short hash; "Older" follows `nextCursor` | `/history/{rev}` |
 | `/{server}/{repo}/revision/{rev}` | Commit: message, number, time, parents, changed paths grouped by kind, moves shown as `old → new`, warnings | `/revisions/{rev}` |
 
-The files page has a `branch` parameter. The history, blob and revision pages
+The files page has a `branch` parameter. The pinned tree, history, blob and revision pages
 are pinned to a hash and show which branch they were reached from only as
 context, never as the identifier. Tailwind for styling, with no component
 library unless the owner wants one. Loading, empty and error states are
 designed for every page, using the API's error codes.
+
+Caching (step 4, F011 and F012): data read by hash is cached without expiry and
+shared between pages. Branch heads and repository details are fetched afresh for
+each navigation into a view and stay fixed for that view; nothing polls or replaces
+an open snapshot. A changed repository id seen by any request is recorded and
+replaces every view of that repository, cached or not, until the user starts over.
+`docs/web-app.md` has the details.
 
 ## 7. Open questions
 

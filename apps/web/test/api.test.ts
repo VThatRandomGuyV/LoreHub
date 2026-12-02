@@ -134,3 +134,25 @@ test("file bytes arrive unchanged with the repository id from the header", async
   const blob = await api.blob("local", "g", h(1), "bin/x.dat");
   assert.deepEqual([blob.repositoryId, [...blob.bytes]], [ID, [0, 1, 2, 255]]);
 });
+
+test("F014: a refused response never establishes the repository identity; file bytes must be application/octet-stream", async () => {
+  const blobPath = apiPaths.blob("local", "g", h(1), "a");
+  const { api, identities } = fakeApi({
+    [blobPath]: { raw: "<h1>x</h1>", type: "text/html", headers: { "x-lorehub-repository-id": OTHER } },
+    [apiPaths.tree("local", "g", h(1), "")]: tree(OTHER, h(2)), // answers for another revision
+    [apiPaths.history("local", "g", h(1), null, 30)]: { body: { repositoryId: OTHER, anchor: h(9), revisions: [], nextCursor: null } },
+    [apiPaths.revision("local", "g", h(1))]: { body: { repositoryId: OTHER, revision: h(2), number: 1, parents: [], message: null, timestamp: null, author: null, base: null, changes: [], warnings: [], incomplete: false } },
+    [apiPaths.repository("local", "g")]: { body: { server: "local", name: "other", id: OTHER, description: "", defaultBranch: "main", createdAt: null } },
+    "/api/servers/local/repositories": { body: [{ server: "elsewhere", name: "g", id: OTHER }] },
+  });
+  await assert.rejects(api.blob("local", "g", h(1), "a"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response" && /octet-stream/.test(e.message));
+  await assert.rejects(api.tree("local", "g", h(1), ""), ApiFailure);
+  await assert.rejects(api.history("local", "g", h(1), null, 30), ApiFailure);
+  await assert.rejects(api.revision("local", "g", h(1)), ApiFailure);
+  await assert.rejects(api.repository("local", "g"), ApiFailure);
+  await assert.rejects(api.repositories("local"), ApiFailure);
+  assert.equal(identities.get("local", "g"), undefined, "no refused response set the expected id");
+
+  const ok = createApi(async () => new Response("x", { headers: { "content-type": "application/octet-stream; charset=binary", "x-lorehub-repository-id": ID } }), new RepositoryIdentities());
+  assert.equal((await ok.blob("local", "g", h(1), "a")).repositoryId, ID, "parameters on the content type are allowed");
+});

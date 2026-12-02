@@ -16,7 +16,7 @@ import type {
   BranchList, BranchSummary, ChangedPath, ErrorCode, HistoryPage, RepositoryDetail, RepositoryIdHeader, RepositorySummary,
   RevisionDetail, RevisionSummary, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
-import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities } from "./identity.ts";
+import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
 
 /** API error codes, plus the client's own: the API unreachable, a malformed response. */
 export type FailureCode = ErrorCode | "network" | "invalid_response";
@@ -33,7 +33,7 @@ export class ApiFailure extends Error {
   }
 }
 
-export type AppError = ApiFailure | IdentityMismatchError;
+export type AppError = ApiFailure | IdentityMismatchError | SupersededError;
 
 export const REVISION_HASH = /^[0-9a-f]{64}$/;
 export const isRevisionHash = (value: string): boolean => REVISION_HASH.test(value);
@@ -191,36 +191,42 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
   /** A response that answers a different question than the one asked. */
   const mismatch = (what: string) => new ApiFailure("invalid_response", `The API answered for a different ${what} than requested.`, null);
 
+  // Every repository method takes a ticket before its request and records the repository id
+  // only after the response passed every check (shape, content type, answers the request),
+  // so a response that is refused for another reason never establishes an identity.
   return {
     servers: (signal?: AbortSignal) =>
       json(apiPaths.servers(), signal, v => arr(v, "servers").map(serverSummary)),
 
     repositories: async (server: string, signal?: AbortSignal) => {
+      const ticket = identities.ticket(server);
       const list = await json(apiPaths.repositories(server), signal, v => arr(v, "repositories").map(repositorySummary));
-      for (const r of list) {
-        if (r.server !== server) throw mismatch("server");
-        identities.check(server, r.name, r.id);
-      }
+      if (list.some(r => r.server !== server)) throw mismatch("server");
+      if (new Set(list.map(r => r.name)).size !== list.length) throw new ApiFailure("invalid_response", "The repository list names a repository twice.", null);
+      for (const r of list) identities.check(server, r.name, r.id, ticket);
       return list;
     },
 
     repository: async (server: string, repo: string, signal?: AbortSignal) => {
+      const ticket = identities.ticket(server);
       const d = await json(apiPaths.repository(server, repo), signal, repositoryDetail);
       if (d.server !== server || d.name !== repo) throw mismatch("repository");
-      identities.check(server, repo, d.id);
+      identities.check(server, repo, d.id, ticket);
       return d;
     },
 
     branches: async (server: string, repo: string, signal?: AbortSignal): Promise<BranchList> => {
+      const ticket = identities.ticket(server);
       const b = await json(apiPaths.branches(server, repo), signal, v => {
         const o = obj(v, "branch list");
         return { repositoryId: repoId(o.repositoryId, "repository id"), branches: arr(o.branches, "branches").map(branchSummary) };
       });
-      identities.check(server, repo, b.repositoryId);
+      identities.check(server, repo, b.repositoryId, ticket);
       return b;
     },
 
     history: async (server: string, repo: string, rev: string, cursor: string | null, limit: number, signal?: AbortSignal): Promise<HistoryPage> => {
+      const ticket = identities.ticket(server);
       const page = await json(apiPaths.history(server, repo, rev, cursor, limit), signal, v => {
         const o = obj(v, "history page");
         return {
@@ -229,13 +235,14 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
           nextCursor: o.nextCursor === null ? null : hash(o.nextCursor, "next cursor"),
         };
       });
-      identities.check(server, repo, page.repositoryId);
       if (page.anchor !== rev) throw mismatch("revision");
       if (page.revisions[0] && page.revisions[0].revision !== (cursor ?? rev)) throw mismatch("starting revision");
+      identities.check(server, repo, page.repositoryId, ticket);
       return page;
     },
 
     revision: async (server: string, repo: string, rev: string, signal?: AbortSignal): Promise<RevisionDetail> => {
+      const ticket = identities.ticket(server);
       const d = await json(apiPaths.revision(server, repo, rev), signal, v => {
         const o = obj(v, "revision");
         return {
@@ -246,12 +253,13 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
           incomplete: bool(o.incomplete, "incomplete"),
         };
       });
-      identities.check(server, repo, d.repositoryId);
       if (d.revision !== rev) throw mismatch("revision");
+      identities.check(server, repo, d.repositoryId, ticket);
       return d;
     },
 
     tree: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<TreeListing> => {
+      const ticket = identities.ticket(server);
       const t = await json(apiPaths.tree(server, repo, rev, path), signal, v => {
         const o = obj(v, "listing");
         return {
@@ -259,18 +267,23 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
           path: str(o.path, "path"), entries: arr(o.entries, "entries").map(treeEntry),
         };
       });
-      identities.check(server, repo, t.repositoryId);
       if (t.revision !== rev) throw mismatch("revision");
       if (t.path !== path) throw mismatch("folder");
+      identities.check(server, repo, t.repositoryId, ticket);
       return t;
     },
 
     blob: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<FileBytes> => {
+      const ticket = identities.ticket(server);
       const res = await request(apiPaths.blob(server, repo, rev, path), signal, "application/octet-stream");
+      // The API always sends file bytes as application/octet-stream; anything else is not a LoreHub file response.
+      if ((res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase() !== "application/octet-stream") {
+        throw new ApiFailure("invalid_response", "The file response is not application/octet-stream.", res.status);
+      }
       const id = res.headers.get(REPOSITORY_ID_HEADER);
       if (!id || !REPOSITORY_ID.test(id)) throw new ApiFailure("invalid_response", "The file response carries no repository id.", res.status);
       const bytes = new Uint8Array(await res.arrayBuffer());
-      identities.check(server, repo, id);
+      identities.check(server, repo, id, ticket);
       return { repositoryId: id, bytes };
     },
   };

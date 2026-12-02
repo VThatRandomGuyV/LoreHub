@@ -5,7 +5,7 @@ import { Section } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
 import { routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
-import { useRepositories, useServers } from "../queries.ts";
+import { useRepositories, useServerConflict, useServers } from "../queries.ts";
 
 export function Home() {
   const servers = useServers();
@@ -22,6 +22,8 @@ export function Home() {
 
 function ServerRepositories({ server }: { server: ServerSummary }) {
   const repos = useRepositories(server.id);
+  // A changed identity of any of its repositories, seen on any page, replaces the (possibly cached) list.
+  const conflict = useServerConflict(server.id);
   const refresh = (
     <button type="button" onClick={() => repos.refetch()} disabled={repos.isFetching} className="text-xs text-blue-700 hover:underline disabled:text-neutral-400">
       {repos.isFetching && !repos.isPending ? "Refreshing…" : "Refresh"}
@@ -29,7 +31,9 @@ function ServerRepositories({ server }: { server: ServerSummary }) {
   );
   return (
     <Section title={`${visibleName(server.label)} (${visibleName(server.id)})`} actions={refresh}>
-      {repos.isPending ? (
+      {conflict ? (
+        <ErrorView error={conflict} />
+      ) : repos.isPending ? (
         <Loading label="Listing repositories…" />
       ) : repos.isError ? (
         <ErrorView error={repos.error} onRetry={() => repos.refetch()} />

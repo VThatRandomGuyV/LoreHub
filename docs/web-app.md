@@ -58,19 +58,36 @@ The `/tree/{rev}` route is an addition to the design's table. It keeps folder
 navigation pinned: without it, a link to a subfolder would have to name the
 branch again.
 
-## Immutable revision navigation
+## Immutable revision navigation and branch freshness
 
-- **Resolving a branch.** Only the files page takes a branch name. It reads
-  the branch's head hash from `/branches` (the server's branch list) once per
-  page load. Every link it renders carries that hash: folders, files,
-  history, the revision, and the Files/History tabs.
+`src/lib/query-core.ts` separates two kinds of data (changed in review, F011):
+
+- **Revision data** never changes: listings, files, history pages and revisions,
+  all read by hash. Its queries never go stale and are shared between pages.
+- **Mutable metadata** can change on the server: branch heads, repository
+  details such as the default branch, and repository lists.
+  - Branch lists and repository details are keyed by a *visit*: the router's
+    location key, which is new for every navigation.
+  - Within a visit the result is fixed. Nothing refetches it on focus,
+    reconnect or a timer, and there is no polling.
+  - These queries are dropped as soon as no page uses them, so a later visit,
+    back and forward included, asks the server again.
+  - Repository lists are fetched each time a list is shown.
+
+What this means for navigation:
+
+- **Entering a branch view** resolves the branch's current remote head:
+  through a link, the repository title, "latest on <branch>" or the branch
+  selector. It reads the head from `/branches` (the server's branch list).
+- **An open view never changes by itself.** Its head stays fixed until the
+  user chooses "Check for newer revisions", the only explicit refresh.
+- **Every link the view renders carries the resolved hash:** folders, files,
+  history, the revision, and the Files/History tabs. So navigation from a
+  branch view stays revision-pinned.
 - **Pinned pages.** Every other page is addressed by a full 64-character
   hash. A `branch` parameter on those pages is only context ("reached from
-  branch main", "latest on main"); nothing is read by it.
-- **Consistent snapshots.** Data for a hash never changes, so queries never go
-  stale on their own and nothing refetches on focus or reconnect. A user keeps
-  the same snapshot while someone pushes. "Check for newer revisions"
-  refetches the branch list explicitly, and a reload starts over.
+  branch main", "latest on main"); nothing is read by it. The pinned files
+  view fetches the branch list for its selector only.
 - **History pages.** Each page is fetched by hash. "Older" follows the API's
   `nextCursor`, which goes into the URL, so a page of history is itself a
   stable address.
@@ -81,22 +98,44 @@ branch again.
 
 Every API response about one repository carries its Lore repository id. The
 client (`src/lib/identity.ts`, `src/lib/api.ts`) records the first id it sees
-for each (server, name) pair in the browser tab. It checks every later
-response against it: repository lists, details, branch lists, listings,
+for each (server, name) pair in the browser tab. Every later response is
+checked against it: repository lists, details, branch lists, listings,
 history, revisions, and the `X-LoreHub-Repository-Id` header on file bytes.
 
-When a response's id differs, the repository was replaced under the same
-name. The page then shows "The repository changed while you were browsing"
-instead of mixing the new repository's content into what was already shown.
-It offers two ways out:
+**Validation first (F014).** An id is recorded or compared only after the
+response passed every other check:
 
-- **Start over with the current repository:** forget the recorded id and drop
-  every cached response about that repository.
-- **Back to the repository list:** do the same for the whole server.
+- its shape;
+- for file bytes, the `application/octet-stream` content type;
+- that it answers the request: the revision, folder, history anchor and first
+  revision of a page must be the ones asked for.
 
-Responses are also checked to answer the request: the revision, folder,
-history anchor and first revision of a page must be the ones asked for.
-Malformed responses become an error state rather than a crash.
+A refused response therefore never establishes an identity. Malformed
+responses become an error state rather than a crash.
+
+**A changed id (F012):**
+
+- **Recorded for the whole repository.** The first response with a different
+  id records a conflict for that repository, whichever query saw it, auxiliary
+  ones included (such as the branch selector on a pinned view).
+- **Every response refused.** While the conflict stands, every response about
+  that repository is refused with the same error, even one from the old
+  repository.
+- **Every view replaced.** `RepoGuard` wraps every repository route and
+  subscribes to the registry. On a conflict it replaces the page with "The
+  repository changed while you were browsing", including pages whose data is
+  cached. The repository list does the same for its server.
+- **Two ways out:**
+  - *Start over with the current repository:* forget the recorded id and the
+    conflict, cancel requests in flight, and drop every cached response about
+    that repository and the server's repository list.
+  - *Back to the repository list:* the same for the whole server.
+
+**Late responses.** Each request takes a ticket, the server's epoch, before it
+starts, and starting over advances the epoch. A response that arrives after a
+start-over, even one that wasn't cancelled in time, is refused as superseded.
+It can never re-establish the previous id. A query still on screen asks again
+once.
 
 ## States
 
@@ -136,8 +175,13 @@ repository and are handled as untrusted data:
   decodes as strict UTF-8. Otherwise the page shows its size and a download
   link.
 - **Downloads.** A download uses a `blob:` URL made from the bytes already
-  fetched and identity-checked, with `application/octet-stream`. It is
-  revoked when the page unmounts.
+  fetched and identity-checked, with `application/octet-stream`
+  (`src/lib/download.ts`, F013).
+  - A link records the exact bytes and file name it was made for, and is
+    shown only while both match what is on screen. After navigating to another
+    file, even a cached one, the previous file's link is never offered.
+  - The component is also keyed by revision and path.
+  - A link is revoked when replaced or unmounted.
 - **Size limits.** The API refuses files over `maxBlobBytes` (5 MiB) before
   reading them. A README over 512 KiB is linked rather than fetched.
 - **Strict CSP.** The API serves the app's HTML under a strict Content
@@ -172,9 +216,12 @@ configured `webDir`.
 | File | Role |
 |---|---|
 | `src/main.tsx` | Routes and providers. |
-| `src/queries.ts` | TanStack Query hooks and cache policy, the "start over" helpers. |
+| `src/queries.ts` | React hooks over the query options; the visit key; identity-conflict subscriptions; "start over". |
+| `src/lib/query-core.ts` | Query options and cache policy (revision data vs mutable metadata), `forgetRepository` / `forgetServer`. |
+| `src/lib/download.ts` | Download links bound to their bytes and file name. |
+| `src/components/RepoGuard.tsx` | Replaces every repository page with the identity conflict once one is recorded. |
 | `src/lib/api.ts` | The API client: URLs, response shape checks, answer checks, identity checks, error mapping. |
-| `src/lib/identity.ts` | `RepositoryIdentities`, `IdentityMismatchError`. |
+| `src/lib/identity.ts` | `RepositoryIdentities` (expected ids, conflicts, epochs, subscriptions), `IdentityMismatchError`, `SupersededError`. |
 | `src/lib/text.ts` | UTF-8 or binary decisions, line splitting, invisible-character display, bidi detection. |
 | `src/lib/routes.ts` | The app's URLs and the API's path rules. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
@@ -198,7 +245,25 @@ DOM or server.
   - malformed responses;
   - API error codes, non-LoreHub error bodies and network failures;
   - cancelled requests;
-  - byte-exact file content.
+  - byte-exact file content;
+  - F014: no refused response (wrong content type, wrong revision, anchor,
+    repository or server) establishes an identity.
+- **`query-core.test.ts`:** a real TanStack `QueryClient`, with
+  `QueryObserver`s standing in for mounted pages:
+  - every navigation gets a new location key, including to the same URL;
+  - a new visit sees a pushed head, while an open view keeps its snapshot
+    through focus and reconnect events;
+  - the explicit refresh works, and unused branch queries are dropped;
+  - revision data is fetched once, and repository lists on every showing;
+  - a mismatch seen by the auxiliary branch query is recorded and announced,
+    and refuses later responses, old-repository ones included;
+  - starting over cancels the request in flight and drops the cache, and the
+    late old response does not re-establish the identity;
+  - a superseded response is retried once.
+- **`download.test.ts`:** navigating A, then B, then A between two cached
+  files. Each render offers only the displayed file's bytes and name, read
+  back from the real `blob:` URL, and previous links are revoked. Also covers
+  matching by bytes and name, and the octet-stream type.
 - **`text-routes.test.ts`:**
   - text or binary decisions (NUL, invalid UTF-8, UTF-16);
   - line splitting;
@@ -223,7 +288,8 @@ Rendering was checked by hand in headless Chrome against the sandbox server
 - **No authentication.** Loopback only.
 - **No Markdown.** The README is plain text; Markdown rendering (B-4) is
   deferred.
-- **Identity across reloads.** Identity is checked within a browser tab only.
+- **Identity across reloads.** Identity is checked within a browser tab only (one
+  registry per tab).
   After a reload, the first response sets the expected id again. A pinned URL
   opened later is read from whichever repository has that name then (by
   hash, so it shows that repository's content for that hash, or

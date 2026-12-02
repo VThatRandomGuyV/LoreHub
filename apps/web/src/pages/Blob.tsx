@@ -50,7 +50,8 @@ export function BlobPage() {
     const toolbar = (
       <div className="mb-2 flex items-center justify-between text-xs text-neutral-600">
         <span>{formatSize(bytes.byteLength)}{decoded.kind === "text" ? " · UTF-8 text" : ""}</span>
-        <DownloadBytes bytes={bytes} fileName={name} />
+        {/* Keyed by file: a new file gets a new component, never the previous file's link. */}
+        <DownloadBytes key={JSON.stringify([rev, path])} bytes={bytes} fileName={name} />
       </div>
     );
     body = decoded.kind === "text" ? (

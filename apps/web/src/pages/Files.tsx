@@ -2,8 +2,11 @@
  * Folder browsing.
  *
  * - `/:server/:repo?branch=&path=`: a branch (the default branch when none is given) is
- *   resolved to its head hash through `/branches` once per page load. The listing is read
- *   by that hash, and every link on the page is pinned to it.
+ *   resolved to the server's current head through `/branches` on every visit: each
+ *   navigation into this view (a link, "latest on <branch>", the branch selector, back or
+ *   forward) asks the server again (F011). Within the visit the head is fixed: nothing
+ *   refetches it except "Check for newer revisions". The listing is read by that hash, and
+ *   every link on the page is pinned to it.
  * - `/:server/:repo/tree/:rev?path=&branch=`: the same view pinned to a revision hash;
  *   `branch` is context only.
  *
@@ -16,10 +19,11 @@ import { BidiWarning } from "../components/FileText.tsx";
 import { Breadcrumbs, PinNotice, RepoHeader, Section } from "../components/Layout.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
+import { IdentityMismatchError } from "../lib/identity.ts";
 import { formatSize } from "../lib/format.ts";
 import { isValidPath, routes } from "../lib/routes.ts";
 import { decodeText, visibleName } from "../lib/text.ts";
-import { useBlob, useBranches, useRepository, useTree } from "../queries.ts";
+import { useBlob, useBranches, useRepository, useTree, useVisit } from "../queries.ts";
 
 /** A README larger than this is linked rather than shown inline. */
 const README_INLINE_MAX = 512 * 1024;
@@ -32,8 +36,9 @@ export function FilesAtBranch() {
   const [search] = useSearchParams();
   const branchParam = search.get("branch");
   const path = search.get("path") ?? "";
-  const detail = useRepository(server, repo);
-  const branches = useBranches(server, repo);
+  const visit = useVisit();
+  const detail = useRepository(server, repo, visit);
+  const branches = useBranches(server, repo, visit);
 
   const header = <RepoHeader server={server} repo={repo} active="files" branch={branchParam} repositoryId={detail.data?.id} />;
   if (!isValidPath(path, true)) return <>{header}<ErrorView error={invalidAddress(`"${visibleName(path)}" is not a valid folder path.`)} /></>;
@@ -68,7 +73,8 @@ export function FilesAtRevision() {
   const [search] = useSearchParams();
   const branch = search.get("branch");
   const path = search.get("path") ?? "";
-  const branches = useBranches(server, repo);
+  // Only for the branch selector: the listing is read by `rev`, whatever the branches say now.
+  const branches = useBranches(server, repo, useVisit());
 
   if (!isRevisionHash(rev) || !isValidPath(path, true)) {
     return (
@@ -78,11 +84,23 @@ export function FilesAtRevision() {
       </>
     );
   }
-  return <FilesView server={server} repo={repo} rev={rev} path={path} branch={branch} branches={branches.data?.branches} />;
+  // The branch list is auxiliary here, but its errors are not ignored (F012): a changed
+  // repository identity replaces the whole view (RepoGuard also does so for every page);
+  // any other failure is shown next to the selector.
+  if (branches.error instanceof IdentityMismatchError) {
+    return <><RepoHeader server={server} repo={repo} active="files" branch={branch} /><ErrorView error={branches.error} /></>;
+  }
+  return (
+    <FilesView
+      server={server} repo={repo} rev={rev} path={path} branch={branch} branches={branches.data?.branches}
+      branchesError={branches.error} onRetryBranches={() => branches.refetch()}
+    />
+  );
 }
 
-function FilesView({ server, repo, rev, path, branch, branches, latest, refreshing, onRefresh, description }: {
+function FilesView({ server, repo, rev, path, branch, branches, branchesError, onRetryBranches, latest, refreshing, onRefresh, description }: {
   server: string; repo: string; rev: string; path: string; branch: string | null; branches?: BranchSummary[];
+  branchesError?: unknown; onRetryBranches?: () => void;
   latest?: boolean; refreshing?: boolean; onRefresh?: () => void; description?: string;
 }) {
   const tree = useTree(server, repo, rev, path);
@@ -94,6 +112,12 @@ function FilesView({ server, repo, rev, path, branch, branches, latest, refreshi
       {description && <p className="mb-3 text-sm text-neutral-700 break-words">{visibleName(description)}</p>}
       <div className="mb-2 flex flex-wrap items-center gap-3">
         {branches && <BranchSelect server={server} repo={repo} branches={branches} current={branch} />}
+        {branchesError != null && (
+          <span role="alert" className="text-xs text-red-800">
+            Branches could not be listed{branchesError instanceof ApiFailure ? ` (${branchesError.message})` : ""}.{" "}
+            {onRetryBranches && <button type="button" onClick={onRetryBranches} className="underline">Try again</button>}
+          </span>
+        )}
         {onRefresh && (
           <button type="button" onClick={onRefresh} disabled={refreshing} className="text-xs text-blue-700 hover:underline disabled:text-neutral-400">
             {refreshing ? "Checking…" : "Check for newer revisions"}

@@ -1,5 +1,6 @@
 /** Repository file content shown as text: always text nodes, never HTML. */
 import { useEffect, useMemo, useState } from "react";
+import { createDownloadLink, linkFor, revokeDownloadLink, type DownloadLink } from "../lib/download.ts";
 import { hasBidiControls, splitLines } from "../lib/text.ts";
 
 /** A notice for text containing bidirectional control characters, which can make code read differently than it runs. */
@@ -24,14 +25,19 @@ export function LineNumberedText({ text }: { text: string }) {
   );
 }
 
-/** A download link for bytes already fetched (and identity-checked), through a blob: URL revoked on unmount. */
+/**
+ * A download link for bytes already fetched (and identity-checked), through a blob: URL.
+ * The link is shown only while it was made for exactly these bytes and this name (F013;
+ * lib/download.ts); it is revoked when the file changes or the page unmounts.
+ */
 export function DownloadBytes({ bytes, fileName, className }: { bytes: Uint8Array; fileName: string; className?: string }) {
-  const [url, setUrl] = useState<string | null>(null);
+  const [link, setLink] = useState<DownloadLink | null>(null);
   useEffect(() => {
-    const u = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/octet-stream" }));
-    setUrl(u);
-    return () => URL.revokeObjectURL(u);
-  }, [bytes]);
-  if (!url) return null;
-  return <a href={url} download={fileName} className={className ?? "text-blue-700 hover:underline"}>Download</a>;
+    const created = createDownloadLink(bytes, fileName);
+    setLink(created);
+    return () => revokeDownloadLink(created);
+  }, [bytes, fileName]);
+  const current = linkFor(link, bytes, fileName);
+  if (!current) return null;
+  return <a href={current.url} download={current.fileName} className={className ?? "text-blue-700 hover:underline"}>Download</a>;
 }
