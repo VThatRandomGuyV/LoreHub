@@ -1,0 +1,147 @@
+# Lore SDK: what a repository browser can read
+
+Findings from experiments with `@lore-vcs/sdk` 0.14.0 (the pinned version),
+for the repository browser milestone. Reproduce them with
+`scripts/lore-sdk-probe.ts`:
+
+```
+P="node --experimental-strip-types --no-warnings scripts/lore-sdk-probe.ts"
+$P browse      lore://<host>:<port> <repository> [path ...]   # read-only
+$P concurrency lore://<host>:<port> <repository>              # read-only
+$P history     lore://<host>:<port> <repository>              # read-only
+$P scratch-push lore://<host>:<port> <name>-scratch --allow-push <count> [branch]
+$P freshness    lore://<host>:<port> <name>-scratch --allow-push
+```
+
+The read-only modes work in a bare clone in a new temp directory. The two
+pushing modes refuse any repository whose name doesn't end in `-scratch`, and
+refuse to run without `--allow-push`. Every mode removes its temp directory
+and prints `<temp>` in place of local paths.
+
+**Conditions.** The client was Windows with Node 22.12. The server was
+loreserver 0.14.0+2389 on a Linux host on the same LAN, with no authentication.
+- **2026-11-30:** `browse` and `concurrency` ran on `lorehub-test` and
+  `lorehub-move-test`, 2 revisions each, seeded as in `docs/lore-integration.md`.
+- **2026-12-01:** a corrected `concurrency` ran on `lorehub-test`. `history`
+  and `freshness` ran on `lorehub-history-scratch`, a scratch repository made
+  for this with the owner's approval: `main` with 9 revisions and `feature`
+  with 2 revisions, branched after `main`'s revision 6.
+
+Timings come from these tiny repositories and say nothing about large ones.
+
+## What each browser feature can use
+
+| Feature | SDK calls | Verified result | Time |
+|---|---|---|---|
+| Repository list | `repositoryList({ url })`, needs no clone | `id` (32 hex characters) and `name` per repository. No description, visibility or owner. | 26–118 ms |
+| Repository details | `repositoryInfo` on a clone | id, name, description, default branch id and name, created time (ms). `creator` was `<unknown>`. | 11 ms |
+| Branches | `branchList` | Per branch: id, name, latest revision hash, created time, archived flag. Each branch is listed per location: `0` the clone's own pointer, `1` the server's. **Only location 1 is current** (see Freshness). | 12–28 ms |
+| History | `revisionHistory({ revision, length })` or `({ branch, length })` | Each entry (hash, number, parents) is followed by `METADATA` events with the keys `message` (string), `timestamp` (ms) and `branch`. One call covers a page. Paging is described below. | 21–26 ms |
+| Revision details | `revisionInfo({ revision, delta: true, metadata: true })` | Same metadata, plus the delta against the parent, directories included. | 26–50 ms |
+| Author | `revisionTreeInfo` | `authorIdentity` was **empty**. Branch `creator` was `""` or `<unknown>`. No metadata key holds an author. | 2 ms |
+| Folder listing | `storageOpen` → `revisionTreeLoad` → `revisionTreeResolvePath` → `revisionTreeListChildren` | Per child: name, `kind` (0 directory, 1 file), size, content address. A directory's hash changes whenever anything below it changes. | 0–8 ms per step |
+| File content | `fileWrite` by path and revision, already used by `lore-client` | | |
+| Per-path history | `fileHistory({ path, length })` | Works on files **and** directories. Each entry has revision, number, action, path, `fromPath`, size and address, followed by the same metadata. Follows moves: a moved file's history shows the move (action 3, with `fromPath`), then the older revision under its old path. Asking for the old path returns the same history. | 8–37 ms per path |
+
+The author field is empty on a server without login. Whether a server that
+requires login fills it in is untested, so the browser should show the author
+as unavailable.
+
+## History paging, branches and revision numbers
+
+From `history` on the scratch repository:
+
+- **The start revision is included.** `revisionHistory({ revision: X, length: n })`
+  returns X followed by its ancestors, newest first. For example, starting at
+  r6 with length 3 gives 6, 5, 4.
+- **How to page.** Ask for `limit + 1` entries, return `limit` and use the
+  extra entry's hash as the next cursor. On `main`, the first page was 8, 7, 6
+  and the second page, starting from cursor r5, was 5, 4, 3. Each page depends
+  only on its start hash, so pages stay stable when someone pushes. After a
+  push, history from the earlier head still returned 8, 7.
+- **Branch name and revision can't be combined.** Passing both fails with
+  "cannot specify both revision and branch in history options". To anchor a
+  branch's history, look up the branch's latest hash first and page by hash.
+- **History crosses branch points.** `feature`'s history is 8, 7 (its own
+  revisions), then 6 down to 1 (`main`'s). The same happens when starting from
+  `feature`'s latest hash. With `onlyBranch: true` it stops at the branch point:
+  8, 7, 6.
+- **Revision numbers are not unique within a repository.** `feature`'s two
+  revisions are numbered 7 and 8, the same numbers as `main`'s revisions 7 and
+  8, with different hashes. A number is a position in one line of history. URLs
+  and identifiers must use hashes; numbers are for display only.
+- **Errors:** an unknown revision hash gives code 79 ("Not found"); an unknown
+  branch name gives code 87 ("branch not found").
+- **Not tested:** merge revisions, so which parent the history follows after a
+  merge is unknown.
+
+## Freshness of a bare clone
+
+From `freshness`: a bare clone is made, then a separate working copy pushes one
+revision.
+
+| Read on the bare clone, after the push | Without refresh | With `remote: true` in the call's globals | After `revisionSync({})` |
+|---|---|---|---|
+| `revisionHistory` without a revision (the clone's branch) | old head | **new head** | new head |
+| `branchList`, location 0 | old head | (not listed) | new head |
+| `branchList`, location 1 | **new head** | new head | new head |
+| `revisionInfo`, history, tree load **by the new hash** | **works** | works | works |
+| History from the old head | unchanged | unchanged | unchanged |
+
+- Calls by hash fetch what they need from the server on demand. The bare clone
+  never has to be refreshed to read a revision pushed after it was made.
+- Only "what is a branch's latest revision" can be stale. Location 1 of
+  `branchList` answers it from the server without changing the clone.
+- `revisionSync({})` (49 ms) and `branchSwitch({ branch, bare: true })`
+  (26 ms) both move the clone's own pointer, but they change local state, and
+  nothing in a read-only browser needs them.
+- After a sync, `branchLatestList` listed two entries for the clone (old and
+  new head). It reflects local state and isn't reliable for "latest"; use
+  `branchList` location 1.
+
+## Storage handles and concurrency
+
+Corrected run of 2026-12-01. Every tree close and storage close result is now
+checked, roots are resolved per tree, and a call that outlives its deadline
+still releases what it opens when it completes.
+
+| # | Experiment | Result |
+|---|---|---|
+| 1 | One process opens a second storage handle on a clone while the first is open | Opens at once (1–2 ms). |
+| 2 | One process makes ordinary calls (`revisionHistory`, `fileHistory`) while it holds a storage handle | Not blocked. |
+| 3 | One process loads 3 trees of the same revision from one storage handle, resolves the root on each tree and runs 21 listings in parallel | 21/21 succeed in 8 ms. The root was node 0 on every tree. All 3 trees and the storage handle closed successfully. |
+| 3b | The same listing with call id 0 or 7, and with the resolved root or an unresolved node 0 | All four succeed. The very first run (2026-11-30), with unresolved node 0 and call ids 0 to 19, had every listing fail. That failure **did not reproduce** and its cause is unknown. Always resolve the path and check each result. |
+| 4 | One process: 20 `revisionHistory` calls in parallel versus one after another | 29 ms in parallel, 335 ms sequentially, all succeed. SDK calls run concurrently within a process. |
+| 5 | **Another process** holds a storage handle on the clone for 6 s | This process's `revisionHistory` on the same clone **waits until the other process releases it** (6,044 ms). |
+| 6 | Another process closes its storage handle but keeps a revision tree open | `storageOpen` here still waits for that process (6,031 ms): an open tree keeps the claim, as the SDK documentation says. |
+| 7 | The holding process is killed | The claim is released at once; the next `storageOpen` takes 7 ms. |
+| 8 | An exception is thrown while a tree is loaded, with handles released in `finally` | The tree and the storage handle close successfully and the clone can be deleted at once. In an earlier run a wrong argument to `storageClose` left the handle open, and Windows kept the clone's files locked (`EBUSY`). |
+
+No call outlived its deadline in these runs, so the release of late handles is
+implemented but hasn't been exercised.
+
+Consequences for the browser:
+
+- **One process per clone.** Within a process, calls and handles can be used
+  concurrently. A second process using the same clone is blocked for as long
+  as any handle or tree is open. The server must own its clones, in its own
+  data directory, and must not share them with the CLI, a working copy or a
+  second server process.
+- **Release handles in `finally`, and check the results.** Open a storage
+  handle and its trees for one operation only, then close the trees and the
+  storage handle in `finally`. A handle left open blocks every other process
+  and, on Windows, locks the clone's files.
+- **These are observations, not guarantees.** They come from a few runs on one
+  Windows client against tiny repositories. Linux, large repositories and
+  sustained load are untested.
+- **Not tested:** whether an ordinary call in one process blocks another
+  process for that call's duration.
+
+## What the SDK does not provide
+
+- Visibility, owners or permissions for a repository.
+- An author for a revision on this server, as described above.
+- A unique revision number within a repository: numbers repeat across branches.
+- A "last change" for each entry of a folder listing. It's possible with one
+  `fileHistory` call per entry, which costs about 8–37 ms each here. The
+  browser milestone defers it.
