@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-01. Merged baseline `f554572`; PR #9 second review at `96316dd`: merge recommended; fixes and instrumentation are not merged. Open unless explicitly marked resolved. Priorities are reviewer recommendations, not a claim that defects were reproduced.
+Last reviewed: 2026-12-01. Merged baseline `08bab8b` (PR #10, governance only; application baseline `f554572`); PR #9 second review at `96316dd`: merge recommended; fixes and instrumentation are not merged. Open unless explicitly marked resolved. Priorities are reviewer recommendations, not a claim that defects were reproduced.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|

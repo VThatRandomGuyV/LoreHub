@@ -1,5 +1,5 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-12-01. Merged baseline: main `f554572`. Open PR #9 second-reviewed at `96316dd`; merge recommended, owner approval pending.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-01. Merged baseline: main `08bab8b` (PR #10; application baseline `f554572`). Open PR #9 second-reviewed at `96316dd`; merge recommended, owner approval pending.
 
 ## PR #1 — Blueprint/Blackboard differ
 - Source review: initial spike separated binary parsing, snapshots and comparison. Extended vendored MIT parser with property and graph pin decoding. Identified false rename risk, loss of pin identity, incomplete decode misleading results, missing structured events and sample fixture gaps.
@@ -75,6 +75,9 @@ Maintained by the independent reviewer with owner approval. Date: 2026-12-01. Me
 - F017 (medium, non-blocking): focus/reconnect regression test never mounts QueryClient subscriptions; mount/unmount in test so focus/online events actually exercise configured policy. Download lifecycle test models effects rather than rendering React; committed component/browser checks still needed. Preserve repeatable browser test script or equivalent, not only a comment with counts. Add coverage of both recovery actions, branch selector and rapid history navigation. D018/D021 pending owner approval.
 - Evidence reported by implementer: 187 offline passes/4 skipped; 208 live passes; typecheck/build clean; 20 headless Chrome checks against mutable fake API, previous build failed 9; real sandbox smoke list/branch/pinned folder/move revision. Mutation checks reported. No independent execution, no head CI runs, no browser script in repo. Scratch push skipped; Linux/auth/large repo and identity across reloads remain unverified. Fake API evidence is not live Lore replacement or push evidence.
 - D017 and D020 recommended; D018 and D021 recommended; owner must approve decisions. Accept one consolidated implementation response per revision; avoid repeated agent debate, but retain evidence, limitations and reasoned disagreements. This is reviewer advice, not a new owner-approved governance rule. Planning is current; Claude did not edit it.
+
+## PR #10 — Persistent session continuity (2026-12-01)
+- Owner requested immediate CLAUDE.md update for fresh Claude sessions per PR. Reviewer authored documentation-only PR at `76a77c4`, verified single-file diff and mergeability. Owner merged as `08bab8b`; remote main verified. No application changes or runtime tests required. D022 records accepted workflow; PR #9 is still open at `96316dd`, and D017/D018/D020/D021 still await owner confirmation.
 
 ## Next review gate
 Owner may merge PR #9 at reviewed head after confirming proposed decisions. Reconcile planning with merged main, complete remaining sandbox acceptance checks with owner-approved scratch-only writes if needed, and document risks. Follow-up frontend test coverage (F016/F017) without blocking report-view design. Next scope is displaying existing typed semantic reports and basic text diffs, with bounded processing separate from page requests; no database or distributed runner until a separate approved design.

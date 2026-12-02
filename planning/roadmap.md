@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-01 · Merged code baseline: `f554572` on main (PR #8). Open PR #9 second-reviewed at `96316dd`; merge recommended, not merged.
+Last reviewed: 2026-12-01 · Merged code baseline: `08bab8b` on main (PR #10, governance only). Browser API baseline remains `f554572` (PR #8). Open PR #9 second-reviewed at `96316dd`; merge recommended, not merged.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -20,6 +20,7 @@ Make a game commit as readable as a web-app commit. LoreHub is an unofficial, op
 - [x] npm workspace monorepo; independent differ, core, Lore client, CLI.
 - [x] Official Lore SDK integration (0.14.0); revision changes and lazy content reads; versioned JSON commit reports.
 - [x] Both spikes merged into main (PRs #1 and #2).
+- [x] Fresh-session and review-response rules persisted in CLAUDE.md (PR #10, merged `08bab8b`).
 - [x] Persistent test Lore server available; owner/implementation session reports live tests against it and a Lore-staged move (PR #3).
 - [ ] Independently reproduce test results, including Linux runner compatibility. Existing test evidence is reported, not reviewer-executed.
 

@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-01 · Merged baseline: `f554572`; browser UI second-reviewed at PR #9 `96316dd`, merge recommended; still open. Product-first sequencing and browser stack accepted; later report pipeline deferred.
+Last reviewed: 2026-12-01 · Merged baseline: `08bab8b` (PR #10, governance only); application baseline `f554572`; browser UI second-reviewed at PR #9 `96316dd`, merge recommended; still open. Product-first sequencing and browser stack accepted; later report pipeline deferred.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
