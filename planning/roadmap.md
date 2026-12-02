@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-01 · Merged code baseline: `08bab8b` on main (PR #10, governance only). Browser API baseline remains `f554572` (PR #8). Open PR #9 second-reviewed at `96316dd`; merge recommended, not merged.
+Last reviewed: 2026-12-01 · Merged baseline: `324420e` on main (PR #9). PR #11 `5e9ec7f` open: browser follow-ups pass source review; semantic report design changes requested.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -29,13 +29,13 @@ Owner approved product-first sequencing on 2026-11-30. Build a usable private sa
 1. **Merged — PR #5:** SDK experiments and repository browser design (`docs/design/repository-browser.md`). Remote branch heads, hash-based inclusive history pagination and existing-clone freshness were demonstrated by the implementation session.
 2. **Merged — PR #6 (`f4c06de`):** read-only lore-client browser, identity-keyed bare clones, checked storage/tree cleanup, operation/queue limits, deadline guards and draining shutdown. Native cancellation remains unresolved (T002).
 3. **Merged — PRs #7 and #8 (`a34d802`, `f554572`):** shared API types and loopback-only Fastify read API. #8 corrected HTTP cache identity and startup ownership blockers from #7. All HTTP responses are no-store; repository IDs accompany data.
-4. **Implemented, second-reviewed, merge recommended, not merged — PR #9 (`96316dd`):** React/Vite browser with repository discovery, branch selection, pinned folders, file view, history, revision details and static production serving. F011–F013 resolved; F014/F015 addressed. F016/F017 non-blocking follow-ups. Reported 187 offline passes/4 skipped, 208 live passes, 20 fake-API browser regression checks and real sandbox smoke; no reviewer execution.
-5. **Pending — milestone acceptance:** owner merge and confirmation of proposed decisions, reconcile merged baseline, preserve reproducible UI tests and finish remaining sandbox checks. Fake-API regression evidence supports navigation/freshness/identity/downloads; no new live scratch push or repository replacement. Real sandbox smoke reported. No production deployment or public exposure implied.
+4. **Merged — PR #9 (`324420e`):** React/Vite repository browser, branch selection, pinned folders, file view, history, revision details, static serving. F011–F015 addressed. Reported 187 offline passes/4 skipped, 208 live passes and sandbox smoke; no reviewer execution.
+5. **Open — PR #11:** F016/F017 resolved, committed real component tests, source review passes; reported 188 node passes/4 skipped, 10 UI passes, 209 live passes and sandbox smoke. Browser merge observed; test follow-ups unmerged, remaining live scratch freshness/replacement, Linux/auth and operational gates remain. No deployment implied.
 
 Acceptance: navigate a real repository from list to branch to directory/history to revision detail, with actual metadata from Lore and explicit treatment of unsupported operations. No mock data as evidence of integration. Bound requests/results and avoid fetching unrelated file content. Keep the prototype private, restricted to trusted targets, and free of real project data until operational security is addressed.
 
 ## Subsequent milestones (in order; scope/design subject to owner approval)
-- After browser acceptance, design and render existing typed semantic diff reports on commit pages. Add basic text diffs. Use manually generated reports or an explicitly triggered, bounded local subprocess initially; never parse large binaries inline during a page request.
+- Next: revise PR #11 semantic report proposal (F018–F025) and obtain owner approval before implementation. Design and render existing typed semantic diff reports on commit pages. Add basic text diffs. Use manually generated reports or an explicitly triggered, bounded local subprocess initially; never parse large binaries inline during a page request.
 - Measure browsing and report processing latency, memory and metadata needs; add only the persistence/caching needed by observed usage.
 - Durable report jobs and optional remote runner: revisit the existing report-pipeline design proposal, including leases, heartbeats, immutable revision/base and processor-version keys, idempotency, per-file and job resource limits, and interrupted-runner recovery.
 - Automatic revision discovery, deduplication, backfill and reconciliation.

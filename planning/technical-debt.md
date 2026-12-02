@@ -1,10 +1,10 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-01. Merged baseline `08bab8b` (PR #10, governance only; application baseline `f554572`); PR #9 second review at `96316dd`: merge recommended; fixes and instrumentation are not merged. Open unless explicitly marked resolved. Priorities are reviewer recommendations, not a claim that defects were reproduced.
+Last reviewed: 2026-12-01. Merged baseline `324420e` (PR #9); PR #11 open at `5e9ec7f`, browser fixes source-reviewed, design revisions required. Priorities are reviewer recommendations, not a claim of reproduction.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
 | T001 | High (partially mitigated) | Whole-file retrieval and multiple in-memory copies; browser blob size capped, CLI/report and browser cache budgets remain | Configurable size limits, bounded disk/memory, graceful oversized status and tests. |
-| T002 | High (partially mitigated) | Browser deadlines/queue limits and draining shutdown merged; native calls still cannot be cancelled. Intermittent fresh-clone timeout; diagnostic observer in open PR #9 | Bounded operations; terminate stuck native work and reclaim jobs; tests. |
+| T002 | High (partially mitigated) | Browser deadlines/queue limits and draining shutdown merged; native calls still cannot be cancelled. Intermittent fresh-clone timeout; diagnostic observer merged in PR #9 | Bounded operations; terminate stuck native work and reclaim jobs; tests. |
 | T003 | High | Auth-required Lore servers not verified | Dedicated least-privilege identity; authenticated read, denied operations and TLS verification tested. |
 | T004 | High | Linux SDK/native dependency compatibility not independently demonstrated on target runner | Install and run CLI/live tests on Linux; record version and platform. |
 | T005 | High | Operational readiness before real projects/exposure | Verified restore, access hardening and resource/thermal limits; private checklist outside repository. |
@@ -19,11 +19,11 @@ Last reviewed: 2026-12-01. Merged baseline `08bab8b` (PR #10, governance only; a
 | T014 | Medium | First-parent-only merge report, first-revision content ID limitations | Expose baseline clearly; revisit alternative baselines only with use case. |
 
 | T015 | Medium (proposed) | Frontend cache lifetime and aggregate memory budget | Distinguish mutable and immutable data; bound retained bytes and measure large workloads. |
-| T016 | Medium (proposed) | Automated UI/browser regression coverage | Owner-approved test stack, lifecycle/navigation/identity/download regression tests and reproducible smoke checks. |
+| T016 | Medium (partially mitigated in open PR #11) | Automated UI/browser regression coverage | Owner-approved test stack, lifecycle/navigation/identity/download regression tests and reproducible smoke checks. |
 | T017 | Medium (proposed) | Repository identity across reloads and shared name-based URLs | Explicit durable identity and server binding before authorization/public access; do not confuse with current PR #9 mismatch blocker. |
 
-## PR #9 review follow-ups (unmerged)
-F011–F013 resolved in revised head; F014/F015 addressed. No current blocking findings. F016 (low): empty repository list skips epoch validation. F017 (medium): mount QueryClient in focus/reconnect regression, preserve reproducible real component/browser test coverage (T016). Track as follow-ups, not merge blockers. See reviews.md.
+## PR #9 and #11 follow-ups
+F011–F015 addressed in merged PR #9. F016/F017 resolved at source level in open PR #11; real route/component suite committed but not merged or independently executed. T016 remains open for broader real browser/live and CI evidence. F018–F025 are design review findings, not implemented defects. See reviews.md.
 
 ## T002 evidence
 PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch resolve timeout after 30.2 s (11 tests cancelled). PR #9 reports first list 9,596 ms, later 9–15 ms; first clone 10,723 ms, later 82 ms in one Windows process. Cause unproven; no timeout increase. Repeat across fresh processes and Linux, capture slow calls and distinguish timeout response from native cancellation. No reviewer measurements.
@@ -32,3 +32,6 @@ PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch 
 - Variable rename noise, false Blackboard rename heuristic, duplicate identities, incomplete list handling, preservation of full references: addressed in PR #1; exact coverage remains limited by available fixtures.
 - Explicit Lore-staged move (plain move and move with edit): reported tested against a persistent server in PR #3. No longer an untested move path; no reviewer execution.
 - Do not conflate a live test from a Windows client to a Linux server with running the SDK/runner on Linux.
+
+## Proposed report milestone debt boundaries
+Native memory and disk quotas, hard termination and cleanup evidence (T001/T002), temporary-clone cost (T009), per-file coverage (T007), first-parent reconciliation (T014), cache budgets and durable identity (T015/T017) remain open. F018–F025 define required design corrections. Do not mark them resolved until implementation is reviewed and merged with evidence.

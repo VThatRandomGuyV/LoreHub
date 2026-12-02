@@ -1,5 +1,5 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-12-01. Merged baseline: main `08bab8b` (PR #10; application baseline `f554572`). Open PR #9 second-reviewed at `96316dd`; merge recommended, owner approval pending.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-01. Merged baseline: main `324420e` (PR #9). Open PR #11 reviewed at `5e9ec7f`. Historical entries below describe state at their review time.
 
 ## PR #1 — Blueprint/Blackboard differ
 - Source review: initial spike separated binary parsing, snapshots and comparison. Extended vendored MIT parser with property and graph pin decoding. Identified false rename risk, loss of pin identity, incomplete decode misleading results, missing structured events and sample fixture gaps.
@@ -79,5 +79,20 @@ Maintained by the independent reviewer with owner approval. Date: 2026-12-01. Me
 ## PR #10 — Persistent session continuity (2026-12-01)
 - Owner requested immediate CLAUDE.md update for fresh Claude sessions per PR. Reviewer authored documentation-only PR at `76a77c4`, verified single-file diff and mergeability. Owner merged as `08bab8b`; remote main verified. No application changes or runtime tests required. D022 records accepted workflow; PR #9 is still open at `96316dd`, and D017/D018/D020/D021 still await owner confirmation.
 
+
+## PR #11 — Browser follow-ups and semantic report design (2026-12-01)
+- Remote verified PR #9 merged as `324420e`; PR #11 only open PR, mergeable, two commits (`371f507` browser follow-ups and `5e9ec7f` design). Reviewed production diff, regression tests, design and relevant core/lore-client/differ contracts. Browser source review passes; F016 response-level epoch check, F017 mounted control query, committed real-component tests (D018/D021 approval reported by implementer). Start-over redundant requests documented; fixed sleep in tests can be improved; no blocker. T016 substantially mitigated in open PR only.
+- Verdict: changes requested for design before implementation; browser changes independently acceptable. Owner may split/merge browser-only commit or revise proposal in same PR. No formal GitHub review or merge.
+- F018 (high, design gate): --replace conflicts with immutable frontend caching; define manual refresh/replacement and reliable file generation identity.
+- F019 (high, design gate): handler wrapper runs after core hydrates both versions; enforce count before hydration with accurate error outcome; parent must own temp directory and wait for worker exit; post-fileWrite size cap is only a memory-read guard, not disk/network/native-memory cap. State residual limits explicitly.
+- F020 (high, design gate): cached name-to-id map can serve old report after recreation inside TTL; fresh resolution or explicitly qualified identity contract plus reconciliation with authoritative revision detail; test inside TTL.
+- F021 (high, design gate): lstat/read race, intermediate symlink policy, no actual aggregate response byte or cross-key concurrency bound; bounded descriptor read, trusted store ownership, response/cache/concurrency budgets; never truncate identity fields.
+- F022 (medium): validate coherent file/handler statuses, duplicate paths, contentChanged, required move/copy source, original eventCount vs projected count; retain graph ID for grouping.
+- F023 (medium): distinguish byte-identical, line-ending normalization, EOF newline and BOM differences; test and bound text diff time/trace memory.
+- F024 (medium): free-form diagnostics may leak URLs/paths even after two directory substitutions; controlled safe diagnostic text, distinguish repo content and diagnostics.
+- F025 (medium): generator lock key uses clone-resolved repository ID; specify lock acquisition before heavy work, identity recheck and cleanup. Define version vs configurable limit profiles and replacement policy so differing outcomes under same key are explicit.
+- SD-1/2/4/6 recommended, SD-3/5/7/8/10 revise or clarify, SD-9 deferred. No DB/runner/parser expansion. Three PR implementation order recommended after design approval.
+- Evidence reported by implementer: 192 node tests (188 pass, 4 skipped), 10/10 component tests, 209/209 live read-only tests, typecheck/build clean, headless Chrome sandbox smoke, mutation checks. No CI runs returned for head. No independent execution, full lockfile audit, Linux/authenticated Lore, scratch push or production verification. Source review only. No deployment implied.
+
 ## Next review gate
-Owner may merge PR #9 at reviewed head after confirming proposed decisions. Reconcile planning with merged main, complete remaining sandbox acceptance checks with owner-approved scratch-only writes if needed, and document risks. Follow-up frontend test coverage (F016/F017) without blocking report-view design. Next scope is displaying existing typed semantic reports and basic text diffs, with bounded processing separate from page requests; no database or distributed runner until a separate approved design.
+Revised semantic report design addresses F018–F025, then owner approves decisions and generator PR; browser fixes can merge separately. No report implementation before independent design review and owner assignment.

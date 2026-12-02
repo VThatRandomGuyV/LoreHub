@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-01 · Merged baseline: `08bab8b` (PR #10, governance only); application baseline `f554572`; browser UI second-reviewed at PR #9 `96316dd`, merge recommended; still open. Product-first sequencing and browser stack accepted; later report pipeline deferred.
+Last reviewed: 2026-12-01 · Merged baseline: `324420e` (PR #9; PR #10 governance also merged); PR #11 `5e9ec7f` open, browser fixes source-review pass, semantic report design changes requested.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -8,7 +8,7 @@ Last reviewed: 2026-12-01 · Merged baseline: `08bab8b` (PR #10, governance only
 - `apps/cli`: entry points for standalone asset diffs and Lore commit reports.
 - `packages/api-types` (merged): shared type-only browser API contract.
 - `apps/api` (merged): Fastify read-only API, configured Lore targets, input checks, client-safe errors, repository identities, no-store responses, loopback bind/peer/Host enforcement.
-- `apps/web` (PR #9, not merged): React/Vite UI over same-origin API; no direct SDK access. PR also adds bounded static build serving to the API.
+- `apps/web` (merged PR #9): React/Vite UI over same-origin API; no direct SDK access. PR also adds bounded static build serving to the API.
 
 Keep the dependency direction intact. The differ must not require Lore, a database, an editor, or network access. Core must not import a specific VCS or asset parser. Lore remains authoritative for repositories and source content.
 
@@ -22,7 +22,7 @@ Browser -> minimal LoreHub API -> lore-client -> configured Lore server
 - Start with repository discovery/configuration, branch listing, revision-pinned directory browsing, history and changed paths. Validate SDK capabilities and pagination; avoid N+1 lookups, full hydration and arbitrary client-supplied server URLs or instance paths.
 - Separate metadata queries from heavy report generation. Commit detail may consume existing manually generated reports or later explicitly triggered, bounded subprocess results. Page requests must not block on large binary parsing.
 - Current LoreBrowser uses server/repository-identity-keyed bare clones, serialized creation and a fail-closed directory lock; stale locks require manual recovery. Limits are provisional (8 running, 32 queued, 30 s deadline, 5 MiB blob, 5,000 tree entries). Timed-out native work retains resources until completion; shutdown drains it. Hard cancellation and Linux/authenticated operation remain open.
-- HTTP is no-store. UI caching must distinguish mutable branch heads from pinned revision data; on identity mismatch, prevent mixed cached content and stale in-flight recovery. PR #9 revised head implements visit-scoped mutable metadata, pinned revision caching, conflict registry/route guards, epoch-fenced recovery and byte/name-bound download URLs. Reviewer considers F011–F013 resolved; not merged. Identity across reloads and bounded aggregate cache memory remain deferred.
+- HTTP is no-store. UI caching must distinguish mutable branch heads from pinned revision data; on identity mismatch, prevent mixed cached content and stale in-flight recovery. Merged PR #9 implements visit-scoped mutable metadata, pinned revision caching, conflict registry/route guards, epoch-fenced recovery and byte/name-bound download URLs. F011–F015 addressed in merged browser. F016/F017 resolved in open PR #11; component tests committed there. Identity across reloads and bounded aggregate cache memory remain deferred.
 - Do not add a database or distributed job protocol merely to support this read-only prototype. Measure actual access patterns first. Keep interfaces narrow and test against the real sandbox server.
 - Keep deployment private and trusted; no public access or real project data before security gates.
 
@@ -50,10 +50,13 @@ One primary host serves Lore and the web/API/database; an optional separate work
 - No arbitrary build execution in the initial runner; treat asset bytes as untrusted input.
 
 ## Stack
-Owner-approved browser stack (D010): Node.js, TypeScript, Fastify, React/Vite, Tailwind, TanStack Query, React Router, official Lore SDK. The PR #9 choice of Router 7 and web build Node >=22.12 is recommended, pending owner confirmation. Later persistence candidates (not approved): PostgreSQL/JSONB, Drizzle; Node runner and single-host Docker Compose remain later milestones. Keep dependencies minimal; do not introduce an independent broker or orchestration platform without a concrete need.
+Owner-approved browser stack (D010): Node.js, TypeScript, Fastify, React/Vite, Tailwind, TanStack Query, React Router, official Lore SDK. The PR #9 choice of Router 7 and web build Node >=22.12 was merged; specific owner confirmation of D017/D020 not independently recorded. Later persistence candidates (not approved): PostgreSQL/JSONB, Drizzle; Node runner and single-host Docker Compose remain later milestones. Keep dependencies minimal; do not introduce an independent broker or orchestration platform without a concrete need.
 
 ## Later API / persistence design questions
 Repository identity across servers; canonical revision and base resolution; job lease/heartbeat contract; runner credential issuance and scope; report schema/version invalidation; discovery/reconciliation; file metadata and previews; data retention and migration. Produce a design and acceptance tests before broad implementation.
 
 ## Security and public demo
 Enforce authentication and repository authorization, least privilege, verified TLS and tested backup/restore before using real data. Public mode should expose only explicitly designated content, never administrative APIs or private source data. Private deployment specifics are not part of this public planning branch.
+
+## Proposed semantic report milestone (PR #11; not approved)
+Manual CLI worker -> filesystem report envelope -> read-only API projection -> revision page. No database, queue, runner, automatic discovery, auth, or new parser. Text diffs on demand via existing blob endpoint. Direction recommended; F018–F025 must be addressed in design before implementation. See reviews.md. Native memory and disk limits remain open, not solved by JS heap or post-write file checks.
