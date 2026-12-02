@@ -14,6 +14,10 @@ LOREHUB_CONFIG=lorehub.config.json npm run api
 ```
 
 `LOREHUB_LOG_LEVEL` sets the log level (default `info`; `silent`, `warn`, ...).
+Every native Lore call's duration is logged at `debug` level, and a call that
+took 5 s or more as a `warn` ("slow Lore call", with the operation name, the
+duration and Lore's code). The threshold is provisional; the log is there to
+find which call is slow (T002) rather than to raise timeouts.
 
 ### Configuration
 

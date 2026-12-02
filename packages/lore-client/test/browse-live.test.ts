@@ -16,6 +16,8 @@ import { LoreBrowser } from "../src/browse.ts";
 import { BrowseError } from "../src/errors.ts";
 import { serverKey } from "../src/mirrors.ts";
 import { LoreSession } from "../src/sdk.ts";
+import { recordLoreCalls } from "./call-log.ts";
+import { cleanupAll } from "./cleanup.ts";
 
 const split = (url: string) => ({ server: url.replace(/\/[^/]+\/?$/, ""), repo: url.replace(/\/$/, "").split("/").pop()! });
 const URL_ = process.env.LOREHUB_LORE_URL;
@@ -41,13 +43,22 @@ describe("live: browsing the seeded test repository", { skip }, () => {
   before(async () => {
     dataDir = newDataDir();
     browser = LoreBrowser.open({ dataDir, servers });
-    main = (await browser.resolveBranch("test", repo, "main")).revision;
-    r1 = (await browser.history("test", repo, main, { limit: 2 })).revisions[1].revision;
+    // The first operations create a fresh clone. When they fail (an intermittent timeout, T002),
+    // report each native Lore call's duration, or how long it had been running.
+    const calls = recordLoreCalls();
+    try {
+      main = (await browser.resolveBranch("test", repo, "main")).revision;
+      r1 = (await browser.history("test", repo, main, { limit: 2 })).revisions[1].revision;
+    } catch (e) {
+      throw new Error(`setup on a fresh clone failed: ${(e as Error).message}
+Lore calls so far:
+${calls.describe()}`, { cause: e });
+    } finally {
+      calls.stop();
+    }
   });
-  after(async () => {
-    await browser?.close();
-    rmSync(dataDir, { recursive: true, force: true }); // throws if a handle left the clone's files locked
-  });
+  // Both steps run even if the first throws; rmSync throws if a handle left the clone's files locked.
+  after(() => cleanupAll(() => browser?.close(), () => dataDir && rmSync(dataDir, { recursive: true, force: true })));
 
   test("the repository list has the test repository with its 32-hex id", async () => {
     const repos = await browser.repositories("test");
@@ -172,8 +183,7 @@ describe("live: clone lifecycle", { skip }, () => {
       const notes = await browser.blob("test", repo, head, "Docs/notes.txt");
       assert.equal(notes.size, 49);
     } finally {
-      await browser.close();
-      rmSync(dataDir, { recursive: true, force: true });
+      await cleanupAll(() => browser.close(), () => rmSync(dataDir, { recursive: true, force: true }));
     }
   });
 
@@ -181,38 +191,45 @@ describe("live: clone lifecycle", { skip }, () => {
     const dataDir = newDataDir();
     const browser = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] });
     try {
-      const head = (await browser.resolveBranch("test", repo, "main")).revision;
-      await rejectsWith(browser.tree("test", repo, head, "No/Such"), "path_not_found");
-      await rejectsWith(browser.tree("test", repo, head, "Docs/notes.txt"), "not_a_directory");
-      await rejectsWith(browser.blob("test", repo, head, "Docs"), "not_a_file");
+      try {
+        const head = (await browser.resolveBranch("test", repo, "main")).revision;
+        await rejectsWith(browser.tree("test", repo, head, "No/Such"), "path_not_found");
+        await rejectsWith(browser.tree("test", repo, head, "Docs/notes.txt"), "not_a_directory");
+        await rejectsWith(browser.blob("test", repo, head, "Docs"), "not_a_file");
+      } finally {
+        await browser.close();
+      }
+      rmSync(dataDir, { recursive: true }); // EBUSY on Windows if a storage handle or tree were left open
+      assert.equal(existsSync(dataDir), false);
     } finally {
-      await browser.close();
+      rmSync(dataDir, { recursive: true, force: true }); // whatever failed above
     }
-    rmSync(dataDir, { recursive: true }); // EBUSY on Windows if a storage handle or tree were left open
-    assert.equal(existsSync(dataDir), false);
   });
 
   test("a clone is reused across restarts, and an interrupted one is recreated", async () => {
     const dataDir = newDataDir();
+    const opened: LoreBrowser[] = [];
+    const open = () => { const b = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] }); opened.push(b); return b; };
     try {
-      const first = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] });
+      const first = open();
       const info = await first.repository("test", repo);
       await first.close();
       const record = join(dataDir, "clones", serverKey(server), info.id, "lorehub-clone.json");
       const createdAt = JSON.parse(readFileSync(record, "utf8")).createdAt;
 
-      const second = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] });
+      const second = open();
       await second.repository("test", repo);
       await second.close();
       assert.equal(JSON.parse(readFileSync(record, "utf8")).createdAt, createdAt, "reused");
 
       rmSync(record); // as if creation had been interrupted
-      const third = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] });
+      const third = open();
       await third.repository("test", repo);
       await third.close();
       assert.notEqual(JSON.parse(readFileSync(record, "utf8")).createdAt, createdAt, "recreated");
     } finally {
-      rmSync(dataDir, { recursive: true, force: true });
+      // close() is idempotent: browsers already closed above just return.
+      await cleanupAll(...opened.map(b => () => b.close()), () => rmSync(dataDir, { recursive: true, force: true }));
     }
   });
 });
@@ -229,8 +246,7 @@ describe("live: a Lore-staged move", { skip: skip || (!MOVE_URL && "set LOREHUB_
       assert.ok(moves.length > 0, `expected a move in ${JSON.stringify(d.changes)}`);
       for (const m of moves) assert.ok(m.previousPath && m.previousPath !== m.path);
     } finally {
-      await browser.close();
-      rmSync(dataDir, { recursive: true, force: true });
+      await cleanupAll(() => browser.close(), () => rmSync(dataDir, { recursive: true, force: true }));
     }
   });
 });
@@ -270,9 +286,11 @@ describe("live: freshness after a push (scratch repository only)", {
       const again = await browser.history("s", repo, before.revision, { limit: 3 });
       assert.deepEqual(again.revisions.map(r => r.revision), beforePage.revisions.map(r => r.revision), "pages from an older anchor never shift");
     } finally {
-      await browser.close();
-      rmSync(dataDir, { recursive: true, force: true });
-      rmSync(work, { recursive: true, force: true });
+      await cleanupAll(
+        () => browser.close(),
+        () => rmSync(dataDir, { recursive: true, force: true }),
+        () => rmSync(work, { recursive: true, force: true }),
+      );
     }
   });
 });

@@ -163,6 +163,14 @@ instead (`docs/browser-api.md`, Caching). The first version proposed
 `Cache-Control: private, max-age=31536000, immutable` for responses for a fixed
 hash.
 
+**Repository identity.** Changed in steps 2 and 3: every response about one
+repository carries its Lore repository id (`id` in `RepositorySummary` and
+`RepositoryDetail`, `repositoryId` elsewhere, and the `X-LoreHub-Repository-Id`
+header on blobs), so a client can check that consecutive responses came from the
+same repository. For that reason `/branches` returns a `BranchList` object rather
+than a bare `BranchSummary[]` array. `packages/api-types` is the authoritative
+contract; the block below mirrors it as merged in step 3.
+
 ### Types (`packages/api-types`)
 
 ```ts
@@ -184,7 +192,10 @@ export interface BranchSummary {
   isDefault: boolean;
 }
 
-export interface ResolvedBranch { branch: string; revision: string }
+/** The server's branches of one repository, default branch first. */
+export interface BranchList { repositoryId: string; branches: BranchSummary[] }
+
+export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
 
 /** One revision with its Lore metadata. author is null: Lore returned no author (see docs/lore-sdk-browsing.md). */
 export interface RevisionSummary {
@@ -197,13 +208,14 @@ export interface RevisionSummary {
 }
 
 /** A page of history, newest first. `anchor` is the revision the history started from; `nextCursor` continues it. */
-export interface HistoryPage { anchor: string; revisions: RevisionSummary[]; nextCursor: string | null }
+export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null }
 
 export type ChangeKind = "added" | "removed" | "modified" | "moved" | "copied";
 
 export interface ChangedPath { path: string; previousPath?: string; kind: ChangeKind; contentChanged: boolean }
 
 export interface RevisionDetail extends RevisionSummary {
+  repositoryId: string;
   base: string | null;            // first parent, the side changes are listed against
   changes: ChangedPath[];         // sorted by path
   warnings: string[];             // e.g. merge revision, directory entries, linked repositories
@@ -214,16 +226,19 @@ export type EntryKind = "directory" | "file" | "link";
 
 export interface TreeEntry { name: string; path: string; kind: EntryKind; size: number; contentId: string }
 
-export interface TreeListing { revision: string; path: string; entries: TreeEntry[] } // directories first, then by name
+export interface TreeListing { repositoryId: string; revision: string; path: string; entries: TreeEntry[] } // directories first, then by name
 
 export interface Health { ok: true; loreCallsRunning: number; loreCallsQueued: number; timedOutStillRunning: number }
 
 export interface ApiError { error: { code: ErrorCode; message: string } }
 
 export type ErrorCode =
-  | "bad_request" | "forbidden_host" | "unknown_server" | "repository_not_found" | "branch_not_found"
+  | "bad_request" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
-  | "busy" | "lore_unavailable" | "lore_error" | "timeout";
+  | "busy" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
+
+/** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
+export type RepositoryIdHeader = "x-lorehub-repository-id";
 ```
 
 ### Endpoints
@@ -234,7 +249,7 @@ export type ErrorCode =
 | `GET /api/servers` | `ServerSummary[]` | none (configuration) | |
 | `GET /api/servers/{server}/repositories` | `RepositorySummary[]`, sorted by name | `repositoryList` | `unknown_server`, `lore_unavailable` |
 | `GET /api/repos/{server}/{repo}` | `RepositoryDetail` | `repositoryInfo` on the clone (made on first use) | `repository_not_found` |
-| `GET /api/repos/{server}/{repo}/branches` | `BranchSummary[]`, default branch first, archived excluded | `branchList`, location 1 entries only | |
+| `GET /api/repos/{server}/{repo}/branches` | `BranchList` (`{ repositoryId, branches }`), default branch first, archived excluded | `branchList`, location 1 entries only | |
 | `GET /api/repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch` | `branchList`, location 1 | `branch_not_found` |
 | `GET /api/repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` with `anchor = rev` | `revisionHistory({ revision: cursor ?? rev, length: limit + 1 })` | `bad_request` (limit 1–100, default 30; cursor must be a full hash), `revision_not_found` |
 | `GET /api/repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (or the delta for a first revision), through the existing `openRevision` code without reading content | `revision_not_found` |

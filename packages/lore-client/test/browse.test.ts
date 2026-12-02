@@ -11,6 +11,7 @@ import { LoreBrowser, toBrowseError, toHistoryPage, toTreeEntries, validatePath,
 import { BrowseError } from "../src/errors.ts";
 import { LoreCallError, revisionsWithMetadata, type BranchData, type RevisionWithMetadata, type TreeNode } from "../src/sdk.ts";
 import type { Cloner } from "../src/mirrors.ts";
+import { cleanupAll } from "./cleanup.ts";
 
 const R2 = "cf5bbd163993712c456aad2a4f4f54298d07c06f45ddaf431c4e8c8ca25797d9";
 const R1 = "b2c76027f0da8d24a344ef22ffceece07a59f33a38674c66a43aca0314d9ab05";
@@ -241,7 +242,7 @@ function setup(t: { after(fn: () => void): void }, over: Partial<BrowserOptions>
     log: m => logs.push(m),
     ...over,
   });
-  t.after(async () => { await browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  t.after(() => cleanupAll(() => browser.close(), () => rmSync(dataDir, { recursive: true, force: true })));
   return { browser, fake, logs, dataDir };
 }
 

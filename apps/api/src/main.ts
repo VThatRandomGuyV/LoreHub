@@ -16,9 +16,15 @@
  */
 import { pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { LoreBrowser } from "@lorehub/lore-client";
+import { LoreBrowser, observeLoreCalls } from "@lorehub/lore-client";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildServer, isLoopbackAddress } from "./server.ts";
+
+/**
+ * A native Lore call at least this long is logged as a warning; every call is logged at
+ * debug level (LOREHUB_LOG_LEVEL=debug). Diagnostics for T002, provisional.
+ */
+export const SLOW_LORE_CALL_MS = 5000;
 
 export interface RunningApi {
   /** The bound address, e.g. http://127.0.0.1:4300. */
@@ -45,12 +51,17 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
 
   let server: FastifyInstance | undefined;
   let stopping: Promise<void> | null = null;
+  let restoreObserver: (() => void) | null = null;
   const stop = () => {
     stopping ??= (async () => {
       try {
         await server?.close();
       } finally {
-        await browser.close();
+        try {
+          await browser.close(); // waits for every Lore call, so the last ones are still logged
+        } finally {
+          restoreObserver?.();
+        }
       }
     })();
     return stopping;
@@ -60,6 +71,14 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
     const built = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel } });
     server = built;
     log = message => built.log.warn(message);
+    // Each native call's duration (operation names only, never paths).
+    const previous = observeLoreCalls(event => {
+      if (event.phase !== "finished") return;
+      const fields = { operation: event.operation, durationMs: Math.round(event.durationMs), code: event.code };
+      if (event.durationMs >= SLOW_LORE_CALL_MS) built.log.warn(fields, "slow Lore call");
+      else built.log.debug(fields, "Lore call");
+    });
+    restoreObserver = () => { observeLoreCalls(previous); };
     await built.listen({ host: config.listen.host, port: config.listen.port });
     const address = built.server.address();
     if (typeof address !== "object" || !address || !isLoopbackAddress(address.address)) {
