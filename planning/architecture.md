@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-01 · Merged baseline: `f554572`; browser UI under review in PR #9 (`2187fae`). Product-first sequencing and browser stack accepted; later report pipeline deferred.
+Last reviewed: 2026-12-01 · Merged baseline: `f554572`; browser UI second-reviewed at PR #9 `96316dd`, merge recommended; still open. Product-first sequencing and browser stack accepted; later report pipeline deferred.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -22,7 +22,7 @@ Browser -> minimal LoreHub API -> lore-client -> configured Lore server
 - Start with repository discovery/configuration, branch listing, revision-pinned directory browsing, history and changed paths. Validate SDK capabilities and pagination; avoid N+1 lookups, full hydration and arbitrary client-supplied server URLs or instance paths.
 - Separate metadata queries from heavy report generation. Commit detail may consume existing manually generated reports or later explicitly triggered, bounded subprocess results. Page requests must not block on large binary parsing.
 - Current LoreBrowser uses server/repository-identity-keyed bare clones, serialized creation and a fail-closed directory lock; stale locks require manual recovery. Limits are provisional (8 running, 32 queued, 30 s deadline, 5 MiB blob, 5,000 tree entries). Timed-out native work retains resources until completion; shutdown drains it. Hard cancellation and Linux/authenticated operation remain open.
-- HTTP is no-store. UI caching must distinguish mutable branch heads from pinned revision data; on identity mismatch, prevent mixed cached content and stale in-flight recovery. PR #9 must address these and download lifecycle correctness before merge.
+- HTTP is no-store. UI caching must distinguish mutable branch heads from pinned revision data; on identity mismatch, prevent mixed cached content and stale in-flight recovery. PR #9 revised head implements visit-scoped mutable metadata, pinned revision caching, conflict registry/route guards, epoch-fenced recovery and byte/name-bound download URLs. Reviewer considers F011–F013 resolved; not merged. Identity across reloads and bounded aggregate cache memory remain deferred.
 - Do not add a database or distributed job protocol merely to support this read-only prototype. Measure actual access patterns first. Keep interfaces narrow and test against the real sandbox server.
 - Keep deployment private and trusted; no public access or real project data before security gates.
 

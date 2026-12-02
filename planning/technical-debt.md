@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-01. Merged baseline `f554572`; PR #9 findings and instrumentation are not merged. Open unless explicitly marked resolved. Priorities are reviewer recommendations, not a claim that defects were reproduced.
+Last reviewed: 2026-12-01. Merged baseline `f554572`; PR #9 second review at `96316dd`: merge recommended; fixes and instrumentation are not merged. Open unless explicitly marked resolved. Priorities are reviewer recommendations, not a claim that defects were reproduced.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -22,8 +22,8 @@ Last reviewed: 2026-12-01. Merged baseline `f554572`; PR #9 findings and instrum
 | T016 | Medium (proposed) | Automated UI/browser regression coverage | Owner-approved test stack, lifecycle/navigation/identity/download regression tests and reproducible smoke checks. |
 | T017 | Medium (proposed) | Repository identity across reloads and shared name-based URLs | Explicit durable identity and server binding before authorization/public access; do not confuse with current PR #9 mismatch blocker. |
 
-## Active review blockers (PR #9, unmerged)
-F011 branch freshness; F012 identity mismatch/recovery; F013 cached-file download lifecycle. See reviews.md. F014/F015 non-blocking. These are review findings, not deferred implementation debt.
+## PR #9 review follow-ups (unmerged)
+F011–F013 resolved in revised head; F014/F015 addressed. No current blocking findings. F016 (low): empty repository list skips epoch validation. F017 (medium): mount QueryClient in focus/reconnect regression, preserve reproducible real component/browser test coverage (T016). Track as follow-ups, not merge blockers. See reviews.md.
 
 ## T002 evidence
 PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch resolve timeout after 30.2 s (11 tests cancelled). PR #9 reports first list 9,596 ms, later 9–15 ms; first clone 10,723 ms, later 82 ms in one Windows process. Cause unproven; no timeout increase. Repeat across fresh processes and Linux, capture slow calls and distinguish timeout response from native cancellation. No reviewer measurements.

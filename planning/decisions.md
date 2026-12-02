@@ -27,5 +27,8 @@ Accepted entries describe existing owner-approved direction or implementation ac
 | D018 | Proposed | Frontend component tests with Vitest and React Testing Library | Reviewer recommends approval for lifecycle regressions; dependency choice not yet approved. |
 | D019 | Accepted | Reviewer pushes planning updates after each substantive PR review and reconciles after observed merges; record open PRs separately from merged/verified/deployed work | Owner directed ongoing maintenance on 2026-12-01. |
 
+| D020 | Proposed | PR #9 second-round choices: visit-scoped metadata including back/forward; refetch repository lists on entry; retry superseded queries once; server-wide epoch for recovery | Reviewer recommends owner acceptance for current private browser. No new dependencies. |
+| D021 | Proposed | Preserve reproducible browser regression checks in repository (CDP script or equivalent committed component/browser tests) | Reviewer does not recommend keeping all browser evidence permanently uncommitted. Owner approval of D018 still pending. |
+
 ## Governance
 Owner has final authority. Reviewer maintains planning, records evidence and proposals; implementation agent may propose changes but not edit planning. Public implementation docs live on main and evolve via normal feature/docs PRs. Do not publish private infrastructure data, credentials or private game assets. Record decisions explicitly before changing approved boundaries. At each review, refresh main and open PRs, record head/verdict/findings/evidence, update the five living documents as applicable, and push only to planning. After a merge is observed, reconcile the baseline and outstanding findings. Do not treat a reviewer recommendation as owner approval.

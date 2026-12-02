@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-01 · Merged code baseline: `f554572` on main (PR #8). Open PR #9 reviewed at `2187fae`; not merged.
+Last reviewed: 2026-12-01 · Merged code baseline: `f554572` on main (PR #8). Open PR #9 second-reviewed at `96316dd`; merge recommended, not merged.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -28,8 +28,8 @@ Owner approved product-first sequencing on 2026-11-30. Build a usable private sa
 1. **Merged — PR #5:** SDK experiments and repository browser design (`docs/design/repository-browser.md`). Remote branch heads, hash-based inclusive history pagination and existing-clone freshness were demonstrated by the implementation session.
 2. **Merged — PR #6 (`f4c06de`):** read-only lore-client browser, identity-keyed bare clones, checked storage/tree cleanup, operation/queue limits, deadline guards and draining shutdown. Native cancellation remains unresolved (T002).
 3. **Merged — PRs #7 and #8 (`a34d802`, `f554572`):** shared API types and loopback-only Fastify read API. #8 corrected HTTP cache identity and startup ownership blockers from #7. All HTTP responses are no-store; repository IDs accompany data.
-4. **Implemented, reviewed, not merged — PR #9 (`2187fae`):** React/Vite browser with repository discovery, branch selection, pinned folders, file view, history, revision details and static production serving. Fix F011–F013 before merge; F014–F015 are non-blocking. See reviews.md. Reported 177 offline passes/4 skipped and 198 live passes; no reviewer execution.
-5. **Pending — milestone acceptance:** after PR #9 fixes, verify actual navigation, branch freshness, pinned history, identity mismatch/recovery, cached-file downloads, loading/empty/error states, and loopback security against sandbox/fake targets as appropriate. Record evidence and remaining limitations; no production deployment or public exposure implied.
+4. **Implemented, second-reviewed, merge recommended, not merged — PR #9 (`96316dd`):** React/Vite browser with repository discovery, branch selection, pinned folders, file view, history, revision details and static production serving. F011–F013 resolved; F014/F015 addressed. F016/F017 non-blocking follow-ups. Reported 187 offline passes/4 skipped, 208 live passes, 20 fake-API browser regression checks and real sandbox smoke; no reviewer execution.
+5. **Pending — milestone acceptance:** owner merge and confirmation of proposed decisions, reconcile merged baseline, preserve reproducible UI tests and finish remaining sandbox checks. Fake-API regression evidence supports navigation/freshness/identity/downloads; no new live scratch push or repository replacement. Real sandbox smoke reported. No production deployment or public exposure implied.
 
 Acceptance: navigate a real repository from list to branch to directory/history to revision detail, with actual metadata from Lore and explicit treatment of unsupported operations. No mock data as evidence of integration. Bound requests/results and avoid fetching unrelated file content. Keep the prototype private, restricted to trusted targets, and free of real project data until operational security is addressed.
 
