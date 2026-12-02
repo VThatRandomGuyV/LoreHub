@@ -6,25 +6,50 @@
  *
  * Lore operations act on a local repository instance (`repositoryPath`), a
  * working tree or bare clone; the instance talks to the server.
+ *
+ * Native calls cannot be cancelled. A session may carry a guard, checked before
+ * each call starts: browsing uses it to stop an operation that timed out from
+ * starting new work. Calls that release resources (tree and storage closes)
+ * skip the guard, so cleanup always runs.
  */
 import { lore, LoreError } from "@lore-vcs/sdk";
-import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import { LoreEventTag, LoreSharedStoreMode } from "@lore-vcs/sdk/types/enums";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { LoreGlobalArgs } from "@lore-vcs/sdk/types/args";
 
 export class LoreCallError extends Error {
   readonly operation: string;
   readonly code: number;
+  /** Lore's own message, without the operation; may contain local paths, so keep it out of client-facing text. */
+  readonly detail: string;
   constructor(operation: string, code: number, detail: string) {
     super(`lore ${operation} failed (code ${code})${detail ? `: ${detail}` : ""}`);
     this.operation = operation;
     this.code = code;
+    this.detail = detail;
   }
 }
 
+/** Lore error codes LoreHub acts on (seen live with Lore 0.14.0; see docs/lore-sdk-browsing.md). */
+export const LoreErrorCodes = {
+  /** Invalid arguments. Also what revisionTreeResolvePath returns for a path that does not exist. */
+  INVALID_ARGUMENTS: 3,
+  /** The server could not be reached (connection refused, unknown host). */
+  DISCONNECTED: 28,
+  /** Not found: an unknown revision hash, or an unknown repository name when cloning. */
+  NOT_FOUND: 79,
+  /** File not found (fileWrite by path). */
+  FILE_NOT_FOUND: 82,
+  /** Branch not found. */
+  BRANCH_NOT_FOUND: 87,
+  /** Repository not found. */
+  REPOSITORY_NOT_FOUND: 89,
+} as const;
+
 type Fluent = { collectAsync(): Promise<LoreEvent[]> };
 
-async function call(operation: string, run: () => Fluent): Promise<LoreEvent[]> {
+async function call(operation: string, run: () => Fluent, guard?: () => void): Promise<LoreEvent[]> {
+  guard?.();
   let events: LoreEvent[];
   try {
     events = await run().collectAsync();
@@ -60,41 +85,227 @@ export interface DiffEntry {
   fromPath: string;
 }
 
+/** One repository on a server (`repositoryList`). Lore returns nothing else per repository. */
+export interface RepositoryListing { id: string; name: string }
+
+/** Where a `branchList` entry comes from: 0 the instance's own pointer, 1 the server. Only REMOTE is current for a bare clone that is never synced. */
+export const BranchLocation = { LOCAL: 0, REMOTE: 1 } as const;
+
+export interface BranchData { location: number; id: string; name: string; latest: string; created: number; archived: boolean }
+
+/** Revision metadata values LoreHub reads: strings, numbers and booleans. Other metadata types are left out. */
+export type MetadataValue = string | number | boolean;
+
+export interface RevisionWithMetadata extends RevisionData { metadata: Record<string, MetadataValue> }
+
+/** A node of a loaded revision tree. kind: 0 directory, 1 file, 2 link (lore_node_type_t). */
+export interface TreeNode { nodeId: number; name: string; kind: number; size: number; address: Address }
+
+/** Repository details from `repositoryInfo` beyond RepositoryData. */
+export interface RepositoryDetailData extends RepositoryData { created: number }
+
+function metadataValue(value: { tagName: string; data: unknown }): MetadataValue | undefined {
+  switch (value.tagName) {
+    case "string": return String(value.data);
+    case "numeric": return Number(value.data); // timestamps in ms fit a double exactly
+    case "boolean": return Boolean(value.data);
+    default: return undefined;
+  }
+}
+
+/**
+ * Revision entries, each with the METADATA events that directly follow it. Used for
+ * `revisionHistory` (REVISION_HISTORY_ENTRY) and `revisionInfo` with metadata (REVISION_INFO),
+ * whose metadata events come right after the revision event, before any delta entries.
+ */
+export function revisionsWithMetadata(events: LoreEvent[], tag: LoreEventTag.REVISION_HISTORY_ENTRY | LoreEventTag.REVISION_INFO): RevisionWithMetadata[] {
+  const out: RevisionWithMetadata[] = [];
+  let current: RevisionWithMetadata | null = null;
+  for (const e of events) {
+    if (e.tag === tag) {
+      const d = e.data as { revision: string; revisionNumber: number; parent: [string, string] };
+      current = { revision: d.revision, revisionNumber: d.revisionNumber, parents: [d.parent[0], d.parent[1]], metadata: {} };
+      out.push(current);
+    } else if (e.tag === LoreEventTag.METADATA && current) {
+      const v = metadataValue(e.data.value as { tagName: string; data: unknown });
+      if (v !== undefined) current.metadata[e.data.key] = v;
+    } else if (e.tag !== LoreEventTag.LOG) {
+      current = null; // metadata belongs only to the revision event right before it
+    }
+  }
+  return out;
+}
+
+/** `lore_repository_list`: the repositories on a server. Needs no local instance; `workingDirectory` is any existing directory. */
+export async function listRepositories(url: string, workingDirectory: string, guard?: () => void): Promise<RepositoryListing[]> {
+  const events = await call("repository list", () => lore.repositoryList({ workingDirectory }, { url }), guard);
+  return ofTag(events, LoreEventTag.REPOSITORY_LIST_ENTRY).map(({ data: d }) => ({ id: String(d.id), name: d.name }));
+}
+
+export interface CloneOptions {
+  /**
+   * Keep the clone's data in its own directory rather than a machine-wide shared store,
+   * whatever the machine's setting. Used for the browser's server-owned clones.
+   */
+  ownStore?: boolean;
+}
+
 /** A session on one local repository instance. */
 export class LoreSession {
   readonly instancePath: string;
   private readonly globals: LoreGlobalArgs;
+  private readonly guard?: () => void;
+  private nextId = 1;
 
-  constructor(instancePath: string) {
+  /** `guard` runs before every call except closes, and throws to stop new work. */
+  constructor(instancePath: string, guard?: () => void) {
     this.instancePath = instancePath;
+    this.guard = guard;
     // Relative paths in a call resolve against workingDirectory, not this process's directory.
     this.globals = { repositoryPath: instancePath, workingDirectory: instancePath };
   }
 
+  /** The same instance, with a guard checked before every call except closes. */
+  guarded(guard: () => void): LoreSession {
+    return new LoreSession(this.instancePath, guard);
+  }
+
+  private call(operation: string, run: () => Fluent): Promise<LoreEvent[]> {
+    return call(operation, run, this.guard);
+  }
+
   /** Clone `url` into `path` (an empty directory); `bare` fetches no file content. */
-  static async clone(url: string, path: string, bare: boolean): Promise<LoreSession> {
-    await call("repository clone", () => lore.repositoryClone({ repositoryPath: path, workingDirectory: path }, { repositoryUrl: url, bare }));
+  static async clone(url: string, path: string, bare: boolean, options: CloneOptions = {}, guard?: () => void): Promise<LoreSession> {
+    await call("repository clone", () => lore.repositoryClone({ repositoryPath: path, workingDirectory: path }, {
+      repositoryUrl: url, bare, ...(options.ownStore && { useSharedStore: LoreSharedStoreMode.DISABLED }),
+    }), guard);
     return new LoreSession(path);
   }
 
   /** `lore_repository_info`: the instance's repository. */
-  async repository(): Promise<RepositoryData> {
-    const [e] = ofTag(await call("repository info", () => lore.repositoryInfo(this.globals, {})), LoreEventTag.REPOSITORY_DATA);
+  async repository(): Promise<RepositoryDetailData> {
+    const [e] = ofTag(await this.call("repository info", () => lore.repositoryInfo(this.globals, {})), LoreEventTag.REPOSITORY_DATA);
     if (!e) throw new LoreCallError("repository info", -1, "no repository data event");
     const d = e.data;
-    return { id: String(d.id), name: d.name, remoteUrl: d.remoteUrl, defaultBranchName: d.defaultBranchName, description: d.description };
+    return { id: String(d.id), name: d.name, remoteUrl: d.remoteUrl, defaultBranchName: d.defaultBranchName, description: d.description, created: d.created };
   }
 
   /** `lore_revision_info`: a revision's hash, number and parents. Empty `revision` is the instance's current revision. */
   async revision(revision: string): Promise<RevisionData> {
-    const [e] = ofTag(await call("revision info", () => lore.revisionInfo(this.globals, { revision, delta: false, metadata: false })), LoreEventTag.REVISION_INFO);
+    const [e] = ofTag(await this.call("revision info", () => lore.revisionInfo(this.globals, { revision, delta: false, metadata: false })), LoreEventTag.REVISION_INFO);
     if (!e) throw new LoreCallError("revision info", -1, "no revision info event");
     return { revision: e.data.revision, revisionNumber: e.data.revisionNumber, parents: [e.data.parent[0], e.data.parent[1]] };
   }
 
+  /** `lore_revision_info` with `metadata`: hash, number, parents and the revision's metadata (message, timestamp, branch). */
+  async revisionWithMetadata(revision: string): Promise<RevisionWithMetadata> {
+    const events = await this.call("revision info", () => lore.revisionInfo(this.globals, { revision, delta: false, metadata: true }));
+    const [r] = revisionsWithMetadata(events, LoreEventTag.REVISION_INFO);
+    if (!r) throw new LoreCallError("revision info", -1, "no revision info event");
+    return r;
+  }
+
+  /**
+   * `lore_revision_history` from `revision` (included), newest first, at most `length` entries,
+   * each with its metadata. Follows parents across branch points.
+   */
+  async history(revision: string, length: number): Promise<RevisionWithMetadata[]> {
+    const events = await this.call("revision history", () => lore.revisionHistory(this.globals, { revision, length }));
+    return revisionsWithMetadata(events, LoreEventTag.REVISION_HISTORY_ENTRY);
+  }
+
+  /** `lore_branch_list`: each branch per location (see BranchLocation). Archived local branches are left out by Lore. */
+  async branches(): Promise<BranchData[]> {
+    const events = await this.call("branch list", () => lore.branchList(this.globals, { archived: false }));
+    return ofTag(events, LoreEventTag.BRANCH_LIST_ENTRY).map(({ data: d }) => ({
+      location: d.location, id: String(d.id), name: d.name, latest: d.latest, created: d.created, archived: Boolean(d.archived),
+    }));
+  }
+
+  /**
+   * `lore_storage_open` on this instance: a storage handle. Release it with storageClose.
+   *
+   * `remoteUrl` (`lore://host:port`) lets trees loaded against the handle fetch what the
+   * local store lacks from that server. Without it a handle reads only the local store, and
+   * on a fresh bare clone a revision tree's directories can't be listed or resolved
+   * (Lore 0.14: "parent node id is unknown or not a directory"; see docs/lore-sdk-browsing.md).
+   */
+  async storageOpen(remoteUrl?: string): Promise<number> {
+    const [e] = ofTag(await this.call("storage open", () => lore.storageOpen(this.globals, {
+      repositoryPath: this.instancePath,
+      ...(remoteUrl && { hasRemoteConfig: true, remoteConfig: { remoteUrl } }),
+    })), LoreEventTag.STORAGE_OPENED);
+    if (!e) throw new LoreCallError("storage open", -1, "no storage opened event");
+    return e.data.handleId;
+  }
+
+  /** `lore_storage_close`. Not guarded: cleanup always runs. */
+  async storageClose(handleId: number): Promise<void> {
+    await call("storage close", () => lore.storageClose(this.globals, { handle: { handleId } }));
+  }
+
+  /** `lore_revision_tree_load`: a tree handle for `revision` of `repositoryId`. Release it with treeClose. */
+  async treeLoad(store: number, repositoryId: string, revision: string): Promise<number> {
+    const [e] = ofTag(await this.call("revision tree load", () => lore.revisionTreeLoad(this.globals, { store: { handleId: store }, repository: repositoryId, revisionHash: revision })), LoreEventTag.REVISION_TREE_LOADED);
+    if (!e) throw new LoreCallError("revision tree load", -1, "no tree loaded event");
+    return e.data.handleId;
+  }
+
+  /** `lore_revision_tree_close`, checking the per-call error code as well as the call status. Not guarded. */
+  async treeClose(tree: number): Promise<void> {
+    const id = this.nextId++;
+    const [e] = ofTag(await call("revision tree close", () => lore.revisionTreeClose(this.globals, { id, handle: { handleId: tree } })), LoreEventTag.REVISION_TREE_CLOSE_COMPLETE);
+    if (e && e.data.errorCode !== 0) throw new LoreCallError("revision tree close", e.data.errorCode, "");
+  }
+
+  /** `lore_revision_tree_resolve_path`: the node at `path` ("" is the root), or null when no node has that path. */
+  async treeResolve(tree: number, path: string): Promise<number | null> {
+    const id = this.nextId++;
+    let events: LoreEvent[];
+    try {
+      events = await this.call("revision tree resolve path", () => lore.revisionTreeResolvePath(this.globals, { id, handle: { handleId: tree }, path }));
+    } catch (e) {
+      // Lore 0.14 reports a path that does not exist as invalid arguments ("path does not resolve to a node").
+      if (e instanceof LoreCallError && e.code === LoreErrorCodes.INVALID_ARGUMENTS) return null;
+      throw e;
+    }
+    const [done] = ofTag(events, LoreEventTag.REVISION_TREE_RESOLVE_PATH_COMPLETE);
+    if (!done) throw new LoreCallError("revision tree resolve path", -1, "no resolve path event");
+    if (done.data.errorCode !== 0) throw new LoreCallError("revision tree resolve path", done.data.errorCode, "");
+    return done.data.nodeId;
+  }
+
+  /** `lore_revision_tree_node_info`: one node's record. */
+  async treeNodeInfo(tree: number, nodeId: number): Promise<TreeNode> {
+    const id = this.nextId++;
+    const [e] = ofTag(await this.call("revision tree node info", () => lore.revisionTreeNodeInfo(this.globals, { id, handle: { handleId: tree }, nodeId })), LoreEventTag.REVISION_TREE_NODE_INFO);
+    if (!e) throw new LoreCallError("revision tree node info", -1, "no node info event");
+    if (e.data.errorCode !== 0) throw new LoreCallError("revision tree node info", e.data.errorCode, "");
+    const d = e.data;
+    return { nodeId: d.nodeId, name: d.name, kind: d.kind, size: d.size, address: { hash: d.address.hash, context: d.address.context } };
+  }
+
+  /**
+   * `lore_revision_tree_list_children` of a directory node. Lore may report a child twice
+   * while the tree changes; repeats are dropped by node id. Every child's error code is checked.
+   */
+  async treeChildren(tree: number, nodeId: number): Promise<TreeNode[]> {
+    const id = this.nextId++;
+    const events = await this.call("revision tree list children", () => lore.revisionTreeListChildren(this.globals, { id, handle: { handleId: tree }, parentNodeId: nodeId }));
+    const seen = new Set<number>();
+    const out: TreeNode[] = [];
+    for (const { data: d } of ofTag(events, LoreEventTag.REVISION_TREE_CHILD)) {
+      if (d.errorCode !== 0) throw new LoreCallError("revision tree list children", d.errorCode, "");
+      if (seen.has(d.nodeId)) continue;
+      seen.add(d.nodeId);
+      out.push({ nodeId: d.nodeId, name: d.name, kind: d.kind, size: d.size, address: { hash: d.address.hash, context: d.address.context } });
+    }
+    return out;
+  }
+
   /** `lore_revision_info` with `delta`: the revision's entries against its parent. Works on a first revision, which `diff` cannot take. */
   async delta(revision: string): Promise<DeltaEntry[]> {
-    const events = await call("revision info", () => lore.revisionInfo(this.globals, { revision, delta: true, metadata: false }));
+    const events = await this.call("revision info", () => lore.revisionInfo(this.globals, { revision, delta: true, metadata: false }));
     return ofTag(events, LoreEventTag.REVISION_INFO_DELTA).map(({ data: d }) => ({
       path: d.path, action: d.action, isFile: Boolean(d.flagFile), modified: Boolean(d.flagModify), size: d.size, fromPath: d.fromPath,
     }));
@@ -102,7 +313,7 @@ export class LoreSession {
 
   /** `lore_revision_diff`: every entry that differs from `source` to `target`. */
   async diff(source: string, target: string): Promise<DiffEntry[]> {
-    const events = await call("revision diff", () => lore.revisionDiff(this.globals, { revisionSource: source, revisionTarget: target, paths: [] }));
+    const events = await this.call("revision diff", () => lore.revisionDiff(this.globals, { revisionSource: source, revisionTarget: target, paths: [] }));
     return ofTag(events, LoreEventTag.REVISION_DIFF_FILE).map(({ data: d }) => ({
       path: d.path,
       action: d.action,
@@ -116,12 +327,12 @@ export class LoreSession {
 
   /** `lore_file_write` by content address: writes the content to `output` on disk. */
   async writeContent(address: string, output: string): Promise<void> {
-    await call("file write", () => lore.fileWrite(this.globals, { address, output }));
+    await this.call("file write", () => lore.fileWrite(this.globals, { address, output }));
   }
 
   /** `lore_file_write` by repository path and revision: writes the file as it is in `revision` to `output`. */
   async writeFileAt(path: string, revision: string, output: string): Promise<void> {
-    await call("file write", () => lore.fileWrite(this.globals, { path, revision, output }));
+    await this.call("file write", () => lore.fileWrite(this.globals, { path, revision, output }));
   }
 
   // Used only to seed a test repository.

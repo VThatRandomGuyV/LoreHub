@@ -2,10 +2,23 @@
  * @lorehub/lore-client: reads what a Lore revision changed, through the
  * official Lore SDK. Knows nothing about file formats: it hands each changed
  * file to @lorehub/core, which dispatches to handlers.
+ *
+ * Also the read-only repository browsing operations (LoreBrowser) behind the
+ * repository browser. sdk.ts is the only module that calls the SDK.
  */
-export { openRevision } from "./revision.ts";
-export type { LoreTarget, OpenRevision } from "./revision.ts";
+export { openRevision, listChanges } from "./revision.ts";
+export type { LoreTarget, OpenRevision, ListedChanges, RootFile } from "./revision.ts";
 export { classify, LoreFileAction } from "./classify.ts";
 export type { ClassifiedFile, OtherEntry } from "./classify.ts";
-export { LoreSession, LoreCallError } from "./sdk.ts";
+export { LoreSession, LoreCallError, LoreErrorCodes } from "./sdk.ts";
 export type { DiffEntry, Address } from "./sdk.ts";
+
+export { LoreBrowser, DEFAULT_LIMITS, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, isRevisionHash, validatePath } from "./browse.ts";
+export type {
+  BrowseLimits, BrowserOptions, BrowserStats, BrowseSession, RepositoryRef, RepositoryInfo, Branch, ResolvedBranch,
+  RevisionSummary, HistoryPage, ChangedPath, RevisionDetail, EntryKind, TreeEntry, TreeListing, Blob,
+} from "./browse.ts";
+export { BrowseError } from "./errors.ts";
+export type { BrowseErrorCode } from "./errors.ts";
+export { canonicalServerUrl, serverKey } from "./mirrors.ts";
+export type { ServerTarget } from "./mirrors.ts";

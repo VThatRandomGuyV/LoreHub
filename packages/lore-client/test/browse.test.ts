@@ -1,0 +1,401 @@
+// Browsing operations without a server: parsers fed with event shapes recorded from
+// Lore 0.14.0 (the seeded lorehub-test repository), and LoreBrowser with a fake session.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
+import type { LoreEvent } from "@lore-vcs/sdk/types/events";
+import { LoreBrowser, toBrowseError, toHistoryPage, toTreeEntries, validatePath, type BrowseSession, type BrowserOptions } from "../src/browse.ts";
+import { BrowseError } from "../src/errors.ts";
+import { LoreCallError, revisionsWithMetadata, type BranchData, type RevisionWithMetadata, type TreeNode } from "../src/sdk.ts";
+import type { Cloner } from "../src/mirrors.ts";
+
+const R2 = "cf5bbd163993712c456aad2a4f4f54298d07c06f45ddaf431c4e8c8ca25797d9";
+const R1 = "b2c76027f0da8d24a344ef22ffceece07a59f33a38674c66a43aca0314d9ab05";
+const ZERO = "0".repeat(64);
+const ID_A = "01a22fa2fca773059f7dec58cbf7d177";
+const ID_B = "01a2c0ffee0000000000000000000000";
+const h = (n: number) => n.toString(16).padStart(64, "a");
+
+// ---------------------------------------------------------------- parsers
+
+const meta = (key: string, value: unknown) => ({ tag: LoreEventTag.METADATA, data: { key, value } }) as unknown as LoreEvent;
+const recordedHistory = [
+  { tag: LoreEventTag.REVISION_HISTORY, data: { repository: ID_A, branch: "e726318bbc3fd75ac8733a7e030cc35b" } },
+  { tag: LoreEventTag.REVISION_HISTORY_ENTRY, data: { revision: R2, revisionNumber: 2, parent: [R1, ZERO] } },
+  meta("branch", { tag: 3, tagName: "context", data: "e726318bbc3fd75ac8733a7e030cc35b" }),
+  meta("timestamp", { tag: 5, tagName: "numeric", data: 1796095541151 }),
+  meta("message", { tag: 6, tagName: "string", data: "LoreHub test: one change of every kind" }),
+  { tag: LoreEventTag.REVISION_HISTORY_ENTRY, data: { revision: R1, revisionNumber: 1, parent: [ZERO, ZERO] } },
+  meta("timestamp", { tag: 5, tagName: "numeric", data: 1796095540986n }),
+  meta("message", { tag: 6, tagName: "string", data: "LoreHub test: initial files" }),
+  { tag: LoreEventTag.COMPLETE, data: { status: 0, error: { errorCode: 0, message: "", traceLocations: [] } } },
+] as unknown as LoreEvent[];
+
+test("history entries carry the metadata events that follow each of them", () => {
+  const entries = revisionsWithMetadata(recordedHistory, LoreEventTag.REVISION_HISTORY_ENTRY);
+  assert.deepEqual(entries.map(e => [e.revisionNumber, e.metadata.message, e.metadata.timestamp]), [
+    [2, "LoreHub test: one change of every kind", 1796095541151],
+    [1, "LoreHub test: initial files", 1796095540986], // a bigint numeric becomes a number
+  ]);
+  assert.equal(entries[0].metadata.branch, undefined, "context-typed metadata is left out");
+});
+
+test("revision info metadata stops at the first event of another kind (delta entries)", () => {
+  const events = [
+    { tag: LoreEventTag.REVISION_INFO, data: { repository: ID_A, revision: R2, revisionNumber: 2, parent: [R1, ZERO] } },
+    meta("message", { tag: 6, tagName: "string", data: "m" }),
+    { tag: LoreEventTag.REVISION_INFO_DELTA, data: { path: "Docs", size: 49, action: 0 } },
+    meta("message", { tag: 6, tagName: "string", data: "file metadata, not the revision's" }),
+  ] as unknown as LoreEvent[];
+  const [r] = revisionsWithMetadata(events, LoreEventTag.REVISION_INFO);
+  assert.equal(r.metadata.message, "m");
+});
+
+test("a history page shows limit entries; the extra one's hash is the next cursor", () => {
+  const entries = revisionsWithMetadata(recordedHistory, LoreEventTag.REVISION_HISTORY_ENTRY);
+  const first = toHistoryPage(ID_A, R2, entries, 1);
+  assert.deepEqual(first.revisions.map(r => [r.revision, r.number, r.parents, r.message, r.timestamp, r.author]),
+    [[R2, 2, [R1], "LoreHub test: one change of every kind", 1796095541151, null]]);
+  assert.equal(first.nextCursor, R1);
+  assert.equal(first.anchor, R2);
+  const last = toHistoryPage(ID_A, R2, entries.slice(1), 1);
+  assert.deepEqual([last.revisions[0].parents, last.nextCursor], [[], null]);
+});
+
+test("tree entries: directories first, then by name; paths joined; content id as hash-context", () => {
+  const node = (nodeId: number, name: string, kind: number): TreeNode => ({ nodeId, name, kind, size: 1, address: { hash: "ab", context: "cd" } });
+  const entries = toTreeEntries("Content", [node(1, "b.uasset", 1), node(2, "Zeta", 0), node(3, "AI", 0), node(4, "a.txt", 1), node(5, "lnk", 2)]);
+  assert.deepEqual(entries.map(e => [e.path, e.kind]), [
+    ["Content/AI", "directory"], ["Content/Zeta", "directory"], ["Content/a.txt", "file"], ["Content/b.uasset", "file"], ["Content/lnk", "link"],
+  ]);
+  assert.equal(entries[0].contentId, "ab-cd");
+  assert.equal(toTreeEntries("", [node(1, "Docs", 0)])[0].path, "Docs");
+});
+
+test("paths are relative, '/'-separated and free of '.', '..', empty segments, backslashes and NUL", () => {
+  assert.equal(validatePath("", true), "");
+  assert.equal(validatePath("Content/AI/BB_Exp.uasset", false), "Content/AI/BB_Exp.uasset");
+  for (const bad of ["/abs", "a/../b", "./a", "a/.", "a//b", "a/", "a\\b", "a\0b", ".."]) {
+    assert.throws(() => validatePath(bad, true), (e: unknown) => e instanceof BrowseError && e.code === "bad_request", bad);
+  }
+  assert.throws(() => validatePath("", false), /must name a file/);
+});
+
+test("Lore failures map to client-safe codes; Lore's message stays in detail", () => {
+  const local = "C:\\Users\\someone\\.lorehub-data\\clones\\x";
+  const cases: [LoreCallError, string][] = [
+    [new LoreCallError("repository list", 28, `Disconnected from server ${local}`), "lore_unavailable"],
+    [new LoreCallError("repository clone", 79, "Not found"), "repository_not_found"],
+    [new LoreCallError("revision history", 79, "Not found"), "revision_not_found"],
+    [new LoreCallError("revision tree load", 79, "Not found"), "revision_not_found"],
+    [new LoreCallError("branch list", 89, "repository not found"), "repository_not_found"],
+    [new LoreCallError("revision history", 87, "branch not found"), "branch_not_found"],
+    [new LoreCallError("storage open", 12, `locked ${local}`), "lore_error"],
+  ];
+  for (const [error, code] of cases) {
+    const b = toBrowseError(error);
+    assert.equal(b.code, code, error.message);
+    assert.equal(b.loreCode, error.code);
+    assert.ok(!b.message.includes("Users"), b.message);
+    assert.equal(b.detail, error.message);
+  }
+  assert.equal(toBrowseError(new Error(`odd ${local}`)).message, "unexpected error while reading from Lore");
+});
+
+// ---------------------------------------------------------------- LoreBrowser with a fake session
+
+interface FakeRepo {
+  id: string;
+  name: string;
+  branches?: BranchData[];
+  history?: RevisionWithMetadata[];
+  /** path → node; "" is the root (a directory). */
+  nodes?: Record<string, { kind: number; size: number; children?: string[] }>;
+  content?: Record<string, string>;
+}
+
+interface Fake {
+  calls: string[];
+  failClose?: boolean;
+  /** Makes the named call wait until released. */
+  hold?: { call: string; until: Promise<void> };
+}
+
+function fakeSession(repo: () => FakeRepo, fake: Fake): (path: string, guard: () => void) => BrowseSession {
+  return (_path, guard) => {
+    const step = async (name: string) => {
+      guard();
+      fake.calls.push(name);
+      if (fake.hold?.call === name) await fake.hold.until;
+    };
+    const ids = new Map<number, string>();
+    let next = 1;
+    const nodeOf = (path: string) => repo().nodes?.[path];
+    const s: BrowseSession = {
+      async repository() {
+        await step("repository");
+        const r = repo();
+        return { id: r.id, name: r.name, remoteUrl: "lore://h:1", defaultBranchName: "main", description: "", created: 1796095539958 };
+      },
+      async branches() { await step("branches"); return repo().branches ?? []; },
+      async history(revision, length) {
+        await step(`history ${revision.slice(0, 4)} ${length}`);
+        const all = repo().history ?? [];
+        const i = all.findIndex(e => e.revision === revision);
+        if (i < 0) throw new LoreCallError("revision history", 79, "Not found");
+        return all.slice(i, i + length);
+      },
+      async revisionWithMetadata(revision) {
+        await step("revision info");
+        const r = (repo().history ?? []).find(e => e.revision === revision);
+        if (!r) throw new LoreCallError("revision info", 79, "Not found");
+        return r;
+      },
+      async delta() { await step("delta"); return [{ path: "a.txt", action: 1, isFile: true, modified: false, size: 1, fromPath: "" }]; },
+      async diff() {
+        await step("diff");
+        const a = { hash: "1".repeat(64), context: "c" };
+        const b = { hash: "2".repeat(64), context: "c" };
+        return [
+          { path: "z.txt", action: 0, oldIsFile: true, newIsFile: true, oldAddress: a, newAddress: b, fromPath: "" },
+          { path: "b/new.txt", action: 3, oldIsFile: true, newIsFile: true, oldAddress: a, newAddress: a, fromPath: "a/old.txt" },
+          { path: "dir", action: 1, oldIsFile: false, newIsFile: false, oldAddress: a, newAddress: a, fromPath: "" },
+        ];
+      },
+      async writeContent(address, output) {
+        await step("file write");
+        writeFileSync(output, repo().content?.[address] ?? "");
+      },
+      async storageOpen() { await step("storage open"); return 1; },
+      async treeLoad(_store, _repo, revision) {
+        await step("tree load");
+        if (!(repo().history ?? []).some(e => e.revision === revision)) throw new LoreCallError("revision tree load", 79, "Not found");
+        return 2;
+      },
+      async treeResolve(_tree, path) {
+        await step(`resolve ${path}`);
+        if (!nodeOf(path)) return null;
+        const id = next++;
+        ids.set(id, path);
+        return id;
+      },
+      async treeNodeInfo(_tree, nodeId) {
+        await step("node info");
+        const path = ids.get(nodeId)!;
+        const n = nodeOf(path)!;
+        return { nodeId, name: path.split("/").pop()!, kind: n.kind, size: n.size, address: { hash: path, context: "ctx" } };
+      },
+      async treeChildren(_tree, nodeId) {
+        await step("children");
+        const path = ids.get(nodeId)!;
+        return (nodeOf(path)!.children ?? []).map((name, i) => {
+          const child = path ? `${path}/${name}` : name;
+          const n = nodeOf(child)!;
+          return { nodeId: 100 + i, name, kind: n.kind, size: n.size, address: { hash: child, context: "ctx" } };
+        });
+      },
+      async treeClose() { fake.calls.push("tree close"); if (fake.failClose) throw new LoreCallError("revision tree close", 3, ""); },
+      async storageClose() { fake.calls.push("storage close"); },
+    };
+    return s;
+  };
+}
+
+const okCloner = (ids: () => Record<string, string>): Cloner => async (url, path) => {
+  mkdirSync(path, { recursive: true });
+  return { repositoryId: ids()[url.split("/").pop()!] };
+};
+
+function setup(t: { after(fn: () => void): void }, over: Partial<BrowserOptions> & { repo?: () => FakeRepo; fake?: Fake } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), "lorehub-browse-test-"));
+  const fake: Fake = over.fake ?? { calls: [] };
+  const sample: FakeRepo = {
+    id: ID_A, name: "game",
+    branches: [
+      { location: 0, id: "b1", name: "main", latest: h(1), created: 5, archived: false }, // the clone's stale pointer
+      { location: 1, id: "b2", name: "feature", latest: h(9), created: 7, archived: false },
+      { location: 1, id: "b1", name: "main", latest: h(3), created: 5, archived: false },
+      { location: 1, id: "b3", name: "old", latest: h(4), created: 6, archived: true },
+    ],
+    history: [3, 2, 1].map(n => ({ revision: h(n), revisionNumber: n, parents: [n > 1 ? h(n - 1) : ZERO, ZERO] as [string, string], metadata: { message: `r${n}`, timestamp: n } })),
+    nodes: {
+      "": { kind: 0, size: 0, children: ["README.md", "Content"] },
+      "Content": { kind: 0, size: 10, children: ["big.bin"] },
+      "README.md": { kind: 1, size: 5 },
+      "Content/big.bin": { kind: 1, size: 10_000 },
+    },
+    content: { "README.md-ctx": "hello" },
+  };
+  const repo = over.repo ?? (() => sample);
+  const logs: string[] = [];
+  const browser = LoreBrowser.open({
+    dataDir,
+    servers: [{ id: "local", url: "lore://h:1" }],
+    lockEnvironment: { pid: 1, hostname: "test", isAlive: () => true },
+    cloner: okCloner(() => ({ [repo().name]: repo().id })),
+    lister: async () => [{ id: repo().id, name: repo().name }],
+    session: fakeSession(repo, fake),
+    log: m => logs.push(m),
+    ...over,
+  });
+  t.after(() => { browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  return { browser, fake, logs, dataDir };
+}
+
+const rejectsWith = (p: Promise<unknown>, code: string) => assert.rejects(p, (e: unknown) => e instanceof BrowseError && e.code === code);
+
+test("branches come from the server's entries only, archived excluded, default first; resolve uses them too", async t => {
+  const { browser } = setup(t);
+  const branches = await browser.branches("local", "game");
+  assert.deepEqual(branches.map(b => [b.name, b.latestRevision, b.isDefault]), [["main", h(3), true], ["feature", h(9), false]]);
+  assert.deepEqual(await browser.resolveBranch("local", "game", "main"), { repositoryId: ID_A, branch: "main", revision: h(3) });
+  await rejectsWith(browser.resolveBranch("local", "game", "nope"), "branch_not_found");
+});
+
+test("history is read by hash with limit + 1 entries and pages by cursor", async t => {
+  const { browser, fake } = setup(t);
+  const p1 = await browser.history("local", "game", h(3), { limit: 2 });
+  assert.deepEqual([p1.revisions.map(r => r.number), p1.nextCursor, p1.anchor, p1.repositoryId], [[3, 2], h(1), h(3), ID_A]);
+  const p2 = await browser.history("local", "game", h(3), { cursor: p1.nextCursor, limit: 2 });
+  assert.deepEqual([p2.revisions.map(r => r.number), p2.nextCursor, p2.anchor], [[1], null, h(3)]);
+  assert.deepEqual(fake.calls.filter(c => c.startsWith("history")), ["history aaaa 3", "history aaaa 3"]);
+  await rejectsWith(browser.history("local", "game", h(7)), "revision_not_found");
+});
+
+test("invalid input is refused before any Lore call", async t => {
+  const { browser, fake } = setup(t);
+  await rejectsWith(browser.history("local", "game", "main@2"), "bad_request");
+  await rejectsWith(browser.history("local", "game", ZERO), "bad_request");
+  await rejectsWith(browser.history("local", "game", h(3), { cursor: "abc" }), "bad_request");
+  await rejectsWith(browser.history("local", "game", h(3), { limit: 101 }), "bad_request");
+  await rejectsWith(browser.history("local", "game", h(3), { limit: 0 }), "bad_request");
+  await rejectsWith(browser.tree("local", "game", h(3), "../x"), "bad_request");
+  await rejectsWith(browser.blob("local", "game", h(3), ""), "bad_request");
+  await rejectsWith(browser.resolveBranch("local", "game", ""), "bad_request");
+  await rejectsWith(browser.repositories("elsewhere"), "unknown_server");
+  await rejectsWith(browser.branches("local", ""), "bad_request");
+  assert.deepEqual(fake.calls, []);
+});
+
+test("revision details list changed paths sorted, with moves, against the first parent", async t => {
+  const { browser } = setup(t);
+  const d = await browser.revision("local", "game", h(3));
+  assert.deepEqual([d.number, d.message, d.base, d.author], [3, "r3", h(2), null]);
+  assert.deepEqual(d.changes, [
+    { path: "b/new.txt", previousPath: "a/old.txt", kind: "moved", contentChanged: false },
+    { path: "z.txt", kind: "modified", contentChanged: true },
+  ]);
+  assert.deepEqual(d.warnings, ["dir: directory added"]);
+  const first = await browser.revision("local", "game", h(1));
+  assert.deepEqual([first.base, first.changes], [null, [{ path: "a.txt", kind: "added", contentChanged: true }]]);
+});
+
+test("folder listings resolve the path, check it is a directory, and always release the tree and storage", async t => {
+  const { browser, fake } = setup(t);
+  const root = await browser.tree("local", "game", h(3));
+  assert.deepEqual(root.entries.map(e => [e.path, e.kind]), [["Content", "directory"], ["README.md", "file"]]);
+  assert.deepEqual(fake.calls.slice(-5), ["tree load", "resolve ", "children", "tree close", "storage close"]);
+  await rejectsWith(browser.tree("local", "game", h(3), "Missing"), "path_not_found");
+  await rejectsWith(browser.tree("local", "game", h(3), "README.md"), "not_a_directory");
+  await rejectsWith(browser.tree("local", "game", h(8)), "revision_not_found");
+  assert.equal(fake.calls.filter(c => c === "storage open").length, fake.calls.filter(c => c === "storage close").length);
+});
+
+test("a folder over the entry limit is too_large", async t => {
+  const { browser } = setup(t, { limits: { maxTreeEntries: 1 } });
+  await rejectsWith(browser.tree("local", "game", h(3)), "too_large");
+});
+
+test("file content: checked to be a file within the size limit before any read", async t => {
+  const { browser, fake } = setup(t, { limits: { maxBlobBytes: 100 } });
+  const blob = await browser.blob("local", "game", h(3), "README.md");
+  assert.deepEqual([new TextDecoder().decode(blob.bytes), blob.size, blob.repositoryId], ["hello", 5, ID_A]);
+  fake.calls.length = 0;
+  await rejectsWith(browser.blob("local", "game", h(3), "Content/big.bin"), "too_large");
+  await rejectsWith(browser.blob("local", "game", h(3), "Content"), "not_a_file");
+  await rejectsWith(browser.blob("local", "game", h(3), "Nope.txt"), "path_not_found");
+  assert.ok(!fake.calls.includes("file write"));
+});
+
+test("a failed close marks the clone suspect: it is recreated before the next operation", async t => {
+  const fake: Fake = { calls: [], failClose: true };
+  const { browser, logs } = setup(t, { fake });
+  const listing = await browser.tree("local", "game", h(3));
+  assert.equal(listing.entries.length, 2, "the operation's result stands");
+  assert.ok(logs.some(l => l.includes("is suspect")));
+  assert.ok(logs.some(l => l.includes("removed suspect clone")));
+  fake.failClose = false;
+  await browser.tree("local", "game", h(3));
+});
+
+test("a name recreated as another repository: the clone's id is checked, the name looked up again, and the new repository used", async t => {
+  let current: FakeRepo = { id: ID_A, name: "game", history: [{ revision: h(3), revisionNumber: 1, parents: [ZERO, ZERO], metadata: {} }] };
+  const listed: string[] = [];
+  let listedId = ID_A;
+  const { browser } = setup(t, {
+    repo: () => current,
+    lister: async () => { listed.push(listedId); return [{ id: listedId, name: "game" }]; },
+    // The server already has the new repository under the old name; the map still says ID_A.
+    cloner: async (_url, path) => { mkdirSync(path, { recursive: true }); return { repositoryId: ID_B }; },
+    limits: { repositoryMapTtlMs: 60_000 },
+  });
+  await browser.repositories("local"); // map: game → ID_A
+  current = { ...current, id: ID_B };
+  listedId = ID_B;
+  const page = await browser.history("local", "game", h(3));
+  assert.equal(page.repositoryId, ID_B);
+  assert.deepEqual(listed, [ID_A, ID_B]);
+});
+
+test("a repository that disappears from the server is repository_not_found", async t => {
+  let present = true;
+  const { browser } = setup(t, {
+    lister: async () => (present ? [{ id: ID_A, name: "game" }] : []),
+    cloner: async () => { throw new LoreCallError("repository clone", 79, "Not found"); },
+  });
+  await browser.repositories("local");
+  present = false;
+  await rejectsWith(browser.branches("local", "game"), "repository_not_found");
+});
+
+test("the name map is reused while fresh and refreshed after its TTL", async t => {
+  let lists = 0;
+  const { browser } = setup(t, { lister: async () => { lists++; return [{ id: ID_A, name: "game" }]; }, limits: { repositoryMapTtlMs: 40 } });
+  await browser.branches("local", "game");
+  await browser.branches("local", "game");
+  assert.equal(lists, 1);
+  await new Promise(r => setTimeout(r, 60));
+  await browser.branches("local", "game");
+  assert.equal(lists, 2);
+});
+
+test("a timed-out operation answers timeout at once, starts no further Lore call, and releases its handles when its call completes", async t => {
+  let release!: () => void;
+  const fake: Fake = { calls: [], hold: { call: "resolve ", until: new Promise<void>(r => { release = r; }) } };
+  const { browser } = setup(t, { fake, limits: { requestTimeoutMs: 50, maxConcurrentLoreCalls: 1 } });
+  await browser.repositories("local");
+  const t0 = performance.now();
+  await rejectsWith(browser.tree("local", "game", h(3)), "timeout");
+  assert.ok(performance.now() - t0 < 1000);
+  assert.deepEqual(browser.stats().timedOutStillRunning, 1);
+  assert.deepEqual(browser.stats().clones[Object.keys(browser.stats().clones)[0]].inFlight, 1, "the clone stays in use");
+
+  release();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(fake.calls.slice(-3), ["resolve ", "tree close", "storage close"], "no listing after the timeout; cleanup ran");
+  assert.equal(browser.stats().timedOutStillRunning, 0);
+  assert.equal(browser.stats().running, 0);
+  fake.hold = undefined;
+  assert.equal((await browser.tree("local", "game", h(3))).entries.length, 2);
+});
+
+test("error messages never contain the data directory path", async t => {
+  const { browser, dataDir } = setup(t, {
+    lister: async () => { throw new LoreCallError("repository list", 28, `Disconnected; working directory ${dataDir}`); },
+  });
+  await assert.rejects(browser.repositories("local"), (e: unknown) =>
+    e instanceof BrowseError && e.code === "lore_unavailable" && !e.message.includes(dataDir) && e.detail!.includes(dataDir));
+});

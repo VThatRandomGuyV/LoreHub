@@ -6,3 +6,6 @@ samples/
 
 # Editor settings
 .vscode/
+
+# LoreHub browser data directory (server-owned clones, lock, temp files)
+.lorehub-data/
