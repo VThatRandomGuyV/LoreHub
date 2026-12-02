@@ -1,0 +1,49 @@
+/**
+ * The app's routes inside the page frame. main.tsx mounts them under a BrowserRouter;
+ * component tests (test/ui) mount the same routes under a memory router.
+ *
+ * Routes (docs/design/repository-browser.md, section 6):
+ *   /                                    servers and repositories
+ *   /:server/:repo?branch=&path=         files of a branch, resolved to its current head on every visit
+ *   /:server/:repo/tree/:rev?path=       files pinned to a revision (added in step 4 so folder links stay pinned)
+ *   /:server/:repo/blob/:rev?path=       one file
+ *   /:server/:repo/history/:rev?cursor=  history from a revision
+ *   /:server/:repo/revision/:rev         one revision and its changed paths
+ * `branch` on a pinned route is context only. Every repository route is wrapped in RepoGuard,
+ * which replaces it with the identity conflict once one is recorded (F012).
+ */
+import { Link, Route, Routes } from "react-router";
+import { Layout } from "./components/Layout.tsx";
+import { RepoGuard } from "./components/RepoGuard.tsx";
+import { BlobPage } from "./pages/Blob.tsx";
+import { FilesAtBranch, FilesAtRevision } from "./pages/Files.tsx";
+import { HistoryPage } from "./pages/History.tsx";
+import { Home } from "./pages/Home.tsx";
+import { RevisionPage } from "./pages/Revision.tsx";
+
+function NotFound() {
+  return (
+    <div className="text-sm">
+      <p className="font-medium">No such page.</p>
+      <Link to="/" className="text-blue-700 hover:underline">Back to the repository list</Link>
+    </div>
+  );
+}
+
+export function AppRoutes() {
+  return (
+    <Layout>
+      <Routes>
+        <Route path="/" element={<Home />} />
+        <Route path="/:server/:repo" element={<RepoGuard />}>
+          <Route index element={<FilesAtBranch />} />
+          <Route path="tree/:rev" element={<FilesAtRevision />} />
+          <Route path="blob/:rev" element={<BlobPage />} />
+          <Route path="history/:rev" element={<HistoryPage />} />
+          <Route path="revision/:rev" element={<RevisionPage />} />
+        </Route>
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </Layout>
+  );
+}

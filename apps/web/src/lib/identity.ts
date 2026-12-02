@@ -66,6 +66,15 @@ export class RepositoryIdentities {
   }
 
   /**
+   * Throws SupersededError when the server was reset since `ticket` was taken. For a
+   * response as a whole, whatever it contains: a repository list may be empty and then
+   * names no repository for check() to look at (F016).
+   */
+  assertCurrent(server: string, ticket: Ticket): void {
+    if (ticket !== this.ticket(server)) throw new SupersededError(server);
+  }
+
+  /**
    * Accepts `id` for (server, repo), or throws: SupersededError when the server was
    * reset since `ticket` was taken; the recorded IdentityMismatchError while a conflict
    * stands; a new IdentityMismatchError (recorded, subscribers notified) when `id`
@@ -73,7 +82,7 @@ export class RepositoryIdentities {
    * Call it only after the response was fully validated.
    */
   check(server: string, repo: string, id: string, ticket: Ticket): void {
-    if (ticket !== this.ticket(server)) throw new SupersededError(server);
+    this.assertCurrent(server, ticket);
     const k = key(server, repo);
     const conflict = this.#conflicts.get(k);
     if (conflict) throw conflict;

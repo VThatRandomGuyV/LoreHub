@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiFailure, apiPaths, createApi } from "../src/lib/api.ts";
-import { IdentityMismatchError, RepositoryIdentities } from "../src/lib/identity.ts";
+import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "../src/lib/identity.ts";
 
 const ID = "01a22fa2fca773059f7dec58cbf7d177";
 const OTHER = "ffffffffffffffffffffffffffffffff";
@@ -75,6 +75,22 @@ test("the repository list's ids are checked too, and forgetServer resets them", 
   await assert.rejects(api.repositories("local"), IdentityMismatchError);
   identities.forgetServer("local");
   assert.equal((await api.repositories("local"))[0]!.id, OTHER);
+});
+
+test("F016: a repository list requested before starting over is refused as superseded, also when it is empty", async () => {
+  for (const body of [[], [{ server: "local", name: "game", id: ID }]]) {
+    const identities = new RepositoryIdentities();
+    let release!: () => void;
+    const api = createApi(() => new Promise<Response>(resolve => {
+      release = () => resolve(new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }));
+    }), identities);
+    const pending = api.repositories("local"); // takes its ticket now
+    await new Promise(r => setTimeout(r, 0));
+    identities.forgetServer("local"); // "Back to the repository list" while the request is in flight
+    release();
+    await assert.rejects(pending, SupersededError, `${body.length} repositories`);
+    assert.equal(identities.get("local", "game"), undefined);
+  }
 });
 
 test("a response must answer the request: revision, folder, anchor and start of page", async () => {
