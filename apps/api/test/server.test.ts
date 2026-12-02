@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InjectOptions } from "fastify";
 import { BrowseError, LoreBrowser, LoreCallError, type BrowseErrorCode, type BrowseSession } from "@lorehub/lore-client";
-import { allowedHosts, buildServer, isLoopbackAddress, type RepositoryBrowser } from "../src/server.ts";
+import { allowedHosts, buildServer, isLoopbackAddress, rfc8187, type RepositoryBrowser } from "../src/server.ts";
 
 const PORT = 4300;
 const HOST = `127.0.0.1:${PORT}`;
@@ -109,19 +109,19 @@ test("health and servers come from the process, not Lore", async t => {
   assert.deepEqual(calls, []);
 });
 
-test("each endpoint calls the browser once with its parameters, with the right cache headers", async t => {
+test("each endpoint calls the browser once with its parameters, and every response is no-store", async t => {
   const { get, calls } = setup(t);
   const cases: [string, string, string][] = [
     ["/api/servers/local/repositories", "repositories local", "no-store"],
     ["/api/repos/local/game", "repository local game", "no-store"],
     ["/api/repos/local/game/branches", "branches local game", "no-store"],
     ["/api/repos/local/game/resolve?branch=feature%2Fx", "resolve local game feature/x", "no-store"],
-    [`/api/repos/local/game/history/${h(3)}`, "history local game aaaa - 30", "private, max-age=31536000, immutable"],
-    [`/api/repos/local/game/history/${h(3)}?cursor=${h(1)}&limit=2`, "history local game aaaa aaaa 2", "private, max-age=31536000, immutable"],
-    [`/api/repos/local/game/revisions/${h(3)}`, "revision local game", "private, max-age=31536000, immutable"],
-    [`/api/repos/local/game/tree/${h(3)}`, `tree local game ""`, "private, max-age=31536000, immutable"],
-    [`/api/repos/local/game/tree/${h(3)}?path=Content%2FAI`, `tree local game "Content/AI"`, "private, max-age=31536000, immutable"],
-    [`/api/repos/local/game/blob/${h(3)}?path=Docs/notes.txt`, `blob local game "Docs/notes.txt"`, "private, max-age=31536000, immutable"],
+    [`/api/repos/local/game/history/${h(3)}`, "history local game aaaa - 30", "no-store"],
+    [`/api/repos/local/game/history/${h(3)}?cursor=${h(1)}&limit=2`, "history local game aaaa aaaa 2", "no-store"],
+    [`/api/repos/local/game/revisions/${h(3)}`, "revision local game", "no-store"],
+    [`/api/repos/local/game/tree/${h(3)}`, `tree local game ""`, "no-store"],
+    [`/api/repos/local/game/tree/${h(3)}?path=Content%2FAI`, `tree local game "Content/AI"`, "no-store"],
+    [`/api/repos/local/game/blob/${h(3)}?path=Docs/notes.txt`, `blob local game "Docs/notes.txt"`, "no-store"],
   ];
   for (const [url, call, cache] of cases) {
     calls.length = 0;
@@ -131,19 +131,33 @@ test("each endpoint calls the browser once with its parameters, with the right c
     assert.equal(r.headers["cache-control"], cache, url);
     assert.equal(r.headers["x-content-type-options"], "nosniff", url);
   }
-  assert.deepEqual((await get("/api/repos/local/game/branches")).json(), [{ name: "main", id: "b", latestRevision: h(3), createdAt: null, isDefault: true }]);
+  assert.deepEqual((await get("/api/repos/local/game/branches")).json(),
+    { repositoryId: ID, branches: [{ name: "main", id: "b", latestRevision: h(3), createdAt: null, isDefault: true }] });
   assert.equal((await get(`/api/repos/local/game/tree/${h(3)}`)).json().repositoryId, ID);
+});
+
+test("download file names are encoded per RFC 8187 (attr-char only)", () => {
+  assert.equal(rfc8187("notes.txt"), "UTF-8''notes.txt");
+  assert.equal(rfc8187("it's (draft)*.txt"), "UTF-8''it%27s%20%28draft%29%2A.txt");
+  assert.equal(rfc8187("ü 日.uasset"), "UTF-8''%C3%BC%20%E6%97%A5.uasset");
+  assert.equal(rfc8187('a"b;c\\d'), "UTF-8''a%22b%3Bc%5Cd");
+  for (const name of ["it's (draft)*.txt", "ü 日.uasset", "a!#$&+-.^_`|~b"]) {
+    const value = rfc8187(name).slice("UTF-8''".length);
+    assert.match(value, /^(?:[A-Za-z0-9!#$&+\-.^_`|~]|%[0-9A-F]{2})*$/, name);
+    assert.equal(decodeURIComponent(value), name);
+  }
 });
 
 test("file content is served as untrusted bytes, never interpreted", async t => {
   const { get } = setup(t);
-  const r = await get(`/api/repos/local/game/blob/${h(3)}?path=Docs/a%20b.html`);
+  const r = await get(`/api/repos/local/game/blob/${h(3)}?path=${encodeURIComponent("Docs/it's (a)*.html")}`);
   assert.equal(r.statusCode, 200);
   assert.equal(r.headers["content-type"], "application/octet-stream");
   assert.equal(r.headers["content-length"], "4");
   assert.equal(r.headers["x-content-type-options"], "nosniff");
   assert.equal(r.headers["content-security-policy"], "default-src 'none'; sandbox");
-  assert.equal(r.headers["content-disposition"], "attachment; filename*=UTF-8''a%20b.html");
+  assert.equal(r.headers["content-disposition"], "attachment; filename*=UTF-8''it%27s%20%28a%29%2A.html");
+  assert.equal(r.headers["cache-control"], "no-store");
   assert.equal(r.headers["x-lorehub-repository-id"], ID);
   assert.equal(r.body, "<b>x");
 });
@@ -187,7 +201,7 @@ test("browser errors map to the documented status codes, with no-store and clien
   ];
   for (const [code, status] of expected) {
     fake.setFail(new BrowseError(code, `message for ${code}`, { detail: "C:\\Users\\someone\\.lorehub-data\\clones\\x" }));
-    const r = await get(`/api/repos/local/game/tree/${h(3)}`); // an immutable route: errors must still be no-store
+    const r = await get(`/api/repos/local/game/tree/${h(3)}`); // a hash-pinned route
     assert.equal(r.statusCode, status, code);
     assert.deepEqual(r.json(), { error: { code, message: `message for ${code}` } });
     assert.equal(r.headers["cache-control"], "no-store", code);
@@ -229,7 +243,16 @@ test("a stalled Lore call: 504 for its caller, 503 busy while it keeps its slot,
     session,
   });
   const app = buildServer({ browser, servers: SERVERS, port: PORT });
-  t.after(async () => { await app.close(); await browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  // Release the stalled call first, even if an assertion below failed: browser.close() waits for it.
+  t.after(async () => {
+    release();
+    try {
+      await app.close();
+      await browser.close();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
   const get = (url: string) => app.inject({ method: "GET", url, headers: { host: HOST } });
 
   const t0 = performance.now();
@@ -256,7 +279,14 @@ test("Lore failures carrying local paths never reach the response body", async t
     lister: async (_url, workingDirectory) => { throw new LoreCallError("repository list", 28, `Disconnected; in ${workingDirectory}`); },
   });
   const app = buildServer({ browser, servers: SERVERS, port: PORT });
-  t.after(async () => { await app.close(); await browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  t.after(async () => {
+    try {
+      await app.close();
+      await browser.close();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
   for (const url of ["/api/servers/local/repositories", "/api/repos/local/game", "/api/servers/elsewhere/repositories"]) {
     const r = await app.inject({ method: "GET", url, headers: { host: HOST } });
     assert.ok(!r.body.includes(dataDir) && !r.body.includes(dataDir.replaceAll("\\", "/")), url);

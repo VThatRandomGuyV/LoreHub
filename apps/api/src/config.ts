@@ -4,7 +4,8 @@
  * `lorehub.config.example.json`, with placeholders.
  *
  * Validation is strict: unknown keys are refused, so a typo can't silently
- * fall back to a default. Limits are checked by LoreBrowser.open, which checks
+ * fall back to a default, and so is an explicit `null`. Only a missing key
+ * takes the default. Limits are checked by LoreBrowser.open, which checks
  * the whole browser configuration before it touches the data directory.
  */
 import { readFileSync } from "node:fs";
@@ -39,6 +40,14 @@ function onlyKeys(value: Record<string, unknown>, allowed: string[], where: stri
   }
 }
 
+/** The value of `key`, or undefined when the key is absent. An explicit null is refused, not taken as absent. */
+function field(value: Record<string, unknown>, key: string, where: string): unknown {
+  if (!Object.hasOwn(value, key)) return undefined;
+  const v = value[key];
+  if (v === null || v === undefined) throw new ConfigError(`${where}${key} must not be null; leave it out to use the default`);
+  return v;
+}
+
 /** Reads and validates the configuration file at `path`. */
 export function loadConfig(path: string): ApiConfig {
   let text: string;
@@ -61,17 +70,17 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
   onlyKeys(json, ["listen", "dataDir", "servers", "limits"], "the configuration");
 
-  const listen = json.listen ?? { host: "127.0.0.1", port: 4300 };
+  const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
   onlyKeys(listen, ["host", "port"], "listen");
-  const host = listen.host ?? "127.0.0.1";
+  const host = field(listen, "host", "listen.") ?? "127.0.0.1";
   if (typeof host !== "string" || !(LOOPBACK_LISTEN_HOSTS as readonly string[]).includes(host)) {
     throw new ConfigError(`listen.host must be one of ${LOOPBACK_LISTEN_HOSTS.join(", ")}: the API has no authentication and serves this machine only`);
   }
-  const port = listen.port ?? 4300;
+  const port = field(listen, "port", "listen.") ?? 4300;
   if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) throw new ConfigError("listen.port must be an integer from 1 to 65535");
 
-  const dataDir = json.dataDir ?? ".lorehub-data";
+  const dataDir = field(json, "dataDir", "") ?? ".lorehub-data";
   if (typeof dataDir !== "string" || dataDir.trim() === "") throw new ConfigError("dataDir must be a non-empty path");
 
   if (!Array.isArray(json.servers) || json.servers.length === 0) throw new ConfigError("servers must list at least one Lore server");
@@ -80,13 +89,16 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     onlyKeys(s, ["id", "label", "url"], `servers[${i}]`);
     if (typeof s.id !== "string") throw new ConfigError(`servers[${i}].id must be a string`);
     if (typeof s.url !== "string") throw new ConfigError(`servers[${i}].url must be a string`);
-    const label = s.label ?? s.id;
+    const label = field(s, "label", `servers[${i}].`) ?? s.id;
     if (typeof label !== "string" || label.trim() === "" || label.length > 100) throw new ConfigError(`servers[${i}].label must be a non-empty string of at most 100 characters`);
     return { id: s.id, label, url: s.url };
   });
 
-  const limits = json.limits ?? {};
+  const limits = field(json, "limits", "") ?? {};
   if (!isObject(limits)) throw new ConfigError("limits must be an object");
+  for (const [key, value] of Object.entries(limits)) {
+    if (value === null) throw new ConfigError(`limits.${key} must not be null; leave it out to use the default`);
+  }
 
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },

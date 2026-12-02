@@ -7,9 +7,10 @@
  * repository name on that server. `rev` is a full 64-character revision hash;
  * revision numbers repeat across branches and are for display only.
  *
- * Responses for a fixed hash also carry `repositoryId`, the Lore repository id
- * they were read from. URLs name repositories by name, so a client can tell a
- * cached response from a repository that was later replaced under the same name.
+ * Responses about one repository carry its Lore repository id (`id` or
+ * `repositoryId`). URLs name repositories by name, and a name can later belong
+ * to another repository, so a client can check which repository it got. The API
+ * sends every response with `Cache-Control: no-store`.
  */
 
 export interface ServerSummary { id: string; label: string }
@@ -34,6 +35,9 @@ export interface BranchSummary {
   isDefault: boolean;
 }
 
+/** The server's branches of one repository, default branch first. */
+export interface BranchList { repositoryId: string; branches: BranchSummary[] }
+
 export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
 
 /** One revision with its Lore metadata. `author` is null: Lore returned no author (docs/lore-sdk-browsing.md). */
@@ -55,6 +59,8 @@ export interface RevisionSummary {
 /**
  * A page of history, newest first. `anchor` is the revision the history started from;
  * the page starts at the cursor (or the anchor), included. `nextCursor` continues it.
+ * A cursor is not checked to be an ancestor of the anchor: the page is the history of
+ * whatever revision the cursor names, and `anchor` is only echoed back.
  */
 export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null }
 

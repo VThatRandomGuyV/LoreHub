@@ -155,10 +155,13 @@ local paths.
 by hash. A user browsing a branch keeps a consistent snapshot until they
 reload, even if someone pushes meanwhile.
 
-**Cache headers.** Responses for a fixed hash are immutable and are sent with
-`Cache-Control: private, max-age=31536000, immutable`. That's an HTTP header
-for the browser, not server-side caching. Responses that depend on a branch
-name or list repositories get `Cache-Control: no-store`.
+**Cache headers.** Changed in review of step 3: every response is sent with
+`Cache-Control: no-store` for this milestone. URLs name repositories by name and
+servers by configured id, so a URL-keyed HTTP cache could serve a replaced
+repository's content even for a fixed hash. Responses carry the repository id
+instead (`docs/browser-api.md`, Caching). The first version proposed
+`Cache-Control: private, max-age=31536000, immutable` for responses for a fixed
+hash.
 
 ### Types (`packages/api-types`)
 

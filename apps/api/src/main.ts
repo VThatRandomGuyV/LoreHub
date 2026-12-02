@@ -15,6 +15,7 @@
  * must then be removed by hand (docs/lore-browser-client.md, Lock).
  */
 import { pathToFileURL } from "node:url";
+import type { FastifyInstance } from "fastify";
 import { LoreBrowser } from "@lorehub/lore-client";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildServer, isLoopbackAddress } from "./server.ts";
@@ -31,19 +32,23 @@ export interface RunningApi {
   stop(): Promise<void>;
 }
 
-/** Opens the LoreBrowser and listens. Throws if the data directory is in use or the bound address is not loopback. */
+/**
+ * Opens the LoreBrowser and listens. Throws if the data directory is in use, the
+ * server can't be built, the port is taken, or the bound address is not loopback.
+ * From the moment the LoreBrowser holds the data directory lock, every failure
+ * closes it again, so a later start can take the directory.
+ */
 export async function startApi(config: ApiConfig, logLevel = "info"): Promise<RunningApi> {
   // LoreBrowser diagnostics go to the server's log once it exists.
   let log = (message: string) => console.warn(message);
   const browser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
-  const server = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel } });
-  log = message => server.log.warn(message);
 
+  let server: FastifyInstance | undefined;
   let stopping: Promise<void> | null = null;
   const stop = () => {
     stopping ??= (async () => {
       try {
-        await server.close();
+        await server?.close();
       } finally {
         await browser.close();
       }
@@ -52,8 +57,11 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
   };
 
   try {
-    await server.listen({ host: config.listen.host, port: config.listen.port });
-    const address = server.server.address();
+    const built = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel } });
+    server = built;
+    log = message => built.log.warn(message);
+    await built.listen({ host: config.listen.host, port: config.listen.port });
+    const address = built.server.address();
     if (typeof address !== "object" || !address || !isLoopbackAddress(address.address)) {
       throw new Error(`bound to a non-loopback address (${JSON.stringify(address)})`);
     }
