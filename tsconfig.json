@@ -18,6 +18,7 @@
     "apps/*/test"
   ],
   "exclude": [
-    "apps/web/src"
+    "apps/web/src",
+    "apps/web/test/ui"
   ]
 }

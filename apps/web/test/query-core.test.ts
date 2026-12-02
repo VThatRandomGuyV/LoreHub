@@ -72,17 +72,29 @@ test("every navigation has a new location key, even to the same URL (the branch 
 test("entering a branch view resolves the current remote head; within a visit the snapshot never changes by itself", async t => {
   const w = world();
   const client = createQueryClient();
-  t.after(() => client.clear());
+  // Mounted as QueryClientProvider mounts it in the app: only a mounted client hears focus and
+  // reconnect events (F017). Without mount() the assertions below would hold for any policy.
+  client.mount();
+  t.after(() => { client.unmount(); client.clear(); });
 
   const visit1 = await mount(client, w.q.branches("s", "game", "visit-1"));
   assert.equal(visit1.result().data?.branches[0]?.latestRevision, h(1));
+  // Control: a query that does refetch on focus and reconnect, to prove the events arrive.
+  let controlFetches = 0;
+  const control = await mount(client, {
+    queryKey: ["control"], queryFn: async () => ++controlFetches, staleTime: 0, refetchOnWindowFocus: true, refetchOnReconnect: true,
+  } as Built<number>);
 
   w.state.head = h(2); // someone pushes
   focusManager.setFocused(false); focusManager.setFocused(true);
+  await tick(20);
+  assert.equal(controlFetches, 2, "the focus event reached the mounted client");
   onlineManager.setOnline(false); onlineManager.setOnline(true);
   await tick(20);
+  assert.equal(controlFetches, 3, "the reconnect event reached the mounted client");
   assert.equal(visit1.result().data?.branches[0]?.latestRevision, h(1), "no refetch on focus, reconnect or a timer");
   assert.equal(w.count(apiPaths.branches("s", "game")), 1);
+  control.unsubscribe();
 
   const visit2 = await mount(client, w.q.branches("s", "game", "visit-2")); // a new navigation into the branch view
   assert.equal(visit2.result().data?.branches[0]?.latestRevision, h(2), "the new visit sees the pushed head");

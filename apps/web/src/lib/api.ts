@@ -203,6 +203,8 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       const list = await json(apiPaths.repositories(server), signal, v => arr(v, "repositories").map(repositorySummary));
       if (list.some(r => r.server !== server)) throw mismatch("server");
       if (new Set(list.map(r => r.name)).size !== list.length) throw new ApiFailure("invalid_response", "The repository list names a repository twice.", null);
+      // The whole list is refused if the server was reset meanwhile, also when it is empty (F016).
+      identities.assertCurrent(server, ticket);
       for (const r of list) identities.check(server, r.name, r.id, ticket);
       return list;
     },

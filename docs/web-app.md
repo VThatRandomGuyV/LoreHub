@@ -215,8 +215,9 @@ configured `webDir`.
 
 | File | Role |
 |---|---|
-| `src/main.tsx` | Routes and providers. |
-| `src/queries.ts` | React hooks over the query options; the visit key; identity-conflict subscriptions; "start over". |
+| `src/main.tsx` | Creates the services over the browser's `fetch` and mounts the app under a `BrowserRouter`. |
+| `src/App.tsx` | The routes inside the page frame (`AppRoutes`), shared by `main.tsx` and the component tests. |
+| `src/queries.ts` | `createServices` (identity registry, API client, query client) and `ServicesProvider`; React hooks over the query options; the visit key; identity-conflict subscriptions; "start over". |
 | `src/lib/query-core.ts` | Query options and cache policy (revision data vs mutable metadata), `forgetRepository` / `forgetServer`. |
 | `src/lib/download.ts` | Download links bound to their bytes and file name. |
 | `src/components/RepoGuard.tsx` | Replaces every repository page with the identity conflict once one is recorded. |
@@ -233,8 +234,24 @@ configured `webDir`.
 
 ## Tests
 
-`npm test` runs `apps/web/test/*.test.ts` with the other suites. They use no
-DOM or server.
+`npm test` runs two suites, both reproducible from the repository with no
+server or browser:
+
+- `npm run test:node`: `node --test` over every package, including
+  `apps/web/test/*.test.ts`, the web app's `src/lib` without a DOM.
+- `npm run test:web`: Vitest with React Testing Library in jsdom
+  (`apps/web/vitest.config.ts`), over `apps/web/test/ui/*.test.tsx`. These
+  render the real routes and pages (`AppRoutes`), with the real query cache,
+  identity registry and API client, over `test/ui/fake-api.ts`. That is a
+  stateful fake of the API at the `fetch` level. A test can push to a branch,
+  recreate a repository under a new id, and hold responses to release them late
+  or out of order. The router is a `MemoryRouter`, the in-memory twin of the
+  app's `BrowserRouter`.
+
+Vitest, React Testing Library and jsdom were approved by the owner (D018).
+jsdom is pinned to 28, the last major that supports Node 22.12.
+
+### Library tests (`node --test`)
 
 - **`api.test.ts`:**
   - URL encoding;
@@ -247,12 +264,16 @@ DOM or server.
   - cancelled requests;
   - byte-exact file content;
   - F014: no refused response (wrong content type, wrong revision, anchor,
-    repository or server) establishes an identity.
+    repository or server) establishes an identity;
+  - F016: a repository list requested before starting over is refused as
+    superseded, an empty one included.
 - **`query-core.test.ts`:** a real TanStack `QueryClient`, with
   `QueryObserver`s standing in for mounted pages:
   - every navigation gets a new location key, including to the same URL;
   - a new visit sees a pushed head, while an open view keeps its snapshot
-    through focus and reconnect events;
+    through focus and reconnect events. The client is mounted, as
+    `QueryClientProvider` mounts it, so the events reach it (F017). A control
+    query that does refetch on them proves they arrived;
   - the explicit refresh works, and unused branch queries are dropped;
   - revision data is fetched once, and repository lists on every showing;
   - a mismatch seen by the auxiliary branch query is recorded and announced,
@@ -276,18 +297,63 @@ DOM or server.
   - formatting;
   - the dev server's loopback and proxy rules.
 
-`npm run typecheck` checks the app (`apps/web/tsconfig.json`, DOM and JSX) and
-the Vite configuration (`tsconfig.node.json`). `npm run web:build` builds it.
-There are no component or browser tests in the suite: adding Vitest, Testing
-Library or a browser runner is the owner's decision (design, section 8).
-Rendering was checked by hand in headless Chrome against the sandbox server
-(PR description).
+### Component tests (Vitest, `test/ui`)
+
+- **`branch-freshness.test.tsx`** (F011, F017):
+  - an open branch view keeps its snapshot through focus and reconnect events
+    (a control query proves they reach the mounted client);
+  - only "Check for newer revisions" refetches;
+  - links in a branch view carry the resolved hash;
+  - entering the view again, back and forward included, resolves the current
+    head, while a pinned history page stays pinned;
+  - the branch selector enters a new visit, from a branch view and from a
+    pinned view.
+- **`identity.test.tsx`** (F012, F016):
+  - a changed id seen only by the pinned view's auxiliary branch list
+    replaces that view although its listing is cached;
+  - it also replaces every other page of the repository, without requests,
+    and the server's repository list;
+  - "Start over with the current repository" drops cached data and shows the
+    current repository;
+  - "Back to the repository list" starts over with the whole server;
+  - a conflict seen by the repository list, and recovery from it;
+  - an empty repository list answered before starting over, and delayed, is
+    discarded and asked again.
+- **`downloads.test.tsx`** (F013), in StrictMode:
+  - navigating between two files, uncached, then back and forward cached;
+  - at every React commit (a `Profiler` reads the DOM in the commit phase),
+    the Download link offers only the displayed file's bytes under its name;
+  - replaced links are revoked, and only the link on screen stays live;
+  - jsdom has no `blob:` URLs, so `URL.createObjectURL` is replaced by a
+    registry that keeps each `Blob` to read back.
+- **`history.test.tsx`:** rapid history navigation. Slow pages that arrive
+  after the user moved on, back or forward, never replace the page on screen,
+  and each page lists exactly its own revisions.
+
+Each component test was checked against its defect: with the defect put back
+(no `RepoGuard`, branch lists not keyed by visit, download links neither bound
+nor keyed, history keeping the previous page while loading, no F016 check),
+the test fails.
+
+Tests render without StrictMode by default, so request counts are those of a
+production build. In development StrictMode mounts each component twice, and
+the first mount's requests are cancelled and asked again.
+
+`npm run typecheck` checks the app and its component tests
+(`apps/web/tsconfig.json`, DOM and JSX) and the Vite and Vitest configuration
+(`tsconfig.node.json`). `npm run web:build` builds it.
 
 ## Known limitations
 
 - **No authentication.** Loopback only.
 - **No Markdown.** The README is plain text; Markdown rendering (B-4) is
   deferred.
+- **One wasted request after "Start over".** React Router applies the
+  navigation in a transition, after the identity registry's synchronous update.
+  The page the conflict was shown on therefore renders once more, with its cache
+  already dropped. Its requests go to the current repository and are cancelled
+  when it unmounts. Nothing stale is shown, but there are one or two redundant
+  requests and a brief loading state.
 - **Identity across reloads.** Identity is checked within a browser tab only (one
   registry per tab).
   After a reload, the first response sets the expected id again. A pinned URL
