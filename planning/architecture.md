@@ -1,15 +1,18 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-11-30 · Status: foundation accepted; product-first sequencing accepted; application design proposed.
+Last reviewed: 2026-12-01 · Merged baseline: `f554572`; browser UI under review in PR #9 (`2187fae`). Product-first sequencing and browser stack accepted; later report pipeline deferred.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
 - `packages/uasset-diff`: independent Unreal package decoding, normalized snapshots, typed semantic events, text formatting and handler adapter.
 - `packages/lore-client`: only package that calls the official Lore SDK; classifies changes and lazily retrieves revision content.
 - `apps/cli`: entry points for standalone asset diffs and Lore commit reports.
+- `packages/api-types` (merged): shared type-only browser API contract.
+- `apps/api` (merged): Fastify read-only API, configured Lore targets, input checks, client-safe errors, repository identities, no-store responses, loopback bind/peer/Host enforcement.
+- `apps/web` (PR #9, not merged): React/Vite UI over same-origin API; no direct SDK access. PR also adds bounded static build serving to the API.
 
 Keep the dependency direction intact. The differ must not require Lore, a database, an editor, or network access. Core must not import a specific VCS or asset parser. Lore remains authoritative for repositories and source content.
 
-## Near-term architecture — private read-only browser
+## Current architecture — private read-only browser
 
 ```text
 Browser -> minimal LoreHub API -> lore-client -> configured Lore server
@@ -18,6 +21,8 @@ Browser -> minimal LoreHub API -> lore-client -> configured Lore server
 - Only server-side code uses the SDK; the browser never accesses Lore directly or handles Lore credentials. The lore-client package remains the sole SDK wrapper. The API may use that package for interactive browsing; a future processing runner also uses it. Do not impose a runner-only SDK restriction on browsing.
 - Start with repository discovery/configuration, branch listing, revision-pinned directory browsing, history and changed paths. Validate SDK capabilities and pagination; avoid N+1 lookups, full hydration and arbitrary client-supplied server URLs or instance paths.
 - Separate metadata queries from heavy report generation. Commit detail may consume existing manually generated reports or later explicitly triggered, bounded subprocess results. Page requests must not block on large binary parsing.
+- Current LoreBrowser uses server/repository-identity-keyed bare clones, serialized creation and a fail-closed directory lock; stale locks require manual recovery. Limits are provisional (8 running, 32 queued, 30 s deadline, 5 MiB blob, 5,000 tree entries). Timed-out native work retains resources until completion; shutdown drains it. Hard cancellation and Linux/authenticated operation remain open.
+- HTTP is no-store. UI caching must distinguish mutable branch heads from pinned revision data; on identity mismatch, prevent mixed cached content and stale in-flight recovery. PR #9 must address these and download lifecycle correctness before merge.
 - Do not add a database or distributed job protocol merely to support this read-only prototype. Measure actual access patterns first. Keep interfaces narrow and test against the real sandbox server.
 - Keep deployment private and trusted; no public access or real project data before security gates.
 
@@ -44,8 +49,8 @@ One primary host serves Lore and the web/API/database; an optional separate work
 - Limit asset size, temp storage, memory, duration and concurrency. Enforce hard limits in a terminable process/container; don't rely on a Promise timeout to stop native calls.
 - No arbitrary build execution in the initial runner; treat asset bytes as untrusted input.
 
-## Stack candidates (not approved)
-Fastify + TypeScript API; PostgreSQL (JSONB reports and durable queue); Drizzle; Node.js runner; React + Vite UI; Docker Compose. Keep dependencies minimal; do not introduce an independent broker or orchestration platform without a concrete need. Choose stack with owner before implementation.
+## Stack
+Owner-approved browser stack (D010): Node.js, TypeScript, Fastify, React/Vite, Tailwind, TanStack Query, React Router, official Lore SDK. The PR #9 choice of Router 7 and web build Node >=22.12 is recommended, pending owner confirmation. Later persistence candidates (not approved): PostgreSQL/JSONB, Drizzle; Node runner and single-host Docker Compose remain later milestones. Keep dependencies minimal; do not introduce an independent broker or orchestration platform without a concrete need.
 
 ## Later API / persistence design questions
 Repository identity across servers; canonical revision and base resolution; job lease/heartbeat contract; runner credential issuance and scope; report schema/version invalidation; discovery/reconciliation; file metadata and previews; data retention and migration. Produce a design and acceptance tests before broad implementation.

@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-11-30 · Code baseline: `7288b7b` on main.
+Last reviewed: 2026-12-01 · Merged code baseline: `f554572` on main (PR #8). Open PR #9 reviewed at `2187fae`; not merged.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -25,15 +25,16 @@ Make a game commit as readable as a web-app commit. LoreHub is an unofficial, op
 
 ## Current milestone — Read-only Lore repository browser
 Owner approved product-first sequencing on 2026-11-30. Build a usable private sandbox application before a distributed processing system. Approve the minimal application design before implementation.
-1. Verify official SDK capabilities for repository discovery, branches, directory listings, revision history and revision metadata. Extend lore-client with read-oriented operations; document gaps instead of inventing APIs.
-2. Serve those operations through a minimal backend with server-side configured trusted targets. If instance-wide discovery is unavailable, use an explicitly configured repository list; label it accurately.
-3. Build a minimal web interface: repository list, branch selector, revision-pinned directory browsing, history and revision detail with changed paths. Show loading, empty and error states.
-4. Exercise the browser against the existing sandbox Lore server. Keep the existing CLI and differ tests passing.
+1. **Merged — PR #5:** SDK experiments and repository browser design (`docs/design/repository-browser.md`). Remote branch heads, hash-based inclusive history pagination and existing-clone freshness were demonstrated by the implementation session.
+2. **Merged — PR #6 (`f4c06de`):** read-only lore-client browser, identity-keyed bare clones, checked storage/tree cleanup, operation/queue limits, deadline guards and draining shutdown. Native cancellation remains unresolved (T002).
+3. **Merged — PRs #7 and #8 (`a34d802`, `f554572`):** shared API types and loopback-only Fastify read API. #8 corrected HTTP cache identity and startup ownership blockers from #7. All HTTP responses are no-store; repository IDs accompany data.
+4. **Implemented, reviewed, not merged — PR #9 (`2187fae`):** React/Vite browser with repository discovery, branch selection, pinned folders, file view, history, revision details and static production serving. Fix F011–F013 before merge; F014–F015 are non-blocking. See reviews.md. Reported 177 offline passes/4 skipped and 198 live passes; no reviewer execution.
+5. **Pending — milestone acceptance:** after PR #9 fixes, verify actual navigation, branch freshness, pinned history, identity mismatch/recovery, cached-file downloads, loading/empty/error states, and loopback security against sandbox/fake targets as appropriate. Record evidence and remaining limitations; no production deployment or public exposure implied.
 
 Acceptance: navigate a real repository from list to branch to directory/history to revision detail, with actual metadata from Lore and explicit treatment of unsupported operations. No mock data as evidence of integration. Bound requests/results and avoid fetching unrelated file content. Keep the prototype private, restricted to trusted targets, and free of real project data until operational security is addressed.
 
 ## Subsequent milestones (in order; scope/design subject to owner approval)
-- Render existing typed semantic diff reports on commit pages. Add basic text diffs. Use manually generated reports or an explicitly triggered, bounded local subprocess initially; never parse large binaries inline during a page request.
+- After browser acceptance, design and render existing typed semantic diff reports on commit pages. Add basic text diffs. Use manually generated reports or an explicitly triggered, bounded local subprocess initially; never parse large binaries inline during a page request.
 - Measure browsing and report processing latency, memory and metadata needs; add only the persistence/caching needed by observed usage.
 - Durable report jobs and optional remote runner: revisit the existing report-pipeline design proposal, including leases, heartbeats, immutable revision/base and processor-version keys, idempotency, per-file and job resource limits, and interrupted-runner recovery.
 - Automatic revision discovery, deduplication, backfill and reconciliation.
@@ -42,7 +43,7 @@ Acceptance: navigate a real repository from list to branch to directory/history 
 - Single-host Docker Compose deployment with optional remote runner, documentation and recovery tests.
 - Release v1 with documented supported formats, known limits and a reproducible example.
 
-Do not implement a durable queue, database schema for jobs, runner registration, general CI/build orchestration, or automatic revision detection during the repository browser milestone. Database and framework choices are still proposals.
+Do not implement a durable queue, database schema for jobs, runner registration, general CI/build orchestration, or automatic revision detection during the repository browser milestone. The browser stack is owner-approved (D010); database, ORM, and durable job choices remain proposals/deferred.
 
 ## Parallel infrastructure work
 Private operational details stay outside the public repository. Before real projects or external exposure: verify backups and restore, harden access, validate authenticated Lore connections and TLS, check Linux SDK compatibility and bound runner resource use.

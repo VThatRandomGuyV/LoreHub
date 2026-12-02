@@ -1,5 +1,5 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-11-30. Code baseline: main `7288b7b`.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-01. Merged baseline: main `f554572`. Open PR #9 reviewed at `2187fae`.
 
 ## PR #1 — Blueprint/Blackboard differ
 - Source review: initial spike separated binary parsing, snapshots and comparison. Extended vendored MIT parser with property and graph pin decoding. Identified false rename risk, loss of pin identity, incomplete decode misleading results, missing structured events and sample fixture gaps.
@@ -47,5 +47,26 @@ Maintained by the independent reviewer with owner approval. Date: 2026-11-30. Co
 - Probe limitations: late cleanup has not been exercised; scratch-push guard is opt-in plus name suffix, not authorization. Use only explicitly approved scratch targets. PR description still describes older read-only probe and should be refreshed.
 - Unreachable-server mapping, merge history traversal, cross-process ordinary calls and Linux client remain unverified. Reviewer inspected the three files but did not execute tests, formally approve the PR or merge it.
  
+## PR #6 — Read-only LoreBrowser (2026-12-01)
+- Initial review requested changes: unsafe stale-lock recovery, premature lock release, deadline and clone-creation ownership. Revised head `0af6739` addressed these: fail-closed manual lock recovery, shutdown drains running/queued work, deadline recheck, guarded clone use with completion ownership, validation before locking, repository identity on branches. Second review recommended merge. Merged as `f4c06de`.
+- Implementation reports 124 offline passes/4 skipped; 143 live passes in 7 of 8 runs; one fresh-clone setup failure unconfirmed then. Owner-approved scratch freshness push passed. Native cancellation, Linux, authenticated Lore, large-tree cost, clone eviction and merge-history traversal remain open. Reported tests not reviewer-executed.
+
+## PR #7 — Browser API (2026-12-01)
+- Review of `c59af53`: changes requested. F001: unsafe immutable HTTP caching keyed by server/name rather than immutable identity; prefer no-store. F002: Fastify construction failure after lock acquisition could leave data directory locked. Non-blocking F003–F008 addressed in the subsequent follow-up (branch identity, cursor semantics, config null validation, RFC 8187 download filename encoding, stalled-test cleanup and related contract concerns; consult original review for exact mapping).
+- Implementation reported 144 offline passes/4 skipped, 165 live passes; reviewer did not run tests. Merged as `a34d802` before blockers were addressed; corrected on main by #8. Owner approved browser stack, database deferred.
+
+## PR #8 — API review corrections (2026-12-01)
+- Review of `2a30de9`: recommend merge, F001/F002 resolved. All responses no-store; startup cleanup scope owns lock; branch list includes repository id; cursor limitation documented; explicit null refused; RFC 8187 encoding and stalled cleanup improved. Merged as `f554572`.
+- Non-blockers F009 (design contract sync), F010 (unconditional test cleanup); request T002 call duration instrumentation, no timeout increase. Implementation reported 146 offline passes/4 skipped, 167 live passes in 3 of 4 runs; remaining run had 11 cancelled tests from fresh-clone branch resolve timeout. Not reviewer-executed.
+
+## PR #9 — Repository browser UI and #8 follow-ups (2026-12-01)
+- Open, reviewed at `2187fae`, based on current main `f554572`. Architecture/scope accepted; verdict **changes requested**, not a formal GitHub review submission. No merge performed.
+- F011 (high, blocker): infinite cache on mutable branch metadata means deliberately entering latest branch view can reuse stale heads. Resolve fresh on deliberate branch entry; pin subsequent navigation, no polling.
+- F012 (high, blocker): auxiliary branch query mismatch ignored in pinned files view; cached data can remain visible and recovery must fence stale in-flight identity updates. Surface repository-wide mismatch and clear affected caches safely.
+- F013 (medium, fix before merge): download object URL can temporarily be for previous cached file after bytes/filename change. Bind URL to current bytes or remount; regression test. Potential lifecycle issue, not runtime-reproduced.
+- F014 (medium, non-blocking): validate blob MIME and establish identity only after applicable response validation. F015 (low, non-blocking): add pinned tree route to design table.
+- F009/F010 addressed in open PR source, not yet merged. T002 instrumentation implemented in open PR; one reported Windows session first list 9,596 ms vs 9–15 ms later; clone 10,723 ms vs 82 ms later. Hypothesis of first-call overhead, cause unconfirmed. Keep 30 s timeout; repeat measurements and compare platforms. T002 remains open.
+- Seven implementation decisions recommended for owner approval (D017); component tests recommended (D018). Reported 177 offline passes/4 skipped, 198 live passes, clean typecheck/build and headless Chrome sandbox smoke checks. Scratch push skipped; interactive branch select, download clicks and live identity mismatch not exercised; Linux/auth/scale unverified. Source review only; no independent test run, full lockfile audit or runtime reproduction.
+
 ## Next review gate
-Approve a minimal browser design covering actual Lore SDK read APIs, repository/branch/path/revision identity, pagination, trusted target configuration, API/UI boundaries and acceptance tests against the real sandbox server. Keep durable queues and runner registration out of scope. Review the code and evidence before merge.
+Review PR #9 fixes and targeted frontend regression tests, then recommend merge only if blockers are addressed. Owner approves merge. Reconcile planning with merged main, complete sandbox acceptance and document remaining risks. Next scope is displaying existing typed semantic reports and basic text diffs, with bounded processing separate from page requests; no database or distributed runner until a separate approved design.
