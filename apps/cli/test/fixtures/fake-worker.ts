@@ -1,0 +1,102 @@
+/**
+ * A test stand-in for the report worker: the real worker runtime (IPC, disconnect, failure
+ * files) with a behaviour chosen by LOREHUB_FAKE_WORKER. No Lore server, no SDK.
+ *
+ *   plain        valid, without the failed files (little operational text to remove)
+ *   valid        a report for the job, built by core, with operational text injected where
+ *                the real pipeline puts it (Lore error messages in reasons, a server URL in
+ *                source and repository, decoder text in a handler error)
+ *   leak:<what>  valid, plus a repository warning containing url | host | workdir | home | temp
+ *   wrong-repo | wrong-revision | wrong-base   valid but disagreeing with the key
+ *   malformed    valid but with malformed handler output
+ *   hang         never finishes
+ *   hang-tree    starts a child process, then never finishes
+ *   hold         creates <workDir>/held/file and <workDir>/ready, then never finishes
+ *   message      sends a message to the parent (a protocol error), then never finishes
+ *   crash        exits with code 3
+ *   fail         fails with code identity_mismatch
+ *   big          a report.json larger than the job's maxStoredBytes allows the parent to read
+ *
+ * LOREHUB_FAKE_PIDS: a file to append this worker's pid (and its child's) to.
+ */
+import { spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildCommitReport, type CommitReport, type FileChange, type FileHandler } from "@lorehub/core";
+import { runWorker, WorkerFailure } from "../../src/report/worker-runtime.ts";
+import { REPORT_FILE, type WorkerJob } from "../../src/report/protocol.ts";
+
+export const BASE = "c".repeat(64);
+export const SECRET = "SECRET-LORE-DIAGNOSTIC-7f3a";
+
+const mode = process.env.LOREHUB_FAKE_WORKER ?? "valid";
+const pids = process.env.LOREHUB_FAKE_PIDS;
+const forever = () => new Promise<never>(() => {});
+if (pids) appendFileSync(pids, `worker ${process.pid}\n`);
+
+/** A report like the real worker's, before the parent's diagnostic rules. */
+export async function fakeReport(job: WorkerJob, plain = false): Promise<CommitReport> {
+  const bytes = (s: string) => new TextEncoder().encode(s);
+  const loreFailure = new Error(`lore file write failed (code 5): ${SECRET} writing ${join(job.workDir, "content-3")} from ${job.url}`);
+  const version = (path: string, content: string | Error) => ({
+    path, contentId: `${"9".repeat(64)}-ctx`, size: async () => 10,
+    read: async () => { if (content instanceof Error) throw content; return bytes(content); },
+  });
+  const handler: FileHandler = {
+    id: "fake",
+    accepts: p => p.endsWith(".fake"),
+    diff: (_a, b) => new TextDecoder().decode(b) === "bad"
+      ? { status: "error", summary: [`Error: after: not readable (${SECRET} at offset 12)`], warnings: [], result: { status: "error", changes: [], warnings: [], error: SECRET } }
+      : { status: "ok", summary: ["Changed"], warnings: [], result: { status: "ok", changes: [], warnings: [] } },
+  };
+  return buildCommitReport({
+    source: { system: "lore", client: "@lore-vcs/sdk 0.14.0", server: job.url.replace(/\/[^/]*$/, ""), access: "temporary bare clone" },
+    repository: { id: job.repositoryId, name: "fake", url: job.url, defaultBranch: "main" },
+    revision: { id: job.revision, number: 2, parents: [BASE], base: BASE, requested: job.revision },
+    warnings: ["Content/Folder: directory added"],
+    changes: [
+      { path: "a.fake", kind: "added", contentChanged: true, after: version("a.fake", "x") },
+      { path: "b.fake", kind: "modified", contentChanged: true, before: version("b.fake", "x"), after: version("b.fake", loreFailure) },
+      { path: "c.fake", kind: "modified", contentChanged: true, before: version("c.fake", "x"), after: version("c.fake", "y") },
+      { path: "d.fake", kind: "modified", contentChanged: true, before: version("d.fake", "x"), after: version("d.fake", "bad") },
+      { path: "e.txt", kind: "modified", contentChanged: true, before: version("e.txt", "x"), after: version("e.txt", "y") },
+    ].filter(c => !plain || !["b.fake", "d.fake"].includes(c.path)) as FileChange[],
+  }, [handler], { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
+}
+
+async function run(job: WorkerJob): Promise<void> {
+  const write = (report: unknown) => writeFileSync(join(job.workDir, REPORT_FILE), JSON.stringify(report), { flag: "wx" });
+  switch (mode) {
+    case "hang": return forever();
+    case "hang-tree": {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      if (pids) appendFileSync(pids, `child ${child.pid}\n`);
+      return forever();
+    }
+    case "hold":
+      mkdirSync(join(job.workDir, "held"));
+      writeFileSync(join(job.workDir, "held", "file"), "x");
+      writeFileSync(join(job.workDir, "ready"), "");
+      return forever();
+    case "message":
+      process.send!({ hello: "parent" });
+      return forever();
+    case "crash": process.exit(3);
+    case "fail": throw new WorkerFailure("identity_mismatch", "fake mismatch");
+    case "big": return write({ padding: "x".repeat(job.maxStoredBytes + 1) });
+  }
+  const report = await fakeReport(job, mode === "plain");
+  if (mode === "wrong-repo") report.repository.id = "d".repeat(32);
+  if (mode === "wrong-revision") report.revision.id = "e".repeat(64);
+  if (mode === "wrong-base") report.revision.base = null;
+  if (mode === "malformed") (report.files[2].processing.output as { summary: unknown }).summary = "not a list";
+  if (mode.startsWith("leak:")) {
+    const what = mode.slice(5);
+    const leaked = { url: job.url, host: job.url.replace(/^lore:\/\//, "").replace(/\/.*$/, ""), workdir: job.workDir, home: homedir(), temp: tmpdir() }[what];
+    report.warnings.push(`Content/${what}: see ${leaked}`);
+  }
+  write(report);
+}
+
+if (process.send) runWorker(run, () => "internal_error");

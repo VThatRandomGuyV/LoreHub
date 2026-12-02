@@ -1,0 +1,57 @@
+/**
+ * The report generator's worker process. Started only by the parent (generate.ts), never
+ * by hand. It is the only generator process that loads the Lore SDK and parses asset bytes.
+ *
+ *   openRevision: a bare clone into the parent's work directory, then the identity checks
+ *                 (expected repository id right after the clone; the full hash resolves to
+ *                 itself) before anything is listed or read
+ *   buildCommitReport with the file and size budgets (sizes from the revision tree, before
+ *                 any content is downloaded)
+ *   report.json in the work directory
+ */
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildCommitReport, type CommitReport } from "@lorehub/core";
+import { LoreCallError, LoreErrorCodes, openRevision, RevisionOpenError } from "@lorehub/lore-client";
+import { HANDLERS } from "./handlers.ts";
+import { REPORT_FILE, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
+import { runWorker, WorkerFailure } from "./worker-runtime.ts";
+
+/** Codes whose `reason` carries operational text worth showing the operator. */
+const DIAGNOSED = new Set(["read_failed", "size_unknown", "handler_threw", "no_content"]);
+
+/** Builds the job's report. Exported so tests can run it in-process (observeLoreCalls). */
+export async function buildJobReport(job: WorkerJob, log: (line: string) => void = line => console.error(line)): Promise<CommitReport> {
+  log("worker: cloning the repository and checking its identity");
+  const open = await openRevision({ url: job.url, revision: job.revision }, { workDir: job.workDir, expectedRepositoryId: job.repositoryId, log });
+  try {
+    log(`worker: ${open.changes.length} changed files listed; comparing`);
+    const report = await buildCommitReport(open, HANDLERS, { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
+    for (const f of report.files) {
+      if (f.processing.code && DIAGNOSED.has(f.processing.code)) log(`worker: ${f.path}: ${f.processing.code}: ${f.processing.reason ?? ""}`);
+    }
+    return report;
+  } finally {
+    open.close();
+  }
+}
+
+export function classifyFailure(e: unknown): WorkerFailureCode {
+  if (e instanceof RevisionOpenError) return e.code;
+  if (e instanceof LoreCallError) {
+    if (e.code === LoreErrorCodes.DISCONNECTED) return "lore_unavailable";
+    if (e.operation === "repository clone" && (e.code === LoreErrorCodes.NOT_FOUND || e.code === LoreErrorCodes.REPOSITORY_NOT_FOUND)) return "repository_not_found";
+    return "lore_error";
+  }
+  return "internal_error";
+}
+
+async function run(job: WorkerJob): Promise<void> {
+  const report = await buildJobReport(job);
+  const text = JSON.stringify(report);
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > job.maxStoredBytes) throw new WorkerFailure("report_too_large", `the report is ${bytes} bytes, more than ${job.maxStoredBytes}`);
+  writeFileSync(join(job.workDir, REPORT_FILE), text, { flag: "wx" });
+}
+
+if (process.send) runWorker(run, classifyFailure);

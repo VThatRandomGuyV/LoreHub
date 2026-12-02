@@ -1,0 +1,14 @@
+{
+  "name": "@lorehub/report-store",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The stored semantic report contract: key layout, trusted filesystem store, bounded reads, locks, publication and validation. Shared by the report generator and the API.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@lorehub/core": "0.0.0"
+  }
+}

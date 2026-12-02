@@ -6,7 +6,8 @@
   "type": "module",
   "license": "AGPL-3.0-only",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./server-url": "./src/server-url.ts"
   },
   "dependencies": {
     "@lore-vcs/sdk": "0.14.0",

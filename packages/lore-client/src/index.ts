@@ -6,8 +6,8 @@
  * Also the read-only repository browsing operations (LoreBrowser) behind the
  * repository browser. sdk.ts is the only module that calls the SDK.
  */
-export { openRevision, listChanges } from "./revision.ts";
-export type { LoreTarget, OpenRevision, ListedChanges, RootFile } from "./revision.ts";
+export { openRevision, listChanges, readWritten, RevisionOpenError } from "./revision.ts";
+export type { LoreTarget, OpenRevision, OpenRevisionOptions, ListedChanges, RootFile } from "./revision.ts";
 export { classify, LoreFileAction } from "./classify.ts";
 export type { ClassifiedFile, OtherEntry } from "./classify.ts";
 export { LoreSession, LoreCallError, LoreErrorCodes, observeLoreCalls } from "./sdk.ts";
@@ -20,5 +20,5 @@ export type {
 } from "./browse.ts";
 export { BrowseError } from "./errors.ts";
 export type { BrowseErrorCode } from "./errors.ts";
-export { canonicalServerUrl, serverKey } from "./mirrors.ts";
+export { canonicalServerUrl, serverKey, parseRepositoryUrl } from "./server-url.ts";
 export type { ServerTarget } from "./mirrors.ts";

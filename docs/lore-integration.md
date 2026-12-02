@@ -14,6 +14,10 @@ npm run lore -- report --instance C:/path/to/a/lore/working-tree            # cu
 The report goes to stdout. Exit code 0 means status `ok` or `partial`, 1 means
 `error` (the revision's changes could not be listed), 2 means a usage error.
 
+With `--store`, the report is generated in a separate worker process, with
+processing budgets, and published to a report store instead: see
+[report-generator.md](report-generator.md).
+
 ## Packages
 
 | Package | Role | Depends on |
@@ -21,7 +25,8 @@ The report goes to stdout. Exit code 0 means status `ok` or `partial`, 1 means
 | `packages/core` | Contracts: `FileChange`, `FileHandler`, `CommitReport`, and `buildCommitReport`, which dispatches each changed file to the first handler that accepts it. Knows no VCS and no file format. | nothing |
 | `packages/lore-client` | Reads a Lore revision as `FileChange`s through the official SDK. The only code that knows Lore. | core (types), `@lore-vcs/sdk` |
 | `packages/uasset-diff` | The `.uasset` differ, plus `uassetHandler`, its adapter to the `FileHandler` contract. | core (types only, erased at run time) |
-| `apps/cli` | `lorehub-diff` (unchanged) and `lorehub-lore`, which wires lore-client, core and the uasset handler together. | all three |
+| `packages/report-store` | The stored semantic report contract (store layout, trust checks, bounded reads, lock, publication, validation), shared by the generator and the future API. | core |
+| `apps/cli` | `lorehub-diff` (unchanged) and `lorehub-lore`, which wires lore-client, core and the uasset handler together (and, with `--store`, report-store). | all four |
 
 The differ does not depend on Lore: `lorehub-diff`, `diffFiles` and
 `diffBytes` work with no SDK installed.
@@ -109,6 +114,12 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
     this content (for example, a material asset).
   - `error`: content could not be read, or the handler failed. `reason` says
     which.
+
+  Every outcome except `diffed` also has a `code` (additive in v1; see
+  `ProcessingCode` in core): `added`, `removed`, `unchanged`, `no_handler`,
+  `handler_unsupported`, `no_content`, `read_failed`, `file_limit`,
+  `size_limit`, `size_unknown`, `handler_threw`, `handler_error`. The last
+  three limit codes appear only when budgets are given (`--store`).
 - `status`: `ok`; `partial` (any file with status `error`, a handler result
   that is itself partial, or an entry Lore reported that LoreHub could not
   classify); or `error` (the changes could not be listed: unknown revision or
@@ -157,7 +168,9 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
   tested (a local demo server and a remote LAN server); a server that requires
   login has not.
 - **Contents are read whole into memory**, one file at a time, through a temp
-  file. There is no size limit or streaming.
+  file, with no streaming. Without `--store` there is no size limit; with it,
+  files over the size limit are not downloaded (see
+  [report-generator.md](report-generator.md)).
 - **No retries.** A Lore failure is reported once, with Lore's error code and
   message.
 - **Handlers are chosen by path** (`.uasset`/`.umap` today). Everything else is
