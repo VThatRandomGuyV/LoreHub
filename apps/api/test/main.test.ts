@@ -56,3 +56,15 @@ test("a port already in use fails startup and releases the data directory", asyn
   await assert.rejects(startApi(config, "silent"), /EADDRINUSE/);
   assert.equal(existsSync(lock), false);
 });
+
+test("a failure while building the server releases the data directory, and the next start succeeds", async t => {
+  const port = await freePort();
+  const { config, lock } = setup(t, port);
+  // An unknown log level makes Fastify's constructor throw, after LoreBrowser.open took the lock.
+  await assert.rejects(startApi(config, "no-such-level"), /no-such-level/);
+  assert.equal(existsSync(lock), false, "the lock was released");
+  const api = await startApi(config, "silent");
+  assert.equal(await health(api.url, `127.0.0.1:${port}`), 200);
+  await api.stop();
+  assert.equal(existsSync(lock), false);
+});

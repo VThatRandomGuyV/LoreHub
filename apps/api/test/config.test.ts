@@ -49,6 +49,15 @@ test("invalid values and unknown keys are refused", () => {
     [{ servers: [{ id: "a" }] }, /servers\[0\].url/],
     [{ servers: [{ id: "a", url: "lore://h:1", label: "" }] }, /label/],
     [{ ...minimal, limits: [] }, /limits must be an object/],
+    [{ ...minimal, listen: null }, /listen must not be null/],
+    [{ ...minimal, listen: { host: null } }, /listen.host must not be null/],
+    [{ ...minimal, listen: { port: null } }, /listen.port must not be null/],
+    [{ ...minimal, dataDir: null }, /dataDir must not be null/],
+    [{ ...minimal, limits: null }, /limits must not be null/],
+    [{ ...minimal, limits: { maxBlobBytes: null } }, /limits.maxBlobBytes must not be null/],
+    [{ servers: [{ id: "a", url: "lore://h:1", label: null }] }, /servers\[0\].label must not be null/],
+    [{ servers: null }, /at least one Lore server/],
+    [{ servers: [{ id: null, url: "lore://h:1" }] }, /servers\[0\].id must be a string/],
   ];
   for (const [json, message] of bad) assert.throws(() => parseConfig(json, base), (e: unknown) => e instanceof ConfigError && message.test(e.message), message.source);
 });

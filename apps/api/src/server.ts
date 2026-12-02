@@ -10,12 +10,15 @@
  *   rebinding. The listen host itself is checked by the configuration.
  * - Errors are always `{ error: { code, message } }` with client-safe messages.
  *   Lore's diagnostic detail, which may contain local paths, goes to the log only.
- * - Responses for a fixed revision hash are immutable; everything else, and every
- *   error, is `no-store`.
+ * - Every response, errors included, is `Cache-Control: no-store`. URLs name
+ *   repositories and servers by name and id, which can later point at a different
+ *   repository (replaced under the same name) or server (reconfigured), so no
+ *   response may be cached under its URL in this milestone, even for a fixed hash.
+ *   Responses still carry the repository id they were read from.
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, BranchSummary, ErrorCode, Health, HistoryPage, RepositoryDetail, RepositoryIdHeader, RepositorySummary,
+  ApiError, BranchList, BranchSummary, ErrorCode, Health, HistoryPage, RepositoryDetail, RepositoryIdHeader, RepositorySummary,
   ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
 } from "@lorehub/api-types";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode } from "@lorehub/lore-client";
@@ -26,7 +29,7 @@ export interface RepositoryBrowser {
   stats(): { running: number; queued: number; timedOutStillRunning: number };
   repositories(server: string): Promise<RepositorySummary[]>;
   repository(server: string, name: string): Promise<RepositoryDetail>;
-  branches(server: string, name: string): Promise<{ repositoryId: string; branches: BranchSummary[] }>;
+  branches(server: string, name: string): Promise<BranchList>;
   resolveBranch(server: string, name: string, branch: string): Promise<ResolvedBranch>;
   history(server: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number }): Promise<HistoryPage>;
   revision(server: string, name: string, revision: string): Promise<RevisionDetail>;
@@ -43,7 +46,6 @@ export interface ServerOptions {
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
-const IMMUTABLE = "private, max-age=31536000, immutable";
 const NO_STORE = "no-store";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -136,6 +138,15 @@ function fileName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+/**
+ * A `filename*` value per RFC 8187: `UTF-8''` then the name's UTF-8 bytes, with every
+ * byte outside attr-char percent-encoded. encodeURIComponent leaves `'`, `(`, `)` and `*`
+ * unencoded, which attr-char does not allow.
+ */
+export function rfc8187(name: string): string {
+  return "UTF-8''" + encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 // ---------------------------------------------------------------- server
 
 export function buildServer(options: ServerOptions): FastifyInstance {
@@ -177,8 +188,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return sendError(reply, "internal_error", "unexpected server error");
   });
 
-  const immutable = (reply: FastifyReply) => reply.header("cache-control", IMMUTABLE);
-
   app.get("/api/health", async (): Promise<Health> => {
     const s = browser.stats();
     return { ok: true, loreCallsRunning: s.running, loreCallsQueued: s.queued, timedOutStillRunning: s.timedOutStillRunning };
@@ -192,36 +201,33 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/api/repos/:server/:repo", async (req): Promise<RepositoryDetail> =>
     browser.repository(params(req).server, params(req).repo));
 
-  app.get("/api/repos/:server/:repo/branches", async (req): Promise<BranchSummary[]> =>
-    (await browser.branches(params(req).server, params(req).repo)).branches);
+  app.get("/api/repos/:server/:repo/branches", async (req): Promise<BranchList> =>
+    browser.branches(params(req).server, params(req).repo));
 
   app.get("/api/repos/:server/:repo/resolve", async (req): Promise<ResolvedBranch> => {
     const branch = stringParam(query(req).branch, "branch");
     return browser.resolveBranch(params(req).server, params(req).repo, branch);
   });
 
-  app.get("/api/repos/:server/:repo/history/:rev", async (req, reply): Promise<HistoryPage> => {
+  app.get("/api/repos/:server/:repo/history/:rev", async (req): Promise<HistoryPage> => {
     const rev = hashParam(params(req).rev, "revision");
     const cursorValue = optionalString(query(req).cursor, "cursor");
     const cursor = cursorValue === undefined ? null : hashParam(cursorValue, "cursor");
     const limit = limitQuery(query(req).limit);
     const page = await browser.history(params(req).server, params(req).repo, rev, { cursor, limit });
-    immutable(reply);
     return page;
   });
 
-  app.get("/api/repos/:server/:repo/revisions/:rev", async (req, reply): Promise<RevisionDetail> => {
+  app.get("/api/repos/:server/:repo/revisions/:rev", async (req): Promise<RevisionDetail> => {
     const rev = hashParam(params(req).rev, "revision");
     const detail = await browser.revision(params(req).server, params(req).repo, rev);
-    immutable(reply);
     return detail;
   });
 
-  app.get("/api/repos/:server/:repo/tree/:rev", async (req, reply): Promise<TreeListing> => {
+  app.get("/api/repos/:server/:repo/tree/:rev", async (req): Promise<TreeListing> => {
     const rev = hashParam(params(req).rev, "revision");
     const path = pathQuery(query(req).path, true);
     const listing = await browser.tree(params(req).server, params(req).repo, rev, path);
-    immutable(reply);
     return listing;
   });
 
@@ -229,10 +235,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const rev = hashParam(params(req).rev, "revision");
     const path = pathQuery(query(req).path, false);
     const blob = await browser.blob(params(req).server, params(req).repo, rev, path);
-    immutable(reply);
     // Repository content is untrusted: never let a browser interpret it.
     reply.header("content-security-policy", "default-src 'none'; sandbox");
-    reply.header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(fileName(path))}`);
+    reply.header("content-disposition", `attachment; filename*=${rfc8187(fileName(path))}`);
     reply.header(REPOSITORY_ID_HEADER, blob.repositoryId);
     return reply.type("application/octet-stream").send(Buffer.from(blob.bytes.buffer, blob.bytes.byteOffset, blob.bytes.byteLength));
   });

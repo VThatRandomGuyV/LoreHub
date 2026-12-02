@@ -26,9 +26,13 @@ LOREHUB_CONFIG=lorehub.config.json npm run api
 | `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.
+An explicit `null` is refused too; only a key that is left out takes the default.
 The whole configuration, limits included, is checked before the data
 directory is touched. Exit codes: 2 for a missing or invalid configuration,
-1 when startup fails (data directory in use, port taken, invalid limits).
+1 when startup fails (data directory in use, the server can't be built, port
+taken, invalid limits). Once the data directory is locked, any later startup
+failure closes the browser and releases the lock again, so the next start isn't
+blocked.
 
 ### Shutdown
 
@@ -64,7 +68,8 @@ graceful path (`startApi().stop()`) is covered by tests.
 - **File content is untrusted:** `/blob` always sends
   `application/octet-stream`, `X-Content-Type-Options: nosniff`,
   `Content-Security-Policy: default-src 'none'; sandbox` and
-  `Content-Disposition: attachment`.
+  `Content-Disposition: attachment` with the file name encoded per RFC 8187
+  (`filename*=UTF-8''...`, every byte outside attr-char percent-encoded).
 - **Error messages are client-safe:** Lore's diagnostic detail, which may
   contain local paths, is logged and never sent.
 - No request body is accepted (1 KiB body limit), and only GET (and the HEAD
@@ -76,34 +81,45 @@ All under `/api`, read only. `rev` and `cursor` are full 64-character
 lower-case hashes. Branch names and paths go in query parameters. Each
 parameter may be given once.
 
-| Endpoint | Response (`@lorehub/api-types`) | Cache |
-|---|---|---|
-| `GET /health` | `Health`: Lore operations running, queued, and timed out but still running | `no-store` |
-| `GET /servers` | `ServerSummary[]` | `no-store` |
-| `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name | `no-store` |
-| `GET /repos/{server}/{repo}` | `RepositoryDetail` | `no-store` |
-| `GET /repos/{server}/{repo}/branches` | `BranchSummary[]`, default first | `no-store` |
-| `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch` | `no-store` |
-| `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) | immutable |
-| `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` | immutable |
-| `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) | immutable |
-| `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes; header `X-LoreHub-Repository-Id` | immutable |
+| Endpoint | Response (`@lorehub/api-types`) |
+|---|---|
+| `GET /health` | `Health`: Lore operations running, queued, and timed out but still running |
+| `GET /servers` | `ServerSummary[]` |
+| `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name |
+| `GET /repos/{server}/{repo}` | `RepositoryDetail` |
+| `GET /repos/{server}/{repo}/branches` | `BranchList`: `{ repositoryId, branches }`, default branch first |
+| `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch` |
+| `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) |
+| `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` |
+| `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) |
+| `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes; header `X-LoreHub-Repository-Id` |
 
-"Immutable" is `Cache-Control: private, max-age=31536000, immutable`, an HTTP
-header for the browser; there is no server-side cache. Every error is
-`no-store`. The Lore calls behind each endpoint are listed in
-`docs/lore-browser-client.md`.
+The Lore calls behind each endpoint are listed in `docs/lore-browser-client.md`.
+
+**Caching:** every response, errors included, is `Cache-Control: no-store`, and
+there is no server-side cache. A revision hash pins the content, but the URL
+names the repository by name and the server by configured id. A repository can
+be replaced under the same name, and a server id can be reconfigured to point
+elsewhere; an HTTP cache keyed on the URL would then serve the old
+repository's content. Responses keep the repository's identity (below) so a
+client can check what it got. Revisit caching once URLs carry a key that is
+stable across both kinds of change.
 
 **History paging:** a page starts at `cursor`, or at `rev`, and includes it.
 Follow `nextCursor` for older pages. Pages depend only on their start hash, so
-they don't shift when someone pushes. A branch's history is
+they don't shift when someone pushes. **A cursor is not checked to be an
+ancestor of `rev`.** The page is the history of whatever revision the cursor
+names, and `anchor` only echoes `rev`. A hand-made cursor therefore shows that
+revision's true history, not the anchor's; it can't show anything that isn't
+in the repository. A branch's history is
 `/resolve?branch=` followed by `/history/{revision}`.
 
-**Repository identity:** URLs name repositories by name. Responses for a hash
-carry `repositoryId` (`HistoryPage`, `RevisionDetail`, `TreeListing`,
-`ResolvedBranch`, and the blob header), and repository listings carry `id`. A
-client can therefore tell a cached response from a repository that was later
-replaced under the same name.
+**Repository identity:** every response about one repository carries its Lore
+repository id: `id` in `RepositorySummary` and `RepositoryDetail`;
+`repositoryId` in `BranchList`, `ResolvedBranch`, `HistoryPage`,
+`RevisionDetail` and `TreeListing`; and the `X-LoreHub-Repository-Id` header on
+blobs. A client can check that consecutive responses came from the same
+repository.
 
 ## Errors
 
@@ -142,13 +158,13 @@ lore-client.
 - **`config.test.ts`:**
   - defaults, and the example file;
   - only loopback listen hosts;
-  - unknown keys and invalid values;
+  - unknown keys, invalid values and explicit nulls;
   - `main` exits with 2 or 1 before creating a data directory.
 - **`server.test.ts`:** through Fastify's `inject` with a fake browser:
   - the peer address and Host checks (unknown routes too), and a real socket
     with a foreign Host header;
-  - each endpoint's call and cache headers;
-  - blob headers;
+  - each endpoint's call, and `no-store` on every response;
+  - blob headers, and RFC 8187 file name encoding;
   - 400 before any browser call;
   - every error code's status, `no-store` and `Retry-After`;
   - 500 and 404 handling.
@@ -160,6 +176,8 @@ lore-client.
   - a real listen;
   - a second instance on the same data directory refused;
   - an idempotent `stop()` releasing the lock;
+  - a failure while building the server releasing the lock, then a successful
+    start;
   - a port in use failing startup and releasing the lock.
 - **`api-live.test.ts`**, with `LOREHUB_LORE_URL`: navigation from repository
   list to branch, history pages, folder listing, file bytes and revision

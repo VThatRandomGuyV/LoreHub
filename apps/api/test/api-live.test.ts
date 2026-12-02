@@ -50,7 +50,7 @@ describe("live: the browser API against a Lore server", { skip }, () => {
     assert.equal(resolved.repositoryId, mine.id);
 
     const history = await get(`${base()}/history/${resolved.revision}?limit=1`);
-    assert.equal(history.headers["cache-control"], "private, max-age=31536000, immutable");
+    assert.equal(history.headers["cache-control"], "no-store");
     const page = history.json() as HistoryPage;
     assert.deepEqual([page.revisions[0].number, page.revisions[0].message], [2, "LoreHub test: one change of every kind"]);
     const older = (await get(`${base()}/history/${resolved.revision}?limit=1&cursor=${page.nextCursor}`)).json() as HistoryPage;
