@@ -2,8 +2,8 @@
  * The browser's server-owned bare clones ("mirrors"). See
  * docs/design/repository-browser.md, section 3, rules 1 to 6.
  *
- * - One process owns the data directory, under an exclusive lock file. A lock
- *   left by a process that no longer runs on this host is recovered.
+ * - One process owns the data directory, under an exclusive lock file. An
+ *   existing lock is never taken over automatically (fail closed).
  * - A clone lives at `clones/<serverKey>/<repositoryId>/`: a hash of the
  *   canonical server URL and the Lore repository id (32 hex characters). Names
  *   and paths from requests never become filesystem paths.
@@ -19,7 +19,7 @@
  *   it), and it is deleted and recreated once no operation is using it.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { BrowseError } from "./errors.ts";
@@ -63,7 +63,7 @@ interface LockContent { pid: number; hostname: string; startedAt: string; token:
 export interface LockEnvironment {
   pid: number;
   hostname: string;
-  /** Whether a process with this id runs on this host. */
+  /** Whether a process with this id runs on this host. Used only to word the "in use" error. */
   isAlive(pid: number): boolean;
 }
 
@@ -80,18 +80,13 @@ export const defaultLockEnvironment: LockEnvironment = {
   },
 };
 
-/** How old an unreadable lock file must be before it is treated as left by a crash during its creation. */
-const UNREADABLE_LOCK_GRACE_MS = 10_000;
-
 /**
- * Exclusive ownership of a data directory by one process, through `lorehub.lock`
- * (created with O_EXCL). A lock whose process is gone from this host is stale and
- * is recovered. A lock from another host, or from a live process, is never taken over.
- *
- * Residual race: two processes recovering the same stale lock at the same moment can
- * both pass. Recovery renames the stale file aside and re-checks it to make this
- * unlikely; and should it happen, Lore's own claims on each clone's stores make the
- * second process wait rather than corrupt data (docs/lore-sdk-browsing.md, experiment 5).
+ * Exclusive ownership of a data directory by one process, through `lorehub.lock`,
+ * created with O_EXCL. Fails closed: an existing lock file is never taken over
+ * automatically, even when its process seems gone, because no cross-platform
+ * primitive available here makes taking over a stale lock race-free. The error says
+ * who holds the lock and whether that process still seems to run on this host; an
+ * operator who has checked deletes the file by hand.
  */
 export class DataDirLock {
   readonly path: string;
@@ -107,31 +102,22 @@ export class DataDirLock {
     mkdirSync(dataDir, { recursive: true });
     const path = join(dataDir, LOCK_FILE);
     const content: LockContent = { pid: env.pid, hostname: env.hostname, startedAt: new Date().toISOString(), token: randomBytes(16).toString("hex") };
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (tryCreate(path, content)) return new DataDirLock(path, content.token);
-      const existing = readLock(path);
-      if (existing === "missing") continue; // released meanwhile: try again
-      const stale = staleReason(path, existing, env);
-      if (!stale) throw lockHeld(existing);
-      // Rename the stale lock aside, then confirm what was renamed is what was judged stale.
-      const aside = `${path}.stale-${env.pid}-${randomBytes(4).toString("hex")}`;
-      try {
-        renameSync(path, aside);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // someone else recovered it
-        throw e;
-      }
-      const renamed = readLock(aside);
-      if (JSON.stringify(renamed) !== JSON.stringify(existing)) {
-        // A fresh lock replaced the stale one in between: put it back and give up.
-        if (!existsSync(path)) renameSync(aside, path);
-        throw lockHeld(renamed === "missing" || renamed === "unreadable" ? existing : renamed);
-      }
-      rmSync(aside, { force: true });
-      if (tryCreate(path, content)) return new DataDirLock(path, content.token);
-      throw lockHeld(readLock(path));
+    let fd: number;
+    try {
+      fd = openSync(path, "wx");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") throw lockHeld(path, readLock(path), env);
+      throw e;
     }
-    throw lockHeld(readLock(path));
+    try {
+      writeFileSync(fd, JSON.stringify(content));
+    } catch (e) {
+      closeSync(fd);
+      rmSync(path, { force: true });
+      throw e;
+    }
+    closeSync(fd);
+    return new DataDirLock(path, content.token);
   }
 
   /** Releases the lock if this process still holds it. Safe to call more than once. */
@@ -141,22 +127,6 @@ export class DataDirLock {
     const current = readLock(this.path);
     if (typeof current === "object" && current.token === this.token) rmSync(this.path, { force: true });
   }
-}
-
-function tryCreate(path: string, content: LockContent): boolean {
-  let fd: number;
-  try {
-    fd = openSync(path, "wx");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw e;
-  }
-  try {
-    writeFileSync(fd, JSON.stringify(content));
-  } finally {
-    closeSync(fd);
-  }
-  return true;
 }
 
 function readLock(path: string): LockContent | "missing" | "unreadable" {
@@ -174,24 +144,20 @@ function readLock(path: string): LockContent | "missing" | "unreadable" {
   return "unreadable";
 }
 
-function staleReason(path: string, lock: LockContent | "unreadable", env: LockEnvironment): string | null {
-  if (lock === "unreadable") {
-    // Created but not yet written, or a crash in between. Only old enough files are stale.
-    try {
-      return Date.now() - statSync(path).mtimeMs > UNREADABLE_LOCK_GRACE_MS ? "unreadable lock file" : null;
-    } catch {
-      return null;
-    }
+function lockHeld(path: string, lock: LockContent | "missing" | "unreadable", env: LockEnvironment): Error {
+  let who: string;
+  let hint: string;
+  if (typeof lock !== "object") {
+    who = "another process (the lock file is unreadable)";
+    hint = "If no LoreHub server is using this data directory, delete the lock file and start again.";
+  } else {
+    who = `process ${lock.pid} on ${lock.hostname}, since ${lock.startedAt}`;
+    const sameHost = lock.hostname === env.hostname;
+    hint = sameHost && lock.pid !== env.pid && !env.isAlive(lock.pid)
+      ? `That process no longer seems to run on this host. If no LoreHub server is using this data directory, delete the lock file and start again.`
+      : `Stop that server first. Delete the lock file only if you are sure no LoreHub server is using this data directory.`;
   }
-  if (lock.hostname !== env.hostname) return null; // can't tell whether a process on another host runs
-  if (lock.pid === env.pid) return null; // this process already holds it
-  return env.isAlive(lock.pid) ? null : `process ${lock.pid} no longer runs`;
-}
-
-function lockHeld(lock: LockContent | "missing" | "unreadable"): Error {
-  const who = typeof lock === "object" ? `process ${lock.pid} on ${lock.hostname}, since ${lock.startedAt}` : "another process";
-  return new Error(`the LoreHub data directory is in use by ${who}. Only one LoreHub server may use a data directory. ` +
-    `If that process is gone, delete ${LOCK_FILE} in the data directory.`);
+  return new Error(`the LoreHub data directory is in use by ${who}. Only one LoreHub server may use a data directory. ${hint} Lock file: ${path}`);
 }
 
 // ---------------------------------------------------------------- clones
@@ -262,6 +228,10 @@ export class MirrorStore {
   private readonly sdkVersion: string;
   private readonly log: (message: string) => void;
   private readonly entries = new Map<string, Entry>();
+  private readonly creations = new Set<Promise<void>>();
+  private active = 0;
+  private closing: Promise<void> | null = null;
+  private idle: (() => void) | null = null;
 
   private constructor(dataDir: string, lock: DataDirLock, options: MirrorStoreOptions) {
     this.dataDir = dataDir;
@@ -289,9 +259,35 @@ export class MirrorStore {
     }
   }
 
-  /** Releases the data directory lock. Clones stay on disk for the next start. */
-  close(): void {
-    this.lock.release();
+  /**
+   * Refuses new use at once, waits until no clone creation and no operation is using
+   * a clone, then releases the data directory lock. Clones stay on disk for the next
+   * start. Idempotent: every call returns the same promise.
+   */
+  close(): Promise<void> {
+    if (!this.closing) {
+      this.closing = (async () => {
+        while (this.active > 0 || this.creations.size > 0) {
+          await Promise.allSettled([...this.creations]);
+          if (this.active > 0) await new Promise<void>(resolve => { this.idle = resolve; });
+        }
+        this.lock.release();
+      })();
+    }
+    return this.closing;
+  }
+
+  get closed(): boolean {
+    return this.closing !== null;
+  }
+
+  private release(): void {
+    this.active--;
+    if (this.active === 0 && this.idle) {
+      const idle = this.idle;
+      this.idle = null;
+      idle();
+    }
   }
 
   /** Operations currently using each clone, by `<serverKey>/<repositoryId>`. */
@@ -302,8 +298,20 @@ export class MirrorStore {
   /**
    * Run `fn` with the ready clone of `repository` on `server`, creating it on first use.
    * The clone's in-flight count covers all of `fn`, including its cleanup.
+   *
+   * `check` is the requesting operation's guard. It runs before a new creation starts
+   * and again before `fn`, so an operation whose caller timed out starts neither.
+   *
+   * Creation is shared and runs to completion once started: the clone call, the
+   * identity check (`repositoryInfo` on the new clone, a local call) and the completion
+   * record. It is not guarded by any one requester, because stopping between the clone
+   * and the check would only leave a directory to delete and clone again, and other
+   * requesters may be waiting for it. Its native work stays counted against the
+   * limiter: the requester that started it waits for it to settle, holding its slot,
+   * even after its own caller timed out. close() also waits for it.
    */
-  async use<T>(server: ServerTarget, repository: { id: string; name: string }, fn: (mirror: Mirror) => Promise<T>): Promise<T> {
+  async use<T>(server: ServerTarget, repository: { id: string; name: string }, fn: (mirror: Mirror) => Promise<T>, check: () => void = () => {}): Promise<T> {
+    if (this.closing) throw new BrowseError("busy", "LoreHub is shutting down");
     if (!REPOSITORY_ID_PATTERN.test(repository.id)) throw new BrowseError("lore_error", "Lore returned an unexpected repository id", { detail: repository.id });
     const canonical = canonicalServerUrl(server.url);
     const key = `${serverKey(server.url)}/${repository.id}`;
@@ -316,19 +324,25 @@ export class MirrorStore {
       if (entry) throw new BrowseError("lore_error", "this repository's clone is being recovered after a failed release; try again later", { detail: entry.suspectDetail });
     }
     if (!entry) {
+      check();
       entry = { key, path, state: "creating", inFlight: 0 };
       const created = entry;
-      created.creation = this.create(created, canonical, repository).then(
+      const creation = this.create(created, canonical, repository).then(
         () => { created.state = "ready"; created.creation = undefined; },
         e => { if (this.entries.get(key) === created) this.entries.delete(key); throw e; },
       );
+      created.creation = creation;
+      this.creations.add(creation);
+      creation.then(() => this.creations.delete(creation), () => this.creations.delete(creation));
       this.entries.set(key, created);
     }
     if (entry.creation) await entry.creation;
     if (entry.state !== "ready") throw new BrowseError("lore_error", "this repository's clone is being recovered after a failed release; try again later", { detail: entry.suspectDetail });
+    check();
 
     const used = entry;
     used.inFlight++;
+    this.active++;
     try {
       return await fn({
         path: used.path,
@@ -338,6 +352,7 @@ export class MirrorStore {
     } finally {
       used.inFlight--;
       if (used.state === "suspect") this.tryRemoveSuspect(used);
+      this.release();
     }
   }
 

@@ -44,8 +44,8 @@ describe("live: browsing the seeded test repository", { skip }, () => {
     main = (await browser.resolveBranch("test", repo, "main")).revision;
     r1 = (await browser.history("test", repo, main, { limit: 2 })).revisions[1].revision;
   });
-  after(() => {
-    browser?.close();
+  after(async () => {
+    await browser?.close();
     rmSync(dataDir, { recursive: true, force: true }); // throws if a handle left the clone's files locked
   });
 
@@ -67,7 +67,8 @@ describe("live: browsing the seeded test repository", { skip }, () => {
   });
 
   test("branches: main is the default, and resolves to the head of the seeded history", async () => {
-    const branches = await browser.branches("test", repo);
+    const { repositoryId, branches } = await browser.branches("test", repo);
+    assert.match(repositoryId, /^[0-9a-f]{32}$/);
     assert.equal(branches[0].name, "main");
     assert.equal(branches[0].isDefault, true);
     assert.equal(branches[0].latestRevision, main);
@@ -171,7 +172,7 @@ describe("live: clone lifecycle", { skip }, () => {
       const notes = await browser.blob("test", repo, head, "Docs/notes.txt");
       assert.equal(notes.size, 49);
     } finally {
-      browser.close();
+      await browser.close();
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
@@ -185,7 +186,7 @@ describe("live: clone lifecycle", { skip }, () => {
       await rejectsWith(browser.tree("test", repo, head, "Docs/notes.txt"), "not_a_directory");
       await rejectsWith(browser.blob("test", repo, head, "Docs"), "not_a_file");
     } finally {
-      browser.close();
+      await browser.close();
     }
     rmSync(dataDir, { recursive: true }); // EBUSY on Windows if a storage handle or tree were left open
     assert.equal(existsSync(dataDir), false);
@@ -196,19 +197,19 @@ describe("live: clone lifecycle", { skip }, () => {
     try {
       const first = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] });
       const info = await first.repository("test", repo);
-      first.close();
+      await first.close();
       const record = join(dataDir, "clones", serverKey(server), info.id, "lorehub-clone.json");
       const createdAt = JSON.parse(readFileSync(record, "utf8")).createdAt;
 
       const second = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] });
       await second.repository("test", repo);
-      second.close();
+      await second.close();
       assert.equal(JSON.parse(readFileSync(record, "utf8")).createdAt, createdAt, "reused");
 
       rmSync(record); // as if creation had been interrupted
       const third = LoreBrowser.open({ dataDir, servers: [{ id: "test", url: server }] });
       await third.repository("test", repo);
-      third.close();
+      await third.close();
       assert.notEqual(JSON.parse(readFileSync(record, "utf8")).createdAt, createdAt, "recreated");
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
@@ -228,7 +229,7 @@ describe("live: a Lore-staged move", { skip: skip || (!MOVE_URL && "set LOREHUB_
       assert.ok(moves.length > 0, `expected a move in ${JSON.stringify(d.changes)}`);
       for (const m of moves) assert.ok(m.previousPath && m.previousPath !== m.path);
     } finally {
-      browser.close();
+      await browser.close();
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
@@ -269,7 +270,7 @@ describe("live: freshness after a push (scratch repository only)", {
       const again = await browser.history("s", repo, before.revision, { limit: 3 });
       assert.deepEqual(again.revisions.map(r => r.revision), beforePage.revisions.map(r => r.revision), "pages from an older anchor never shift");
     } finally {
-      browser.close();
+      await browser.close();
       rmSync(dataDir, { recursive: true, force: true });
       rmSync(work, { recursive: true, force: true });
     }

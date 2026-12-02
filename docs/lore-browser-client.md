@@ -23,13 +23,19 @@ The differ, core and CLI are unchanged in behaviour.
 
 ```ts
 const browser = LoreBrowser.open({ dataDir, servers: [{ id: "local", url: "lore://127.0.0.1:41337" }], limits });
+// ...
+await browser.close();
 ```
+
+`open` checks the whole configuration (data directory, server ids and URLs,
+every limit) before it creates or locks anything, and throws on the first
+problem.
 
 | Method | Lore calls |
 |---|---|
 | `repositories(server)` | `repositoryList` (no clone) |
 | `repository(server, name)` | `repositoryInfo` on the clone |
-| `branches(server, name)` | `repositoryInfo` (default branch name, local) and `branchList`, keeping server entries (location 1) only, archived excluded |
+| `branches(server, name)` → `{ repositoryId, branches }` | `repositoryInfo` (default branch name, local) and `branchList`, keeping server entries (location 1) only, archived excluded |
 | `resolveBranch(server, name, branch)` | `branchList`, location 1 |
 | `history(server, name, anchor, { cursor, limit })` | `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })` |
 | `revision(server, name, hash)` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (`revisionInfo` with delta for a first revision). No content. |
@@ -40,8 +46,10 @@ Any call may first make the clone (`repositoryClone`, bare, own store, then
 `repositoryInfo` to check its id), and look up the name (`repositoryList`) when
 the name map is stale.
 
-- Every result carries `repositoryId`, so the API can bind cached responses to
-  the repository rather than only its name.
+- Every result carries the Lore repository id, so the API can bind cached
+  responses to the repository rather than only its name. It is `id` on
+  `repositories()` entries and on `repository()`, and `repositoryId` on every
+  other result.
 - Revisions are full 64-character hashes. Revision numbers repeat across
   branches and are for display only.
 - Paths are relative and `/`-separated. Paths with a leading `/`, `\`, NUL, or
@@ -70,18 +78,32 @@ the name map is stale.
 
 ### Lock
 
-The lock file is created with `O_EXCL`. Another live process on the same host,
-or a lock from another host, is never taken over: the open fails, and the
-message names the holder. A lock whose process no longer runs on this host is
-stale and is recovered. So is an unreadable lock file older than 10 s.
-Recovery renames the stale file aside, checks that the renamed file is the
-one judged stale, then creates a new lock. If two processes recover the same
-stale lock at the same moment, both can still pass. Lore's own store claims
-then make the second wait rather than corrupt anything (findings, experiment 5).
+The lock file is created with `O_EXCL` and holds the owner's process id, host,
+start time and a random token. The lock **fails closed**: an existing lock file
+is never taken over automatically, whoever wrote it. Taking over a stale lock
+can't be made race-free with the cross-platform file operations available, and
+two owners would share LoreHub's temp files, clone deletion and completion
+records, which Lore's own store locks don't protect.
+
+When the lock is held, `open` fails with a message naming the holder (process,
+host, start time) and the lock file. If the holder is on this host and no
+longer seems to run, the message says so and tells the operator to delete the
+lock file if no LoreHub server is using the directory. Otherwise it says to
+stop that server first. An unreadable lock file is refused too. `close()`
+removes the file only if it still holds this process's token.
 
 ### Clones
 
 - **Serialized creation:** concurrent first uses of a clone share one creation.
+- **Creation and timeouts:** an operation whose caller already timed out never
+  starts a creation and never uses a clone (its guard is checked before each).
+  Once started, a creation runs to completion: the clone, the identity check
+  (`repositoryInfo` on the new clone, a local call) and the completion record.
+  No single requester guards it, because others may be waiting for it, and
+  stopping after the clone would only leave a directory to delete and clone
+  again. Its native work stays counted: the operation that started it waits for
+  it, keeping its limiter slot even after its own caller timed out, and
+  shutdown waits for it.
 - **Identity verified:** after cloning `<server>/<name>`, the clone's
   `repositoryInfo` id must equal the id the name was mapped to. Otherwise the
   clone is deleted and refused, because the name now belongs to another
@@ -127,6 +149,8 @@ The limiter counts operations, each a short sequence of Lore calls, not single
 calls. Native calls can't be cancelled. When an operation's deadline passes:
 
 - while it waits: it is removed from the queue and never starts;
+- right before a queued operation starts, its deadline is checked again, so it
+  isn't started even if its timer hasn't fired yet;
 - while it runs: the caller gets `timeout` at once, but the operation keeps its
   limiter slot, its clone's in-flight count, its handles and its temp file. Its
   guard then refuses to start any further Lore call, so it unwinds through
@@ -134,6 +158,23 @@ calls. Native calls can't be cancelled. When an operation's deadline passes:
   and storage handle and removing the temp file. Its result is discarded.
   `stats().timedOutStillRunning` counts such operations, and the log records
   when each times out and when it settles.
+
+## Shutdown
+
+`close()` returns a promise and can be called any number of times; every call
+returns the same promise.
+
+1. New operations are refused at once with `busy` ("LoreHub is shutting down").
+2. Queued operations are rejected with `busy` and never start.
+3. Running operations finish, including those whose callers already timed out
+   and whose native Lore calls are still running. Each releases its tree,
+   storage handle, clone use and temp file as usual.
+4. Any clone creation still running completes.
+5. Only then is the data directory lock released.
+
+A shutdown therefore takes as long as the slowest outstanding native call.
+Nothing bounds that wait: native calls can't be cancelled, and process
+isolation is out of scope for this milestone.
 
 ## Errors
 
@@ -149,7 +190,7 @@ logs and never put in `message`.
 | Code 87, or a branch missing from the server's list | `branch_not_found` |
 | Path does not resolve (Lore code 3 from resolve) | `path_not_found` |
 | Wrong node kind | `not_a_directory` / `not_a_file` |
-| Limits | `too_large`, `busy`, `timeout` |
+| Limits, or shutting down | `too_large`, `busy`, `timeout` |
 | Invalid input; unknown server id | `bad_request`; `unknown_server` |
 | Anything else | `lore_error` (Lore's code in `loreCode`) |
 
@@ -166,15 +207,20 @@ LOREHUB_LORE_URL=... npm test              # plus the freshness test: PUSHES one
 
 - **Unit tests:**
   - `limiter.test.ts`: concurrency cap, immediate `busy`, a queued timeout never
-    starts, a running timeout keeps its slot, no new work after a timeout.
+    starts (including a deadline that passed before its timer fired), a running
+    timeout keeps its slot, no new work after a timeout, and shutdown (refuses
+    new work, rejects queued work, waits for timed-out work, idempotent).
   - `tree.test.ts`: release order, release on exception and on a failed load,
     failed closes reported.
-  - `mirrors.test.ts`: URL canonicalization, lock exclusion and stale
-    recovery, serialized creation, interrupted creation, identity mismatch,
-    invalid ids, suspect recovery.
+  - `mirrors.test.ts`: URL canonicalization, the lock failing closed (stale,
+    foreign-host, live and unreadable locks), serialized creation, interrupted
+    creation, identity mismatch, invalid ids, suspect recovery, shutdown waiting
+    for operations and creations, and creation under requester timeouts.
   - `browse.test.ts`: parsers fed with event shapes recorded live, paging,
     validation before any Lore call, error mapping without paths, name
-    remapping, map TTL, timeout cleanup through a fake session.
+    remapping, map TTL, timeout cleanup through a fake session, shutdown with a
+    timed-out operation still running, configuration validated before the data
+    directory is touched, and a clone creation that outlives its requester.
 - **Live tests** (`browse-live.test.ts`):
   - On the seeded repository: list, details, branches, resolve, history pages,
     revision details, pinned listings, file bytes, unknown

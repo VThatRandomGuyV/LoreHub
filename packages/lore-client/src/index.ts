@@ -15,7 +15,7 @@ export type { DiffEntry, Address } from "./sdk.ts";
 
 export { LoreBrowser, DEFAULT_LIMITS, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, isRevisionHash, validatePath } from "./browse.ts";
 export type {
-  BrowseLimits, BrowserOptions, BrowserStats, BrowseSession, RepositoryRef, RepositoryInfo, Branch, ResolvedBranch,
+  BrowseLimits, BrowserOptions, BrowserStats, BrowseSession, RepositoryRef, RepositoryInfo, Branch, BranchList, ResolvedBranch,
   RevisionSummary, HistoryPage, ChangedPath, RevisionDetail, EntryKind, TreeEntry, TreeListing, Blob,
 } from "./browse.ts";
 export { BrowseError } from "./errors.ts";

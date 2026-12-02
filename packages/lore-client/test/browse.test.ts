@@ -2,7 +2,7 @@
 // Lore 0.14.0 (the seeded lorehub-test repository), and LoreBrowser with a fake session.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -241,7 +241,7 @@ function setup(t: { after(fn: () => void): void }, over: Partial<BrowserOptions>
     log: m => logs.push(m),
     ...over,
   });
-  t.after(() => { browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  t.after(async () => { await browser.close(); rmSync(dataDir, { recursive: true, force: true }); });
   return { browser, fake, logs, dataDir };
 }
 
@@ -249,7 +249,8 @@ const rejectsWith = (p: Promise<unknown>, code: string) => assert.rejects(p, (e:
 
 test("branches come from the server's entries only, archived excluded, default first; resolve uses them too", async t => {
   const { browser } = setup(t);
-  const branches = await browser.branches("local", "game");
+  const { repositoryId, branches } = await browser.branches("local", "game");
+  assert.equal(repositoryId, ID_A);
   assert.deepEqual(branches.map(b => [b.name, b.latestRevision, b.isDefault]), [["main", h(3), true], ["feature", h(9), false]]);
   assert.deepEqual(await browser.resolveBranch("local", "game", "main"), { repositoryId: ID_A, branch: "main", revision: h(3) });
   await rejectsWith(browser.resolveBranch("local", "game", "nope"), "branch_not_found");
@@ -398,4 +399,80 @@ test("error messages never contain the data directory path", async t => {
   });
   await assert.rejects(browser.repositories("local"), (e: unknown) =>
     e instanceof BrowseError && e.code === "lore_unavailable" && !e.message.includes(dataDir) && e.detail!.includes(dataDir));
+});
+
+// ---------------------------------------------------------------- shutdown, configuration, clone creation under timeouts
+
+test("shutdown keeps the data directory locked until a timed-out operation's Lore call settles", async t => {
+  let release!: () => void;
+  const fake: Fake = { calls: [], hold: { call: "resolve ", until: new Promise<void>(r => { release = r; }) } };
+  const { browser, dataDir } = setup(t, { fake, limits: { requestTimeoutMs: 50 } });
+  await rejectsWith(browser.tree("local", "game", h(3)), "timeout");
+  assert.equal(browser.stats().timedOutStillRunning, 1);
+
+  const closing = browser.close();
+  assert.equal(browser.close(), closing, "repeated close returns the same promise");
+  await rejectsWith(browser.history("local", "game", h(3)), "busy");
+  await rejectsWith(browser.repositories("local"), "busy");
+  let closed = false;
+  closing.then(() => { closed = true; });
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(closed, false);
+  assert.throws(() => LoreBrowser.open({ dataDir, servers: [] }), /in use by process/, "still owned");
+
+  release();
+  await closing;
+  assert.deepEqual(fake.calls.slice(-2), ["tree close", "storage close"], "handles released before the lock");
+  const next = LoreBrowser.open({ dataDir, servers: [] });
+  await next.close();
+  await browser.close();
+});
+
+test("the configuration is validated before the data directory is touched", () => {
+  const root = mkdtempSync(join(tmpdir(), "lorehub-config-test-"));
+  try {
+    const dataDir = join(root, "data");
+    const servers = [{ id: "local", url: "lore://h:1" }];
+    const bad: [Partial<BrowserOptions>, RegExp][] = [
+      [{ dataDir: "" }, /dataDir/],
+      [{ servers: [{ id: "bad id", url: "lore://h:1" }] }, /server id/],
+      [{ servers: [...servers, ...servers] }, /configured twice/],
+      [{ servers: [{ id: "x", url: "lore://h:1/repo" }] }, /name only the server/],
+      [{ limits: { maxConcurrentLoreCalls: 0 } }, /maxConcurrentLoreCalls/],
+      [{ limits: { maxQueuedLoreCalls: -1 } }, /maxQueuedLoreCalls/],
+      [{ limits: { requestTimeoutMs: 1.5 } }, /requestTimeoutMs/],
+      [{ limits: { maxBlobBytes: Number.NaN } }, /maxBlobBytes/],
+      [{ limits: { typo: 5 } as Partial<BrowserOptions["limits"]> }, /unknown limit "typo"/],
+    ];
+    for (const [over, message] of bad) {
+      assert.throws(() => LoreBrowser.open({ dataDir, servers, ...over } as BrowserOptions), message);
+      assert.equal(existsSync(dataDir), false, `nothing created for ${message}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a clone creation outlives its requester's timeout: it completes, the slot stays held, and the clone serves the next request", async t => {
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  let clones = 0;
+  const fake: Fake = { calls: [] };
+  const { browser } = setup(t, {
+    fake,
+    limits: { requestTimeoutMs: 50, maxConcurrentLoreCalls: 1, maxQueuedLoreCalls: 0 },
+    cloner: async (_url, path) => { clones++; mkdirSync(path, { recursive: true }); await gate; return { repositoryId: ID_A }; },
+  });
+  await browser.repositories("local");
+  await rejectsWith(browser.branches("local", "game"), "timeout");
+  assert.deepEqual([browser.stats().running, browser.stats().timedOutStillRunning], [1, 1], "the slot is held while the clone runs");
+  await rejectsWith(browser.branches("local", "game"), "busy");
+
+  release();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(browser.stats().running, 0);
+  assert.deepEqual(fake.calls, [], "the abandoned operation never used the clone");
+  const { branches } = await browser.branches("local", "game");
+  assert.equal(branches[0].name, "main");
+  assert.equal(clones, 1, "the completed clone is reused");
 });

@@ -99,6 +99,9 @@ export interface Branch {
   isDefault: boolean;
 }
 
+/** The server's branches of one repository. */
+export interface BranchList { repositoryId: string; branches: Branch[] }
+
 export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
 
 /** One revision with its Lore metadata. `author` is null: Lore provides none (docs/lore-sdk-browsing.md). */
@@ -274,39 +277,51 @@ export class LoreBrowser {
   private readonly lister: NonNullable<BrowserOptions["lister"]>;
   private readonly session: NonNullable<BrowserOptions["session"]>;
 
-  private constructor(options: BrowserOptions, mirrors: MirrorStore) {
-    this.limits = { ...DEFAULT_LIMITS, ...options.limits };
+  private closing: Promise<void> | null = null;
+
+  private constructor(options: BrowserOptions, limits: BrowseLimits, limiter: Limiter, mirrors: MirrorStore) {
+    this.limits = limits;
+    this.limiter = limiter;
+    this.mirrors = mirrors;
     this.log = options.log ?? (() => {});
     this.lister = options.lister ?? listRepositories;
     this.session = options.session ?? ((path, guard) => new LoreSession(path, guard));
-    this.mirrors = mirrors;
     this.servers = new Map(options.servers.map(s => [s.id, s]));
-    this.limiter = new Limiter(
-      { maxConcurrent: this.limits.maxConcurrentLoreCalls, maxQueued: this.limits.maxQueuedLoreCalls },
-      event => this.log(describe(event)),
-    );
   }
 
   /**
-   * Validates the configuration and takes the data directory (throws if another
-   * process holds it). Call close() on shutdown.
+   * Validates the whole configuration first, then takes the data directory (throws if
+   * another process holds it). Call close() on shutdown.
    */
   static open(options: BrowserOptions): LoreBrowser {
-    const ids = new Set<string>();
-    for (const s of options.servers) {
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(s.id)) throw new Error(`server id "${s.id}" must be 1 to 64 letters, digits, '-' or '_'`);
-      if (ids.has(s.id)) throw new Error(`server id "${s.id}" is configured twice`);
-      ids.add(s.id);
-      canonicalServerUrl(s.url); // throws on an invalid URL
-    }
+    const limits = validateOptions(options);
     const log = options.log ?? (() => {});
+    const limiter = new Limiter(
+      { maxConcurrent: limits.maxConcurrentLoreCalls, maxQueued: limits.maxQueuedLoreCalls },
+      event => log(describe(event)),
+    );
     const mirrors = MirrorStore.open(options.dataDir, { cloner: options.cloner, lockEnvironment: options.lockEnvironment, sdkVersion: sdkVersion(), log });
-    return new LoreBrowser(options, mirrors);
+    return new LoreBrowser(options, limits, limiter, mirrors);
   }
 
-  /** Releases the data directory. Stop starting operations first. */
-  close(): void {
-    this.mirrors.close();
+  /**
+   * Shuts down. New operations are refused at once (`busy`) and queued ones are
+   * rejected without starting. The data directory stays locked until every running
+   * operation has settled, including those whose callers already timed out and whose
+   * native Lore calls are still running, and until any clone creation has finished.
+   * Idempotent: every call returns the same promise.
+   */
+  close(): Promise<void> {
+    if (!this.closing) {
+      this.closing = (async () => {
+        try {
+          await this.limiter.close();
+        } finally {
+          await this.mirrors.close();
+        }
+      })();
+    }
+    return this.closing;
   }
 
   stats(): BrowserStats {
@@ -343,13 +358,14 @@ export class LoreBrowser {
    * `branchList`, server entries (location 1) only, archived excluded, default branch first;
    * `repositoryInfo` on the clone gives the default branch's name.
    */
-  async branches(serverId: string, name: string): Promise<Branch[]> {
-    return this.run("branch list", op => this.withRepository(op, serverId, name, async ({ session }) => {
+  async branches(serverId: string, name: string): Promise<BranchList> {
+    return this.run("branch list", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
       const info = await session.repository();
       const branches = (await session.branches())
         .filter(b => b.location === BranchLocation.REMOTE && !b.archived)
         .map(b => ({ name: b.name, id: b.id, latestRevision: b.latest, createdAt: timeOrNull(b.created), isDefault: b.name === info.defaultBranchName }));
-      return branches.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      branches.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      return { repositoryId, branches };
     }));
   }
 
@@ -498,7 +514,8 @@ export class LoreBrowser {
       op.check();
       try {
         return await this.mirrors.use(server, { id, name }, mirror =>
-          fn({ session: this.session(mirror.path, () => op.check()), mirror, repositoryId: id, serverUrl: canonicalServerUrl(server.url) }));
+          fn({ session: this.session(mirror.path, () => op.check()), mirror, repositoryId: id, serverUrl: canonicalServerUrl(server.url) }),
+        () => op.check());
       } catch (e) {
         if (attempt > 0 || !repositoryGone(e)) throw e;
         const next = await this.idFor(server, name, op, true);
@@ -508,6 +525,29 @@ export class LoreBrowser {
       }
     }
   }
+}
+
+/** Checks the whole configuration and returns the effective limits. Throws before anything touches the disk. */
+function validateOptions(options: BrowserOptions): BrowseLimits {
+  if (!options || typeof options !== "object") throw new Error("browser options are required");
+  if (typeof options.dataDir !== "string" || options.dataDir.trim() === "") throw new Error("dataDir must be a non-empty path");
+  if (!Array.isArray(options.servers)) throw new Error("servers must be a list");
+  const ids = new Set<string>();
+  for (const s of options.servers) {
+    if (!s || typeof s.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id)) throw new Error(`server id "${s?.id}" must be 1 to 64 letters, digits, '-' or '_'`);
+    if (ids.has(s.id)) throw new Error(`server id "${s.id}" is configured twice`);
+    ids.add(s.id);
+    if (typeof s.url !== "string") throw new Error(`server "${s.id}" needs a url`);
+    canonicalServerUrl(s.url); // throws on an invalid URL
+  }
+  const limits: BrowseLimits = { ...DEFAULT_LIMITS, ...options.limits };
+  for (const key of Object.keys(limits) as (keyof BrowseLimits)[]) {
+    if (!(key in DEFAULT_LIMITS)) throw new Error(`unknown limit "${key}"`);
+    const v = limits[key];
+    const min = key === "maxQueuedLoreCalls" || key === "repositoryMapTtlMs" ? 0 : 1;
+    if (!Number.isSafeInteger(v) || v < min) throw new Error(`limit ${key} must be an integer of at least ${min} (got ${String(v)})`);
+  }
+  return limits;
 }
 
 function describe(event: LimiterEvent): string {

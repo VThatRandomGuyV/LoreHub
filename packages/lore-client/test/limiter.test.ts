@@ -123,3 +123,56 @@ test("a timed-out operation that later fails is reported, not thrown", async () 
   assert.ok(last?.type === "late_settled");
   assert.equal(last.ok, false);
 });
+
+test("a queued operation whose deadline has passed is not started, even before its timer fires", async () => {
+  let clock = 0;
+  const limiter = new Limiter({ maxConcurrent: 1, maxQueued: 5, now: () => clock });
+  const g = gate();
+  const running = limiter.run(() => g.done, 60_000);
+  let started = false;
+  const queued = limiter.run(async () => { started = true; }, 1_000);
+  clock = 5_000; // the deadline passed, but the real 1 s timer has not fired
+  g.release("x");
+  await running;
+  await assert.rejects(queued, (e: unknown) => code(e) === "timeout");
+  assert.equal(started, false);
+  assert.deepEqual(limiter.stats(), { running: 0, queued: 0, timedOutStillRunning: 0 });
+});
+
+test("an operation with no time left is refused without starting", async () => {
+  const limiter = new Limiter({ maxConcurrent: 1, maxQueued: 1 });
+  let started = false;
+  await assert.rejects(limiter.run(async () => { started = true; }, 0), (e: unknown) => code(e) === "timeout");
+  assert.equal(started, false);
+});
+
+test("close refuses new work, rejects queued work unstarted, and waits for running work, timed out or not", async () => {
+  const limiter = new Limiter({ maxConcurrent: 2, maxQueued: 5 });
+  const slow = gate();
+  const other = gate();
+  const timedOut = limiter.run(() => slow.done, 20);
+  const running = limiter.run(() => other.done, 60_000);
+  let queuedStarted = false;
+  const queued = limiter.run(async () => { queuedStarted = true; }, 60_000);
+  await assert.rejects(timedOut, (e: unknown) => code(e) === "timeout");
+
+  const closing = limiter.close();
+  assert.equal(limiter.close(), closing, "idempotent");
+  await assert.rejects(queued, (e: unknown) => code(e) === "busy" && /shutting down/.test((e as Error).message));
+  await assert.rejects(limiter.run(async () => "new", 1000), (e: unknown) => code(e) === "busy" && /shutting down/.test((e as Error).message));
+
+  let closed = false;
+  closing.then(() => { closed = true; });
+  other.release("done");
+  assert.equal(await running, "done");
+  await tick();
+  assert.equal(closed, false, "the timed-out operation's native call is still running");
+  slow.release("late");
+  await closing;
+  assert.equal(queuedStarted, false);
+  assert.deepEqual(limiter.stats(), { running: 0, queued: 0, timedOutStillRunning: 0 });
+});
+
+test("close on an idle limiter resolves at once", async () => {
+  await new Limiter({ maxConcurrent: 1, maxQueued: 0 }).close();
+});
