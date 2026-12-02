@@ -176,29 +176,29 @@ export async function generateReport(request: GenerateRequest, options: Generate
   const { serverUrl } = parseRepositoryUrl(request.url);
   const key: ReportKey = { server: serverKey(serverUrl), repositoryId: request.repositoryId, revision: request.revision, processorVersion: PROCESSOR_VERSION };
 
-  // 1. The store: trusted, no links on any path we use.
+  // 1. The store: trusted, no links on any path we use; leftovers reported; enough free disk.
   let store: ReportStore;
+  let workRoot: string;
   try {
     store = ReportStore.open(request.store, { create: true });
     store.checkExisting([LOCKS_DIR]);
-    store.checkExisting([WORK_DIR]);
     store.checkExisting(keyDirSegments(key));
+    workRoot = store.ensureDir([WORK_DIR]);
+    const leftovers = readdirSync(workRoot);
+    if (leftovers.length) {
+      log(`warning: ${leftovers.length} work director${leftovers.length === 1 ? "y" : "ies"} left from earlier runs in ${workRoot}: ${leftovers.join(", ")}. `
+        + "They are not removed automatically, because a worker that did not exit may still use them. Delete them once no generator runs.");
+    }
+    const minFree = options.minFreeBytes ?? DEFAULT_MIN_FREE_BYTES;
+    const disk = statfsSync(store.root);
+    const free = Number(disk.bavail) * Number(disk.bsize);
+    if (free < minFree) {
+      log(`refused: ${Math.floor(free / 2 ** 20)} MiB free on the report store's disk, less than the required ${Math.floor(minFree / 2 ** 20)} MiB`);
+      return EXIT.refused;
+    }
   } catch (e) {
     log(`refused: ${e instanceof StoreError ? `untrusted report store (${e.reason}): ${e.message}` : errorText(e)}`);
     return e instanceof StoreError ? EXIT.refused : EXIT.failed;
-  }
-  const workRoot = store.ensureDir([WORK_DIR]);
-  const leftovers = readdirSync(workRoot);
-  if (leftovers.length) {
-    log(`warning: ${leftovers.length} work director${leftovers.length === 1 ? "y" : "ies"} left from earlier runs in ${workRoot}: ${leftovers.join(", ")}. `
-      + "They are not removed automatically, because a worker that did not exit may still use them. Delete them once no generator runs.");
-  }
-  const minFree = options.minFreeBytes ?? DEFAULT_MIN_FREE_BYTES;
-  const fs = statfsSync(store.root);
-  const free = Number(fs.bavail) * Number(fs.bsize);
-  if (free < minFree) {
-    log(`refused: ${Math.floor(free / 2 ** 20)} MiB free on the report store's disk, less than the required ${Math.floor(minFree / 2 ** 20)} MiB`);
-    return EXIT.refused;
   }
 
   // 2. The lock, before any Lore call.
