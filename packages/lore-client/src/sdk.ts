@@ -48,20 +48,69 @@ export const LoreErrorCodes = {
 
 type Fluent = { collectAsync(): Promise<LoreEvent[]> };
 
-async function call(operation: string, run: () => Fluent, guard?: () => void): Promise<LoreEvent[]> {
-  guard?.();
-  let events: LoreEvent[];
+/**
+ * One native Lore call, for diagnostics (T002: find which call stalls rather than raise
+ * timeouts). `started` is sent when the call is issued, `finished` when its events are
+ * collected or it fails; `id` pairs them. `code` is 0 on success, else the LoreCallError code.
+ * Calls stopped by their guard never start and send nothing.
+ */
+export type LoreCallEvent =
+  | { phase: "started"; id: number; operation: string }
+  | { phase: "finished"; id: number; operation: string; durationMs: number; code: number };
+
+let observer: ((event: LoreCallEvent) => void) | null = null;
+let nextCallId = 1;
+
+/**
+ * Observe every native Lore call in this process (one observer at a time; diagnostics
+ * only). Returns the previous observer so a caller can restore it. The observer must be
+ * cheap; anything it throws is ignored.
+ */
+export function observeLoreCalls(fn: ((event: LoreCallEvent) => void) | null): ((event: LoreCallEvent) => void) | null {
+  const previous = observer;
+  observer = fn;
+  return previous;
+}
+
+function notify(event: LoreCallEvent): void {
   try {
-    events = await run().collectAsync();
-  } catch (e) {
-    // The SDK rejects with LoreError, which carries Lore's error code and detail.
-    if (e instanceof LoreError) throw new LoreCallError(operation, e.errorDetail?.errorCode || e.returnCode, String(e.errorDetail?.message || e.message));
-    throw new LoreCallError(operation, -1, e instanceof Error ? e.message : String(e));
+    observer?.(event);
+  } catch {
+    // Diagnostics must never change a call's outcome.
   }
-  const done = events.find(e => e.tag === LoreEventTag.COMPLETE);
-  if (!done || done.tag !== LoreEventTag.COMPLETE) throw new LoreCallError(operation, -1, "no completion event");
-  if (done.data.status !== 0) throw new LoreCallError(operation, done.data.status, String(done.data.error?.message ?? ""));
-  return events;
+}
+
+/**
+ * Runs one native call: checks the guard, collects the events, turns a failure into a
+ * LoreCallError, and reports the call to the observer. Exported for tests only; other
+ * modules use LoreSession and listRepositories.
+ */
+export async function call(operation: string, run: () => Fluent, guard?: () => void): Promise<LoreEvent[]> {
+  guard?.();
+  const id = nextCallId++;
+  const start = performance.now();
+  let code = -1;
+  notify({ phase: "started", id, operation });
+  try {
+    let events: LoreEvent[];
+    try {
+      events = await run().collectAsync();
+    } catch (e) {
+      // The SDK rejects with LoreError, which carries Lore's error code and detail.
+      if (e instanceof LoreError) throw new LoreCallError(operation, e.errorDetail?.errorCode || e.returnCode, String(e.errorDetail?.message || e.message));
+      throw new LoreCallError(operation, -1, e instanceof Error ? e.message : String(e));
+    }
+    const done = events.find(e => e.tag === LoreEventTag.COMPLETE);
+    if (!done || done.tag !== LoreEventTag.COMPLETE) throw new LoreCallError(operation, -1, "no completion event");
+    if (done.data.status !== 0) throw new LoreCallError(operation, done.data.status, String(done.data.error?.message ?? ""));
+    code = 0;
+    return events;
+  } catch (e) {
+    if (e instanceof LoreCallError) code = e.code;
+    throw e;
+  } finally {
+    notify({ phase: "finished", id, operation, durationMs: performance.now() - start, code });
+  }
 }
 
 /** Events of one tag, narrowed to that tag's type. */

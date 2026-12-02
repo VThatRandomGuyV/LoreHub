@@ -10,13 +10,18 @@ import { main } from "../src/main.ts";
 const base = resolve("/srv/lorehub");
 const minimal = { servers: [{ id: "local", url: "lore://127.0.0.1:41337" }] };
 
-test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label = id, no limits", () => {
+test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label = id, no limits, default web app", () => {
   assert.deepEqual(parseConfig(minimal, base), {
     listen: { host: "127.0.0.1", port: 4300 },
     dataDir: join(base, ".lorehub-data"),
     servers: [{ id: "local", label: "local", url: "lore://127.0.0.1:41337" }],
     limits: {},
+    webDir: null,
   });
+});
+
+test("webDir is resolved against the configuration file's directory", () => {
+  assert.equal(parseConfig({ ...minimal, webDir: "web/dist" }, base).webDir, join(base, "web", "dist"));
 });
 
 test("the example configuration is valid", () => {
@@ -58,6 +63,11 @@ test("invalid values and unknown keys are refused", () => {
     [{ servers: [{ id: "a", url: "lore://h:1", label: null }] }, /servers\[0\].label must not be null/],
     [{ servers: null }, /at least one Lore server/],
     [{ servers: [{ id: null, url: "lore://h:1" }] }, /servers\[0\].id must be a string/],
+    [{ ...minimal, webDir: "" }, /webDir must be a non-empty path/],
+    [{ ...minimal, webDir: 5 }, /webDir must be a non-empty path/],
+    [{ ...minimal, webDir: null }, /webDir must not be null/],
+    [{ servers: [{ id: "api", url: "lore://h:1" }] }, /servers\[0\].id must not be "api" or "assets"/],
+    [{ servers: [{ id: "Assets", url: "lore://h:1" }] }, /servers\[0\].id must not be "api" or "assets"/],
   ];
   for (const [json, message] of bad) assert.throws(() => parseConfig(json, base), (e: unknown) => e instanceof ConfigError && message.test(e.message), message.source);
 });
@@ -84,11 +94,14 @@ test("main refuses to start without a configuration or with a non-loopback host,
     assert.equal(await main({ LOREHUB_CONFIG: join(dir, "c.json") }), 2);
     writeFileSync(join(dir, "d.json"), JSON.stringify({ ...minimal, dataDir: "data", limits: { maxConcurrentLoreCalls: 0 } }));
     assert.equal(await main({ LOREHUB_CONFIG: join(dir, "d.json") }), 1);
+    writeFileSync(join(dir, "e.json"), JSON.stringify({ ...minimal, dataDir: "data", webDir: "no-such-build" }));
+    assert.equal(await main({ LOREHUB_CONFIG: join(dir, "e.json") }), 1);
   } finally {
     console.error = original;
   }
   assert.match(errors[0], /set LOREHUB_CONFIG/);
   assert.match(errors[1], /listen.host must be one of/);
   assert.match(errors[2], /maxConcurrentLoreCalls/);
+  assert.match(errors[3], /cannot read the web app build/);
   assert.throws(() => rmSync(join(dir, "data"), { recursive: false }), /ENOENT/, "no data directory was created");
 });

@@ -3,7 +3,8 @@
 Step 3 of the repository browser milestone (`docs/design/repository-browser.md`,
 section 9): a read-only JSON API over lore-client's `LoreBrowser`
 (`docs/lore-browser-client.md`), and its contract in `packages/api-types`.
-There is no web app yet, and no database, runner or authentication.
+The web app (step 4) is described in `docs/web-app.md`; the API serves its
+build. There is no database, runner or authentication.
 
 ## Running
 
@@ -14,6 +15,10 @@ LOREHUB_CONFIG=lorehub.config.json npm run api
 ```
 
 `LOREHUB_LOG_LEVEL` sets the log level (default `info`; `silent`, `warn`, ...).
+Every native Lore call's duration is logged at `debug` level, and a call that
+took 5 s or more as a `warn` ("slow Lore call", with the operation name, the
+duration and Lore's code). The threshold is provisional; the log is there to
+find which call is slow (T002) rather than to raise timeouts.
 
 ### Configuration
 
@@ -22,7 +27,8 @@ LOREHUB_CONFIG=lorehub.config.json npm run api
 | `listen.host` | `127.0.0.1` | Only `127.0.0.1`, `::1` or `localhost`: there is no authentication. |
 | `listen.port` | `4300` | 1 to 65535. |
 | `dataDir` | `.lorehub-data` | Relative to the configuration file's directory. Only one process may use it. |
-| `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
+| `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`; not `api` or `assets`, which the web app's URLs use). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
+| `webDir` | `apps/web/dist`, if built | The built web app to serve, relative to the configuration file's directory. When it is set, it must load or startup fails; the default is served only if `npm run web:build` produced it. |
 | `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.
@@ -147,7 +153,8 @@ proposal had no code for an unknown route or for an unexpected failure.
 | `packages/api-types/src/index.ts` | The contract: types only. |
 | `apps/api/src/config.ts` | Loading and validating the configuration. |
 | `apps/api/src/server.ts` | `buildServer`: the `RepositoryBrowser` interface, loopback checks, routes, input checks, error mapping, headers. |
-| `apps/api/src/main.ts` | `startApi` (open, listen, verify the bound address, `stop()`) and `main` (configuration, signals). |
+| `apps/api/src/main.ts` | `startApi` (load the web app, open, listen, verify the bound address, `stop()`) and `main` (configuration, signals). |
+| `apps/api/src/web.ts` | The built web app: read into memory at startup, served by exact path, index.html for app routes, its CSP. |
 
 The API reaches Lore only through `RepositoryBrowser`, which `LoreBrowser`
 implements; it never imports the SDK. Input is checked in the API and again in
@@ -159,7 +166,9 @@ lore-client.
   - defaults, and the example file;
   - only loopback listen hosts;
   - unknown keys, invalid values and explicit nulls;
-  - `main` exits with 2 or 1 before creating a data directory.
+  - `webDir` and the reserved server ids;
+  - `main` exits with 2 or 1 before creating a data directory, also for a
+    configured web app that can't be read.
 - **`server.test.ts`:** through Fastify's `inject` with a fake browser:
   - the peer address and Host checks (unknown routes too), and a real socket
     with a foreign Host header;
@@ -179,6 +188,12 @@ lore-client.
   - a failure while building the server releasing the lock, then a successful
     start;
   - a port in use failing startup and releasing the lock.
+- **`web.test.ts`:** the built web app: files by exact path only (source maps
+  and unknown types not served), index.html with its CSP for app routes, a
+  missing asset 404 rather than HTML, traversal attempts never reaching a file
+  outside the build, links in the build refused, API paths keeping JSON
+  errors, the loopback checks, and API-only operation without a build.
+- **`cleanup.test.ts`:** the test cleanup helper runs every step and rethrows.
 - **`api-live.test.ts`**, with `LOREHUB_LORE_URL`: navigation from repository
   list to branch, history pages, folder listing, file bytes and revision
   details, and error codes from a real server (including an unreachable one).
@@ -187,5 +202,4 @@ lore-client.
 
 - No authentication. Loopback only, by design, until the security work of a
   later milestone.
-- The production web app is not served yet (B-5); that comes with step 4.
 - Not run on Linux (T004).

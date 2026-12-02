@@ -1,0 +1,81 @@
+/**
+ * `/:server/:repo/blob/:rev?path=&branch=`: one file at a revision. Text (UTF-8, no NUL
+ * bytes) is shown with line numbers; anything else shows its size and a download link.
+ * The API refuses files over its size limit before reading them (too_large).
+ */
+import { Link, useParams, useSearchParams } from "react-router";
+import { Breadcrumbs, PinNotice, RepoHeader } from "../components/Layout.tsx";
+import { BidiWarning, DownloadBytes, LineNumberedText } from "../components/FileText.tsx";
+import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
+import { ApiFailure, isRevisionHash } from "../lib/api.ts";
+import { formatSize } from "../lib/format.ts";
+import { baseName, isValidPath, parentPath, routes } from "../lib/routes.ts";
+import { decodeText, visibleName } from "../lib/text.ts";
+import { useBlob } from "../queries.ts";
+
+export function BlobPage() {
+  const { server, repo, rev } = useParams() as { server: string; repo: string; rev: string };
+  const [search] = useSearchParams();
+  const path = search.get("path") ?? "";
+  const branch = search.get("branch");
+  const valid = isRevisionHash(rev) && isValidPath(path, false);
+  const blob = useBlob(server, repo, rev, path, valid);
+
+  if (!valid) {
+    return (
+      <>
+        <RepoHeader server={server} repo={repo} active="file" branch={branch} />
+        <ErrorView error={invalidAddress(!isRevisionHash(rev) ? "A revision must be a full 64-character lower-case hash." : "This address names no valid file path.")} />
+      </>
+    );
+  }
+
+  const name = baseName(path);
+  let body;
+  if (blob.isPending) body = <Loading label={`Reading ${visibleName(name)}…`} />;
+  else if (blob.isError) {
+    body = (
+      <ErrorView error={blob.error} onRetry={() => blob.refetch()}>
+        {blob.error instanceof ApiFailure && blob.error.code === "not_a_file" && (
+          <p className="mt-1"><Link to={routes.tree(server, repo, rev, path, branch)} className="underline">Open it as a folder</Link></p>
+        )}
+        {blob.error instanceof ApiFailure && blob.error.code === "path_not_found" && (
+          <p className="mt-1"><Link to={routes.tree(server, repo, rev, parentPath(path), branch)} className="underline">Open the containing folder</Link></p>
+        )}
+      </ErrorView>
+    );
+  } else {
+    const { bytes } = blob.data;
+    const decoded = decodeText(bytes);
+    const toolbar = (
+      <div className="mb-2 flex items-center justify-between text-xs text-neutral-600">
+        <span>{formatSize(bytes.byteLength)}{decoded.kind === "text" ? " · UTF-8 text" : ""}</span>
+        {/* Keyed by file: a new file gets a new component, never the previous file's link. */}
+        <DownloadBytes key={JSON.stringify([rev, path])} bytes={bytes} fileName={name} />
+      </div>
+    );
+    body = decoded.kind === "text" ? (
+      <>
+        {toolbar}
+        <BidiWarning text={decoded.text} />
+        {decoded.text === "" ? <Empty>This file is empty.</Empty> : <LineNumberedText text={decoded.text} />}
+      </>
+    ) : (
+      <>
+        {toolbar}
+        <Empty>
+          Binary file ({decoded.reason === "nul" ? "it contains NUL bytes" : "it is not valid UTF-8"}), {formatSize(bytes.byteLength)}. Download it to view it.
+        </Empty>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <RepoHeader server={server} repo={repo} active="file" rev={rev} branch={branch} repositoryId={blob.data?.repositoryId} />
+      <PinNotice server={server} repo={repo} rev={rev} branch={branch} />
+      <Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} />
+      {body}
+    </>
+  );
+}

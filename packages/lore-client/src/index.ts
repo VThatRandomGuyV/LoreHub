@@ -10,8 +10,8 @@ export { openRevision, listChanges } from "./revision.ts";
 export type { LoreTarget, OpenRevision, ListedChanges, RootFile } from "./revision.ts";
 export { classify, LoreFileAction } from "./classify.ts";
 export type { ClassifiedFile, OtherEntry } from "./classify.ts";
-export { LoreSession, LoreCallError, LoreErrorCodes } from "./sdk.ts";
-export type { DiffEntry, Address } from "./sdk.ts";
+export { LoreSession, LoreCallError, LoreErrorCodes, observeLoreCalls } from "./sdk.ts";
+export type { DiffEntry, Address, LoreCallEvent } from "./sdk.ts";
 
 export { LoreBrowser, DEFAULT_LIMITS, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, isRevisionHash, validatePath } from "./browse.ts";
 export type {

@@ -12,3 +12,6 @@ samples/
 
 # Local API configuration (copy apps/api/lorehub.config.example.json)
 lorehub.config.json
+
+# Built web app (npm run web:build)
+apps/web/dist/

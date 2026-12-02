@@ -9,6 +9,7 @@ import type { FastifyInstance } from "fastify";
 import type { HistoryPage, RepositoryDetail, RepositorySummary, ResolvedBranch, RevisionDetail, TreeListing } from "@lorehub/api-types";
 import { LoreBrowser } from "@lorehub/lore-client";
 import { buildServer } from "../src/server.ts";
+import { cleanupAll } from "./cleanup.ts";
 
 const URL_ = process.env.LOREHUB_LORE_URL;
 const skip = !URL_ && "set LOREHUB_LORE_URL to a repository seeded by scripts/seed-lore-test-repo.ts";
@@ -32,11 +33,12 @@ describe("live: the browser API against a Lore server", { skip }, () => {
     browser = LoreBrowser.open({ dataDir, servers });
     app = buildServer({ browser, servers, port: PORT });
   });
-  after(async () => {
-    await app?.close();
-    await browser?.close();
-    rmSync(dataDir, { recursive: true, force: true });
-  });
+  // Every step runs even when an earlier one throws, so a failed HTTP shutdown still closes the browser.
+  after(() => cleanupAll(
+    () => app?.close(),
+    () => browser?.close(),
+    () => dataDir && rmSync(dataDir, { recursive: true, force: true }),
+  ));
 
   test("navigate: repositories → repository → branch → history → tree → file → revision", async () => {
     const repos = (await get("/api/servers/test/repositories")).json() as RepositorySummary[];

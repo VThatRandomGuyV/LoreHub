@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { InjectOptions } from "fastify";
 import { BrowseError, LoreBrowser, LoreCallError, type BrowseErrorCode, type BrowseSession } from "@lorehub/lore-client";
 import { allowedHosts, buildServer, isLoopbackAddress, rfc8187, type RepositoryBrowser } from "../src/server.ts";
+import { cleanupAll } from "./cleanup.ts";
 
 const PORT = 4300;
 const HOST = `127.0.0.1:${PORT}`;
@@ -244,15 +245,13 @@ test("a stalled Lore call: 504 for its caller, 503 busy while it keeps its slot,
   });
   const app = buildServer({ browser, servers: SERVERS, port: PORT });
   // Release the stalled call first, even if an assertion below failed: browser.close() waits for it.
-  t.after(async () => {
-    release();
-    try {
-      await app.close();
-      await browser.close();
-    } finally {
-      rmSync(dataDir, { recursive: true, force: true });
-    }
-  });
+  // Every step runs even when an earlier one throws (a failed HTTP shutdown still closes the browser).
+  t.after(() => cleanupAll(
+    () => release(),
+    () => app.close(),
+    () => browser.close(),
+    () => rmSync(dataDir, { recursive: true, force: true }),
+  ));
   const get = (url: string) => app.inject({ method: "GET", url, headers: { host: HOST } });
 
   const t0 = performance.now();
@@ -279,14 +278,11 @@ test("Lore failures carrying local paths never reach the response body", async t
     lister: async (_url, workingDirectory) => { throw new LoreCallError("repository list", 28, `Disconnected; in ${workingDirectory}`); },
   });
   const app = buildServer({ browser, servers: SERVERS, port: PORT });
-  t.after(async () => {
-    try {
-      await app.close();
-      await browser.close();
-    } finally {
-      rmSync(dataDir, { recursive: true, force: true });
-    }
-  });
+  t.after(() => cleanupAll(
+    () => app.close(),
+    () => browser.close(),
+    () => rmSync(dataDir, { recursive: true, force: true }),
+  ));
   for (const url of ["/api/servers/local/repositories", "/api/repos/local/game", "/api/servers/elsewhere/repositories"]) {
     const r = await app.inject({ method: "GET", url, headers: { host: HOST } });
     assert.ok(!r.body.includes(dataDir) && !r.body.includes(dataDir.replaceAll("\\", "/")), url);

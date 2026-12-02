@@ -15,6 +15,9 @@
  *   repository (replaced under the same name) or server (reconfigured), so no
  *   response may be cached under its URL in this milestone, even for a fixed hash.
  *   Responses still carry the repository id they were read from.
+ * - With `web`, every other GET serves the built web app (decision B-5; web.ts): a file of
+ *   the build, or index.html for the app's own routes, under a strict CSP. The loopback
+ *   checks apply to it too.
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
@@ -23,6 +26,7 @@ import type {
 } from "@lorehub/api-types";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode } from "@lorehub/lore-client";
 import type { ConfiguredServer } from "./config.ts";
+import { resolveWebRequest, WEB_CSP, type WebApp } from "./web.ts";
 
 /** What the API needs from Lore. lore-client's LoreBrowser implements it. */
 export interface RepositoryBrowser {
@@ -43,6 +47,8 @@ export interface ServerOptions {
   /** The configured listen port, which the Host header must name. */
   port: number;
   logger?: FastifyServerOptions["logger"];
+  /** The built web app to serve outside /api; without it, only the API is served. */
+  web?: WebApp | null;
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
@@ -172,7 +178,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
   });
 
-  app.setNotFoundHandler((_req, reply) => sendError(reply, "not_found", "no such API endpoint"));
+  const web = options.web ?? null;
+  app.setNotFoundHandler((req, reply) => {
+    const path = req.url.split("?", 1)[0]!;
+    const isApi = path === "/api" || path.startsWith("/api/");
+    const file = web && !isApi && (req.method === "GET" || req.method === "HEAD") ? resolveWebRequest(web, path) : null;
+    if (!file) return sendError(reply, "not_found", isApi ? "no such API endpoint" : "no such page");
+    reply.header("content-security-policy", WEB_CSP);
+    reply.header("x-frame-options", "DENY");
+    reply.header("referrer-policy", "no-referrer");
+    return reply.code(200).type(file.type).send(file.body);
+  });
 
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof HttpError) return sendError(reply, error.code, error.message);

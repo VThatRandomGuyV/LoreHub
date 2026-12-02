@@ -159,6 +159,19 @@ calls. Native calls can't be cancelled. When an operation's deadline passes:
   `stats().timedOutStillRunning` counts such operations, and the log records
   when each times out and when it settles.
 
+### Call durations (T002 diagnostics)
+
+`observeLoreCalls(fn)` (from `sdk.ts`) reports every native Lore call in the
+process: `{ phase: "started", id, operation }` when it is issued and
+`{ phase: "finished", id, operation, durationMs, code }` when it completes or
+fails (`code` 0 on success). A call that has started but not finished is the
+one holding an operation past its deadline. One observer per process; it
+returns the previous one, and anything it throws is ignored. Operation names
+are fixed strings such as `repository clone` or `branch list`, never paths.
+The API logs these durations; the live tests print them when the first
+operations on a fresh clone fail. The point is to find which call is slow on
+a fresh clone (the intermittent live timeout) rather than raise the timeout.
+
 ## Shutdown
 
 `close()` returns a promise and can be called any number of times; every call
@@ -210,6 +223,9 @@ LOREHUB_LORE_URL=... npm test              # plus the freshness test: PUSHES one
     starts (including a deadline that passed before its timer fired), a running
     timeout keeps its slot, no new work after a timeout, and shutdown (refuses
     new work, rejects queued work, waits for timed-out work, idempotent).
+  - `sdk-observer.test.ts`: call durations and codes reported to the observer,
+    nothing for a call its guard stopped, and an observer that throws changes
+    nothing.
   - `tree.test.ts`: release order, release on exception and on a failed load,
     failed closes reported.
   - `mirrors.test.ts`: URL canonicalization, the lock failing closed (stale,
@@ -226,6 +242,8 @@ LOREHUB_LORE_URL=... npm test              # plus the freshness test: PUSHES one
     revision details, pinned listings, file bytes, unknown
     revision/repository/server, the unreachable server (code 28), concurrent
     operations, and a second process refused.
+  - If the first operations on the suite's fresh clone fail, the error lists
+    each native call's duration, or how long it had been running.
   - On fresh clones: nested reads first, the data directory deletable right
     after failed tree operations, reuse across restarts, and recreation after
     an interrupted creation.
