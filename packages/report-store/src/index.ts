@@ -7,16 +7,16 @@
  * Node filesystem only: no Lore SDK, no parser.
  */
 export {
-  PROCESSOR_VERSION, STORED_REPORT_SCHEMA, PATTERNS, LOCKS_DIR, WORK_DIR,
+  PROCESSOR_VERSION, STORED_REPORT_SCHEMA, MAX_STORED_BYTES, PATTERNS, LOCKS_DIR, WORK_DIR,
   InvalidKeyError, isReportKey, isGeneration, checkKey, checkGeneration, keyDirSegments, reportFileName, lockFileName,
 } from "./key.ts";
 export type { ReportKey } from "./key.ts";
-export { ReportStore, StoreError, ReportExistsError, readBounded, publishReport } from "./store.ts";
-export type { StoreProblem, BoundedRead, BoundedReadFailure, PublishOptions, PublishResult } from "./store.ts";
+export { ReportStore, StoreError, ReportExistsError, MAX_VERSION_ENTRIES, MAX_OTHER_VERSIONS, readBounded, publishReport } from "./store.ts";
+export type { StoreProblem, BoundedRead, BoundedReadFailure, BoundedReadOptions, ConditionalRead, FileIdentity, PublishOptions, PublishResult } from "./store.ts";
 export { KeyLock, LockHeldError, readLock, defaultLockEnvironment } from "./lock.ts";
 export type { LockRecord, LockEnvironment } from "./lock.ts";
 export {
-  PROCESSING_MESSAGES, HANDLER_ERROR_SUMMARIES, MAX_PATH_BYTES, MAX_GRAPH_ID,
+  PROCESSING_MESSAGES, handlerErrorSummary, MAX_PATH_BYTES, MAX_GRAPH_ID,
   isRepositoryPath, validateStoredReport, validateCommitReport,
 } from "./envelope.ts";
-export type { StoredReport, ReportLimits, InvalidReason, Validation } from "./envelope.ts";
+export type { StoredReport, ReportLimits, InvalidReason, Validation, ValidationOptions } from "./envelope.ts";

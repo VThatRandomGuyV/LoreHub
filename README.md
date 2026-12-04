@@ -83,5 +83,6 @@ in [docs/lore-integration.md](docs/lore-integration.md).
 
 With `--store <directory> --repository-id <id> --revision <full hash>`, the
 report is generated in a separate, bounded worker process and published to a
-report store for the (upcoming) revision page; see
-[docs/report-generator.md](docs/report-generator.md).
+report store; see [docs/report-generator.md](docs/report-generator.md). The API
+looks stored reports up ([docs/report-api.md](docs/report-api.md)); the web page
+doesn't show them yet.

@@ -1,0 +1,151 @@
+# Semantic report API
+
+The API can look up semantic reports that the generator has already made
+([report-generator.md](report-generator.md)). This is step 2 of section 15 in
+[design/semantic-diff-integration.md](design/semantic-diff-integration.md), the
+approved design. The web page that shows reports is step 3 and doesn't exist
+yet.
+
+The API only reads. No request makes a report, starts a process, or parses an
+Unreal file.
+
+```text
+GET /api/repos/{server}/{repo}/revisions/{rev}/report   → ReportLookup
+```
+
+## What a lookup answers
+
+All three states are normal and answered with 200. Each carries `repositoryId`
+and `revision`.
+
+| `state` | Meaning | Also carries |
+|---|---|---|
+| `available` | A usable report | `report` |
+| `missing` | No report for this revision from this processor version | `otherProcessorVersions`: highest first, at most 20 |
+| `invalid` | A report exists but can't be used | `reason`, one of the codes below |
+
+Errors (bad revision, unknown repository, Lore failures, `busy`) use the same
+format as the other endpoints ([browser-api.md](browser-api.md)).
+
+| `reason` | Cause |
+|---|---|
+| `store_link`, `store_untrusted` | A folder in the store is a link, isn't a folder, or (on POSIX) has unsafe permissions; or the report is a link |
+| `not_regular_file`, `too_large`, `unreadable` | The report file can't be read, or is over 16 MiB |
+| `changed_while_reading` | The file changed during the read |
+| `malformed_json` | Not UTF-8 JSON |
+| `wrong_schema`, `key_mismatch`, `baseline_mismatch`, `status_not_storable`, `inconsistent_entries` | The content breaks a rule of design section 7.3 |
+| `too_large_to_show` | The file entries alone need more than half of the response limit |
+
+The exact cause goes to the server's log only.
+
+## How a lookup works
+
+1. **Check the revision.** It must be a full hash. Nothing else runs if not.
+2. **List the repositories.** Every lookup makes a new listing and takes the id
+   from it. The 30-second name map is never used, so a repository recreated
+   under the same name can't show the old one's report.
+3. **Check the folders,** from the store's root down.
+4. **Open the file and identify it** (device, inode, size, modification time,
+   change time) without reading it.
+5. **Try the cache.** An entry counts only if it was made from exactly this
+   file.
+6. **Otherwise read it:** one bounded read through one descriptor, then parse,
+   validate, and build the response. Only one lookup does this at a time.
+
+**Replacement.** A lookup that starts after a report was replaced never gets the
+older one. The cache and the sharing of one read between lookups both use the
+file's identity from step 4, not just its name.
+
+**For the future page.** `repositoryId` in the answer is the id from step 2. The
+page must compare it with the id of the revision details it shows, because those
+still come through the 30-second map (design section 4.2).
+
+## What is sent
+
+Only the fields of `RevisionReport` in `packages/api-types`. The response is
+built field by field, so a field that isn't listed there can't leak. Never sent:
+`source`, URLs, content ids, raw property values, the stored free-text reasons,
+file system errors, parse errors.
+
+- **Broken output for one file.** If the handler output of a single file is
+  malformed, that file becomes `error` / `malformed_output` without details, and
+  the report becomes `partial`. The rest is kept.
+- **The generator stays strict.** It still refuses to publish such a report.
+  Shared validation takes `malformedOutput: "list"` to read; the default,
+  `"refuse"`, is unchanged.
+- **Failed handler.** For `handler_error`, the stored summary is replaced by the
+  same fixed message the generator uses.
+
+**Coverage** counts every file exactly once, after the step above:
+
+| Count | Files |
+|---|---|
+| `diffed` | Compared completely |
+| `partial` | Compared, with something left out |
+| `skipped` | Added, removed, or content unchanged |
+| `unsupported` | No handler, or a type the handler can't read |
+| `limited` | `file_limit`, `size_limit` |
+| `error` | Every other error, including `size_unknown` and `malformed_output` |
+
+## Limits
+
+| Limit | Value | How it is enforced |
+|---|---|---|
+| Stored report | 16 MiB | Size checked on the open file; the read stops at that size |
+| Response | 4 MiB | Every piece is charged its real size in JSON bytes; the finished body is measured again |
+| Identity part | half the response | Over it: `too_large_to_show`. Identity is never cut |
+| Events per file | 1,000 | Also the limit for summary lines and for warning lines |
+| Display string | 2,000 characters | Counted with the final `…`; a character pair is never split |
+| Reads at a time | 1 active, 4 waiting | One more lookup gets `busy` (503, `Retry-After: 1`). Not configurable |
+| Cache | 32 MiB | Response bytes, keys and 512 bytes per entry; least recently used goes first; one entry per report |
+| Other versions | 256 folder entries looked at, 20 returned | Nothing is opened |
+
+**Identity** is: paths, previous paths, kinds, statuses, codes, handlers, event
+counts, and all graph ids. Display text fills the space that is left, in path
+order. Once a piece doesn't fit, nothing more is added, and `limited` is true.
+`eventCount` is always the stored number; `eventsShown` is how many were sent.
+`graphIds` lists every graph id of a file, also those whose events were cut.
+
+## Configuration
+
+| Key | Default | Rule |
+|---|---|---|
+| `reportsDir` | `.lorehub-reports` | Relative to the configuration file's folder. It need not exist; the API never creates it |
+| `reportLimits` | the limits above | `maxStoredBytes`, `maxResponseBytes`, `maxEventsPerFile`, `maxDisplayChars`, `maxQueuedReads`, `cacheBytes`. Each can be lowered, not raised |
+
+The store's real path is fixed the first time it can be opened: at startup, or
+at the first lookup after it appears. A missing or untrusted store doesn't stop
+the server. Browsing works without reports, and lookups say what is wrong.
+
+## Known limits
+
+- **The read runs on the server's main thread.** Other requests get a turn
+  between the steps, but not within one. A 13.5 MiB report took 254 ms in all,
+  with one pause of 214 ms (Windows 11, Node 22.12).
+- **Memory.** That read added 72 MiB to the process. This is a measurement, not
+  a hard limit. What bounds it is 16 MiB per report and one read at a time.
+- **Invalid reports aren't cached.** Each lookup of one reads it again, one at a
+  time.
+- **Trust model.** As for the generator: a local user who can write the store
+  can race the checks (R4), and Windows permissions aren't checked.
+- **Other versions.** A folder with more than 256 entries may give an incomplete
+  list.
+
+## Files and tests
+
+| File | Role |
+|---|---|
+| `packages/api-types/src/index.ts` | The contract |
+| `packages/report-store` | Store layout, folder checks, bounded read, validation (shared with the generator) |
+| `apps/api/src/reports.ts` | Fresh id, lookup, queue, cache |
+| `apps/api/src/report-projection.ts` | Response and byte budget |
+
+| Test | Covers |
+|---|---|
+| `apps/api/test/report-lookup.test.ts` | Criteria 14, 15 and 20; that the API process never loads the asset differ or the CLI |
+| `apps/api/test/report-invalid.test.ts` | Criteria 16 and 17 |
+| `apps/api/test/report-budget.test.ts` | Criteria 18 and 19 |
+| `apps/api/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): generate with the real CLI, look up over HTTP, replace, look up again |
+| `packages/report-store/test` | Identity without reading, root check, version listing, the two validation modes |
+
+All but the live test use reports made up in `apps/api/test/report-fixtures.ts`.

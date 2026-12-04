@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { LoreBrowser, observeLoreCalls } from "@lorehub/lore-client";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
+import { ReportService } from "./reports.ts";
 import { buildServer, isLoopbackAddress } from "./server.ts";
 import { loadWebApp, type WebApp } from "./web.ts";
 
@@ -59,6 +60,7 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
 
   // LoreBrowser diagnostics go to the server's log once it exists.
   let log = (message: string) => console.warn(message);
+  let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(message, fields); };
   const browser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
 
   let server: FastifyInstance | undefined;
@@ -80,9 +82,14 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
   };
 
   try {
-    const built = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel }, web });
+    const reports = new ReportService({
+      repositories: id => browser.repositories(id), servers: config.servers, reportsDir: config.reportsDir, limits: config.reportLimits,
+      log: (fields, message) => logFields(fields, message),
+    });
+    const built = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel }, reports, web });
     server = built;
     log = message => built.log.warn(message);
+    logFields = (fields, message) => built.log.warn(fields, message);
     // Each native call's duration (operation names only, never paths).
     const previous = observeLoreCalls(event => {
       if (event.phase !== "finished") return;

@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, loadConfig, parseConfig } from "../src/config.ts";
 import { main } from "../src/main.ts";
+import { MIN_REPORT_LIMITS, REPORT_LIMITS } from "../src/reports.ts";
 
 const base = resolve("/srv/lorehub");
 const minimal = { servers: [{ id: "local", url: "lore://127.0.0.1:41337" }] };
@@ -17,11 +18,23 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
     servers: [{ id: "local", label: "local", url: "lore://127.0.0.1:41337" }],
     limits: {},
     webDir: null,
+    reportsDir: join(base, ".lorehub-reports"),
+    reportLimits: {},
   });
 });
 
 test("webDir is resolved against the configuration file's directory", () => {
   assert.equal(parseConfig({ ...minimal, webDir: "web/dist" }, base).webDir, join(base, "web", "dist"));
+});
+
+test("the report store is resolved against the file's directory, and report limits can only be lowered", () => {
+  const limits = { maxStoredBytes: 1024, maxQueuedReads: 0, cacheBytes: 0 };
+  const config = parseConfig({ ...minimal, reportsDir: "reports", reportLimits: limits }, base);
+  assert.equal(config.reportsDir, join(base, "reports"));
+  assert.deepEqual(config.reportLimits, limits);
+  assert.deepEqual(parseConfig({ ...minimal, reportLimits: REPORT_LIMITS }, base).reportLimits, REPORT_LIMITS);
+  const approved = { maxStoredBytes: 16 * 2 ** 20, maxResponseBytes: 4 * 2 ** 20, maxEventsPerFile: 1000, maxDisplayChars: 2000, maxQueuedReads: 4, cacheBytes: 32 * 2 ** 20 };
+  assert.deepEqual(REPORT_LIMITS, approved, "the approved provisional limits (design, section 8)");
 });
 
 test("the example configuration is valid", () => {
@@ -66,6 +79,17 @@ test("invalid values and unknown keys are refused", () => {
     [{ ...minimal, webDir: "" }, /webDir must be a non-empty path/],
     [{ ...minimal, webDir: 5 }, /webDir must be a non-empty path/],
     [{ ...minimal, webDir: null }, /webDir must not be null/],
+    [{ ...minimal, reportsDir: "" }, /reportsDir must be a non-empty path/],
+    [{ ...minimal, reportsDir: 5 }, /reportsDir must be a non-empty path/],
+    [{ ...minimal, reportsDir: null }, /reportsDir must not be null/],
+    [{ ...minimal, reportLimits: [] }, /reportLimits must be an object/],
+    [{ ...minimal, reportLimits: null }, /reportLimits must not be null/],
+    [{ ...minimal, reportLimits: { maxBytes: 1 } }, /unknown key "maxBytes" in reportLimits/],
+    [{ ...minimal, reportLimits: { maxStoredBytes: null } }, /reportLimits.maxStoredBytes must not be null/],
+    ...Object.keys(REPORT_LIMITS).flatMap((key): [unknown, RegExp][] => {
+      const limit = key as keyof typeof REPORT_LIMITS;
+      return [REPORT_LIMITS[limit] + 1, MIN_REPORT_LIMITS[limit] - 1, 1.5, "1"].map(v => [{ ...minimal, reportLimits: { [limit]: v } }, new RegExp(`reportLimits.${limit} must be an integer`)]);
+    }),
     [{ servers: [{ id: "api", url: "lore://h:1" }] }, /servers\[0\].id must not be "api" or "assets"/],
     [{ servers: [{ id: "Assets", url: "lore://h:1" }] }, /servers\[0\].id must not be "api" or "assets"/],
   ];

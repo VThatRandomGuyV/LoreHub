@@ -62,6 +62,13 @@ test("status error, or ok with an error file, is not storable", () => {
   assert.equal(reason(validateCommitReport(report(good().slice(0, 2), { status: "ok" }), KEY)), "ok");
 });
 
+test("F030: a status that can't be converted to text is refused, not thrown, in both modes", () => {
+  for (const json of ['{"toString":null,"valueOf":null}', '{"__proto__":null}', "{}", "[]", "null", "1"]) {
+    const r = report(good(), { status: JSON.parse(json) as never });
+    for (const malformedOutput of ["refuse", "list"] as const) assert.equal(reason(validateCommitReport(r, KEY, { malformedOutput })), "status_not_storable", json);
+  }
+});
+
 test("incoherent entries are inconsistent_entries", () => {
   const cases: [string, CommitReport][] = [
     ["duplicate key", report([...good(), good()[6]])],
@@ -88,6 +95,20 @@ test("incoherent entries are inconsistent_entries", () => {
 test("malformed handler output is listed per file, not a whole-report failure", () => {
   const r = withFile(1, f => { (f.processing.output!.result as { changes: unknown[] }).changes = [{ op: "added", kind: "x", name: "n", text: "t", graph: { id: "g".repeat(129), name: "G" } }]; });
   assert.deepEqual(validateCommitReport(r, KEY), { ok: true, malformed: ["b.uasset"] });
+});
+
+test("status ok with malformed output: refused by default (the generator), only listed for a reader", () => {
+  const files = good().slice(0, 2);
+  files[1].processing.output!.summary = "x" as never;
+  const r = report(files, { status: "ok" });
+  assert.equal(reason(validateCommitReport(r, KEY)), "inconsistent_entries");
+  assert.equal(reason(validateCommitReport(r, KEY, { malformedOutput: "refuse" })), "inconsistent_entries");
+  assert.deepEqual(validateCommitReport(r, KEY, { malformedOutput: "list" }), { ok: true, malformed: ["b.uasset"] });
+  // Nothing else is relaxed: an error file, or a partial comparison, still needs status partial.
+  assert.equal(reason(validateCommitReport(report(good(), { status: "ok" }), KEY, { malformedOutput: "list" })), "inconsistent_entries");
+  const partial = good().slice(0, 2);
+  partial[1].processing.output = uassetOutput("partial");
+  assert.equal(reason(validateCommitReport(report(partial, { status: "ok" }), KEY, { malformedOutput: "list" })), "inconsistent_entries");
 });
 
 test("F028: source, repository and revision metadata of the wrong shape is wrong_schema", () => {

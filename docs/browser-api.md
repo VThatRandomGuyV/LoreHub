@@ -29,6 +29,7 @@ find which call is slow (T002) rather than to raise timeouts.
 | `dataDir` | `.lorehub-data` | Relative to the configuration file's directory. Only one process may use it. |
 | `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`; not `api` or `assets`, which the web app's URLs use). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
 | `webDir` | `apps/web/dist`, if built | The built web app to serve, relative to the configuration file's directory. When it is set, it must load or startup fails; the default is served only if `npm run web:build` produced it. |
+| `reportsDir`, `reportLimits` | `.lorehub-reports`, the approved limits | The semantic report store and its limits ([report-api.md](report-api.md)). |
 | `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.
@@ -97,13 +98,15 @@ parameter may be given once.
 | `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch` |
 | `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) |
 | `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` |
+| `GET /repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup`: the stored semantic report, if any ([report-api.md](report-api.md)) |
 | `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) |
 | `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes; header `X-LoreHub-Repository-Id` |
 
 The Lore calls behind each endpoint are listed in `docs/lore-browser-client.md`.
 
-**Caching:** every response, errors included, is `Cache-Control: no-store`, and
-there is no server-side cache. A revision hash pins the content, but the URL
+**Caching:** every response, errors included, is `Cache-Control: no-store`. The
+only server-side cache holds report responses, keyed by repository id and file
+identity ([report-api.md](report-api.md)). A revision hash pins the content, but the URL
 names the repository by name and the server by configured id. A repository can
 be replaced under the same name, and a server id can be reconfigured to point
 elsewhere; an HTTP cache keyed on the URL would then serve the old
@@ -123,7 +126,7 @@ in the repository. A branch's history is
 **Repository identity:** every response about one repository carries its Lore
 repository id: `id` in `RepositorySummary` and `RepositoryDetail`;
 `repositoryId` in `BranchList`, `ResolvedBranch`, `HistoryPage`,
-`RevisionDetail` and `TreeListing`; and the `X-LoreHub-Repository-Id` header on
+`RevisionDetail`, `TreeListing` and `ReportLookup`; and the `X-LoreHub-Repository-Id` header on
 blobs. A client can check that consecutive responses came from the same
 repository.
 
@@ -140,7 +143,7 @@ repository.
 | 413 | `too_large` (folder entries or file size over the limits) |
 | 500 | `internal_error`: a bug, logged with details |
 | 502 | `lore_unavailable` (Lore code 28), `lore_error` (any other Lore failure) |
-| 503 | `busy`, with `Retry-After: 1`: the queue is full, or the server is shutting down |
+| 503 | `busy`, with `Retry-After: 1`: the Lore queue or the report-read queue is full, or the server is shutting down |
 | 504 | `timeout` |
 
 `not_found` and `internal_error` were added to the proposal's list. The
@@ -153,6 +156,7 @@ proposal had no code for an unknown route or for an unexpected failure.
 | `packages/api-types/src/index.ts` | The contract: types only. |
 | `apps/api/src/config.ts` | Loading and validating the configuration. |
 | `apps/api/src/server.ts` | `buildServer`: the `RepositoryBrowser` interface, loopback checks, routes, input checks, error mapping, headers. |
+| `apps/api/src/reports.ts`, `report-projection.ts` | Stored semantic reports ([report-api.md](report-api.md)). |
 | `apps/api/src/main.ts` | `startApi` (load the web app, open, listen, verify the bound address, `stop()`) and `main` (configuration, signals). |
 | `apps/api/src/web.ts` | The built web app: read into memory at startup, served by exact path, index.html for app routes, its CSP. |
 
@@ -193,6 +197,7 @@ lore-client.
   missing asset 404 rather than HTML, traversal attempts never reaching a file
   outside the build, links in the build refused, API paths keeping JSON
   errors, the loopback checks, and API-only operation without a build.
+- **`report-*.test.ts`:** stored semantic reports ([report-api.md](report-api.md)).
 - **`cleanup.test.ts`:** the test cleanup helper runs every step and rethrows.
 - **`api-live.test.ts`**, with `LOREHUB_LORE_URL`: navigation from repository
   list to branch, history pages, folder listing, file bytes and revision

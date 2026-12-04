@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { validatePath } from "@lorehub/lore-client";
 import { isRepositoryPath } from "@lorehub/report-store";
 import { parseArgs, parseCommand, DEFAULT_REPORT_LIMITS } from "../src/lorehub-lore.ts";
-import { findForbidden, forbiddenStrings } from "../src/report/sanitize.ts";
+import { findForbidden, forbiddenStrings, storedCommitReport } from "../src/report/sanitize.ts";
 
 const CLI = fileURLToPath(new URL("../src/lorehub-lore.ts", import.meta.url));
 const ID = "0123456789abcdef0123456789abcdef";
@@ -85,6 +85,26 @@ test("forbidden strings are found in keys and values, case- and slash-insensitiv
   assert.equal(findForbidden({ a: "Content/homes/me.uasset" }, forbidden), null);
   // A substring match fails closed, even for a repository path that merely looks like a home directory.
   assert.equal(findForbidden({ a: "Content/home/me.uasset" }, forbidden), "/home/me");
+});
+
+test("F031: the stored handler_error summary is a fixed string whatever the handler is called", () => {
+  const generic = "The file could not be read by its handler.";
+  const handlers: [string | undefined, string][] = [
+    ["uasset-diff", "The file could not be read as a supported Unreal package"],
+    ["some-other-handler", generic], ["", generic], [undefined, generic],
+    ["__proto__", generic], ["constructor", generic], ["toString", generic], ["hasOwnProperty", generic], ["valueOf", generic],
+  ];
+  for (const [handler, summary] of handlers) {
+    const stored = storedCommitReport({
+      schema: "lorehub.commit-report/v1", source: { system: "lore" }, repository: { id: ID }, revision: { id: HASH, parents: [], base: null }, status: "partial", warnings: [],
+      files: [{
+        path: "a.uasset", kind: "modified", contentChanged: true, before: { path: "a.uasset" }, after: { path: "a.uasset" },
+        processing: { status: "error", code: "handler_error", handler, output: { status: "error", summary: ["free text"], warnings: ["free text"], result: { status: "error", changes: [] } } },
+      }],
+    });
+    const output = stored.files[0].processing.output!;
+    assert.deepEqual([output.summary, output.warnings], [[summary], []], String(handler));
+  }
 });
 
 test("the store's repository path rule agrees with lore-client's validatePath", () => {

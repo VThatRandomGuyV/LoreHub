@@ -13,7 +13,7 @@
  * of defence: a hit means nothing is published (fail closed), never a substitution.
  */
 import type { CommitReport, FileReport, HandlerOutput } from "@lorehub/core";
-import { HANDLER_ERROR_SUMMARIES, PROCESSING_MESSAGES } from "@lorehub/report-store";
+import { handlerErrorSummary, PROCESSING_MESSAGES } from "@lorehub/report-store";
 
 const pick = <T extends Record<string, unknown>>(value: T, fields: string[]) =>
   Object.fromEntries(fields.filter(f => value[f] !== undefined).map(f => [f, value[f]]));
@@ -26,8 +26,7 @@ function storedOutput(processing: FileReport["processing"]): HandlerOutput | und
     : output.result;
   if (processing.code === "handler_error") {
     // Free text from decoding bytes is not needed to show the outcome; a fixed summary replaces it.
-    const summary = HANDLER_ERROR_SUMMARIES[processing.handler ?? ""] ?? PROCESSING_MESSAGES.handler_error;
-    return { status: output.status, summary: [summary], warnings: [], result };
+    return { status: output.status, summary: [handlerErrorSummary(processing.handler)], warnings: [], result };
   }
   return { status: output.status, summary: output.summary, warnings: output.warnings, result };
 }

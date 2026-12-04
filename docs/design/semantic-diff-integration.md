@@ -3,8 +3,9 @@
 Status: **Approved by the owner on 2026-12-01: SD-1–SD-8 and SD-10–SD-12.
 SD-9 (HTTP-triggered generation) stays deferred.** Revised after the review of
 PR #11 (F018–F025). Step 1 of section 15 (the generator) is implemented; see
-section 16 and [../report-generator.md](../report-generator.md). The API and
-UI steps are not implemented.
+section 16 and [../report-generator.md](../report-generator.md). Step 2 (the
+API) is implemented; see section 17 and [../report-api.md](../report-api.md).
+The UI step is not implemented.
 
 - Code baseline: main `324420e` (PR #9), plus the browser follow-ups in PR #11.
 - Decisions marked **SD-n** are requested in section 13. They are not approved
@@ -992,3 +993,40 @@ in the generator PR for review.
   that fails after the rename, or any other error after it, is now also exit 4,
   with the `published` line and a warning, because the new report is already
   visible. Exit 1 keeps its meaning: nothing was published.
+
+## 17. Implementation notes (step 2, API)
+
+Where the API differs from, or adds to, the text above. Each is reported in the
+API PR for review.
+
+- **`size_unknown` (section 6).** In `ProcessingCode`. It counts as `error` in
+  the coverage, not as `limited`: a higher limit would not help.
+- **`graphIds` (sections 6 and 7.4).** A new field of `SemanticDiff`. Section 7.4
+  says every graph id is identity and never cut, but the contract only had ids
+  inside events, which can be cut.
+- **Coverage (section 6).** Every file is counted exactly once, so `error` does
+  not include `limited`.
+- **Status and malformed output (section 7.3).** Validation has two modes. For
+  reading, a stored status `ok` with a malformed file is accepted, the file is
+  downgraded and the report becomes `partial`. For publishing, the default, it
+  is still `inconsistent_entries`.
+- **Cache key (section 7.1).** Also the change time, and both times in
+  nanoseconds. The file is identified before it is read, so a cached report costs
+  no read.
+- **Single flight (section 8).** Shared per key *and* file identity. Sharing per
+  key alone would hand a replaced report to a lookup that started after the
+  replacement.
+- **Limits (section 15, step 2).** The configuration can lower a limit, not raise
+  it. One read at a time is fixed; only the number waiting can be set.
+- **Summary and warning lines (section 8).** At most 1,000 per list, like events.
+- **`op`, `kind` and the asset class** are display strings (2,000 characters).
+- **Failed handlers (section 5.5).** The API replaces the summary of a
+  `handler_error` by the fixed message itself, and does not rely on the store.
+- **A missing or untrusted store (section 5.7)** does not stop the server from
+  starting.
+- **Other processor versions (section 7.1).** At most 256 folder entries are
+  looked at and 20 versions returned.
+- **Encoding (section 7.2).** Invalid UTF-8 or a byte order mark is
+  `malformed_json`.
+- **Two repositories listed under one name**, or an id that is not 32 hex, is
+  `lore_error`.

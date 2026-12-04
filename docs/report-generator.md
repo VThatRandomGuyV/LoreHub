@@ -4,8 +4,8 @@
 revision in a separate worker process and publishes it to a report store on
 disk. It is step 1 of section 15 in
 [design/semantic-diff-integration.md](design/semantic-diff-integration.md)
-(the approved design). Nothing reads the store yet: the read-only API endpoint
-and the revision-page UI are later, separately reviewed steps.
+(the approved design). The API reads the store ([report-api.md](report-api.md),
+step 2). The revision-page UI is a later, separately reviewed step.
 
 Generation is manual only. No HTTP request generates a report (SD-9 is
 deferred), and nothing discovers revisions automatically.
@@ -43,7 +43,7 @@ after the report became visible.
 |---|---|
 | `packages/core` | Additive (SD-11): `buildCommitReport(input, handlers, { maxHandledFiles, maxFileBytes })`, `FileVersion.size()`, `read({ maxBytes })`, `ContentTooLargeError`, and `processing.code` on every outcome except `diffed`. Without options, core behaves as before. |
 | `packages/lore-client` | `openRevision(target, { workDir, expectedRepositoryId, log })`, `size()` from the revision tree, the post-write size check, `RevisionOpenError`. `@lorehub/lore-client/server-url` is SDK-free (server key, URL parsing). |
-| `packages/report-store` | New. The stored-report contract shared with the future API: key layout, trust checks, bounded read, lock, publication, fixed messages, validation (section 7.3). Node filesystem only. |
+| `packages/report-store` | New. The stored-report contract shared with the API: key layout, trust checks, bounded read, lock, publication, fixed messages, validation (section 7.3). Node filesystem only. |
 | `apps/cli` | `report/generate.ts` (parent), `report/worker.ts` (worker), `report/protocol.ts`, `report/worker-runtime.ts`, `report/sanitize.ts`. |
 
 The parent process never loads the Lore SDK and never parses asset bytes.
@@ -110,9 +110,8 @@ limits: handler behaviour, classification, report shape or outcome codes.
     the first parent, the shape of `source` and of the optional repository and
     revision fields, status `ok` or `partial`, coherent entries, well-formed
     handler output (for `uasset-diff`, also that the result's own status is the
-    output's). Any problem: nothing is published. (The future API instead
-    downgrades a file whose handler output is malformed; `malformed` lists
-    them.)
+    output's). Any problem: nothing is published. (The API instead downgrades a
+    file whose handler output is malformed; `malformed` lists them.)
 13. Build the stored report (diagnostic rules, below), wrap it in the
     envelope, validate the envelope, search it for forbidden strings, and check
     its size (16 MiB).

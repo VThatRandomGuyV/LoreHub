@@ -98,3 +98,109 @@ export type ErrorCode =
 
 /** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";
+
+// ---------------------------------------------------------------- semantic reports
+// docs/design/semantic-diff-integration.md, section 6.
+
+export type ProcessingStatus = "diffed" | "skipped" | "unsupported" | "error";
+
+/** Why a file was not diffed. The client words outcomes from this; no free-text reason is sent. */
+export type ProcessingCode =
+  | "added" | "removed" | "unchanged" | "no_handler" | "handler_unsupported"
+  | "no_content" | "read_failed" | "file_limit" | "size_limit" | "size_unknown" | "handler_threw" | "handler_error"
+  /** Set by the API only: the stored handler output for this file failed validation. */
+  | "malformed_output";
+
+/** Why a stored report can't be used. */
+export type InvalidReason =
+  | "too_large" | "not_regular_file" | "store_link" | "store_untrusted" | "changed_while_reading"
+  | "malformed_json" | "wrong_schema" | "key_mismatch" | "baseline_mismatch" | "status_not_storable"
+  | "inconsistent_entries" | "too_large_to_show" | "unreadable";
+
+/**
+ * A lookup of the stored semantic report of one revision. All three states are normal (200).
+ * `repositoryId` is the id the repository's name had in a listing made for this lookup; a
+ * client must check it against the id of the other data it shows.
+ */
+export type ReportLookup =
+  | { state: "available"; repositoryId: string; revision: string; report: RevisionReport }
+  /** `otherProcessorVersions`: highest first, at most 20, from a bounded directory listing. */
+  | { state: "missing"; repositoryId: string; revision: string; otherProcessorVersions: string[] }
+  | { state: "invalid"; repositoryId: string; revision: string; reason: InvalidReason };
+
+export interface RevisionReport {
+  /** 32 hex; changes when the report is replaced. */
+  generation: string;
+  /** The revision compared against (first parent), or null. */
+  base: string | null;
+  processor: { version: string; handlers: string[]; generatedAt: number; durationMs: number };
+  limits: { maxHandledFiles: number; maxFileBytes: number };
+  /** `partial` also when the API downgraded a file to `malformed_output`. */
+  status: "ok" | "partial";
+  /** Repository content; display text, may be cut. */
+  warnings: string[];
+  coverage: ReportCoverage;
+  /** Sorted by path. Every stored file is present. */
+  files: ReportFile[];
+  /** Some display text or events were left out to keep to the response limits. */
+  limited: boolean;
+}
+
+/** Each file is counted exactly once, so the counts add up to `files.length`. */
+export interface ReportCoverage {
+  /** Diffed completely. */
+  diffed: number;
+  /** Diffed, with something left out (the handler's status is `partial`). */
+  partial: number;
+  skipped: number;
+  unsupported: number;
+  /** Errors other than `limited`, including `malformed_output` and `size_unknown`. */
+  error: number;
+  /** `file_limit` and `size_limit`: not compared because of the report's own limits. */
+  limited: number;
+}
+
+export interface ReportFile {
+  /** Never cut. */
+  path: string;
+  /** Never cut. */
+  previousPath?: string;
+  kind: ChangeKind;
+  contentChanged: boolean;
+  processing: ProcessingStatus;
+  /** null only for `diffed`. */
+  code: ProcessingCode | null;
+  handler: string | null;
+  /** null when no handler ran, or its stored output was malformed. */
+  semantic: SemanticDiff | null;
+}
+
+export interface SemanticDiff {
+  status: "ok" | "partial" | "unsupported" | "error";
+  /** Display text, may be cut or (when the response is limited) null. */
+  assetClass: string | null;
+  /** Display text, may be cut. */
+  summary: string[];
+  /** Display text, may be cut. */
+  warnings: string[];
+  events: SemanticEvent[];
+  /** Events in the stored report for this file. */
+  eventCount: number;
+  /** events.length; less than eventCount when events were left out. */
+  eventsShown: number;
+  /** The distinct ids of every graph the stored events name, shown or not, in order of first use. Never cut. */
+  graphIds: string[];
+  /** Whether both sides are byte-identical, when the handler said so. */
+  identical: boolean | null;
+}
+
+export interface SemanticEvent {
+  op: string;
+  kind: string;
+  /** Display text, may be cut. */
+  name: string;
+  /** `id` groups events and is never cut; `name` labels the group and may be cut. */
+  graph: { id: string; name: string } | null;
+  /** Display text, may be cut. */
+  text: string;
+}

@@ -11,5 +11,14 @@
     "maxQueuedLoreCalls": 32,
     "requestTimeoutMs": 30000,
     "repositoryMapTtlMs": 30000
+  },
+  "reportsDir": ".lorehub-reports",
+  "reportLimits": {
+    "maxStoredBytes": 16777216,
+    "maxResponseBytes": 4194304,
+    "maxEventsPerFile": 1000,
+    "maxDisplayChars": 2000,
+    "maxQueuedReads": 4,
+    "cacheBytes": 33554432
   }
 }
