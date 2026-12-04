@@ -90,6 +90,20 @@ test("malformed handler output is listed per file, not a whole-report failure", 
   assert.deepEqual(validateCommitReport(r, KEY), { ok: true, malformed: ["b.uasset"] });
 });
 
+test("status ok with malformed output: refused by default (the generator), only listed for a reader", () => {
+  const files = good().slice(0, 2);
+  files[1].processing.output!.summary = "x" as never;
+  const r = report(files, { status: "ok" });
+  assert.equal(reason(validateCommitReport(r, KEY)), "inconsistent_entries");
+  assert.equal(reason(validateCommitReport(r, KEY, { malformedOutput: "refuse" })), "inconsistent_entries");
+  assert.deepEqual(validateCommitReport(r, KEY, { malformedOutput: "list" }), { ok: true, malformed: ["b.uasset"] });
+  // Nothing else is relaxed: an error file, or a partial comparison, still needs status partial.
+  assert.equal(reason(validateCommitReport(report(good(), { status: "ok" }), KEY, { malformedOutput: "list" })), "inconsistent_entries");
+  const partial = good().slice(0, 2);
+  partial[1].processing.output = uassetOutput("partial");
+  assert.equal(reason(validateCommitReport(report(partial, { status: "ok" }), KEY, { malformedOutput: "list" })), "inconsistent_entries");
+});
+
 test("F028: source, repository and revision metadata of the wrong shape is wrong_schema", () => {
   const base = () => report(good());
   const cases: [string, unknown][] = [

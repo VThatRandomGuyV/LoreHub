@@ -4,11 +4,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  InvalidKeyError, KeyLock, LockHeldError, ReportExistsError, ReportStore, StoreError, keyDirSegments, lockFileName, publishReport, readBounded, readLock, reportFileName,
+  InvalidKeyError, KeyLock, LockHeldError, MAX_OTHER_VERSIONS, MAX_VERSION_ENTRIES, ReportExistsError, ReportStore, StoreError, keyDirSegments, lockFileName, publishReport, readBounded, readLock, reportFileName,
   type LockEnvironment, type ReportKey,
 } from "../src/index.ts";
 
@@ -84,6 +84,55 @@ test("readBounded refuses a link", t => {
   mkdirSync(join(dir, "d"));
   linkDir(join(dir, "d"), join(dir, "l"));
   assert.equal((readBounded(join(dir, "l"), 10) as { reason: string }).reason, "store_link");
+});
+
+test("readBounded with skip: identified through the open file, content not read; a replacement has another identity", t => {
+  const dir = temp(t);
+  const path = join(dir, "r.json");
+  writeFileSync(path, "0123456789");
+  const identify = () => {
+    const r = readBounded(path, 10, { skip: () => true });
+    assert.equal(r.kind, "skipped");
+    return r.kind === "skipped" ? r.identity : assert.fail();
+  };
+  const first = identify();
+  assert.deepEqual(identify(), first, "stable while nothing changes");
+  const read = readBounded(path, 10, { skip: () => false });
+  assert.deepEqual(read.kind === "ok" && read.identity, first, "the same identity as a real read's");
+  writeFileSync(`${path}.new`, "0123456789");
+  renameSync(`${path}.new`, path);
+  assert.notDeepEqual(identify(), first);
+  let asked = 0;
+  assert.deepEqual(readBounded(path, 9, { skip: () => { asked++; return true; } }).kind, "invalid", "the checks come first");
+  assert.equal(asked, 0);
+});
+
+test("checkRoot sees a root that was removed or replaced after opening", t => {
+  const dir = temp(t);
+  const store = ReportStore.open(join(dir, "store"), { create: true });
+  assert.equal(store.checkRoot(), true);
+  rmSync(store.root, { recursive: true });
+  assert.equal(store.checkRoot(), false);
+  mkdirSync(join(dir, "elsewhere"));
+  linkDir(join(dir, "elsewhere"), store.root);
+  assert.throws(() => store.checkRoot(), (e: unknown) => e instanceof StoreError && e.reason === "store_link");
+});
+
+test("otherProcessorVersions: version files only, highest first, bounded, behind checked directories", t => {
+  const dir = temp(t);
+  const store = ReportStore.open(join(dir, "store"), { create: true });
+  assert.deepEqual(store.otherProcessorVersions(KEY), []);
+  const made = store.ensureDir(keyDirSegments(KEY));
+  for (const name of ["1.json", "2.json", "10.json", "02.json", "x.json", "3.txt", "4.json.tmp-1"]) writeFileSync(join(made, name), "");
+  mkdirSync(join(made, "7.json"));
+  assert.deepEqual(store.otherProcessorVersions(KEY), ["10", "2"]);
+  for (let v = 100; v < 100 + MAX_VERSION_ENTRIES; v++) writeFileSync(join(made, `${v}.json`), "");
+  assert.equal(store.otherProcessorVersions(KEY).length, MAX_OTHER_VERSIONS);
+  rmSync(join(store.root, KEY.server), { recursive: true });
+  mkdirSync(join(dir, "elsewhere"));
+  linkDir(join(dir, "elsewhere"), join(store.root, KEY.server));
+  assert.throws(() => store.otherProcessorVersions(KEY), (e: unknown) => e instanceof StoreError && e.reason === "store_link");
+  assert.throws(() => store.otherProcessorVersions({ ...KEY, revision: ".." }), InvalidKeyError);
 });
 
 test("criterion 9: the lock is exclusive, names its holder, and is never taken over", t => {

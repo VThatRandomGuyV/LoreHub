@@ -11,11 +11,11 @@
  * write the store can still race these checks; that is outside this model (risk R4).
  */
 import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync,
+  closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, opendirSync, openSync, readSync, realpathSync, renameSync,
   rmSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkGeneration, checkKey, checkSegments, keyDirSegments, reportFileName, type ReportKey } from "./key.ts";
+import { checkGeneration, checkKey, checkSegments, keyDirSegments, PATTERNS, reportFileName, type ReportKey } from "./key.ts";
 
 export type StoreProblem = "store_link" | "store_untrusted";
 
@@ -85,6 +85,22 @@ export class ReportStore {
   }
 
   /**
+   * Checks the root again, as `open` did: it may have been replaced since. false when it is
+   * gone; StoreError when it is no longer trusted.
+   */
+  checkRoot(): boolean {
+    let st;
+    try {
+      st = lstatSync(this.root);
+    } catch (e) {
+      if (errno(e) === "ENOENT") return false;
+      throw e;
+    }
+    checkDirStats(this.root, st);
+    return true;
+  }
+
+  /**
    * Checks each existing directory on the way from the root along `segments`; stops at the
    * first missing one. Returns the path of the deepest one checked. `segments` must be one of
    * the store's directories (InvalidKeyError).
@@ -139,7 +155,43 @@ export class ReportStore {
     if (this.checkExisting(dirs) !== join(this.root, ...dirs)) return false;
     return checkReportEntry(this.reportPath(key));
   }
+
+  /**
+   * Processor versions, other than the key's, that have a report file for the key's revision;
+   * highest first. Bounded: at most MAX_VERSION_ENTRIES directory entries are looked at and
+   * at most MAX_OTHER_VERSIONS are returned, so a directory with more entries than that may
+   * give an incomplete list. Names that are not `<version>.json`, and anything that is not a
+   * regular file, are ignored. Nothing is opened.
+   */
+  otherProcessorVersions(key: ReportKey): string[] {
+    const dirs = keyDirSegments(key);
+    const path = join(this.root, ...dirs);
+    if (!this.checkRoot() || this.checkExisting(dirs) !== path) return [];
+    let dir;
+    try {
+      dir = opendirSync(path);
+    } catch (e) {
+      if (errno(e) === "ENOENT") return [];
+      throw e;
+    }
+    const versions: string[] = [];
+    try {
+      for (let i = 0; i < MAX_VERSION_ENTRIES; i++) {
+        const entry = dir.readSync();
+        if (!entry) break;
+        const version = entry.name.endsWith(".json") ? entry.name.slice(0, -".json".length) : "";
+        if (PATTERNS.processorVersion.test(version) && version !== key.processorVersion && entry.isFile()) versions.push(version);
+      }
+    } finally {
+      dir.closeSync();
+    }
+    return versions.sort((a, b) => Number(b) - Number(a)).slice(0, MAX_OTHER_VERSIONS);
+  }
 }
+
+/** Bounds of `otherProcessorVersions`. */
+export const MAX_VERSION_ENTRIES = 256;
+export const MAX_OTHER_VERSIONS = 20;
 
 /** true when a regular file is at `path`, false when nothing is; StoreError for anything else. */
 function checkReportEntry(path: string): boolean {
@@ -159,18 +211,34 @@ function checkReportEntry(path: string): boolean {
 
 export type BoundedReadFailure = "store_link" | "not_regular_file" | "too_large" | "changed_while_reading" | "unreadable";
 
+/** What identifies the file behind a descriptor: a replaced or rewritten file differs in at least one. */
+export interface FileIdentity { dev: bigint; ino: bigint; size: number; mtimeNs: bigint; ctimeNs: bigint }
+
 export type BoundedRead =
-  | { kind: "ok"; bytes: Buffer; identity: { dev: bigint; ino: bigint; size: number; mtimeMs: number } }
+  | { kind: "ok"; bytes: Buffer; identity: FileIdentity }
   | { kind: "missing" }
   | { kind: "invalid"; reason: BoundedReadFailure; detail: string };
+
+/** A read with `skip`: "skipped" when it returned true and the content was not read. */
+export type ConditionalRead = BoundedRead | { kind: "skipped"; identity: FileIdentity };
+
+export interface BoundedReadOptions {
+  /** Called with the open file's identity, after every check and before any content is read. true: don't read it. */
+  skip?: (identity: FileIdentity) => boolean;
+  /** Tests only: called between the lstat and the open. */
+  afterLstat?: () => void;
+}
 
 /**
  * Reads a regular file of at most `maxBytes` through one descriptor: lstat (not a link, a
  * regular file), open (with O_NOFOLLOW where the platform has it), fstat (the same dev/ino
  * as the lstat, else the file was replaced in between: one retry), then read up to EOF into
- * a buffer of size + 1. More bytes than fstat said: changed_while_reading. Never reads by path.
+ * a buffer of size + 1. More bytes than fstat said: changed_while_reading. Never reads by path,
+ * and never throws a filesystem error: any other failure is `unreadable`.
  */
-export function readBounded(path: string, maxBytes: number): BoundedRead {
+export function readBounded(path: string, maxBytes: number): BoundedRead;
+export function readBounded(path: string, maxBytes: number, options: BoundedReadOptions): ConditionalRead;
+export function readBounded(path: string, maxBytes: number, options: BoundedReadOptions = {}): ConditionalRead {
   const invalid = (reason: BoundedReadFailure, detail: string): BoundedRead => ({ kind: "invalid", reason, detail });
   for (let attempt = 0; ; attempt++) {
     let l: BigIntStats;
@@ -182,6 +250,7 @@ export function readBounded(path: string, maxBytes: number): BoundedRead {
     }
     if (l.isSymbolicLink()) return invalid("store_link", "the file is a link");
     if (!l.isFile()) return invalid("not_regular_file", "not a regular file");
+    options.afterLstat?.();
     let fd: number;
     try {
       fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -201,6 +270,8 @@ export function readBounded(path: string, maxBytes: number): BoundedRead {
       if (!f.isFile()) return invalid("not_regular_file", "not a regular file");
       if (f.size > BigInt(maxBytes)) return invalid("too_large", `${f.size} bytes, more than ${maxBytes}`);
       const size = Number(f.size);
+      const identity: FileIdentity = { dev: f.dev, ino: f.ino, size, mtimeNs: f.mtimeNs, ctimeNs: f.ctimeNs };
+      if (options.skip?.(identity)) return { kind: "skipped", identity };
       const buffer = Buffer.alloc(size + 1);
       let length = 0;
       for (;;) {
@@ -210,7 +281,11 @@ export function readBounded(path: string, maxBytes: number): BoundedRead {
         if (length > size) return invalid("changed_while_reading", "the file grew while it was read");
       }
       if (length !== size) return invalid("changed_while_reading", "the file shrank while it was read");
-      return { kind: "ok", bytes: buffer.subarray(0, size), identity: { dev: f.dev, ino: f.ino, size, mtimeMs: Number(f.mtimeMs) } };
+      return { kind: "ok", bytes: buffer.subarray(0, size), identity };
+    } catch (e) {
+      const code = errno(e);
+      if (code === undefined) throw e; // not a filesystem failure
+      return invalid("unreadable", `read: ${code}`);
     } finally {
       closeSync(fd);
     }

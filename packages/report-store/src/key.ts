@@ -21,6 +21,9 @@ export const PROCESSOR_VERSION = "1";
 
 export const STORED_REPORT_SCHEMA = "lorehub.stored-report/v1";
 
+/** The largest stored report (section 8): the generator publishes nothing larger, the API reads nothing larger. */
+export const MAX_STORED_BYTES = 16 * 1024 * 1024;
+
 export const PATTERNS = {
   server: /^[0-9a-f]{16}$/,
   repositoryId: /^[0-9a-f]{32}$/,

@@ -15,6 +15,8 @@
  *   repository (replaced under the same name) or server (reconfigured), so no
  *   response may be cached under its URL in this milestone, even for a fixed hash.
  *   Responses still carry the repository id they were read from.
+ * - With `reports`, stored semantic reports are looked up (reports.ts). The route only reads:
+ *   no request generates a report or parses an asset.
  * - With `web`, every other GET serves the built web app (decision B-5; web.ts): a file of
  *   the build, or index.html for the app's own routes, under a strict CSP. The loopback
  *   checks apply to it too.
@@ -26,6 +28,7 @@ import type {
 } from "@lorehub/api-types";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode } from "@lorehub/lore-client";
 import type { ConfiguredServer } from "./config.ts";
+import type { ReportLookups } from "./reports.ts";
 import { resolveWebRequest, WEB_CSP, type WebApp } from "./web.ts";
 
 /** What the API needs from Lore. lore-client's LoreBrowser implements it. */
@@ -47,6 +50,8 @@ export interface ServerOptions {
   /** The configured listen port, which the Host header must name. */
   port: number;
   logger?: FastifyServerOptions["logger"];
+  /** Stored semantic reports; without it, the report endpoint doesn't exist. */
+  reports?: ReportLookups | null;
   /** The built web app to serve outside /api; without it, only the API is served. */
   web?: WebApp | null;
 }
@@ -239,6 +244,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const detail = await browser.revision(params(req).server, params(req).repo, rev);
     return detail;
   });
+
+  const reports = options.reports ?? null;
+  if (reports) {
+    app.get("/api/repos/:server/:repo/revisions/:rev/report", async (req, reply) => {
+      const rev = hashParam(params(req).rev, "revision");
+      const { body } = await reports.lookup(params(req).server, params(req).repo, rev);
+      return reply.type("application/json; charset=utf-8").send(body); // already serialized, within its byte budget
+    });
+  }
 
   app.get("/api/repos/:server/:repo/tree/:rev", async (req): Promise<TreeListing> => {
     const rev = hashParam(params(req).rev, "revision");

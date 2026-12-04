@@ -65,6 +65,21 @@ export type Validation =
   | { ok: true; /** Paths of files whose handler output is malformed. */ malformed: string[] }
   | { ok: false; reason: InvalidReason; detail: string };
 
+export interface ValidationOptions {
+  /**
+   * Whether a file's malformed handler output counts against the report's own status.
+   *
+   * - `"refuse"` (the default, for publishing): a malformed file needs status `partial`, so
+   *   status `ok` with a malformed file is `inconsistent_entries`.
+   * - `"list"` (for reading): the file is only listed in `malformed`. The reader downgrades
+   *   it to `error`/`malformed_output` and the report to `partial`, so the stored status is
+   *   not held against a problem the reader itself repairs.
+   *
+   * Every other rule is the same in both modes.
+   */
+  malformedOutput?: "refuse" | "list";
+}
+
 /** Longest path or previous path, in UTF-8 bytes. */
 export const MAX_PATH_BYTES = 4096;
 /** Longest graph id in handler output. */
@@ -96,7 +111,7 @@ class Invalid extends Error {
 const fail = (reason: InvalidReason, detail: string): never => { throw new Invalid(reason, detail); };
 
 /** Validates a stored envelope against the key it was looked up (or generated) under. */
-export function validateStoredReport(value: unknown, key: ReportKey): Validation {
+export function validateStoredReport(value: unknown, key: ReportKey, options: ValidationOptions = {}): Validation {
   try {
     if (!isObj(value) || value.schema !== STORED_REPORT_SCHEMA) fail("wrong_schema", "not a stored report");
     const v = value as Record<string, unknown>;
@@ -110,7 +125,7 @@ export function validateStoredReport(value: unknown, key: ReportKey): Validation
     const l = v.limits;
     if (!isObj(l) || !["maxHandledFiles", "maxFileBytes", "timeoutMs", "heapMiB"].every(f => isCount(l[f]))) fail("wrong_schema", "bad limits");
     if (!isCount(v.generatedAt) || !isCount(v.durationMs)) fail("wrong_schema", "bad times");
-    return validateCommitReport(v.report, key);
+    return validateCommitReport(v.report, key, options);
   } catch (e) {
     if (e instanceof Invalid) return { ok: false, reason: e.reason, detail: e.message };
     throw e;
@@ -118,7 +133,7 @@ export function validateStoredReport(value: unknown, key: ReportKey): Validation
 }
 
 /** Validates a commit-report/v1 for storage under `key` (section 7.3). */
-export function validateCommitReport(report: unknown, key: Pick<ReportKey, "repositoryId" | "revision">): Validation {
+export function validateCommitReport(report: unknown, key: Pick<ReportKey, "repositoryId" | "revision">, options: ValidationOptions = {}): Validation {
   try {
     if (!isObj(report) || report.schema !== "lorehub.commit-report/v1") fail("wrong_schema", "not a commit-report/v1");
     const r = report as Record<string, unknown>;
@@ -138,7 +153,7 @@ export function validateCommitReport(report: unknown, key: Pick<ReportKey, "repo
     }
     if (r.status !== "ok" && r.status !== "partial") fail("status_not_storable", `status ${String(r.status)}`);
     if (!Array.isArray(r.files) || !isStrings(r.warnings)) fail("wrong_schema", "files or warnings missing");
-    const malformed = validateFiles(r.files as unknown[], r.status as "ok" | "partial");
+    const malformed = validateFiles(r.files as unknown[], r.status as "ok" | "partial", options.malformedOutput ?? "refuse");
     return { ok: true, malformed };
   } catch (e) {
     if (e instanceof Invalid) return { ok: false, reason: e.reason, detail: e.message };
@@ -154,7 +169,7 @@ const SIDES = {
   copied: { before: true, after: true, previous: true },
 } as const;
 
-function validateFiles(files: unknown[], status: "ok" | "partial"): string[] {
+function validateFiles(files: unknown[], status: "ok" | "partial", malformedOutput: "refuse" | "list"): string[] {
   const bad = (i: number, why: string) => fail("inconsistent_entries", `file ${i}: ${why}`);
   const keys = new Set<string>();
   const removedPaths = new Set<string>();
@@ -220,7 +235,9 @@ function validateFiles(files: unknown[], status: "ok" | "partial"): string[] {
     }
     if (output !== undefined && !isWellFormedOutput(output, proc.handler as string)) malformed.push(path);
   });
-  if (status === "ok" && (needsPartial || malformed.length > 0)) fail("inconsistent_entries", "status ok with an error, partial or malformed file");
+  if (status === "ok" && (needsPartial || (malformedOutput === "refuse" && malformed.length > 0))) {
+    fail("inconsistent_entries", "status ok with an error, partial or malformed file");
+  }
   return malformed;
 }
 

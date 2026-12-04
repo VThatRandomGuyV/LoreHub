@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { BrowseLimits, ServerTarget } from "@lorehub/lore-client";
+import { MIN_REPORT_LIMITS, REPORT_LIMITS, type ReportLimits } from "./reports.ts";
 
 /** The only hosts the API may listen on. There is no authentication in this milestone. */
 export const LOOPBACK_LISTEN_HOSTS = ["127.0.0.1", "::1", "localhost"] as const;
@@ -28,6 +29,10 @@ export interface ApiConfig {
   limits: Partial<BrowseLimits>;
   /** The built web app to serve (absolute), or null for the default, apps/web/dist, when it exists. */
   webDir: string | null;
+  /** The report store (absolute). It need not exist. */
+  reportsDir: string;
+  /** Report limits set in the file; the rest take their defaults (REPORT_LIMITS), which are also the highest values. */
+  reportLimits: Partial<ReportLimits>;
 }
 
 export class ConfigError extends Error {
@@ -73,7 +78,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -111,11 +116,27 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     if (value === null) throw new ConfigError(`limits.${key} must not be null; leave it out to use the default`);
   }
 
+  const reportsDir = field(json, "reportsDir", "") ?? ".lorehub-reports";
+  if (typeof reportsDir !== "string" || reportsDir.trim() === "") throw new ConfigError("reportsDir must be a non-empty path");
+
+  const reportLimits = field(json, "reportLimits", "") ?? {};
+  if (!isObject(reportLimits)) throw new ConfigError("reportLimits must be an object");
+  onlyKeys(reportLimits, Object.keys(REPORT_LIMITS), "reportLimits");
+  for (const key of Object.keys(reportLimits) as (keyof ReportLimits)[]) {
+    const value = field(reportLimits, key, "reportLimits.");
+    const min = MIN_REPORT_LIMITS[key], max = REPORT_LIMITS[key];
+    if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) {
+      throw new ConfigError(`reportLimits.${key} must be an integer from ${min} to ${max}`);
+    }
+  }
+
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },
     dataDir: resolve(baseDir, dataDir),
     servers,
     limits: limits as Partial<BrowseLimits>,
     webDir: webDir === undefined ? null : resolve(baseDir, webDir as string),
+    reportsDir: resolve(baseDir, reportsDir),
+    reportLimits: reportLimits as Partial<ReportLimits>,
   };
 }

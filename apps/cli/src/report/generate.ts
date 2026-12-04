@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import type { CommitReport } from "@lorehub/core";
 import { parseRepositoryUrl, serverKey } from "@lorehub/lore-client/server-url";
 import {
-  KeyLock, LOCKS_DIR, LockHeldError, PROCESSOR_VERSION, ReportExistsError, ReportStore, STORED_REPORT_SCHEMA, StoreError, WORK_DIR,
+  KeyLock, LOCKS_DIR, LockHeldError, MAX_STORED_BYTES, PROCESSOR_VERSION, ReportExistsError, ReportStore, STORED_REPORT_SCHEMA, StoreError, WORK_DIR,
   isReportKey, keyDirSegments, publishReport, readBounded, validateCommitReport, validateStoredReport,
   type LockEnvironment, type PublishOptions, type ReportKey, type ReportLimits, type StoredReport,
 } from "@lorehub/report-store";
@@ -46,7 +46,7 @@ import { findForbidden, forbiddenStrings, storedCommitReport } from "./sanitize.
  */
 export const EXIT = { published: 0, failed: 1, usage: 2, refused: 3, cleanupIncomplete: 4 } as const;
 
-export const DEFAULT_MAX_STORED_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_MAX_STORED_BYTES = MAX_STORED_BYTES;
 export const DEFAULT_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
 
 export interface GenerateRequest {
