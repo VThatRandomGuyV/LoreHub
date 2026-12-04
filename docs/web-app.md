@@ -3,8 +3,9 @@
 Step 4 of the repository browser milestone (`docs/design/repository-browser.md`,
 sections 6 and 9): a read-only web interface over the browser API
 (`docs/browser-api.md`). It lists repositories, browses branches and folders,
-shows files, history and the paths a revision changed. It has no database,
-runner, authentication, report generation or semantic diffs.
+shows files, history and what a revision changed. The revision page also shows
+semantic reports and text diffs ([revision-report.md](revision-report.md)). The
+app has no database, runner, authentication or report generation.
 
 Stack, as approved: React 19, Vite 8, Tailwind CSS 4, TanStack Query 5 and
 React Router 7. React Router 8 needs Node 22.22, and this repository supports
@@ -52,7 +53,7 @@ There is no authentication, so both servers serve this machine only:
 | `/{server}/{repo}/tree/{rev}?path=&branch=` | Files pinned to a revision | `/branches` (for the selector), `/tree/{rev}`, the root README |
 | `/{server}/{repo}/blob/{rev}?path=&branch=` | One file | `/blob/{rev}` |
 | `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=` |
-| `/{server}/{repo}/revision/{rev}?branch=` | A revision and its changed paths | `/revisions/{rev}` |
+| `/{server}/{repo}/revision/{rev}?branch=` | A revision, its changed paths and its semantic report | `/revisions/{rev}`, `/revisions/{rev}/report`; `/blob` twice per opened text diff |
 
 The `/tree/{rev}` route is an addition to the design's table. It keeps folder
 navigation pinned: without it, a link to a subfolder would have to name the
@@ -73,6 +74,8 @@ branch again.
   - These queries are dropped as soon as no page uses them, so a later visit,
     back and forward included, asks the server again.
   - Repository lists are fetched each time a list is shown.
+  - Semantic reports belong here too, because a report can be replaced. They are
+    keyed by the *entry* to the page, so every entry asks again.
 
 What this means for navigation:
 
@@ -226,7 +229,7 @@ configured `webDir`.
 | `src/lib/text.ts` | UTF-8 or binary decisions, line splitting, invisible-character display, bidi detection. |
 | `src/lib/routes.ts` | The app's URLs and the API's path rules. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
-| `src/components/` | Layout, repository header and tabs, breadcrumbs, states, file text. |
+| `src/components/` | Layout, repository header and tabs, breadcrumbs, states, file text, and the revision page's parts ([revision-report.md](revision-report.md)). |
 | `src/pages/` | Home, Files (branch and pinned), Blob, History, Revision. |
 | `dev-loopback.ts`, `vite.config.ts` | Loopback enforcement and the dev proxy. |
 
@@ -330,6 +333,9 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   after the user moved on, back or forward, never replace the page on screen,
   and each page lists exactly its own revisions.
 
+- **`report-panel.test.tsx`, `text-diff.test.tsx`:** the revision page's report
+  and text diffs ([revision-report.md](revision-report.md)).
+
 Each component test was checked against its defect: with the defect put back
 (no `RepoGuard`, branch lists not keyed by visit, download links neither bound
 nor keyed, history keeping the previous page while loading, no F016 check),
@@ -360,8 +366,7 @@ the first mount's requests are cancelled and asked again.
   opened later is read from whichever repository has that name then (by
   hash, so it shows that repository's content for that hash, or
   `revision_not_found`).
-- **No syntax highlighting or diffs.** Text files have no highlighting, and
-  commit pages list changed paths only (B-3).
+- **No syntax highlighting,** in files or in diffs.
 - **Large files.** Text files up to the API's 5 MiB limit are rendered whole,
   in one text block.
 - **No time zone or author.** Times use the browser's locale and time zone,

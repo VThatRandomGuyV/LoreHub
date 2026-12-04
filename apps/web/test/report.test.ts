@@ -1,0 +1,343 @@
+// Semantic reports without React (criteria 21 to 24 of docs/design/semantic-diff-integration.md):
+// the API client's checks, matching a report against the revision's details, the wording of
+// every outcome, event groups, and the query's cache policy.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { QueryObserver } from "@tanstack/react-query";
+import type { ChangedPath, InvalidReason, ProcessingCode, ReportFile, ReportLookup, RevisionDetail, SemanticEvent } from "@lorehub/api-types";
+import { ApiFailure, createApi } from "../src/lib/api.ts";
+import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "../src/lib/identity.ts";
+import { createQueryClient, forgetRepository, queries } from "../src/lib/query-core.ts";
+import {
+  coverageIncomplete, coverageParts, entryKey, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, opMarker, outcome, reconcile,
+  textDiffSides, type Reconciled,
+} from "../src/lib/report.ts";
+import { available, changeOf, coded, diffed, event, gen, report, semantic } from "./report-data.ts";
+
+const ID = "a".repeat(32);
+const OTHER = "b".repeat(32);
+const REV = "1".repeat(64);
+const BASE = "2".repeat(64);
+const FILES = [diffed("Content/BP.uasset", { events: [event(1, { graph: { id: "g1", name: "EventGraph" } })] }), coded("Docs/n.txt", "no_handler")];
+
+function detail(changes: ChangedPath[], extra: Partial<RevisionDetail> = {}): RevisionDetail {
+  return { revision: REV, number: 2, parents: [BASE], message: "m", timestamp: null, author: null, repositoryId: ID, base: BASE, changes, warnings: [], incomplete: false, ...extra };
+}
+
+const respond = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+function client(answer: (path: string) => unknown) {
+  const identities = new RepositoryIdentities();
+  const calls: string[] = [];
+  const api = createApi(async path => { calls.push(path); const r = answer(path); return r instanceof Response ? r : respond(r); }, identities);
+  return { api, identities, calls };
+}
+const isFailure = (code: string) => (e: unknown) => e instanceof ApiFailure && e.code === code;
+
+// ---------------------------------------------------------------- the API client
+
+test("a lookup is asked for by name and hash, and every state is passed on unchanged", async () => {
+  const lookups: ReportLookup[] = [
+    available(ID, REV, report(BASE, FILES)),
+    { state: "missing", repositoryId: ID, revision: REV, otherProcessorVersions: ["2"] },
+    { state: "invalid", repositoryId: ID, revision: REV, reason: "malformed_json" },
+  ];
+  for (const lookup of lookups) {
+    const { api, calls, identities } = client(() => lookup);
+    assert.deepEqual(await api.report("s", "my game", REV), lookup);
+    assert.deepEqual(calls, [`/api/repos/s/my%20game/revisions/${REV}/report`]);
+    assert.equal(identities.get("s", "my game"), ID);
+  }
+});
+
+test("a lookup about another revision, or of the wrong shape, is refused and establishes no identity", async () => {
+  const good = () => JSON.parse(JSON.stringify(available(ID, REV, report(BASE, FILES)))) as any;
+  const broken: Array<[string, (v: any) => void]> = [
+    ["another revision", v => { v.revision = BASE; }],
+    ["an unknown state", v => { v.state = "pending"; }],
+    ["no repository id", v => { delete v.repositoryId; }],
+    ["no report", v => { delete v.report; }],
+    ["a bad generation", v => { v.report.generation = "x"; }],
+    ["a bad base", v => { v.report.base = "main"; }],
+    ["a missing limit", v => { delete v.report.limits.maxFileBytes; }],
+    ["a bad status", v => { v.report.status = "error"; }],
+    ["coverage that doesn't add up", v => { v.report.coverage.diffed++; }],
+    ["a negative count", v => { v.report.coverage.diffed = -1; }],
+    ["an unknown kind", v => { v.report.files[0].kind = "renamed"; }],
+    ["an unknown code", v => { v.report.files[1].code = "constructor"; }],
+    ["a code that doesn't fit its status", v => { v.report.files[1].processing = "skipped"; }],
+    ["a compared file with a code", v => { v.report.files[0].code = "added"; }],
+    ["a compared file without a result", v => { v.report.files[0].semantic = null; }],
+    ["a compared file whose result failed", v => { v.report.files[0].semantic.status = "error"; }],
+    ["an event that is no object", v => { v.report.files[0].semantic.events = ["x"]; v.report.files[0].semantic.eventsShown = 1; }],
+    ["an event with a number as text", v => { v.report.files[0].semantic.events[0].text = 5; }],
+    ["counts that don't fit the events", v => { v.report.files[0].semantic.eventsShown = 0; }],
+    ["fewer events than shown", v => { v.report.files[0].semantic.eventCount = 0; }],
+    ["an event's graph that is not listed", v => { v.report.files[0].semantic.graphIds = []; }],
+    ["identical as a word", v => { v.report.files[0].semantic.identical = "no"; }],
+    ["an entry twice", v => { v.report.files.push(v.report.files[1]); v.report.coverage.unsupported++; }],
+  ];
+  for (const [what, change] of broken) {
+    const v = good();
+    change(v);
+    const { api, identities } = client(() => v);
+    await assert.rejects(api.report("s", "g", REV), isFailure("invalid_response"), what);
+    assert.equal(identities.get("s", "g"), undefined, what);
+  }
+  const { api } = client(() => ({ state: "invalid", repositoryId: ID, revision: REV, reason: "toString" }));
+  await assert.rejects(api.report("s", "g", REV), isFailure("invalid_response"), "an unknown reason");
+});
+
+test("a lookup's repository id is checked like any other, in both orders, and API errors keep their code", async () => {
+  const detailOf = (id: string) => detail([], { repositoryId: id });
+  const answers = (path: string) => (path.endsWith("/report") ? { state: "missing", repositoryId: OTHER, revision: REV, otherProcessorVersions: [] } : detailOf(ID));
+  const first = client(answers);
+  await first.api.report("s", "g", REV);
+  await assert.rejects(first.api.revision("s", "g", REV), IdentityMismatchError);
+  const second = client(answers);
+  await second.api.revision("s", "g", REV);
+  await assert.rejects(second.api.report("s", "g", REV), IdentityMismatchError);
+  assert.ok(second.identities.conflict("s", "g"));
+
+  const busy = client(() => respond({ error: { code: "busy", message: "wait" } }, 503));
+  await assert.rejects(busy.api.report("s", "g", REV), isFailure("busy"));
+});
+
+test("a conflict between data on hand is recorded without any id having been seen, once, and ends with starting over", () => {
+  const identities = new RepositoryIdentities();
+  let told = 0;
+  identities.subscribe(() => told++);
+  identities.recordConflict("s", "g", ID, ID);
+  assert.deepEqual([identities.conflict("s", "g"), told], [undefined, 0], "equal ids are no conflict");
+  identities.recordConflict("s", "g", ID, OTHER);
+  const conflict = identities.conflict("s", "g");
+  assert.deepEqual([conflict?.expected, conflict?.actual, told], [ID, OTHER, 1]);
+  identities.recordConflict("s", "g", OTHER, ID);
+  assert.equal(identities.conflict("s", "g"), conflict, "the first one stays");
+  assert.equal(told, 1);
+  assert.throws(() => identities.check("s", "g", ID, identities.ticket("s")), IdentityMismatchError, "every response is refused meanwhile");
+  identities.forget("s", "g");
+  assert.equal(identities.conflict("s", "g"), undefined);
+});
+
+test("cache: one lookup per visit, dropped when unused; start-over drops it, and a late old answer is refused", async () => {
+  let generation = 1;
+  const { api, identities, calls } = client(() => available(ID, REV, report(BASE, FILES, { generation: gen(generation) })));
+  const qc = createQueryClient();
+  const q = queries(api);
+  const show = (visit: string) => {
+    const o = new QueryObserver(qc, q.report("s", "g", REV, visit));
+    const stop = o.subscribe(() => {});
+    return { o, stop };
+  };
+  const settle = () => new Promise(r => setTimeout(r, 20));
+  const generationOf = (o: QueryObserver<any, any, any, any, any>) => (o.getCurrentResult().data as any)?.report?.generation;
+
+  const one = show("v1");
+  await settle();
+  generation = 2;
+  assert.equal(generationOf(one.o), gen(1), "fixed within the visit");
+  const two = show("v2");
+  await settle();
+  assert.equal(generationOf(two.o), gen(2), "another visit asks again");
+  await one.o.refetch();
+  assert.equal(generationOf(one.o), gen(2));
+  one.stop();
+  two.stop();
+  await settle();
+  assert.equal(qc.getQueryCache().findAll({ queryKey: ["repo", "s", "g", "live"] }).length, 0, "nothing is kept");
+  const again = show("v1");
+  await settle();
+  assert.equal(calls.length, 4, "the same visit key, entered again (back or forward), asks again");
+
+  forgetRepository(qc, identities, "s", "g");
+  assert.equal(qc.getQueryCache().findAll({ queryKey: ["repo", "s", "g"] }).length, 0);
+  again.stop();
+
+  // A response on its way when the user starts over.
+  let release!: () => void;
+  const slow = createApi(() => new Promise<Response>(resolve => { release = () => resolve(respond(available(OTHER, REV, report(BASE, FILES)))); }), identities);
+  const late = slow.report("s", "g", REV);
+  forgetRepository(qc, identities, "s", "g");
+  release();
+  await assert.rejects(late, SupersededError);
+  assert.equal(identities.get("s", "g"), undefined);
+  qc.clear();
+});
+
+// ---------------------------------------------------------------- reconciliation
+
+const isAvailable = (r: Reconciled) => { assert.equal(r.state, "available"); return r as Extract<Reconciled, { state: "available" }>; };
+
+test("entries match by kind, path and previous path, and by nothing else", () => {
+  const files = [
+    diffed("a", {}), diffed("b", {}, { kind: "moved", previousPath: "old/b" }), coded("c", "removed"), coded("c", "added"), diffed("only in the report"),
+  ];
+  const changes: ChangedPath[] = [
+    changeOf(files[0]!), changeOf(files[1]!), changeOf(files[2]!), changeOf(files[3]!),
+    { path: "b", previousPath: "other/b", kind: "moved", contentChanged: true },
+    { path: "b", previousPath: "old/b", kind: "copied", contentChanged: true },
+    { path: "A", kind: "modified", contentChanged: true },
+  ];
+  const r = isAvailable(reconcile(detail(changes), available(ID, REV, report(BASE, files))));
+  assert.deepEqual(changes.map(c => r.entry(c).state), ["matched", "matched", "matched", "matched", "absent", "absent", "absent"]);
+  const removed = r.entry(changes[2]!);
+  assert.ok(removed.state === "matched" && removed.file.code === "removed", "a removed and an added entry may share a path");
+  assert.deepEqual(r.unmatched.map(f => f.path), ["only in the report"]);
+  assert.deepEqual(r.absent, changes.slice(4));
+  assert.deepEqual(r.disagreeing, []);
+  assert.notEqual(entryKey({ kind: "moved", path: "b", previousPath: "" }), entryKey({ kind: "moved", path: "b" }));
+});
+
+test("an entry that contradicts the details, or could be about two of them, is not used", () => {
+  const files = [diffed("a"), coded("b", "unchanged", { kind: "moved", previousPath: "x" }), diffed("twice")];
+  const changes: ChangedPath[] = [
+    changeOf(files[0]!), { ...changeOf(files[1]!), contentChanged: true }, changeOf(files[2]!), changeOf(files[2]!),
+  ];
+  const r = isAvailable(reconcile(detail(changes), available(ID, REV, report(BASE, files))));
+  assert.deepEqual(changes.map(c => r.entry(c).state), ["matched", "disagrees", "disagrees", "disagrees"]);
+  assert.deepEqual([r.disagreeing.length, r.absent.length, r.unmatched.length], [3, 0, 0]);
+});
+
+test("a report against another baseline is not used at all", () => {
+  const lookup = available(ID, REV, report(BASE, FILES));
+  for (const base of [null, "3".repeat(64)]) assert.deepEqual(reconcile(detail(FILES.map(changeOf), { base }), lookup), { state: "invalid", reason: "different_base" });
+  assert.equal(reconcile(detail([], { base: null, parents: [] }), available(ID, REV, report(null, []))).state, "available", "a first revision has none");
+});
+
+// ---------------------------------------------------------------- wording
+
+test("every outcome is worded by its code", () => {
+  const text = (f: ReportFile) => outcome(f).text;
+  const one = [event(1)];
+  assert.equal(text(diffed("a", { events: one })), "1 change");
+  assert.equal(text(diffed("a", { events: one, eventCount: 1200 })), "1,200 changes", "the stored count, not what was sent");
+  assert.equal(text(diffed("a")), "No semantic changes (bytes differ in data LoreHub does not compare)");
+  assert.equal(text(diffed("a", { identical: true })), "No changes");
+  assert.equal(text(diffed("a", { identical: null })), "Compared; no change events were recorded");
+  assert.equal(text(diffed("a", { status: "partial" })), "Partial: 0 changes found; some data could not be decoded");
+  assert.equal(text(diffed("a", { status: "partial", events: one, identical: true })), "Partial: 1 change found; some data could not be decoded");
+  const expected: Record<ProcessingCode, string> = {
+    added: "Added",
+    removed: "Removed",
+    unchanged: "Content unchanged",
+    no_handler: "Not compared: no semantic diff for this file type",
+    handler_unsupported: "Not supported: Material (the bytes differ)",
+    file_limit: "Not compared: over this report's file limit",
+    size_limit: "Not compared: larger than this report's size limit",
+    size_unknown: "Not compared: the file's size could not be determined, so it was not read",
+    read_failed: "Not compared: the content could not be read when the report was made",
+    no_content: "Not compared: the content could not be read when the report was made",
+    handler_threw: "Failed: the file could not be read as a supported Unreal package",
+    handler_error: "Failed: the file could not be read as a supported Unreal package",
+    malformed_output: "Failed: the stored result is malformed",
+  };
+  for (const [code, words] of Object.entries(expected)) assert.equal(text(coded("a", code as ProcessingCode)), words, code);
+  assert.equal(text(coded("a", "unchanged", { kind: "moved", previousPath: "old/a" })), "Moved from old/a, content unchanged");
+  assert.equal(text(coded("a", "unchanged", { kind: "copied", previousPath: "old/a" })), "Copied from old/a, content unchanged");
+  const unsupported = (identical: boolean | null, assetClass: string | null) => text(coded("a", "handler_unsupported", { semantic: semantic({ status: "unsupported", identical, assetClass }) }));
+  assert.equal(unsupported(true, null), "Not supported: this asset type (the bytes are identical)");
+  assert.equal(unsupported(null, "X"), "Not supported: X (whether the bytes differ was not recorded)");
+});
+
+test("limits never read as failures; only a complete comparison says that nothing changed", () => {
+  const all: ReportFile[] = [
+    ...(["added", "removed", "unchanged", "no_handler", "handler_unsupported", "file_limit", "size_limit", "size_unknown", "read_failed", "no_content", "handler_threw", "handler_error", "malformed_output"] as const).map(c => coded("a", c)),
+    ...([true, false, null].map(identical => diffed("a", { status: "partial", identical }))), diffed("a", { identical: null }),
+  ];
+  for (const f of all) {
+    const { text, tone } = outcome(f);
+    assert.notEqual(tone, "none", text);
+    assert.doesNotMatch(text, /no (semantic )?changes/i);
+    if (f.code === "file_limit" || f.code === "size_limit" || f.code === "size_unknown") assert.doesNotMatch(text, /fail/i);
+  }
+  assert.deepEqual([outcome(diffed("a")).tone, outcome(diffed("a", { identical: true })).tone], ["none", "none"]);
+});
+
+test("coverage and limits in words", () => {
+  const r = report(BASE, [diffed("a"), diffed("b", { status: "partial" }), coded("c", "size_limit"), coded("d", "handler_error"), coded("e", "no_handler"), coded("f", "added")]);
+  assert.deepEqual(coverageParts(r.coverage), [
+    "1 compared", "1 partly compared", "1 not supported", "1 not compared because of limits", "1 failed or unreadable", "1 with nothing to compare (added, removed or unchanged)",
+  ]);
+  assert.equal(limitsText(r), "1 file was not compared because of this report's limits (500 files, 64 MiB per file)");
+  assert.equal(limitsText(report(BASE, [coded("a", "size_limit"), coded("b", "file_limit")])), "2 files were not compared because of this report's limits (500 files, 64 MiB per file)");
+  assert.deepEqual(coverageParts(report(BASE, [diffed("a")]).coverage), ["1 compared"]);
+  assert.equal(coverageIncomplete(report(BASE, [diffed("a"), coded("f", "added")])), false);
+  const unsupportedOnly = report(BASE, [diffed("a"), coded("e", "no_handler")]);
+  assert.deepEqual([unsupportedOnly.status, coverageIncomplete(unsupportedOnly)], ["ok", true], "status ok does not mean everything was compared");
+  for (const reason of Object.keys(INVALID_WORDING) as InvalidReason[]) assert.match(INVALID_WORDING[reason], /\.$/);
+});
+
+test("the command fills in only what is safe to copy into a shell", () => {
+  const { command, nameLeftOut } = generateCommand("my-game_2.0", ID, REV);
+  assert.equal(nameLeftOut, false);
+  assert.equal(command, `npm run lore -- report --url lore://<host>:<port>/my-game_2.0 --repository-id ${ID} --revision ${REV} --store <reports directory>`);
+  const rlo = String.fromCharCode(0x202e);
+  for (const name of ["a b", "a;rm -rf x", "$(x)", "`x`", "a&b", "a|b", "-flag", "a\nb", `a${rlo}b`, "a'b", "a\"b", "%PATH%", "é", "", "a/b"]) {
+    const c = generateCommand(name, ID, REV);
+    assert.equal(c.nameLeftOut, true, JSON.stringify(name));
+    assert.ok(c.command.includes("/<repository> "), JSON.stringify(name));
+    assert.ok(name === "" || name.length < 3 || !c.command.includes(name));
+  }
+});
+
+// ---------------------------------------------------------------- events
+
+const inGraph = (id: string, name: string, n: number, kind = "node"): SemanticEvent => event(n, { kind, graph: { id, name } });
+const shape = (s: ReturnType<typeof semantic>, shown = 1000) => groupEvents(s, shown).map(g => [g.title, g.events.map(e => e.name)]);
+
+test("Blueprint events are grouped by kind and by graph, in the differ's order", () => {
+  const events = [
+    event(1, { kind: "blueprint" }), inGraph("g2", "Func", 2), event(3, { kind: "variable" }), event(4, { kind: "component" }), inGraph("g1", "EventGraph", 5, "link"),
+    event(6, { kind: "asset" }), event(7, { kind: "interface" }), event(8, { kind: "default" }), event(9, { kind: "property" }), inGraph("g2", "Func", 10, "property"),
+    event(11, { kind: "graph" }), event(12, { kind: "object" }), event(13, { kind: "brand new kind" }), event(14, { kind: "variable" }), event(15, { kind: "__proto__" }),
+  ];
+  assert.deepEqual(shape(semantic({ events })), [
+    ["Class", ["V1", "V6", "V7", "V8", "V9"]], ["Variables", ["V3", "V14"]], ["Components", ["V4"]], ["Graphs", ["V11"]],
+    ["Graph Func", ["V2", "V10"]], ["Graph EventGraph", ["V5"]], ["Other changes", ["V12", "V13", "V15"]],
+  ]);
+  const total = groupEvents(semantic({ events }), 1000).reduce((n, g) => n + g.events.length, 0);
+  assert.equal(total, events.length, "every event is in exactly one group");
+});
+
+test("Blackboard events: keys, then properties, also when the class was cut from the response", () => {
+  const events = [event(1, { kind: "property" }), event(2, { kind: "key" }), event(3, { kind: "blackboard" }), event(4, { kind: "asset" }), event(5, { kind: "key" })];
+  const expected = [["Keys", ["V2", "V5"]], ["Properties", ["V1", "V3", "V4"]]];
+  assert.deepEqual(shape(semantic({ events, assetClass: "BlackboardData" })), expected);
+  assert.deepEqual(shape(semantic({ events, assetClass: null })), expected);
+});
+
+test("graphs with one name stay separate by id; a repeated or empty name gets a short id that tells them apart", () => {
+  const a = "11111111aaaaaaaa0000000000000000";
+  const b = "11111111bbbbbbbb0000000000000000";
+  const c = "22222222cccccccc0000000000000000";
+  const events = [inGraph(a, "Same", 1), inGraph(b, "Same", 2), inGraph(a, "Same", 3), inGraph(c, "Alone", 4), inGraph("e", "", 5)];
+  assert.deepEqual(shape(semantic({ events })), [
+    ["Graph Same (id 11111111aaaaaaaa)", ["V1", "V3"]], ["Graph Same (id 11111111bbbbbbbb)", ["V2"]], ["Graph Alone", ["V4"]], ["Graph without a name (id e)", ["V5"]],
+  ]);
+  // The label doesn't depend on how many events are shown yet.
+  assert.deepEqual(shape(semantic({ events }), 1), [["Graph Same (id 11111111aaaaaaaa)", ["V1"]]]);
+  assert.equal(new Set(groupEvents(semantic({ events }), 1000).map(g => g.key)).size, 4);
+});
+
+test("the first events are the differ's first events, whatever their groups; graphs without sent events are counted", () => {
+  const events = [inGraph("g1", "One", 1), event(2), inGraph("g2", "Two", 3), event(4)];
+  assert.deepEqual(shape(semantic({ events }), 2), [["Variables", ["V2"]], ["Graph One", ["V1"]]]);
+  assert.equal(graphsNotSent(semantic({ events, graphIds: ["g1", "g2", "g3", "g4"], eventCount: 9 })), 2);
+  assert.equal(graphsNotSent(semantic({ events })), 0);
+});
+
+test("every op has a text marker, unknown ones included", () => {
+  assert.deepEqual(["added", "removed", "renamed", "rewired", "changed", "teleported"].map(op => opMarker(op)), [
+    { marker: "+", word: "added" }, { marker: "−", word: "removed" }, { marker: "→", word: "renamed" }, { marker: "→", word: "rewired" },
+    { marker: "~", word: "changed" }, { marker: "•", word: "teleported" },
+  ]);
+});
+
+test("text diffs are offered for modified files, and for moves and copies whose content changed", () => {
+  const sides = (c: Partial<ChangedPath>, base: string | null = BASE) => textDiffSides({ path: "new", kind: "modified", contentChanged: true, ...c }, base, REV);
+  assert.deepEqual(sides({}), { before: { rev: BASE, path: "new" }, after: { rev: REV, path: "new" } });
+  assert.deepEqual(sides({ kind: "moved", previousPath: "old" }), { before: { rev: BASE, path: "old" }, after: { rev: REV, path: "new" } });
+  assert.deepEqual(sides({ kind: "copied", previousPath: "old" })!.before, { rev: BASE, path: "old" });
+  for (const c of [{ kind: "moved", previousPath: "old", contentChanged: false }, { kind: "copied", previousPath: "old", contentChanged: false }, { kind: "added" }, { kind: "removed" }] as const) assert.equal(sides(c), null);
+  assert.equal(sides({}, null), null, "a first revision has nothing to compare with");
+});

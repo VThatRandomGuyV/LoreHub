@@ -6,11 +6,11 @@
  * through ServicesContext. main.tsx creates them over the browser's fetch; component tests
  * create them over a fake API (test/ui).
  */
-import { createContext, createElement, useCallback, useContext, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router";
 import { createApi, type Api } from "./lib/api.ts";
-import { RepositoryIdentities } from "./lib/identity.ts";
+import { IdentityMismatchError, RepositoryIdentities } from "./lib/identity.ts";
 import { createQueryClient, forgetRepository, forgetServer, queries } from "./lib/query-core.ts";
 
 export interface Services {
@@ -46,6 +46,18 @@ function useServices(): Services {
 /** The current navigation: new for every link, branch selection or history step. Keys mutable metadata. */
 export const useVisit = (): string => useLocation().key;
 
+let entries = 0;
+
+/**
+ * This entry to the page: like the visit, but new also when the same history step is entered
+ * again. A report must be asked for on every entry (F018). The visit key alone would let a
+ * back step that comes before the unused query is dropped show the earlier lookup.
+ */
+export function useEntry(): string {
+  const visit = useVisit();
+  return useMemo(() => `${visit}:${++entries}`, [visit]);
+}
+
 export const useServers = () => useQuery(useServices().q.servers());
 export const useRepositories = (server: string) => useQuery(useServices().q.repositories(server));
 export const useRepository = (server: string, repo: string, visit: string) => useQuery(useServices().q.repository(server, repo, visit));
@@ -54,6 +66,21 @@ export const useTree = (server: string, repo: string, rev: string, path: string,
 export const useBlob = (server: string, repo: string, rev: string, path: string, enabled = true) => useQuery({ ...useServices().q.blob(server, repo, rev, path), enabled });
 export const useHistory = (server: string, repo: string, rev: string, cursor: string | null, enabled = true) => useQuery({ ...useServices().q.history(server, repo, rev, cursor), enabled });
 export const useRevision = (server: string, repo: string, rev: string, enabled = true) => useQuery({ ...useServices().q.revision(server, repo, rev), enabled });
+export const useReport = (server: string, repo: string, rev: string, entry: string, enabled = true) => useQuery({ ...useServices().q.report(server, repo, rev, entry), enabled });
+
+/**
+ * The conflict when data that should be about the same repository carries two ids, else null.
+ * The caller must not show the data together. It is also recorded, so that RepoGuard replaces
+ * every view of the repository (F020).
+ */
+export function useIdentityAgreement(server: string, repo: string, expected: string | undefined, actual: string | undefined): IdentityMismatchError | null {
+  const { identities } = useServices();
+  const differs = expected !== undefined && actual !== undefined && expected !== actual;
+  useEffect(() => {
+    if (differs) identities.recordConflict(server, repo, expected, actual);
+  }, [differs, identities, server, repo, expected, actual]);
+  return differs ? new IdentityMismatchError(server, repo, expected, actual) : null;
+}
 
 function useIdentitySubscription() {
   const { identities } = useServices();

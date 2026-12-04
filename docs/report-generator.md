@@ -5,7 +5,8 @@ revision in a separate worker process and publishes it to a report store on
 disk. It is step 1 of section 15 in
 [design/semantic-diff-integration.md](design/semantic-diff-integration.md)
 (the approved design). The API reads the store ([report-api.md](report-api.md),
-step 2). The revision-page UI is a later, separately reviewed step.
+step 2), and the revision page shows it
+([revision-report.md](revision-report.md), step 3).
 
 Generation is manual only. No HTTP request generates a report (SD-9 is
 deferred), and nothing discovers revisions automatically.

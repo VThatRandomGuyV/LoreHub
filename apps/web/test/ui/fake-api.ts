@@ -2,12 +2,15 @@
  * A stateful fake of the LoreHub API (docs/browser-api.md) at the fetch level, for component
  * tests. Tests change it as a Lore server would change: push to a branch, recreate a repository
  * under the same name (a new repository id). Requests can be held and released later, answered
- * with the state at release time, to script slow and out-of-order responses.
+ * with the state at release time, to script slow and out-of-order responses. Semantic reports
+ * can be published, replaced and removed. As in the real API, a report lookup resolves the
+ * repository's name afresh (`listedId`), while other responses may still come from the old one.
  *
  * Only the subset of the API the pages use; responses have the shapes in @lorehub/api-types.
  */
 import type {
-  BranchList, ChangedPath, HistoryPage, RepositoryDetail, RepositorySummary, RevisionDetail, RevisionSummary, TreeEntry, TreeListing,
+  BranchList, ChangedPath, HistoryPage, InvalidReason, ReportLookup, RepositoryDetail, RepositorySummary, RevisionDetail, RevisionReport,
+  RevisionSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
 
 export const SERVER = "s";
@@ -16,7 +19,19 @@ export const NEW_ID = "ffffffffffffffffffffffffffffffff";
 
 type Content = string | Uint8Array;
 interface Revision { hash: string; number: number; parents: string[]; message: string; files: Map<string, Uint8Array> }
-interface Repository { id: string; name: string; defaultBranch: string; branches: Map<string, string>; revisions: Map<string, Revision> }
+interface Repository {
+  id: string;
+  /** The id a fresh listing gives the name, when it differs: recreated, but the name map still has the old id. */
+  listedId: string | null;
+  name: string;
+  defaultBranch: string;
+  branches: Map<string, string>;
+  revisions: Map<string, Revision>;
+  /** By revision; none is "missing". */
+  reports: Map<string, RevisionReport | { invalid: InvalidReason } | { otherProcessorVersions: string[] } | { error: [number, string] }>;
+  /** Replaces fields of a revision's details. */
+  details: Map<string, Partial<RevisionDetail>>;
+}
 interface Hold { match: (url: URL) => boolean; atRequest: boolean; pending: Array<() => void> }
 
 let nextHash = 1;
@@ -33,7 +48,7 @@ export class FakeLoreHub {
   readonly #holds: Hold[] = [];
 
   addRepository(name: string, id = OLD_ID): void {
-    this.repos.set(name, { id, name, defaultBranch: "main", branches: new Map(), revisions: new Map() });
+    this.repos.set(name, { id, listedId: null, name, defaultBranch: "main", branches: new Map(), revisions: new Map(), reports: new Map(), details: new Map() });
   }
 
   /** Commits `files` (the whole tree) on `branch`, on top of its head or of `from`; returns the new hash. */
@@ -50,6 +65,23 @@ export class FakeLoreHub {
   /** The repository is deleted and recreated under the same name: same content, new Lore repository id. */
   recreate(repo: string, id = NEW_ID): void {
     this.#repo(repo).id = id;
+  }
+
+  /** Publishes (or replaces) the semantic report of a revision, or makes its lookup answer something else; null removes it. */
+  setReport(repo: string, rev: string, report: RevisionReport | { invalid: InvalidReason } | { otherProcessorVersions: string[] } | { error: [number, string] } | null): void {
+    const { reports } = this.#repo(repo);
+    if (report) reports.set(rev, report);
+    else reports.delete(rev);
+  }
+
+  /** What the revision's details say, for what commits can't express (moves, warnings, another base). */
+  setDetail(repo: string, rev: string, detail: Partial<RevisionDetail>): void {
+    this.#repo(repo).details.set(rev, detail);
+  }
+
+  /** Recreated under the same name, seen by fresh listings only: everything else still answers from the old repository. */
+  recreateListed(repo: string, id = NEW_ID): void {
+    this.#repo(repo).listedId = id;
   }
 
   /**
@@ -99,7 +131,7 @@ export class FakeLoreHub {
         .sort((a, b) => (a.name < b.name ? -1 : 1));
       return json(list);
     }
-    const m = /^\/api\/repos\/([^/]+)\/([^/]+)(\/[a-z]+)?(?:\/([0-9a-f]{64}))?$/.exec(path);
+    const m = /^\/api\/repos\/([^/]+)\/([^/]+)(\/[a-z]+)?(?:\/([0-9a-f]{64}))?(\/report)?$/.exec(path);
     if (!m || decodeURIComponent(m[1]!) !== SERVER) return error(404, "not_found", "no such API endpoint");
     const r = this.repos.get(decodeURIComponent(m[2]!));
     if (!r) return error(404, "repository_not_found", "repository not found");
@@ -114,6 +146,7 @@ export class FakeLoreHub {
       const list: BranchList = { repositoryId: r.id, branches };
       return json(list);
     }
+    if (m[5]) return this.#report(r, hash!);
     const rev = hash && r.revisions.get(hash);
     if (!rev) return error(404, "revision_not_found", "revision not found");
     const p = url.searchParams.get("path") ?? "";
@@ -163,11 +196,23 @@ export class FakeLoreHub {
         }
         for (const file of before.keys()) if (!rev.files.has(file)) changes.push({ path: file, kind: "removed", contentChanged: true });
         changes.sort((a, b) => (a.path < b.path ? -1 : 1));
-        const d: RevisionDetail = { ...summary(rev), repositoryId: r.id, base, changes, warnings: [], incomplete: false };
+        const d: RevisionDetail = { ...summary(rev), repositoryId: r.id, base, changes, warnings: [], incomplete: false, ...r.details.get(rev.hash) };
         return json(d);
       }
     }
     return error(404, "not_found", "no such API endpoint");
+  }
+
+  #report(r: Repository, revision: string): Response {
+    const stored = r.reports.get(revision);
+    const common = { repositoryId: r.listedId ?? r.id, revision };
+    let lookup: ReportLookup;
+    if (!stored) lookup = { state: "missing", ...common, otherProcessorVersions: [] };
+    else if ("error" in stored) return error(stored.error[0], stored.error[1], "the lookup failed");
+    else if ("invalid" in stored) lookup = { state: "invalid", ...common, reason: stored.invalid };
+    else if ("otherProcessorVersions" in stored) lookup = { state: "missing", ...common, otherProcessorVersions: stored.otherProcessorVersions };
+    else lookup = { state: "available", ...common, report: stored };
+    return json(lookup);
   }
 }
 

@@ -13,10 +13,12 @@
  * repository data: pages render them as text only.
  */
 import type {
-  BranchList, BranchSummary, ChangedPath, ErrorCode, HistoryPage, RepositoryDetail, RepositoryIdHeader, RepositorySummary,
-  RevisionDetail, RevisionSummary, ServerSummary, TreeEntry, TreeListing,
+  BranchList, BranchSummary, ChangedPath, ErrorCode, HistoryPage, InvalidReason, ProcessingCode, ProcessingStatus, ReportCoverage, ReportFile,
+  ReportLookup, RepositoryDetail, RepositoryIdHeader, RepositorySummary, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
+import { entryKey } from "./report.ts";
 
 /** API error codes, plus the client's own: the API unreachable, a malformed response. */
 export type FailureCode = ErrorCode | "network" | "invalid_response";
@@ -66,6 +68,7 @@ export const apiPaths = {
   history: (server: string, repo: string, rev: string, cursor: string | null, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
   revision: (server: string, repo: string, rev: string) => `${apiPaths.repository(server, repo)}/revisions/${seg(rev)}`,
+  report: (server: string, repo: string, rev: string) => `${apiPaths.revision(server, repo, rev)}/report`,
   tree: (server: string, repo: string, rev: string, path: string) =>
     withQuery(`${apiPaths.repository(server, repo)}/tree/${seg(rev)}`, { path: path || undefined }),
   blob: (server: string, repo: string, rev: string, path: string) =>
@@ -139,6 +142,107 @@ const ENTRY_KINDS = ["directory", "file", "link"] as const;
 function treeEntry(v: unknown): TreeEntry {
   const o = obj(v, "entry");
   return { name: str(o.name, "entry name"), path: str(o.path, "entry path"), kind: oneOf(o.kind, ENTRY_KINDS, "entry kind"), size: num(o.size, "size"), contentId: str(o.contentId, "content id") };
+}
+
+// ---------------------------------------------------------------- semantic reports
+
+// Records, so that a code added to the contract fails to compile until it is listed here.
+const PROCESSING_OF: Record<ProcessingCode, Exclude<ProcessingStatus, "diffed">> = {
+  added: "skipped", removed: "skipped", unchanged: "skipped",
+  no_handler: "unsupported", handler_unsupported: "unsupported",
+  no_content: "error", read_failed: "error", file_limit: "error", size_limit: "error", size_unknown: "error",
+  handler_threw: "error", handler_error: "error", malformed_output: "error",
+};
+const CODES = Object.keys(PROCESSING_OF) as ProcessingCode[];
+const INVALID_REASONS = Object.keys({
+  too_large: 0, not_regular_file: 0, store_link: 0, store_untrusted: 0, changed_while_reading: 0, malformed_json: 0, wrong_schema: 0,
+  key_mismatch: 0, baseline_mismatch: 0, status_not_storable: 0, inconsistent_entries: 0, too_large_to_show: 0, unreadable: 0,
+} satisfies Record<InvalidReason, 0>) as InvalidReason[];
+const SEMANTIC_STATUSES = ["ok", "partial", "unsupported", "error"] as const;
+
+const strings = (v: unknown, what: string): string[] => arr(v, what).map(s => str(s, what));
+const counted = (v: unknown, what: string): number => Number.isSafeInteger(num(v, what)) && (v as number) >= 0 ? v as number : fail(`${what} is not a count`);
+
+function semanticEvent(v: unknown): SemanticEvent {
+  const o = obj(v, "event");
+  let graph: SemanticEvent["graph"] = null;
+  if (o.graph !== null) {
+    const g = obj(o.graph, "event graph");
+    graph = { id: str(g.id, "graph id"), name: str(g.name, "graph name") };
+  }
+  return { op: str(o.op, "event op"), kind: str(o.kind, "event kind"), name: str(o.name, "event name"), graph, text: str(o.text, "event text") };
+}
+
+function semanticDiff(v: unknown): SemanticDiff {
+  const o = obj(v, "semantic result");
+  const s: SemanticDiff = {
+    status: oneOf(o.status, SEMANTIC_STATUSES, "semantic status"),
+    assetClass: nullableStr(o.assetClass, "asset class"),
+    summary: strings(o.summary, "summary"),
+    warnings: strings(o.warnings, "warnings"),
+    events: arr(o.events, "events").map(semanticEvent),
+    eventCount: counted(o.eventCount, "event count"),
+    eventsShown: counted(o.eventsShown, "events shown"),
+    graphIds: strings(o.graphIds, "graph ids"),
+    identical: o.identical === null ? null : bool(o.identical, "identical"),
+  };
+  if (s.eventsShown !== s.events.length || s.eventsShown > s.eventCount) fail("the event counts do not fit the events");
+  const graphs = new Set(s.graphIds);
+  if (s.events.some(e => e.graph !== null && !graphs.has(e.graph.id))) fail("an event names a graph that is not listed");
+  return s;
+}
+
+function reportFile(v: unknown): ReportFile {
+  const o = obj(v, "report entry");
+  const change = changedPath(o);
+  const processing = oneOf(o.processing, ["diffed", "skipped", "unsupported", "error"] as const, "processing status");
+  const code = o.code === null ? null : oneOf(o.code, CODES, "processing code");
+  const semantic = o.semantic === null ? null : semanticDiff(o.semantic);
+  if (processing !== (code === null ? "diffed" : PROCESSING_OF[code])) fail("a processing code does not fit its status");
+  // A complete comparison must have said so itself; otherwise "no changes" would be a guess.
+  if (processing === "diffed" && semantic?.status !== "ok" && semantic?.status !== "partial") fail("a compared file has no comparison result");
+  return { ...change, processing, code, handler: nullableStr(o.handler, "handler"), semantic };
+}
+
+const GENERATION = /^[0-9a-f]{32}$/;
+
+function revisionReport(v: unknown): RevisionReport {
+  const o = obj(v, "report");
+  const processor = obj(o.processor, "processor");
+  const limits = obj(o.limits, "limits");
+  const c = obj(o.coverage, "coverage");
+  const coverage: ReportCoverage = {
+    diffed: counted(c.diffed, "coverage"), partial: counted(c.partial, "coverage"), skipped: counted(c.skipped, "coverage"),
+    unsupported: counted(c.unsupported, "coverage"), error: counted(c.error, "coverage"), limited: counted(c.limited, "coverage"),
+  };
+  const files = arr(o.files, "report entries").map(reportFile);
+  if (Object.values(coverage).reduce((a, n) => a + n, 0) !== files.length) fail("the coverage does not add up to the entries");
+  if (new Set(files.map(entryKey)).size !== files.length) fail("the report lists an entry twice");
+  return {
+    generation: GENERATION.test(str(o.generation, "generation")) ? o.generation as string : fail("the generation is not an id"),
+    base: o.base === null ? null : hash(o.base, "base"),
+    processor: {
+      version: str(processor.version, "processor version"), handlers: strings(processor.handlers, "handlers"),
+      generatedAt: num(processor.generatedAt, "generation time"), durationMs: num(processor.durationMs, "duration"),
+    },
+    limits: { maxHandledFiles: num(limits.maxHandledFiles, "file limit"), maxFileBytes: num(limits.maxFileBytes, "size limit") },
+    status: oneOf(o.status, ["ok", "partial"] as const, "report status"),
+    warnings: strings(o.warnings, "warnings"),
+    coverage,
+    files,
+    limited: bool(o.limited, "limited"),
+  };
+}
+
+function reportLookup(v: unknown): ReportLookup {
+  const o = obj(v, "report lookup");
+  const common = { repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision") };
+  const state = oneOf(o.state, ["available", "missing", "invalid"] as const, "lookup state");
+  switch (state) {
+    case "available": return { state, ...common, report: revisionReport(o.report) };
+    case "missing": return { state, ...common, otherProcessorVersions: strings(o.otherProcessorVersions, "processor versions") };
+    case "invalid": return { state, ...common, reason: oneOf(o.reason, INVALID_REASONS, "reason") };
+  }
 }
 
 // ---------------------------------------------------------------- client
@@ -258,6 +362,15 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       if (d.revision !== rev) throw mismatch("revision");
       identities.check(server, repo, d.repositoryId, ticket);
       return d;
+    },
+
+    /** The stored semantic report. Mutable: it can appear, be replaced or become unusable (design 9.4). */
+    report: async (server: string, repo: string, rev: string, signal?: AbortSignal): Promise<ReportLookup> => {
+      const ticket = identities.ticket(server);
+      const lookup = await json(apiPaths.report(server, repo, rev), signal, reportLookup);
+      if (lookup.revision !== rev) throw mismatch("revision");
+      identities.check(server, repo, lookup.repositoryId, ticket);
+      return lookup;
     },
 
     tree: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<TreeListing> => {
