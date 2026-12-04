@@ -1,5 +1,5 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-01.
+Last reviewed: 2026-12-03.
 
 Accepted entries describe existing owner-approved direction or implementation accepted into main. Proposed entries require owner approval; this file is not permission to expand scope.
 
@@ -24,11 +24,11 @@ Accepted entries describe existing owner-approved direction or implementation ac
 | D015 | Accepted into main | All HTTP responses no-store; return repository identity on data responses, including branch list and blob header | PR #8 resolves cache identity issue with name-based URLs. No durable response cache yet. |
 | D016 | Accepted into main | Identity-keyed, server-owned bare clones; fail-closed directory locks; guarded deadlines, draining shutdown; loopback bind/peer/Host checks | PRs #6–8 implement the browser proposal; limits are provisional, native cancellation remains open. |
 | D017 | Merged in PR #9; explicit individual owner confirmation not recorded | PR #9 choices: pinned tree route, plain-text README, reserved api/assets IDs, bounded custom static serving, combined small follow-ups, 5 s slow-call warning, Router 7 | Reviewer recommends acceptance; owner confirmation pending. |
-| D018 | Owner-approved (reported in PR #11; implemented, not merged) | Frontend component tests with Vitest and React Testing Library | Vitest, React Testing Library, jsdom and DOM peer; reproducible real route/component tests. |
+| D018 | Owner-approved (reported in PR #11; merged in PR #11) | Frontend component tests with Vitest and React Testing Library | Vitest, React Testing Library, jsdom and DOM peer; reproducible real route/component tests. |
 | D019 | Accepted | Reviewer pushes planning updates after each substantive PR review and reconciles after observed merges; record open PRs separately from merged/verified/deployed work | Owner directed ongoing maintenance on 2026-12-01. |
 
 | D020 | Merged in PR #9; explicit individual owner confirmation not recorded | PR #9 second-round choices: visit-scoped metadata including back/forward; refetch repository lists on entry; retry superseded queries once; server-wide epoch for recovery | Reviewer recommends owner acceptance for current private browser. No new dependencies. |
-| D021 | Owner-approved (reported in PR #11; implemented, not merged) | Preserve reproducible browser regression checks in repository (CDP script or equivalent committed component/browser tests) | Committed component suite; real browser/live testing remains separate. |
+| D021 | Owner-approved (reported in PR #11; merged in PR #11) | Preserve reproducible browser regression checks in repository (CDP script or equivalent committed component/browser tests) | Committed component suite; real browser/live testing remains separate. |
 
 | D022 | Accepted into main | Fresh Claude session per PR; fetch latest main/planning and check relevant PRs; one consolidated evidence-based review response per revised head | Owner requested persistent CLAUDE.md instructions; PR #10 merged as `08bab8b`. Protected planning and owner authority unchanged. |
 
@@ -36,4 +36,7 @@ Accepted entries describe existing owner-approved direction or implementation ac
 Owner has final authority. Reviewer maintains planning, records evidence and proposals; implementation agent may propose changes but not edit planning. Public implementation docs live on main and evolve via normal feature/docs PRs. Do not publish private infrastructure data, credentials or private game assets. Record decisions explicitly before changing approved boundaries. At each review, refresh main and open PRs, record head/verdict/findings/evidence, update the five living documents as applicable, and push only to planning. After a merge is observed, reconcile the baseline and outstanding findings. Do not treat a reviewer recommendation as owner approval.
 
 ## PR #11 semantic report proposals (second review)
-Revised `docs/design/semantic-diff-integration.md` at `c5b13e6`: recommend owner acceptance of SD-1–SD-8 and SD-10–SD-12; SD-9 remains deferred. New SD-11: additive VCS-independent core options, optional lazy size and coded processing outcomes in v1. New SD-12: expected repository ID required for stored generation; verifies clone identity and enables pre-work locking. All remain proposals pending owner approval. Risk R4/R6/R7/R9 acceptance in the proposal is not owner authorization. D018/D021 approval reported by implementer, not independently confirmed. Optional scratch repository recreation (criterion 28) requires separate owner authorization.
+Revised `docs/design/semantic-diff-integration.md` at `c5b13e6`: recommend owner acceptance of SD-1–SD-8 and SD-10–SD-12; SD-9 remains deferred. New SD-11: additive VCS-independent core options, optional lazy size and coded processing outcomes in v1. New SD-12: expected repository ID required for stored generation; verifies clone identity and enables pre-work locking. Design merged as `82dbb35`; PR #12 reports owner approval of SD-1–SD-8 and SD-10–SD-12; SD-9 deferred. Risk R4/R6/R7/R9 acceptance in the proposal is not owner authorization. D018/D021 approval reported by implementer, not independently confirmed. Optional scratch repository recreation (criterion 28) requires separate owner authorization.
+
+## PR #12 generator decisions (pending owner confirmation)
+Recommend accepting retained lock/work when worker survives termination, explicit `size_unknown`, and shared `packages/report-store`. Also recommend low disk refusal exit 3, lock identity recheck, generator rejection of malformed output, Windows inode-only comparison under documented trust model. Flag ranges, allow-list wording, clone placement and test seams are disclosed implementation decisions. No authorization for the API or later milestones implied.
