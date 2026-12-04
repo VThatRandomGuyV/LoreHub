@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-03 · Merged baseline: `8a77088` (PR #13); PR #14 `e4cf5d0` first-reviewed, changes requested.
+Last reviewed: 2026-12-03 · Merged baseline: `8a77088` (PR #13); PR #14 `c0b4f47` second-reviewed, merge recommended.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -47,3 +47,6 @@ F030/F031 resolved at source level in revised open PR `c711aa7`; not merged. WSL
 
 ## PR #14 web follow-ups
 PR #13 merged as `8a77088`; F030/F031 resolved. Open PR #14 adds per-entry refresh, bounded text diffs and coverage/outcome UI (T001/T007/T014/T016 partly mitigated in open code, not marked resolved). F032 is a merge blocker for truthful reload feedback; baseline rejection itself works at source level. Cooperative timing: output hunk-coalescing loop does not charge the clock per iteration and there is no final deadline check; production edit cap bounds that loop. Do not claim every loop is checked or a hard 150 ms deadline. Browser response validation checks total coverage and some status/count relationships, not all per-bucket counts against entries; actual API computes buckets, so treat as optional defense-in-depth rather than a demonstrated server defect. T001/T015 aggregate blobs/open diffs/rendered rows and retained query memory remain unbounded at page level; per-diff caps do not bound whole tab. Implementer reports synthetic 2,000-file page pauses 80/245/178 ms, near-limit text diff median 33 ms / click-to-show 298 ms. Windows Chrome sandbox checks reported 23 real + 4 synthetic; not independently executed. Target Linux, normal-user step 3, authenticated Lore, public fixture graphs/moves, CI, backups and hard limits remain open. Criterion 28 unauthorized; no new deployment or exposure.
+
+## PR #14 second-review follow-ups
+F032 resolved in revised open PR `c0b4f47`, not merged. Hunk coalescing now counts work and completed diff output checks deadline; early terminal results still return directly, not a hard deadline. Whole-page memory and rendering limits explicitly documented; T001/T015 and operational gates remain open. Coverage-bucket cross-check stays optional defense-in-depth. WSL2 root offline 337/37 skipped and web 75/75 reported; target Linux/live normal-user step 3/authenticated Lore, independent CI/suite verification and real graph/move browser evidence remain open. Criterion 28 not authorized/run. Do not treat recommendation as deployment readiness.
