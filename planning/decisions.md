@@ -40,3 +40,5 @@ Revised `docs/design/semantic-diff-integration.md` at `c5b13e6`: recommend owner
 
 ## PR #12 generator decisions (pending owner confirmation)
 Recommend accepting retained lock/work when worker survives termination, explicit `size_unknown`, and shared `packages/report-store`. Also recommend low disk refusal exit 3, lock identity recheck, generator rejection of malformed output, Windows inode-only comparison under documented trust model. Flag ranges, allow-list wording, clone placement and test seams are disclosed implementation decisions. No authorization for the API or later milestones implied.
+
+Second review at `655ba49`: recommend accepting exit 4 for operator-action-required (including post-publication sync failure; stdout/diagnostics distinguish outcomes) and stricter section 7.3 validation. Prior PR #12 decisions remain recommended, not confirmed by owner. No merge or API authorization implied.
