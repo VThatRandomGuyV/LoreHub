@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-03 · Merged baseline: `8a77088` (PR #13); PR #14 `c0b4f47` second-reviewed, merge recommended.
+Last reviewed: 2026-12-03 · Merged baseline: `2771a3b` (PR #14). No open PRs at inspection.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -76,3 +76,6 @@ PR #13 merged into main at `8a77088`; F030/F031 resolved. PR #14 `e4cf5d0` imple
 
 ## PR #14 revision page (second review)
 Revised head `c0b4f47`: reload compares reconciled usable generations, suppresses messaging for wrong-repository response, keeps existing conflict and stale-result behavior. F032 resolved at source level. Hunk coalescing counts budget work and completed diff output checks deadline before return; early identical/binary/oversize paths still return directly. Time remains cooperative and rendering/aggregate page memory are not bounded. No API/core/SDK or dependency change. Recommend merge for private sandbox only; no next milestone authorization.
+
+## PR #14 merged; next architecture proposal
+PR #14 merged as `2771a3b`; manual CLI → filesystem report → read-only API → revision page pipeline is in main. No database, automated generation, discovery or runner protocol implemented. Proposed next PR: measure missing workload/resource evidence, then document minimal durable job lifecycle, worker/API trust boundary, artifact publication and failure recovery, single-host default and optional remote worker. Compare persistence choices and migration from existing report store; no new runtime dependency, schema or endpoint authorized by this record. Keep native work off browser request path and SDK inside lore-client.

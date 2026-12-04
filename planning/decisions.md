@@ -54,3 +54,6 @@ PR #13 merged at `8a77088`; prior decisions' owner acceptance was reported in it
 
 ## PR #14 second-review decisions
 PR comment 7401652075 reports owner approval of the ten disclosed decisions and four design adjustments; no separate owner approval message inspected. Recommend accepting the revised unavailable wording, redundant repository-ID guard before reload announcements, exported pure hunkEnd test seam (and Block type), and clarification of time-budget wording in design/implementation docs. No scope or security boundary change. Reviewer recommendations are not owner approvals. Criterion 28 remains unauthorized, next milestone requires owner authorization.
+
+## PR #14 merge reconciliation
+PR #14 merged as `2771a3b`; disclosed original and corrective decisions are now merged behavior. Original ten decisions/four adjustments owner approval reported in PR comment 7401652075; separate explicit acceptance of four second-round decisions not inspected. Proposed PR #15 measurement/design scope is reviewer recommendation only; D011 persistence and worker protocol remain deferred proposals pending design approval. No new storage choice, runner implementation or external access authorized by merge.

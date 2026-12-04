@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-03 · Merged baseline: `8a77088` (PR #13); PR #14 `c0b4f47` second-reviewed, merge recommended.
+Last reviewed: 2026-12-03 · Merged baseline: `2771a3b` (PR #14). No open PRs at inspection.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -50,3 +50,6 @@ PR #13 merged as `8a77088`; F030/F031 resolved. Open PR #14 adds per-entry refre
 
 ## PR #14 second-review follow-ups
 F032 resolved in revised open PR `c0b4f47`, not merged. Hunk coalescing now counts work and completed diff output checks deadline; early terminal results still return directly, not a hard deadline. Whole-page memory and rendering limits explicitly documented; T001/T015 and operational gates remain open. Coverage-bucket cross-check stays optional defense-in-depth. WSL2 root offline 337/37 skipped and web 75/75 reported; target Linux/live normal-user step 3/authenticated Lore, independent CI/suite verification and real graph/move browser evidence remain open. Criterion 28 not authorized/run. Do not treat recommendation as deployment readiness.
+
+## PR #14 merged follow-ups
+PR #14 merged as `2771a3b`; F032 and output timing corrections now in merged source. T007 UI wording and T014 baseline disclosure mitigated, not general processing coverage or alternate baseline support. T001/T015 whole-page and process budgets, T002 native cancellation/ownership, T009 clone cost/cleanup, T003/T004/T005/T006/T016/T017 remain relevant. Proposed measurement/design PR should prioritize observed generation/clone/lookup costs, resource growth and missing Linux evidence; distinguish simulated and real workloads, do not claim hard resource limits or deployment readiness.

@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-03 · Merged baseline: `8a77088` (PR #13). PR #14 `c0b4f47` second-reviewed; merge recommended.
+Last reviewed: 2026-12-03 · Merged baseline: `2771a3b` (PR #14). No open PRs at inspection.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -24,7 +24,7 @@ Make a game commit as readable as a web-app commit. LoreHub is an unofficial, op
 - [x] Persistent test Lore server available; owner/implementation session reports live tests against it and a Lore-staged move (PR #3).
 - [ ] Independently reproduce test results, including Linux runner compatibility. Existing test evidence is reported, not reviewer-executed.
 
-## Current milestone — Read-only Lore repository browser
+## Completed implementation milestone — Read-only Lore repository browser
 Owner approved product-first sequencing on 2026-11-30. Build a usable private sandbox application before a distributed processing system. Approve the minimal application design before implementation.
 1. **Merged — PR #5:** SDK experiments and repository browser design (`docs/design/repository-browser.md`). Remote branch heads, hash-based inclusive history pagination and existing-clone freshness were demonstrated by the implementation session.
 2. **Merged — PR #6 (`f4c06de`):** read-only lore-client browser, identity-keyed bare clones, checked storage/tree cleanup, operation/queue limits, deadline guards and draining shutdown. Native cancellation remains unresolved (T002).
@@ -35,8 +35,8 @@ Owner approved product-first sequencing on 2026-11-30. Build a usable private sa
 Acceptance: navigate a real repository from list to branch to directory/history to revision detail, with actual metadata from Lore and explicit treatment of unsupported operations. No mock data as evidence of integration. Bound requests/results and avoid fetching unrelated file content. Keep the prototype private, restricted to trusted targets, and free of real project data until operational security is addressed.
 
 ## Subsequent milestones (in order; scope/design subject to owner approval)
-- Current: PR #13 report API merged (`8a77088`); PR #14 revision-page report UI/text diff open at `c0b4f47`, F032 resolved, second review recommends owner merge. No HTTP generation or distributed pipeline.
-- Measure browsing and report processing latency, memory and metadata needs; add only the persistence/caching needed by observed usage.
+- Merged: PR #13 report API (`8a77088`), PR #14 revision-page report UI/text diff (`2771a3b`). Manual report integration complete at implementation/source-review level; no HTTP generation or distributed pipeline.
+- Proposed next PR: targeted browsing/report-processing measurements and design proposal for durable jobs and optional remote runner. Add only persistence/caching justified by evidence; implementation follows separate approval.
 - Durable report jobs and optional remote runner: revisit the existing report-pipeline design proposal, including leases, heartbeats, immutable revision/base and processor-version keys, idempotency, per-file and job resource limits, and interrupted-runner recovery.
 - Automatic revision discovery, deduplication, backfill and reconciliation.
 - Added/removed asset metadata and thumbnails; image/audio previews and a few lint rules.
@@ -65,3 +65,6 @@ PR #13 merged as `8a77088`; F030/F031 resolved in merged source. Step 3 PR #14 `
 
 ## PR #14 second-review status
 Revised open PR #14 `c0b4f47`: F032 resolved at source level, timing corrections implemented with regression tests, no outstanding merge blockers. Recommend owner merge for the private sandbox. Criteria 21–27 source-reviewed with implementer-reported runtime evidence; optional criterion 28 not authorized/run. After observed owner merge, reconcile milestone status; next design/scope only with owner authorization. No distributed jobs, database, runner, automatic discovery or public deployment authorized.
+
+## PR #14 merge reconciliation and proposed next PR
+Verified PR #14 merged as `2771a3b`, current main; no open PRs at inspection. Read-only repository browser and manual semantic report integration are implemented/merged; criteria 21–27 have source review and implementer-reported runtime evidence. F032 resolved in merged source. Criterion 28 remains unauthorized/unrun; private sandbox only, no deployment verification. Proposed PR #15: targeted workload measurement and design-only durable report processing/optional remote runner proposal, not implementation. Reuse prior benchmark evidence; measure missing bottlenecks and compare alternatives with explicit decision gates before storage/protocol implementation. Owner authorization required for this PR and subsequent implementation separately.
