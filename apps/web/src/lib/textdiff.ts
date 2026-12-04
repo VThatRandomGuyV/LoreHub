@@ -15,11 +15,12 @@
  * without a line break. So line endings never make a change, and a missing final line break
  * does, as in git. Line endings and byte order marks are reported beside the diff.
  *
- * Time. Every loop in every step reads the clock after at most CHECK_EVERY units of work. A
- * single built-in call can't be interrupted: looking for a NUL byte or a bidirectional
+ * Time. The time limit is a cooperative budget, not a hard guarantee. The diff stops itself:
+ * every loop counts its work and reads the clock after at most CHECK_EVERY units, and the
+ * clock is read once more just before the result is returned. Nothing can stop it from outside.
+ * A single built-in call can't be interrupted: looking for a NUL byte or a bidirectional
  * character in one side, decoding one 64 KiB chunk, comparing or hashing one line. Neither can
- * the garbage collector. The time limit is therefore a budget that is checked often, not a
- * hard guarantee. The byte limit is what bounds those single calls.
+ * the garbage collector. The byte limit is what bounds those single calls.
  */
 
 export interface TextDiffLimits {
@@ -137,7 +138,7 @@ class Stop extends Error {
   }
 }
 
-/** The wall-time budget. `work` is called inside every loop. */
+/** The cooperative time budget. `work` is called inside every loop; `check` reads the clock. */
 class Budget {
   stage: DiffStage = "compare bytes";
   #left = CHECK_EVERY;
@@ -223,15 +224,19 @@ function run(before: Uint8Array, after: Uint8Array, limits: TextDiffLimits, budg
   const onlyFinalNewline = finalNewline !== null && removedLines === 1 && addedLines === 1
     && blocks[0]!.oldEnd === a.length && blocks[0]!.newEnd === b.length && oldLast!.text === newLast!.text;
 
+  const eol = eolNote(a, b, prefix, suffix, matches, budget);
+  const output = makeHunks(a, b, blocks, limits, budget);
+  // The last reading: past the deadline, even a finished diff is not shown.
+  budget.check();
   return {
     kind: "diff",
     bom: oldBom === newBom ? null : newBom ? "added" : "removed",
-    eol: eolNote(a, b, prefix, suffix, matches, budget),
+    eol,
     finalNewline,
     textChanged: blocks.length > 0 && !onlyFinalNewline,
     addedLines,
     removedLines,
-    ...makeHunks(a, b, blocks, limits, budget),
+    ...output,
     bidi,
   };
 }
@@ -421,7 +426,7 @@ function match({ prefix, suffix, a, b }: Sides, limits: TextDiffLimits, budget: 
 // ---------------------------------------------------------------- output
 
 /** A run of removed and added lines between two lines that are the same: [start, end) on each side. */
-interface Block { oldStart: number; oldEnd: number; newStart: number; newEnd: number }
+export interface Block { oldStart: number; oldEnd: number; newStart: number; newEnd: number }
 
 function changeBlocks(oldLength: number, newLength: number, prefix: number, suffix: number, matches: Int32Array, budget: Budget): Block[] {
   const blocks: Block[] = [];
@@ -495,9 +500,7 @@ function makeHunks(a: Line[], b: Line[], blocks: Block[], limits: TextDiffLimits
   };
 
   for (let first = 0; first < blocks.length;) {
-    // Blocks whose context would touch or overlap share a hunk.
-    let last = first;
-    while (last + 1 < blocks.length && blocks[last + 1]!.oldStart - blocks[last]!.oldEnd <= 2 * context) last++;
+    const last = hunkEnd(blocks, first, context, budget);
     const before = Math.min(context, blocks[first]!.oldStart, blocks[first]!.newStart);
     const oldFrom = blocks[first]!.oldStart - before;
     const newFrom = blocks[first]!.newStart - before;
@@ -524,6 +527,19 @@ function makeHunks(a: Line[], b: Line[], blocks: Block[], limits: TextDiffLimits
     first = last + 1;
   }
   return { hunks, totalRows, shownRows };
+}
+
+/**
+ * The last block of the hunk that starts at block `first`. Blocks whose context would touch or
+ * overlap share a hunk. One unit of work for each block added to the hunk.
+ */
+export function hunkEnd(blocks: readonly Block[], first: number, context: number, budget: { work(units: number): void }): number {
+  let last = first;
+  while (last + 1 < blocks.length && blocks[last + 1]!.oldStart - blocks[last]!.oldEnd <= 2 * context) {
+    budget.work(1);
+    last++;
+  }
+  return last;
 }
 
 /** At most `max` characters of `text`. Never splits a surrogate pair. */

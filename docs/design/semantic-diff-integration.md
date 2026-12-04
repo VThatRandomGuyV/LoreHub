@@ -613,7 +613,7 @@ The response is built against a byte budget (`maxResponseBytes`, default
 | API | response | 4 MiB (`maxResponseBytes`); 1,000 events per file; 2,000 characters per display string | hard (budgeted build) |
 | Browser | report data | per visit only (section 9.4): at most the reports of mounted pages | |
 | Browser | events rendered at first | 200 per file, then "Show all" | |
-| Browser | text diff | section 9.5 | hard (abort) |
+| Browser | text diff | section 9.5 | hard (abort) for bytes, lines, edits and search memory; time is a budget the diff checks itself (section 18) |
 
 ## 9. UI behaviour (revision page)
 
@@ -764,7 +764,7 @@ Pipeline, in `apps/web/src/lib/textdiff.ts` (pure, unit-tested):
 | R6 | One fresh `repositoryList` per lookup adds latency (first call per process ~10 s, T002) | Accepted for per-visit lookups; measure. Lookups that are cached at the server still pay it, by design (F020). |
 | R7 | Parse memory per lookup | Concurrency 1 and a 16 MiB cap bound it. Measure the real multiplier with large Blueprint reports. |
 | R8 | Report and Lore listing disagree (different lore-client versions) | Match by `(kind, path, previousPath)`, warn, never merge. Bump `processorVersion` on classification changes. |
-| R9 | Text diff on the main thread | Bounded at about 150 ms per diff. A Web Worker would need a CSP `worker-src` change and is not proposed. |
+| R9 | Text diff on the main thread | A budget of about 150 ms per diff that the diff checks itself; not a hard limit (section 18). A Web Worker would need a CSP `worker-src` change and is not proposed. |
 | R10 | Formats limited (UE 5.8.4 tested) | Shown as unsupported; no parser work. |
 | R11 | Linux and authenticated Lore untested (T003, T004) | Unchanged. |
 
@@ -1042,6 +1042,10 @@ web PR for review.
   show the earlier lookup.
 - **Failed reload (section 9.1).** What was loaded before stays, with the error
   and a note that it may be out of date.
+- **Reload message (section 9.4, review finding F032).** The message after a
+  reload compares the reports the page can use, before and after. A report with
+  a different baseline counts as none. If the report shown before can't be used
+  any more, the message says so.
 - **Contradicting entries (section 9.2).** An entry that matches a changed path
   but disagrees about `contentChanged`, or whose path the details list twice, is
   not used, and the file says so.
@@ -1064,8 +1068,11 @@ web PR for review.
 - **New text limits (section 9.5).** 2 MiB and 50,000 lines per side before
   decoding; 4,000 rows, 1,000,000 characters and 2,000 characters per row of
   output; 500 rows on the page at first.
-- **Time (section 9.5).** The clock is read in every loop of every step. It is
-  still not a hard guarantee ([../revision-report.md](../revision-report.md)).
+- **Time (section 9.5).** A budget the diff checks itself, not a hard
+  guarantee. Every loop of every step counts its work and reads the clock,
+  including merging changes into blocks. The clock is read once more before
+  the result is returned. Built-in calls, garbage collection and drawing the
+  rows are not covered ([../revision-report.md](../revision-report.md)).
 - **Diff lines (section 9.5).** Invisible characters are written out, as in
   names.
 - **Text diffs check identity** against the details on screen, besides the

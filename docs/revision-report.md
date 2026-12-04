@@ -78,8 +78,10 @@ If the API left events out, the page says how many it got and how many exist.
 - Never otherwise. There is no polling, and focus or reconnect does nothing.
 
 After a reload the panel says what happened: the same report, a replaced one
-(with both generation ids), a new one, or none. If the reload fails, the page
-keeps what it had and says that it may be out of date.
+(with both generation ids), a new one, or none. It only counts a report the page
+can use. A report with a different baseline counts as no report, even though the
+API sent it. So it is never called new, current or replaced. If the reload
+fails, the page keeps what it had and says that it may be out of date.
 
 Each entry has its own cache key (`useEntry`), and the answer is dropped when
 the page is left. Starting over drops it with everything else about the
@@ -121,13 +123,21 @@ page says "No changes to the text: only …".
 | One line | 2,000 characters | Cut, with a count |
 | On the page at first | 500 lines | "Show all" |
 
-**The time limit is not a hard guarantee.** Every loop reads the clock after at
-most 4,096 units of work, in every step: comparing bytes, counting, decoding,
-splitting, preparing, searching, going back, and output. But one built-in call
-can't be stopped halfway: looking for a NUL byte or a bidirectional character,
-decoding one piece, or comparing or hashing one line. The byte limit is what
-bounds those. Putting the rows on the page comes after the diff and isn't part
-of the 150 ms.
+**The time limit is a budget the diff checks itself, not a hard guarantee.**
+Nothing outside the diff can stop it. Instead, every loop counts its work and
+reads the clock after at most 4,096 units, in every step: comparing bytes,
+counting, decoding, splitting, preparing, searching, going back, and output
+(including merging nearby changes into one block). The clock is read once more
+just before the result is returned, so a diff that finishes late is not shown.
+
+A diff can still run past 150 ms:
+
+- One built-in call can't be stopped halfway: looking for a NUL byte or a
+  bidirectional character, decoding one piece, or comparing or hashing one
+  line. The byte limit keeps these short.
+- The browser's garbage collector can pause it.
+- Putting the rows on the page comes after the diff and isn't part of the
+  150 ms.
 
 ## Untrusted text
 
@@ -200,6 +210,13 @@ Almost all of a lookup is the repository list that every lookup asks for.
 
 - **One thread.** The diff and the report's checks run on the page's main
   thread.
+- **No limit for the whole page (open technical debt).** Each diff has its own
+  limits, but the page as a whole has none. File versions fetched for diffs,
+  open diffs, rows on the page and the answers kept for the visit all add up.
+  Opening many large diffs in one visit can use a lot of memory.
+- **Drawing time is not limited (open technical debt).** Putting rows and events
+  on the page is not counted in the 150 ms. A page with thousands of files
+  pauses while it draws. See Measurements.
 - **Long commits.** All changed paths are on the page at once. Only the events
   and diff lines inside them are limited.
 - **Blackboard or Blueprint.** If the API left the asset class out, the page

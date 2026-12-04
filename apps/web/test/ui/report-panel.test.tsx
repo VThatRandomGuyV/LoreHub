@@ -467,7 +467,7 @@ describe("visits and reloads (criterion 22)", () => {
 
     fake.setReport("game", rev, null);
     fireEvent.click(button(p, "Reload report"));
-    await within(p).findByText("The report shown before is no longer available.");
+    await within(p).findByText("The report shown before can no longer be used.");
     expect(row("a.uasset").querySelector("[data-tone]")).toBeNull();
   });
 
@@ -491,6 +491,80 @@ describe("visits and reloads (criterion 22)", () => {
     fireEvent.click(button(p, "Try again"));
     await within(p).findByTitle(`Generation ${gen(2)}`);
     expect(within(p).queryByRole("alert")).toBeNull();
+  });
+
+  // F032: what a reload says comes from the report as checked against this revision,
+  // not from whether the API had a report at all.
+  describe("reload messages follow the usable report, not the raw lookup (F032)", () => {
+    const WRONG = "9".repeat(64);
+    const status = (p: HTMLElement) => within(p).getByRole("status");
+    /** Clicks the panel's button and waits for the lookup to come back and a message to appear. */
+    async function reloadAndRead(fake: FakeLoreHub, api: string, p: HTMLElement, name: string) {
+      const before = fake.count(api);
+      fireEvent.click(button(p, name));
+      await waitFor(() => expect(fake.count(api)).toBe(before + 1));
+      await waitFor(() => expect(status(p).textContent).not.toBe(""));
+      return status(p).textContent;
+    }
+    const UNUSABLE = "The report compared against a different revision.";
+
+    test("missing, then another baseline: still no usable report", async () => {
+      const { fake, page, api, rev } = sandbox(FILES);
+      fake.setReport("game", rev, null);
+      renderApp(fake, page);
+      const p = await panel();
+      await within(p).findByRole("button", { name: "Check again" });
+      fake.setReport("game", rev, report(WRONG, FILES));
+      expect(await reloadAndRead(fake, api, p, "Check again")).toBe("Checked again: there is still no usable report.");
+      expect(within(p).getByText(UNUSABLE)).not.toBeNull();
+      expect(row("a.uasset").querySelector("[data-tone]")).toBeNull();
+    });
+
+    test("usable, then another baseline: the report shown before can't be used, whatever its generation", async () => {
+      const { fake, page, api, rev } = sandbox(FILES);
+      renderApp(fake, page);
+      const p = await panel();
+      await within(p).findByTitle(`Generation ${gen(1)}`);
+      fake.setReport("game", rev, report(WRONG, FILES)); // same generation
+      expect(await reloadAndRead(fake, api, p, "Reload report")).toBe("The report shown before can no longer be used.");
+      expect(within(p).getByText(UNUSABLE)).not.toBeNull();
+      expect(within(p).queryByTitle(`Generation ${gen(1)}`)).toBeNull();
+      expect(row("a.uasset").querySelector("[data-tone]")).toBeNull();
+    });
+
+    test("usable, then another baseline under a new generation: never 'replaced'", async () => {
+      const { fake, page, api, rev } = sandbox(FILES);
+      renderApp(fake, page);
+      const p = await panel();
+      await within(p).findByTitle(`Generation ${gen(1)}`);
+      fake.setReport("game", rev, report(WRONG, FILES, { generation: gen(2) }));
+      expect(await reloadAndRead(fake, api, p, "Reload report")).toBe("The report shown before can no longer be used.");
+    });
+
+    test("another baseline, then usable: a report is now available", async () => {
+      const { fake, page, api, rev, base } = sandbox(FILES);
+      fake.setReport("game", rev, report(WRONG, FILES)); // the same generation as the usable one below
+      renderApp(fake, page);
+      const p = await panel();
+      await within(p).findByText(UNUSABLE);
+      fake.setReport("game", rev, report(base, FILES));
+      expect(await reloadAndRead(fake, api, p, "Check again")).toBe("A report is now available.");
+      expect(within(p).getByTitle(`Generation ${gen(1)}`)).not.toBeNull();
+      await within(row("a.uasset")).findByText("1 change");
+    });
+
+    test("another baseline again and again: never 'current' or 'replaced'", async () => {
+      const { fake, page, api, rev } = sandbox(FILES);
+      fake.setReport("game", rev, report(WRONG, FILES));
+      renderApp(fake, page);
+      const p = await panel();
+      await within(p).findByText(UNUSABLE);
+      expect(await reloadAndRead(fake, api, p, "Check again")).toBe("Checked again: there is still no usable report."); // same generation
+      fake.setReport("game", rev, report(WRONG, FILES, { generation: gen(2) }));
+      expect(await reloadAndRead(fake, api, p, "Check again")).toBe("Checked again: there is still no usable report."); // a new one
+      expect(within(p).getByText(UNUSABLE)).not.toBeNull();
+      expect(row("a.uasset").querySelector("[data-tone]")).toBeNull();
+    });
   });
 
   test("start-over drops the report with everything else", async () => {

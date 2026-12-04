@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hasBidiControls } from "../src/lib/text.ts";
-import { CHECK_EVERY, diffText, splitTerminated, TEXT_DIFF_LIMITS, type DiffStage, type TextDiff, type TextDiffOptions } from "../src/lib/textdiff.ts";
+import { CHECK_EVERY, diffText, hunkEnd, splitTerminated, TEXT_DIFF_LIMITS, type DiffStage, type TextDiff, type TextDiffOptions } from "../src/lib/textdiff.ts";
 
 const enc = new TextEncoder();
 const bytes = (s: string) => enc.encode(s);
@@ -303,6 +303,36 @@ test("the time budget is read in every step, and stops every step", () => {
     assert.ok((stages.get(stage) ?? 0) >= 2, `${stage}: ${stages.get(stage)} readings, so not only on entering it`);
   }
 });
+
+test("merging nearby changes into one hunk counts as work", () => {
+  // Four changes three lines apart share a hunk; the fifth is far away.
+  const blocks = [0, 4, 8, 12, 100].map(s => ({ oldStart: s, oldEnd: s + 1, newStart: s, newEnd: s + 1 }));
+  let units = 0;
+  const budget = { work: (n: number) => { units += n; } };
+  assert.equal(hunkEnd(blocks, 0, 3, budget), 3);
+  assert.equal(units, 3, "one unit for each block added to the hunk");
+  assert.equal(hunkEnd(blocks, 4, 3, budget), 4);
+  assert.equal(units, 3, "a block on its own adds nothing");
+});
+
+test("the clock is read once more after the rows are made", () => {
+  // Too small for any loop to reach a check: the output step reads the clock only on entering it and at the end.
+  const before = bytes("a\nb\nc\n");
+  const after = bytes("a\nB\nc\n");
+  let reads = 0;
+  assert.equal(diffText(before, after, { now: () => { reads++; return 0; } }).kind, "diff");
+  let inOutput = 0;
+  for (let expire = 2; expire <= reads; expire++) {
+    let n = 0;
+    const d = diffText(before, after, { now: () => (++n >= expire ? 1_000 : 0) });
+    if (d.kind === "too-complex" && d.stage === "output") inOutput++;
+  }
+  assert.equal(inOutput, 2, "on entering the output step, and at the end");
+  // Late only at the very last reading, which comes after all the work: the finished diff is not shown.
+  let n = 0;
+  assert.deepEqual(diffText(before, after, { now: () => (++n === reads ? 1_000 : 0) }), { kind: "too-complex", reason: "time", stage: "output" });
+});
+
 
 test("one long run of equal lines inside a single search step is interrupted too", () => {
   // Distance 2, so at most three steps; the whole search is following equal lines.

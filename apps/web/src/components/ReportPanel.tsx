@@ -6,7 +6,7 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, REPLACEABLE, type Reconciled } from "../lib/report.ts";
+import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import type { useReport } from "../queries.ts";
 import { Section } from "./Layout.tsx";
@@ -22,11 +22,18 @@ type Reloaded = { kind: "replaced"; from: string; to: string } | { kind: "same" 
 const RELOADED = {
   same: "Reloaded: this is still the current report.",
   appeared: "A report is now available.",
-  gone: "The report shown before is no longer available.",
+  gone: "The report shown before can no longer be used.",
   nothing: "Checked again: there is still no usable report.",
 } as const;
 
 type Available = Extract<Reconciled, { state: "available" }>;
+
+/**
+ * The generation of the report the page can use, or null. It comes from the lookup as checked
+ * against the revision's details, never from the raw lookup: a report with another baseline is
+ * not usable, even though the API sent it as available (review finding F032).
+ */
+const usableGeneration = (r: Reconciled | undefined) => (r?.state === "available" ? r.report.generation : null);
 
 export function ReportPanel({ server, repo, detail, report, reconciled }: {
   server: string;
@@ -37,14 +44,16 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
   reconciled: Reconciled | undefined;
 }) {
   const [reloaded, setReloaded] = useState<Reloaded | null>(null);
-  const before = report.data?.state === "available" ? report.data.report.generation : null;
+  const before = usableGeneration(reconciled);
 
   const reload = async () => {
     if (report.isFetching) return;
     setReloaded(null);
     const result = await report.refetch();
     if (result.isError || !result.data) return; // the error is shown instead
-    const now = result.data.state === "available" ? result.data.report.generation : null;
+    // Another repository: the conflict page replaces this panel, so there is nothing to say.
+    if (result.data.repositoryId !== detail.repositoryId) return;
+    const now = usableGeneration(reconcile(detail, result.data));
     if (now === null) setReloaded({ kind: before === null ? "nothing" : "gone" });
     else if (before === null) setReloaded({ kind: "appeared" });
     else setReloaded(now === before ? { kind: "same" } : { kind: "replaced", from: before, to: now });
