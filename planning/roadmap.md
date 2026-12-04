@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-03 · Merged baseline: `82dbb35` (PR #11). PR #12 `2bfca0b` reviewed; changes requested.
+Last reviewed: 2026-12-03 · Merged baseline: `82dbb35` (PR #11). PR #12 `655ba49` second-reviewed; merge recommended.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -35,7 +35,7 @@ Owner approved product-first sequencing on 2026-11-30. Build a usable private sa
 Acceptance: navigate a real repository from list to branch to directory/history to revision detail, with actual metadata from Lore and explicit treatment of unsupported operations. No mock data as evidence of integration. Bound requests/results and avoid fetching unrelated file content. Keep the prototype private, restricted to trusted targets, and free of real project data until operational security is addressed.
 
 ## Subsequent milestones (in order; scope/design subject to owner approval)
-- Current: PR #12 generator-only (criteria 1–13) at `2bfca0b`, scope passes, changes requested F026–F029. Address findings and obtain owner decisions on deviations. Then separate report API and UI/text-diff PRs after owner authorization. No HTTP generation or distributed pipeline. See reviews.md.
+- Current: PR #12 generator-only (criteria 1–13) at `655ba49`, second review recommends merge; F026–F029 resolved in open PR. Owner decisions and merge pending. Next: separate read-only report API PR, then UI/text-diff PR, after owner authorization. No HTTP generation or distributed pipeline. See reviews.md.
 - Measure browsing and report processing latency, memory and metadata needs; add only the persistence/caching needed by observed usage.
 - Durable report jobs and optional remote runner: revisit the existing report-pipeline design proposal, including leases, heartbeats, immutable revision/base and processor-version keys, idempotency, per-file and job resource limits, and interrupted-runner recovery.
 - Automatic revision discovery, deduplication, backfill and reconciliation.
