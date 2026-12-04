@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-03 · Merged baseline: `82dbb35` (PR #11); PR #12 `2bfca0b` changes requested.
+Last reviewed: 2026-12-03 · Merged baseline: `82dbb35` (PR #11); PR #12 `655ba49` second-reviewed, merge recommended.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -61,4 +61,6 @@ Enforce authentication and repository authorization, least privilege, verified T
 ## Semantic report milestone (PR #11 design merged; generator open)
 Manual CLI worker -> filesystem report envelope -> read-only API projection -> revision page. No database, queue, runner, automatic discovery, auth, or new parser. Text diffs on demand via existing blob endpoint. Revised design addresses F018–F025; SD-1–SD-8 and SD-10–SD-12 owner approval reported in PR #12 (SD-9 deferred). Reports are replaceable and use per-visit lookups; fresh repository ID resolution, pre-hydration limits, parent-owned worker directories, bounded reads and projection, coded diagnostics, and graph IDs are proposed. Implementation review gates remain. See reviews.md. Native memory and disk limits remain open, not solved by JS heap or post-write file checks.
 
-PR #12 implements generator only: parent-owned work directories, per-key locks, isolated worker, pre-read budgets, coded diagnostics and shared `packages/report-store` (owner acceptance recommended). F026–F029 must be addressed before merge. API/UI not implemented; native memory/disk, OS termination edge cases and target deployment gates remain open.
+PR #12 implements generator only: parent-owned work directories, per-key locks, isolated worker, pre-read budgets, coded diagnostics and shared `packages/report-store` (owner acceptance recommended). F026–F029 resolved in revised open PR; merge recommended. Worker handles are unreferenced after failed termination, keys/segments checked at storage boundary, report metadata validated, and rename is the publication boundary. API/UI not implemented; native memory/disk, OS termination edge cases and target deployment gates remain open.
+
+API review gate: use checked store paths, bounded descriptor reads and aggregate resource budgets; validate/project consumed fields, downgrade malformed outputs as designed, reconcile fresh repository identity and revision detail, avoid diagnostics/raw report exposure. Exit 4 now denotes operator intervention (publication may have occurred), pending owner acceptance. Automated process/pipe ownership and crash durability remain operational follow-ups.
