@@ -10,7 +10,7 @@
 import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { LOCKS_DIR, PATTERNS, lockFileName, type ReportKey } from "./key.ts";
+import { LOCKS_DIR, checkGeneration, checkKey, isGeneration, lockFileName, type ReportKey } from "./key.ts";
 import { readBounded, type ReportStore } from "./store.ts";
 
 export interface LockRecord { pid: number; hostname: string; startedAt: string; generation: string }
@@ -60,7 +60,7 @@ export function readLock(path: string): LockRecord | "missing" | "unreadable" {
   try {
     const v = JSON.parse(read.bytes.toString("utf8")) as Partial<LockRecord>;
     if (typeof v.pid === "number" && typeof v.hostname === "string" && typeof v.startedAt === "string"
-      && typeof v.generation === "string" && PATTERNS.generation.test(v.generation)) return v as LockRecord;
+      && isGeneration(v.generation)) return v as LockRecord;
   } catch { /* unreadable */ }
   return "unreadable";
 }
@@ -76,7 +76,8 @@ export class KeyLock {
   }
 
   static acquire(store: ReportStore, key: ReportKey, generation: string, env: LockEnvironment = defaultLockEnvironment): KeyLock {
-    if (!PATTERNS.generation.test(generation)) throw new TypeError("not a valid generation id");
+    checkKey(key);
+    checkGeneration(generation);
     const path = join(store.ensureDir([LOCKS_DIR]), lockFileName(key));
     const record: LockRecord = { pid: env.pid, hostname: env.hostname, startedAt: new Date().toISOString(), generation };
     let fd: number;

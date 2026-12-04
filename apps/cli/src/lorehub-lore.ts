@@ -15,8 +15,9 @@
  * Generates the report in a separate worker process and publishes it to the report store
  * (docs/design/semantic-diff-integration.md, section 5; report/generate.ts). Exit codes:
  * 0 published, 1 generation failed (nothing published), 2 usage, 3 refused (lock held,
- * report exists without --replace, untrusted store, too little free disk), 4 cleanup
- * incomplete (see the printed paths).
+ * report exists without --replace, untrusted store, too little free disk), 4 needs the
+ * operator (leftovers, or a published report whose directory sync failed; see the printed
+ * message and paths).
  */
 import { pathToFileURL } from "node:url";
 import { buildCommitReport, errorReport, type CommitReport, type FileHandler } from "@lorehub/core";

@@ -72,6 +72,7 @@ export const MAX_GRAPH_ID = 128;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every(s => typeof s === "string");
+const isOptional = (v: unknown, type: "string" | "boolean") => v === undefined || typeof v === type;
 const isCount = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
 /**
@@ -121,11 +122,15 @@ export function validateCommitReport(report: unknown, key: Pick<ReportKey, "repo
   try {
     if (!isObj(report) || report.schema !== "lorehub.commit-report/v1") fail("wrong_schema", "not a commit-report/v1");
     const r = report as Record<string, unknown>;
-    const repository = r.repository, revision = r.revision;
+    const source = r.source, repository = r.repository, revision = r.revision;
     if (!isObj(repository) || !isObj(revision) || repository.id !== key.repositoryId || revision.id !== key.revision) {
       fail("key_mismatch", "the report's repository or revision differs from the key");
     }
-    const rev = revision as Record<string, unknown>;
+    const rev = revision as Record<string, unknown>, repo = repository as Record<string, unknown>;
+    if (!isObj(source) || typeof source.system !== "string" || source.system === ""
+      || !isOptional(source.client, "string") || !isOptional(source.access, "string")) fail("wrong_schema", "bad source");
+    if (!isOptional(repo.name, "string") || !isOptional(repo.defaultBranch, "string")) fail("wrong_schema", "bad repository metadata");
+    if (rev.number !== undefined && !isCount(rev.number)) fail("wrong_schema", "bad revision number");
     const parents = rev.parents;
     if (!Array.isArray(parents) || parents.length > 2 || !parents.every(h => typeof h === "string" && PATTERNS.revision.test(h))
       || new Set(parents).size !== parents.length || rev.base !== (parents[0] ?? null)) {
@@ -219,13 +224,19 @@ function validateFiles(files: unknown[], status: "ok" | "partial"): string[] {
   return malformed;
 }
 
-/** Handler output: the generic HandlerOutput shape, plus, for uasset-diff, the event shape (section 7.3). */
+/**
+ * Handler output: the generic HandlerOutput shape, plus, for uasset-diff, the result fields a
+ * reader uses (section 7.3): its status, which must be the output's, the asset class of each
+ * side, `identical`, and the events.
+ */
 function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (!isObj(output) || !isStrings(output.summary) || !isStrings(output.warnings)) return false;
   if (handler !== "uasset-diff") return true;
   const result = output.result;
-  if (!isObj(result) || !Array.isArray(result.changes)) return false;
-  if (result.identical !== undefined && typeof result.identical !== "boolean") return false;
+  if (!isObj(result) || result.status !== output.status || !Array.isArray(result.changes)) return false;
+  if (!isOptional(result.identical, "boolean")) return false;
+  const isSide = (v: unknown) => v === undefined || v === null || (isObj(v) && isOptional(v.class, "string"));
+  if (!isSide(result.before) || !isSide(result.after)) return false;
   return result.changes.every(e => isObj(e)
     && typeof e.op === "string" && typeof e.kind === "string" && typeof e.name === "string" && typeof e.text === "string"
     && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string")));

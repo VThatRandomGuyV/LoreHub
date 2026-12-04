@@ -13,9 +13,15 @@
  * the worker's exit. Only after the worker has exited is the work directory removed and the
  * lock released. If the worker does not exit within the wait, the parent keeps the lock
  * and the work directory (fail closed: the worker may still own them), prints both, and
- * exits 4; the operator removes them after checking that the worker process is gone.
+ * exits 4; the operator removes them after checking that the worker process is gone. It also
+ * lets go of the worker's handles, because a child process that Node still references would
+ * keep this process from exiting.
+ *
+ * Publication (section 5.2 step 12): the rename is the point of no return. Nothing after it
+ * may report that generation failed or that nothing was published; a later problem is
+ * reported as its own message and exit 4.
  */
-import { fork, execFile, type ChildProcess } from "node:child_process";
+import { fork, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readdirSync, statfsSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -26,13 +32,18 @@ import type { CommitReport } from "@lorehub/core";
 import { parseRepositoryUrl, serverKey } from "@lorehub/lore-client/server-url";
 import {
   KeyLock, LOCKS_DIR, LockHeldError, PROCESSOR_VERSION, ReportExistsError, ReportStore, STORED_REPORT_SCHEMA, StoreError, WORK_DIR,
-  keyDirSegments, publishReport, readBounded, validateCommitReport, validateStoredReport,
-  type LockEnvironment, type ReportKey, type ReportLimits, type StoredReport,
+  isReportKey, keyDirSegments, publishReport, readBounded, validateCommitReport, validateStoredReport,
+  type LockEnvironment, type PublishOptions, type ReportKey, type ReportLimits, type StoredReport,
 } from "@lorehub/report-store";
 import { HANDLERS } from "./handlers.ts";
 import { FAILURE_FILE, REPORT_FILE, WORKER_FAILURES, type WorkerJob } from "./protocol.ts";
 import { findForbidden, forbiddenStrings, storedCommitReport } from "./sanitize.ts";
 
+/**
+ * 4, cleanupIncomplete: the run ended (published or not) but something needs the operator: a
+ * leftover lock or work directory, or a published report whose directory sync failed. The
+ * stdout line "published …" is printed exactly when the report was published.
+ */
 export const EXIT = { published: 0, failed: 1, usage: 2, refused: 3, cleanupIncomplete: 4 } as const;
 
 export const DEFAULT_MAX_STORED_BYTES = 16 * 1024 * 1024;
@@ -68,6 +79,8 @@ export interface GenerateOptions {
   lockEnvironment?: LockEnvironment;
   /** Kills the worker's process tree. Default: taskkill /T /F, or SIGKILL to its process group. Tests replace it to model a worker that won't die. */
   killTree?: (pid: number) => Promise<void>;
+  /** Passed on to publishReport (tests make the sync after the rename fail). */
+  syncDirectory?: PublishOptions["syncDirectory"];
   /** Called once the worker runs (tests use it to act during a run). */
   onWorkerStart?: (info: { pid: number; workDir: string; lockPath: string; reportPath: string }) => void | Promise<void>;
 }
@@ -86,6 +99,7 @@ interface Worker {
   /** Resolves when the worker has exited. */
   exit: Promise<void>;
   hasExited(): boolean;
+  /** Stops listening and drops every reference that would keep this process alive, whether or not the worker has exited. */
   dispose(): void;
 }
 
@@ -109,7 +123,7 @@ function startWorker(script: string, job: WorkerJob, limits: ReportLimits): Work
       r();
     });
   });
-  child.once("error", e => {
+  child.on("error", e => {
     if (child.pid === undefined) {
       exited = true;
       settle({ kind: "spawn_failed", error: e.message });
@@ -131,11 +145,17 @@ function startWorker(script: string, job: WorkerJob, limits: ReportLimits): Work
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
       if (child.connected) child.disconnect();
+      // A worker that survived the kill would otherwise keep this process alive as long as it
+      // lives (F026). disconnect() alone is not enough: the worker may be unable to react.
+      child.unref();
     },
   };
 }
 
-/** Kills the worker's whole process tree. Doesn't wait for the exit. */
+/**
+ * Kills the worker's whole process tree. Doesn't wait for the worker's exit. The taskkill
+ * process is unreferenced, so one that never returns can't keep this process alive either.
+ */
 async function killTree(pid: number): Promise<void> {
   if (POSIX) {
     try {
@@ -146,11 +166,16 @@ async function killTree(pid: number): Promise<void> {
     return;
   }
   const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
-  await new Promise<void>(r => execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => r()));
+  await new Promise<void>(r => {
+    const kill = spawn(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    kill.once("error", () => r());
+    kill.once("exit", () => r());
+    kill.unref();
+  });
 }
 
 /** Whether `exit` settles within `ms`. */
-function exitsWithin(exit: Promise<void>, ms: number): Promise<boolean> {
+function exitsWithin(exit: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<boolean>(r => { timer = setTimeout(() => r(false), ms); });
   return Promise.race([exit.then(() => true), expired]).finally(() => clearTimeout(timer));
@@ -158,9 +183,9 @@ function exitsWithin(exit: Promise<void>, ms: number): Promise<boolean> {
 
 function describeOutcome(o: Outcome, limits: ReportLimits): string {
   switch (o.kind) {
-    case "timeout": return `the wall-clock limit of ${limits.timeoutMs / 1000} s was reached; the worker was killed`;
-    case "interrupted": return `interrupted (${o.signal}); the worker was killed`;
-    case "protocol": return "the worker broke the protocol (it sent a message); it was killed";
+    case "timeout": return `the wall-clock limit of ${limits.timeoutMs / 1000} s was reached; killing the worker`;
+    case "interrupted": return `interrupted (${o.signal}); killing the worker`;
+    case "protocol": return "the worker broke the protocol (it sent a message); killing it";
     case "spawn_failed": return `the worker could not be started: ${o.error}`;
     case "exited": return o.signal
       ? `the worker was killed by ${o.signal}`
@@ -175,6 +200,11 @@ export async function generateReport(request: GenerateRequest, options: Generate
   const maxStoredBytes = options.maxStoredBytes ?? DEFAULT_MAX_STORED_BYTES;
   const { serverUrl } = parseRepositoryUrl(request.url);
   const key: ReportKey = { server: serverKey(serverUrl), repositoryId: request.repositoryId, revision: request.revision, processorVersion: PROCESSOR_VERSION };
+
+  if (!isReportKey(key)) {
+    log("not a valid report key: the repository id must be 32 and the revision 64 lower-case hex characters");
+    return EXIT.usage;
+  }
 
   // 1. The store: trusted, no links on any path we use; leftovers reported; enough free disk.
   let store: ReportStore;
@@ -216,6 +246,8 @@ export async function generateReport(request: GenerateRequest, options: Generate
   let worker: Worker | null = null;
   let keepLock = false;
   let cleanupIncomplete = false;
+  /** The report's path, once the rename has happened. */
+  let published: string | null = null;
   let code: number = EXIT.failed;
   try {
     code = await (async () => {
@@ -314,15 +346,28 @@ export async function generateReport(request: GenerateRequest, options: Generate
         log(`generation failed: the lock file no longer holds this run's generation ${generation}; nothing was published: ${lock.path}`);
         return EXIT.failed;
       }
-      const path = await publishReport(store, key, generation, bytes, { replace: request.replace });
+      const result = await publishReport(store, key, generation, bytes, {
+        replace: request.replace, ...(options.syncDirectory && { syncDirectory: options.syncDirectory }),
+      });
+      published = result.path;
       const counts = new Map<string, number>();
       for (const f of report.files) counts.set(f.processing.status, (counts.get(f.processing.status) ?? 0) + 1);
-      out(`published ${path} (generation ${generation}, status ${report.status}, ${report.files.length} files: `
+      out(`published ${result.path} (generation ${generation}, status ${report.status}, ${report.files.length} files: `
         + `${[...counts].map(([s, n]) => `${n} ${s}`).join(", ") || "none"}, ${durationMs} ms)`);
+      if (!result.directorySync.ok) {
+        log("warning: the report was published, and any older report was replaced, but syncing its directory to disk failed "
+          + `(${result.directorySync.error}). Readers see the new report now; a power loss or system crash could still undo it. `
+          + `Check the disk, then run again with --replace: ${result.path}`);
+        return EXIT.cleanupIncomplete;
+      }
       return EXIT.published;
     })();
   } catch (e) {
-    if (e instanceof ReportExistsError) {
+    if (published !== null) {
+      // After the rename, so never a failed generation (F029).
+      log(`warning: the report was published, but a later step failed (${errorText(e)}): ${published}`);
+      code = EXIT.cleanupIncomplete;
+    } else if (e instanceof ReportExistsError) {
       log(`refused: a report appeared during the run; it was not replaced (use --replace): ${e.path}`);
       code = EXIT.refused;
     } else if (e instanceof StoreError) {
@@ -337,9 +382,11 @@ export async function generateReport(request: GenerateRequest, options: Generate
     const w = worker as Worker | null;
     if (w) {
       if (!w.hasExited() && w.pid !== undefined) {
-        await (options.killTree ?? killTree)(w.pid);
+        // The kill is not trusted to succeed, or even to return: one wait covers both.
         const killWait = options.killWaitMs ?? 30_000;
-        if (!(await exitsWithin(w.exit, killWait))) {
+        const killed = (options.killTree ?? killTree)(w.pid).catch(e => log(`killing the worker (pid ${w.pid}) failed: ${errorText(e)}`));
+        await exitsWithin(Promise.all([killed, w.exit]), killWait);
+        if (!w.hasExited()) {
           keepLock = true;
           log(`the worker (pid ${w.pid}) did not exit within ${killWait / 1000} s of being killed. `
             + `The lock and the work directory are kept, because it may still use them. Once that process is gone, delete:\n  ${lock.path}\n  ${workDir}`);
@@ -357,7 +404,14 @@ export async function generateReport(request: GenerateRequest, options: Generate
         log(`cleanup incomplete: the work directory could not be removed (${(e as NodeJS.ErrnoException).code ?? "error"}); delete it by hand: ${workDir}`);
       }
     }
-    if (!keepLock) lock.release();
+    if (!keepLock) {
+      try {
+        lock.release();
+      } catch (e) {
+        cleanupIncomplete = true;
+        log(`cleanup incomplete: the lock could not be removed (${(e as NodeJS.ErrnoException).code ?? "error"}); delete it by hand: ${lock.path}`);
+      }
+    }
   }
   return keepLock || cleanupIncomplete ? EXIT.cleanupIncomplete : code;
 }

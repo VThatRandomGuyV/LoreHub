@@ -90,6 +90,52 @@ test("malformed handler output is listed per file, not a whole-report failure", 
   assert.deepEqual(validateCommitReport(r, KEY), { ok: true, malformed: ["b.uasset"] });
 });
 
+test("F028: source, repository and revision metadata of the wrong shape is wrong_schema", () => {
+  const base = () => report(good());
+  const cases: [string, unknown][] = [
+    ...[undefined, null, "lore", [], {}, { system: "" }, { system: 1 }, { system: null },
+      { system: "lore", client: 1 }, { system: "lore", client: null }, { system: "lore", access: {} }, { system: "lore", access: ["x"] },
+    ].map((source): [string, unknown] => [`source ${JSON.stringify(source)}`, { ...base(), source }]),
+    ...[{ name: 1 }, { name: null }, { name: {} }, { defaultBranch: 1 }, { defaultBranch: null }, { defaultBranch: ["main"] },
+    ].map((extra): [string, unknown] => [`repository ${JSON.stringify(extra)}`, { ...base(), repository: { ...base().repository, ...extra } }]),
+    ...["2", null, -1, 1.5, Number.NaN, 2 ** 53, {}, []
+    ].map((number): [string, unknown] => [`revision.number ${String(number)}`, { ...base(), revision: { ...base().revision, number } }]),
+  ];
+  for (const [label, value] of cases) assert.equal(reason(validateCommitReport(value, KEY)), "wrong_schema", label);
+});
+
+test("F028: optional metadata may be missing, and unknown fields are ignored", () => {
+  assert.equal(reason(validateCommitReport(report(good(), {
+    source: { system: "lore", client: "c", access: "a", other: 1 },
+    repository: { id: KEY.repositoryId, name: "n", defaultBranch: "main", other: 1 },
+    revision: { id: KEY.revision, number: 0, parents: [BASE], base: BASE, requested: "x" },
+  }), KEY)), "ok");
+  assert.equal(reason(validateCommitReport(report(good(), { repository: { id: KEY.repositoryId }, revision: { id: KEY.revision, parents: [], base: null } }), KEY)), "ok");
+});
+
+test("F028: a uasset result whose status or consumed fields disagree is malformed for that file only", () => {
+  const result = (change: (r: Record<string, unknown>) => void, i = 1) =>
+    withFile(i, f => change(f.processing.output!.result as Record<string, unknown>));
+  const cases: [string, CommitReport, string][] = [
+    ["ok output, partial result", result(r => { r.status = "partial"; }), "b.uasset"],
+    ["ok output, error result", result(r => { r.status = "error"; }), "b.uasset"],
+    ["ok output, unknown result status", result(r => { r.status = "fine"; }), "b.uasset"],
+    ["no result status", result(r => { delete r.status; }), "b.uasset"],
+    ["error output, ok result", result(r => { r.status = "ok"; }, 5), "f.uasset"],
+    ["before is not an object", result(r => { r.before = "x"; }), "b.uasset"],
+    ["after.class is not a string", result(r => { r.after = { class: 7 }; }), "b.uasset"],
+    ["identical is not a boolean", result(r => { r.identical = "no"; }), "b.uasset"],
+    ["result is null", withFile(1, f => { f.processing.output!.result = null; }), "b.uasset"],
+    ["unsupported output, ok result", withFile(4, f => {
+      f.processing = { status: "unsupported", code: "handler_unsupported", handler: "uasset-diff", output: { ...uassetOutput("unsupported"), result: uassetOutput("ok").result } };
+    }), "e.txt"],
+    ["partial output, ok result", withFile(1, f => { f.processing.output!.status = "partial"; }), "b.uasset"],
+  ];
+  for (const [label, r, path] of cases) assert.deepEqual(validateCommitReport(r, KEY), { ok: true, malformed: [path] }, label);
+  const sides = result(r => { r.before = null; r.after = { class: "Blueprint", path: "/Game/B", engine: "5.5" }; });
+  assert.deepEqual(validateCommitReport(sides, KEY), { ok: true, malformed: [] });
+});
+
 test("the envelope must match the key exactly", () => {
   const envelope = (): StoredReport => ({
     schema: STORED_REPORT_SCHEMA, key: { ...KEY }, generation: "f".repeat(32),

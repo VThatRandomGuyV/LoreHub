@@ -6,7 +6,9 @@
  *   <root>/.work/<generation>/
  *   <root>/<server>/<repositoryId>/<revision>/<processorVersion>.json
  *
- * Only pattern-checked ids ever become path segments.
+ * Only pattern-checked ids ever become path segments: every function that builds a path or a
+ * name checks its input first (F027), so a caller that skipped validation gets an
+ * InvalidKeyError, not a path outside the store.
  */
 
 /**
@@ -44,13 +46,52 @@ export function isReportKey(key: unknown): key is ReportKey {
     .every(f => typeof k[f] === "string" && PATTERNS[f].test(k[f] as string));
 }
 
+/** A key, generation id or directory segment that is not of the fixed form. Nothing was touched. */
+export class InvalidKeyError extends TypeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidKeyError";
+  }
+}
+
 export function checkKey(key: ReportKey): void {
-  if (!isReportKey(key)) throw new TypeError("not a valid report key");
+  if (!isReportKey(key)) throw new InvalidKeyError("not a valid report key");
+}
+
+export function isGeneration(generation: unknown): generation is string {
+  return typeof generation === "string" && PATTERNS.generation.test(generation);
+}
+
+export function checkGeneration(generation: string): void {
+  if (!isGeneration(generation)) throw new InvalidKeyError("not a valid generation id");
 }
 
 /** Directory segments below the root that hold the key's report. */
-export const keyDirSegments = (key: ReportKey): string[] => [key.server, key.repositoryId, key.revision];
-export const reportFileName = (key: ReportKey) => `${key.processorVersion}.json`;
-export const lockFileName = (key: ReportKey) => `${key.server}-${key.repositoryId}-${key.revision}-${key.processorVersion}.lock`;
+export function keyDirSegments(key: ReportKey): string[] {
+  checkKey(key);
+  return [key.server, key.repositoryId, key.revision];
+}
+export function reportFileName(key: ReportKey): string {
+  checkKey(key);
+  return `${key.processorVersion}.json`;
+}
+export function lockFileName(key: ReportKey): string {
+  checkKey(key);
+  return `${key.server}-${key.repositoryId}-${key.revision}-${key.processorVersion}.lock`;
+}
 export const LOCKS_DIR = ".locks";
 export const WORK_DIR = ".work";
+
+/**
+ * Checks that `segments` is one of the store's directories: nothing (the root), `.locks`,
+ * `.work[/<generation>]`, or `<server>[/<repositoryId>[/<revision>]]`.
+ */
+export function checkSegments(segments: readonly string[]): void {
+  const matches = (pattern: RegExp, s: unknown) => typeof s === "string" && pattern.test(s);
+  const ok = Array.isArray(segments) && (
+    segments.length === 0
+    || (segments[0] === LOCKS_DIR && segments.length === 1)
+    || (segments[0] === WORK_DIR && (segments.length === 1 || (segments.length === 2 && isGeneration(segments[1]))))
+    || (segments.length <= 3 && [...segments].every((s, i) => matches([PATTERNS.server, PATTERNS.repositoryId, PATTERNS.revision][i], s))));
+  if (!ok) throw new InvalidKeyError("not a directory of the report store");
+}

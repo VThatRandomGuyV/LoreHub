@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverKey } from "@lorehub/lore-client/server-url";
 import {
@@ -180,7 +180,7 @@ test("the stored envelope is bounded too: over maxStoredBytes, nothing is publis
 test("criterion 6: a worker that never finishes is tree-killed at the wall-clock limit; the parent waits, cleans up and unlocks", async t => {
   const run = await generate(t, "hang-tree", { limits: { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 2000, heapMiB: 128 } });
   assert.equal(run.code, EXIT.failed);
-  assert.ok(run.logs.some(l => /wall-clock limit of 2 s was reached; the worker was killed/.test(l)), run.logs.join(" | "));
+  assert.ok(run.logs.some(l => /wall-clock limit of 2 s was reached; killing the worker/.test(l)), run.logs.join(" | "));
   const [worker] = pidsOf(run, "worker"), [child] = pidsOf(run, "child");
   assert.ok(worker && child, "the worker and its child recorded their pids");
   assert.equal(isAlive(worker), false, "the worker has exited when generateReport returns");
@@ -192,7 +192,7 @@ test("criterion 6: a worker that never finishes is tree-killed at the wall-clock
 test("a worker that does not exit after the kill keeps the lock and the work directory (fail closed): exit 4", async t => {
   let workerPid = 0;
   t.after(() => { if (workerPid) try { process.kill(workerPid); } catch { /* gone */ } });
-  const run = await generate(t, "hang", { limits: { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 1000, heapMiB: 128 } }, {
+  const run = await generate(t, "stuck", { limits: { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 2500, heapMiB: 128 } }, {
     killTree: async () => {}, // models a process the OS kill did not stop
     killWaitMs: 500,
     onWorkerStart: info => { workerPid = info.pid; },
@@ -246,7 +246,9 @@ test("criterion 7: a work directory held after the worker's exit is retried, the
   }
 });
 
-test("criterion 8: killing the parent makes the worker exit (IPC disconnect)", async t => {
+// Two things can end the worker here, and this test doesn't tell them apart: the IPC disconnect,
+// and on Windows the OS, which kills a non-detached child when its parent exits.
+test("criterion 8: killing the parent makes the worker exit", async t => {
   const dir = tempDir(t);
   const parent = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", HARNESS, join(dir, "reports")], {
     env: { ...process.env, LOREHUB_FAKE_WORKER: "hang", LOREHUB_FAKE_PIDS: join(dir, "pids") }, stdio: ["ignore", "ignore", "pipe"],
@@ -338,6 +340,68 @@ test("criterion 10: --replace publishes a new generation and the old content is 
   assert.notEqual(now.generation, old.generation);
   assert.equal(readFileSync(reportPath(first.store), "utf8").includes(old.generation), false);
   assertClean(replaced);
+});
+
+// ---------------------------------------------------------------- after the rename (F029)
+
+const syncFails = () => { throw Object.assign(new Error("simulated"), { code: "EIO" }); };
+
+test("F029: a directory sync that fails after the rename is reported as published, not as a failed generation", async t => {
+  const first = await generate(t, "valid");
+  const old = JSON.parse(readFileSync(reportPath(first.store), "utf8")) as StoredReport;
+  const run = await generate(t, "valid", { replace: true }, { syncDirectory: syncFails }, first.store);
+  assert.equal(run.code, EXIT.cleanupIncomplete);
+  const now = JSON.parse(readFileSync(reportPath(run.store), "utf8")) as StoredReport;
+  assert.notEqual(now.generation, old.generation, "the new report is visible and the old one is gone");
+  assert.equal(run.outs.length, 1);
+  assert.ok(run.outs[0].startsWith("published ") && run.outs[0].includes(now.generation), run.outs[0]);
+  assert.ok(run.logs.some(l => l.startsWith("warning: the report was published") && l.includes("syncing its directory to disk failed (EIO)")), run.logs.join(" | "));
+  assert.equal(run.logs.some(l => /generation failed|nothing was published|refused/.test(l)), false, run.logs.join(" | "));
+  assertClean(run);
+});
+
+test("F029: an error in any other step after the rename is not a failed generation either", async t => {
+  const run = await generate(t, "valid", {}, { out: () => { throw new Error("stdout is gone"); } });
+  assert.equal(run.code, EXIT.cleanupIncomplete);
+  assert.ok(existsSync(reportPath(run.store)));
+  assert.ok(run.logs.some(l => /^warning: the report was published, but a later step failed \(stdout is gone\)/.test(l)), run.logs.join(" | "));
+  assert.equal(run.logs.some(l => /generation failed/.test(l)), false, run.logs.join(" | "));
+  assertClean(run);
+});
+
+test("F029: an error before the rename is a failed generation: the old report stays", async t => {
+  const first = await generate(t, "valid");
+  const before = readFileSync(reportPath(first.store), "utf8");
+  const run = await generate(t, "valid", { replace: true }, {
+    // The generation's temporary file already exists, so the exclusive create fails.
+    onWorkerStart: info => writeFileSync(`${info.reportPath}.tmp-${basename(info.workDir)}`, "in the way"),
+  }, first.store);
+  assert.equal(run.code, EXIT.failed);
+  assert.ok(run.logs.some(l => /^generation failed: EEXIST/.test(l)), run.logs.join(" | "));
+  assert.deepEqual(run.outs, []);
+  assert.equal(readFileSync(reportPath(first.store), "utf8"), before);
+  assertClean(run);
+});
+
+test("F026: a worker that has exited is cleaned up and unlocked even if the kill command fails or never returns", async t => {
+  const limits = { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 1500, heapMiB: 128 };
+  for (const then of [() => Promise.reject(new Error("the kill failed")), () => new Promise<void>(() => {})]) {
+    const run = await generate(t, "hang", { limits }, {
+      killWaitMs: 3000,
+      killTree: pid => { process.kill(pid, "SIGKILL"); return then(); },
+    });
+    assert.equal(run.code, EXIT.failed, run.logs.join(" | "));
+    assertClean(run);
+  }
+});
+
+test("F027: an invalid key is refused before the store is touched", async t => {
+  for (const bad of [{ repositoryId: "../../outside" }, { revision: "B".repeat(64) }, { revision: `${"b".repeat(64)}/..` }]) {
+    const run = await generate(t, "valid", bad);
+    assert.equal(run.code, EXIT.usage);
+    assert.equal(run.started, 0);
+    assert.equal(existsSync(run.store), false, "the store was not created");
+  }
 });
 
 // ---------------------------------------------------------------- store trust

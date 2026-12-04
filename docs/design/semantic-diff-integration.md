@@ -975,3 +975,20 @@ in the generator PR for review.
 - **Worker stdout.** The SDK writes to stdout, so the worker's stdout goes to
   the operator's stderr (the parent doesn't buffer it). The worker never sends
   IPC messages: one from the worker is a protocol error.
+- **The process exits even if the worker lives (section 5.3; F026).** After a
+  failed kill the parent drops its reference to the worker, so it really exits
+  4. The lock and the work directory stay. One 30 s wait covers both the kill
+  command and the worker's exit.
+- **Store functions check their own input (section 5.7; F027).** Invalid keys,
+  generation ids and directories are refused inside `packages/report-store`,
+  not only by the CLI.
+- **More fields validated (section 7.3; F028).** `source.system`, `client` and
+  `access`; `repository.name` and `defaultBranch`; `revision.number` (failure:
+  `wrong_schema`). For `uasset-diff`, per file: `result.status` must equal the
+  output's status, and `identical` and each side's `class` must have the right
+  type (failure: `malformed_output`).
+- **Exit 4 also covers "published, sync failed" (sections 5.1 and 5.2 step 12;
+  F029).** Section 5.1 defines exit 4 as incomplete cleanup. A directory sync
+  that fails after the rename, or any other error after it, is now also exit 4,
+  with the `published` line and a warning, because the new report is already
+  visible. Exit 1 keeps its meaning: nothing was published.

@@ -8,11 +8,11 @@
  */
 export {
   PROCESSOR_VERSION, STORED_REPORT_SCHEMA, PATTERNS, LOCKS_DIR, WORK_DIR,
-  isReportKey, checkKey, keyDirSegments, reportFileName, lockFileName,
+  InvalidKeyError, isReportKey, isGeneration, checkKey, checkGeneration, keyDirSegments, reportFileName, lockFileName,
 } from "./key.ts";
 export type { ReportKey } from "./key.ts";
 export { ReportStore, StoreError, ReportExistsError, readBounded, publishReport } from "./store.ts";
-export type { StoreProblem, BoundedRead, BoundedReadFailure, PublishOptions } from "./store.ts";
+export type { StoreProblem, BoundedRead, BoundedReadFailure, PublishOptions, PublishResult } from "./store.ts";
 export { KeyLock, LockHeldError, readLock, defaultLockEnvironment } from "./lock.ts";
 export type { LockRecord, LockEnvironment } from "./lock.ts";
 export {

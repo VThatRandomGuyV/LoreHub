@@ -31,7 +31,11 @@ npm run lore -- report --url lore://<host>:<port>/<repository> \
 | 1 | Generation failed; nothing was published. The reason is on stderr. |
 | 2 | Usage. |
 | 3 | Refused before any work: the lock is held, a report exists without `--replace` (or appeared during the run), the store is untrusted, or there is too little free disk. |
-| 4 | Published or failed, but cleanup is incomplete. The leftover paths are printed. |
+| 4 | The run ended, published or not, and something needs the operator: a leftover lock or work directory, or a published report whose directory sync failed. The message and paths are on stderr. |
+
+The stdout line `published …` is printed whenever the report was published and
+stdout works, so with exit 4 it tells the two cases apart. Exit 1 is never used
+after the report became visible.
 
 ## Packages
 
@@ -57,7 +61,10 @@ Only the worker does.
 Every path segment is a pattern-checked id (`serverKey` 16 hex, repository id
 32 hex, revision 64 hex, processor version decimal, generation 32 hex). The
 server key is the browser's: SHA-256 of the canonical server URL, first 16 hex
-characters.
+characters. The store package checks this itself: every function that builds a
+path, takes a lock, publishes, or checks or creates a directory refuses an
+invalid key, generation id or directory with `InvalidKeyError` before it
+touches the disk, whether or not the caller validated its input.
 
 The stored file is a `lorehub.stored-report/v1` envelope: `key`,
 `generation`, `processor` (`version`, `handlers`, SDK `client`), `limits`
@@ -100,8 +107,12 @@ limits: handler behaviour, classification, report shape or outcome codes.
 
 11. Read `report.json` with the bounded read (at most 16 MiB).
 12. Validate it as the API will (section 7.3): schema, key, base equal to
-    the first parent, status `ok` or `partial`, coherent entries, well-formed
-    handler output. Any problem: nothing is published.
+    the first parent, the shape of `source` and of the optional repository and
+    revision fields, status `ok` or `partial`, coherent entries, well-formed
+    handler output (for `uasset-diff`, also that the result's own status is the
+    output's). Any problem: nothing is published. (The future API instead
+    downgrades a file whose handler output is malformed; `malformed` lists
+    them.)
 13. Build the stored report (diagnostic rules, below), wrap it in the
     envelope, validate the envelope, search it for forbidden strings, and check
     its size (16 MiB).
@@ -109,7 +120,13 @@ limits: handler behaviour, classification, report shape or outcome codes.
     `<version>.json.tmp-<generation>` exclusively, `fsync`, check again under
     the lock that no report exists (without `--replace`), then rename. On
     Windows, a rename over a file that is open fails with `EPERM`, so it is
-    retried up to 10 times, 100 ms apart. On POSIX the directory is fsynced.
+    retried up to 10 times, 100 ms apart. **The rename is the point of no
+    return:** an error before it means nothing was published and any old
+    report stays; nothing after it is reported as a failed generation. On POSIX
+    the directory is then fsynced. If that fails, the new report is visible and
+    the old one is gone, but a power loss could undo the rename: the generator
+    prints the `published` line and a warning, and exits 4. On Windows Node
+    can't sync a directory, so that step is skipped.
 15. Always: stop the worker if it is alive, wait for its exit, remove the work
     directory, then release the lock if it still holds this generation.
 
@@ -141,15 +158,25 @@ storage open and tree load, 18–23 ms per side. 500 files would add about
   touches the work directory.
 - **Worker that will not die.** If the worker hasn't exited 30 s after the
   kill, the parent keeps the lock and the work directory (fail closed: that
-  process may still use them), prints the worker's pid and both paths, and
-  exits 4. Delete the lock and the work directory once the process is gone. The
-  next run for that key is refused while the lock stays.
+  process may still use them), prints the worker's pid and both paths, lets go
+  of the worker and exits 4, even while the worker is still running. The 30 s
+  cover the kill command too, so one that fails or never returns changes
+  nothing. Delete the lock and the work directory once the process is gone. The
+  next run for that key is refused while the lock stays. Two limits:
+  - The surviving worker still has the parent's stderr open, so in a pipeline
+    such as `… 2>&1 | tee log` the pipe ends only when the worker does. The
+    generator process itself has exited.
+  - On Windows, the OS tries to kill the worker again when the parent exits
+    (below). The kept lock and work directory don't depend on that working.
 - **Cleanup.** After the worker's exit, the parent removes the work directory
   (`fs.rm` with up to 10 retries, linear backoff, about 5.5 s in all). If that
   fails, it prints the path and exits 4, but it still releases the lock,
   because the worker has exited.
-- **Parent killed.** A worker exits when its IPC channel disconnects, so it
-  doesn't outlive a killed parent. That is a JavaScript callback: it fires
+- **Parent killed.** On Windows, the OS kills the worker when its parent
+  exits, even a blocked one (seen in a probe with Node 22.12: Node's
+  non-detached children die with their parent). Everywhere, a worker also
+  exits when its IPC channel disconnects. On POSIX that is the only mechanism.
+  That is a JavaScript callback: it fires
   while the worker's event loop is free (SDK calls are asynchronous), but not
   in the middle of synchronous work. A parent killed hard runs no cleanup: the
   lock and the work directory stay, and the next run reports them.
@@ -206,7 +233,8 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 | `refused: … being generated by process N … no longer seems to run` (exit 3) | A stale lock. Check that no generator runs for this revision, delete the lock file, run again. |
 | `warning: … work directories left from earlier runs` | Delete them once no generator runs. |
 | `did not exit within 30 s of being killed` (exit 4) | Make sure that pid is gone, then delete the printed lock and work directory. |
-| `cleanup incomplete` (exit 4) | Delete the printed work directory (something held a file in it). |
+| `cleanup incomplete` (exit 4) | Delete the printed work directory or lock. |
+| `warning: the report was published, … syncing its directory to disk failed` (exit 4) | The report is in place. Check the disk, then run again with `--replace`. |
 | `generation failed: identity_mismatch` | The URL's repository doesn't have that id: the name now belongs to another repository, or the id is wrong. |
 
 ## Tests
@@ -215,8 +243,9 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 |---|---|
 | `packages/core/test/budgets.test.ts` | Criterion 4: file budget and pre-read size before any `read()`; `size_unknown` for missing, failing or invalid sizes; codes match statuses. |
 | `packages/lore-client/test/revision-read.test.ts` | Criterion 5: a written file over the limit is deleted and never read into memory. |
-| `packages/report-store/test/store.test.ts` | Criteria 9, 10 and 13 at the store level: lock, publication, trust checks, bounded read. |
-| `packages/report-store/test/validate.test.ts` | Criterion 12 and the 7.3 rules the generator applies. |
+| `packages/report-store/test/store.test.ts` | Criteria 9, 10 and 13 at the store level: lock, publication, trust checks, bounded read; invalid keys, generations and directories (F027); directory sync failure (F029). |
+| `packages/report-store/test/validate.test.ts` | Criterion 12 and the 7.3 rules the generator applies, including metadata and nested status (F028). |
 | `apps/cli/test/report-args.test.ts` | Criterion 1; forbidden-string matching; path rule parity with the browser. |
-| `apps/cli/test/report-generate.test.ts` | Criteria 6–13 with a fake worker (`test/fixtures/fake-worker.ts`): tree kill, fail-closed lock on a surviving worker, cleanup retries and leftovers, parent kill, locks, replacement, diagnostics, key checks, store links. |
+| `apps/cli/test/report-generate.test.ts` | Criteria 6–13 with a fake worker (`test/fixtures/fake-worker.ts`): tree kill, fail-closed lock on a surviving worker, failing or hanging kill command, cleanup retries and leftovers, parent kill, locks, replacement, errors before and after the rename, diagnostics, key checks, store links. |
+| `apps/cli/test/report-exit.test.ts` | F026, with a real parent process and a blocked worker that survives the kill: the process exits 4 by itself and keeps the lock and work directory. One case runs the unmodified CLI with its 30 s wait. |
 | `apps/cli/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): criteria 2 and 3, budgets preventing downloads (counted with `observeLoreCalls`), kills mid-run. |

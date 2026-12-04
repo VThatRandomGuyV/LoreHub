@@ -12,6 +12,8 @@
  *   hang         never finishes
  *   hang-tree    starts a child process, then never finishes
  *   hold         creates <workDir>/held/file and <workDir>/ready, then never finishes
+ *   stuck        takes its job, then blocks its thread: it can't process the IPC disconnect
+ *   stuck-early  blocks its thread at startup, before it reads its job
  *   message      sends a message to the parent (a protocol error), then never finishes
  *   crash        exits with code 3
  *   fail         fails with code identity_mismatch
@@ -34,6 +36,14 @@ const mode = process.env.LOREHUB_FAKE_WORKER ?? "valid";
 const pids = process.env.LOREHUB_FAKE_PIDS;
 const forever = () => new Promise<never>(() => {});
 if (pids) appendFileSync(pids, `worker ${process.pid}\n`);
+
+/** Blocks this thread, so no JavaScript callback runs. Capped, so a failed test can't leave the process behind for long. */
+function block(): never {
+  if (pids) appendFileSync(pids, `blocked ${process.pid}\n`);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120_000);
+  process.exit(9);
+}
+if (mode === "stuck-early" && process.send) block();
 
 /** A report like the real worker's, before the parent's diagnostic rules. */
 export async function fakeReport(job: WorkerJob, plain = false): Promise<CommitReport> {
@@ -69,6 +79,7 @@ async function run(job: WorkerJob): Promise<void> {
   const write = (report: unknown) => writeFileSync(join(job.workDir, REPORT_FILE), JSON.stringify(report), { flag: "wx" });
   switch (mode) {
     case "hang": return forever();
+    case "stuck": return block();
     case "hang-tree": {
       const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
       if (pids) appendFileSync(pids, `child ${child.pid}\n`);

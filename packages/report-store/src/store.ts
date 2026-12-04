@@ -15,7 +15,7 @@ import {
   rmSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { keyDirSegments, reportFileName, type ReportKey } from "./key.ts";
+import { checkGeneration, checkKey, checkSegments, keyDirSegments, reportFileName, type ReportKey } from "./key.ts";
 
 export type StoreProblem = "store_link" | "store_untrusted";
 
@@ -42,7 +42,7 @@ export class ReportExistsError extends Error {
 }
 
 const POSIX = process.platform !== "win32";
-const errno = (e: unknown) => (e as NodeJS.ErrnoException).code;
+const errno = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
 
 /** Directory checks: not a link, a directory, and on POSIX owned by us and not group/world-writable. */
 function checkDirStats(path: string, st: BigIntStats | ReturnType<typeof lstatSync>): void {
@@ -84,16 +84,13 @@ export class ReportStore {
     return new ReportStore(root);
   }
 
-  /** Checks one directory in the store (it must exist). */
-  checkDir(path: string): void {
-    checkDirStats(path, lstatSync(path));
-  }
-
   /**
    * Checks each existing directory on the way from the root along `segments`; stops at the
-   * first missing one. Returns the path of the deepest one checked.
+   * first missing one. Returns the path of the deepest one checked. `segments` must be one of
+   * the store's directories (InvalidKeyError).
    */
   checkExisting(segments: string[]): string {
+    checkSegments(segments);
     let current = this.root;
     for (const segment of segments) {
       const next = join(current, segment);
@@ -110,8 +107,12 @@ export class ReportStore {
     return current;
   }
 
-  /** Creates (mode 0700) and checks each directory along `segments`, one level at a time. */
+  /**
+   * Creates (mode 0700) and checks each directory along `segments`, one level at a time.
+   * `segments` must be one of the store's directories (InvalidKeyError).
+   */
   ensureDir(segments: string[]): string {
+    checkSegments(segments);
     let current = this.root;
     for (const segment of segments) {
       current = join(current, segment);
@@ -120,7 +121,7 @@ export class ReportStore {
       } catch (e) {
         if (errno(e) !== "EEXIST") throw e;
       }
-      this.checkDir(current);
+      checkDirStats(current, lstatSync(current));
     }
     return current;
   }
@@ -224,6 +225,27 @@ export interface PublishOptions {
   /** Rename retries on EPERM/EBUSY (Windows: a reader has the old file open). Default 10, 100 ms apart. */
   renameRetries?: number;
   retryDelayMs?: number;
+  /** Makes the rename durable. Default: fsync of the directory on POSIX, nothing on Windows (Node can't sync a directory there). */
+  syncDirectory?: (dir: string) => void;
+}
+
+/**
+ * The report is published: it is visible at `path`, and any older report is gone.
+ * `directorySync` says whether the sync that makes the rename survive a power loss worked.
+ */
+export interface PublishResult {
+  path: string;
+  directorySync: { ok: true } | { ok: false; /** An error code, for the operator. */ error: string };
+}
+
+function syncDirectory(dir: string): void {
+  if (!POSIX) return;
+  const fd = openSync(dir, constants.O_RDONLY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -233,9 +255,14 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
  * (`<version>.json.tmp-<generation>`, created exclusively, fsynced), then a rename onto the
  * target. Must be called while holding the key's lock: the "no report yet" check for
  * publication without `replace` is safe against other generators only because of that lock.
- * On failure the temporary file is removed and any old report stays.
+ *
+ * The rename is the point of no return (F029). Throws only before it: then the temporary file
+ * is removed and any old report stays. After it, this never throws: a directory sync that
+ * fails is part of the result, because the new report is already visible.
  */
-export async function publishReport(store: ReportStore, key: ReportKey, generation: string, bytes: Uint8Array, options: PublishOptions): Promise<string> {
+export async function publishReport(store: ReportStore, key: ReportKey, generation: string, bytes: Uint8Array, options: PublishOptions): Promise<PublishResult> {
+  checkKey(key);
+  checkGeneration(generation);
   const dir = store.ensureDir(keyDirSegments(key));
   const target = join(dir, reportFileName(key));
   const temp = join(dir, `${reportFileName(key)}.tmp-${generation}`);
@@ -261,17 +288,17 @@ export async function publishReport(store: ReportStore, key: ReportKey, generati
       }
     }
   } catch (e) {
-    rmSync(temp, { force: true });
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      // The reason publication failed matters more than the leftover.
+    }
     throw e;
   }
-  if (POSIX) {
-    // Make the rename durable.
-    const dirFd = openSync(dir, constants.O_RDONLY);
-    try {
-      fsyncSync(dirFd);
-    } finally {
-      closeSync(dirFd);
-    }
+  try {
+    (options.syncDirectory ?? syncDirectory)(dir);
+  } catch (e) {
+    return { path: target, directorySync: { ok: false, error: errno(e) ?? "error" } };
   }
-  return target;
+  return { path: target, directorySync: { ok: true } };
 }
