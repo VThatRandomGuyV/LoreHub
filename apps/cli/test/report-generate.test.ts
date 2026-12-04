@@ -213,12 +213,15 @@ const ROOT = POSIX && process.getuid?.() === 0;
 test("criterion 7: a work directory held after the worker's exit is retried, then reported as leftover (exit 4)", { skip: ROOT && "root ignores the directory permissions this test uses on POSIX" }, async t => {
   const holders: ChildProcess[] = [];
   t.after(() => holders.forEach(h => h.kill()));
+  // Registered before any store is made: hooks run in this order, and the store's removal needs it.
+  let readOnly = "";
+  t.after(() => { if (readOnly) chmodSync(readOnly, 0o700); });
   const hold = (workDir: string, seconds: number) => async () => {
     assert.ok(await waitUntil(() => existsSync(join(workDir, "ready")), 10_000), "the fake worker got ready");
     const held = join(workDir, "held");
     if (POSIX) {
       chmodSync(held, 0o500); // its file can't be removed
-      t.after(() => { try { chmodSync(held, 0o700); } catch { /* gone */ } });
+      readOnly = held;
       return;
     }
     // Windows: a process whose current directory is inside the work directory blocks its removal.
