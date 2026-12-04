@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-03. Merged baseline `82dbb35` (PR #11); PR #12 `2bfca0b` changes requested. Priorities are reviewer recommendations, not a claim of reproduction.
+Last reviewed: 2026-12-03. Merged baseline `82dbb35` (PR #11); PR #12 `655ba49` second-reviewed, merge recommended. Priorities are reviewer recommendations, not a claim of reproduction.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -37,4 +37,4 @@ PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch 
 Native memory and disk quotas, hard termination and cleanup evidence (T001/T002), temporary-clone cost (T009), per-file coverage (T007), first-parent reconciliation (T014), cache budgets and durable identity (T015/T017) remain open. F018–F025 addressed in design; implementation checkpoints remain in reviews.md. Native/external memory and disk not hard-bounded. Do not mark technical debt resolved until implementation is reviewed and merged with evidence.
 
 ## PR #12 generator follow-ups
-F026–F029 open (see reviews.md). T001/T002 partly mitigated in open PR by pre-hydration limits and worker isolation; native memory and disk growth still unbounded, failed-kill exit and post-rename failure semantics need correction. T004 WSL2 root live SDK evidence reported, not target Linux host; criterion 7 skipped as root, private fixtures absent. T003/T005 unchanged. No independent full suite or deployment verification. T016 mitigated in merged PR #11; broader live browser and CI still open.
+F026–F029 resolved in revised open PR (see reviews.md). T001/T002 partly mitigated by pre-hydration limits and worker isolation; native memory/disk growth and orphan ownership remain open. Surviving worker can retain stderr; automate only with bounded process/pipe ownership. Windows directory-sync durability not verified; pre-rename temp cleanup failure not reported. T004 WSL2 root live SDK evidence and normal-user generator/store 54/54 (criterion 7 included) reported, not target Linux host. T003/T005 unchanged. No independent full suite or deployment verification. T016 mitigated in merged PR #11; broader live browser and CI still open.
