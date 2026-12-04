@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-01. Merged baseline `324420e` (PR #9); PR #11 `c5b13e6` second-reviewed, merge recommended. Priorities are reviewer recommendations, not a claim of reproduction.
+Last reviewed: 2026-12-03. Merged baseline `82dbb35` (PR #11); PR #12 `2bfca0b` changes requested. Priorities are reviewer recommendations, not a claim of reproduction.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -19,11 +19,11 @@ Last reviewed: 2026-12-01. Merged baseline `324420e` (PR #9); PR #11 `c5b13e6` s
 | T014 | Medium | First-parent-only merge report, first-revision content ID limitations | Expose baseline clearly; revisit alternative baselines only with use case. |
 
 | T015 | Medium (proposed) | Frontend cache lifetime and aggregate memory budget | Distinguish mutable and immutable data; bound retained bytes and measure large workloads. |
-| T016 | Medium (partially mitigated in open PR #11) | Automated UI/browser regression coverage | Owner-approved test stack, lifecycle/navigation/identity/download regression tests and reproducible smoke checks. |
+| T016 | Medium (partially mitigated in merged PR #11) | Automated UI/browser regression coverage | Owner-approved test stack, lifecycle/navigation/identity/download regression tests and reproducible smoke checks. |
 | T017 | Medium (proposed) | Repository identity across reloads and shared name-based URLs | Explicit durable identity and server binding before authorization/public access; do not confuse with current PR #9 mismatch blocker. |
 
 ## PR #9 and #11 follow-ups
-F011–F015 addressed in merged PR #9. F016/F017 resolved at source level in open PR #11; real route/component suite committed but not merged or independently executed. T016 remains open for broader real browser/live and CI evidence. F018–F025 addressed at design level in revised PR #11; not implemented or tested. See reviews.md.
+F011–F015 addressed in merged PR #9. F016/F017 resolved at source level in merged PR #11; real route/component suite committed but merged but not independently executed. T016 remains open for broader real browser/live and CI evidence. F018–F025 addressed at design level in revised PR #11; not implemented or tested. See reviews.md.
 
 ## T002 evidence
 PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch resolve timeout after 30.2 s (11 tests cancelled). PR #9 reports first list 9,596 ms, later 9–15 ms; first clone 10,723 ms, later 82 ms in one Windows process. Cause unproven; no timeout increase. Repeat across fresh processes and Linux, capture slow calls and distinguish timeout response from native cancellation. No reviewer measurements.
@@ -35,3 +35,6 @@ PR #6 reported an intermittent fresh-clone setup failure; PR #8 captured branch 
 
 ## Proposed report milestone debt boundaries
 Native memory and disk quotas, hard termination and cleanup evidence (T001/T002), temporary-clone cost (T009), per-file coverage (T007), first-parent reconciliation (T014), cache budgets and durable identity (T015/T017) remain open. F018–F025 addressed in design; implementation checkpoints remain in reviews.md. Native/external memory and disk not hard-bounded. Do not mark technical debt resolved until implementation is reviewed and merged with evidence.
+
+## PR #12 generator follow-ups
+F026–F029 open (see reviews.md). T001/T002 partly mitigated in open PR by pre-hydration limits and worker isolation; native memory and disk growth still unbounded, failed-kill exit and post-rename failure semantics need correction. T004 WSL2 root live SDK evidence reported, not target Linux host; criterion 7 skipped as root, private fixtures absent. T003/T005 unchanged. No independent full suite or deployment verification. T016 mitigated in merged PR #11; broader live browser and CI still open.
