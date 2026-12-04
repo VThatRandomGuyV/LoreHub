@@ -51,10 +51,19 @@ export const PROCESSING_MESSAGES: Readonly<Record<ProcessingCode, string>> = {
   handler_error: "The file could not be read by its handler.",
 };
 
-/** Stored summary for a handler's `error` result, per handler; replaces the handler's own text. */
-export const HANDLER_ERROR_SUMMARIES: Readonly<Record<string, string>> = {
+/** Stored summary for a handler's `error` result, per handler; replaces the handler's own text. Read it through `handlerErrorSummary`. */
+const HANDLER_ERROR_SUMMARIES: Readonly<Record<string, string>> = {
   "uasset-diff": "The file could not be read as a supported Unreal package",
 };
+
+/**
+ * The fixed summary for a handler's `error` result. The handler id comes from a stored report
+ * and may be any string, so only entries defined above count, never inherited properties such
+ * as `constructor` (F031).
+ */
+export function handlerErrorSummary(handler: string | undefined): string {
+  return handler !== undefined && Object.hasOwn(HANDLER_ERROR_SUMMARIES, handler) ? HANDLER_ERROR_SUMMARIES[handler]! : PROCESSING_MESSAGES.handler_error;
+}
 
 export type InvalidReason =
   | "too_large" | "not_regular_file" | "store_link" | "store_untrusted" | "changed_while_reading"
@@ -151,7 +160,7 @@ export function validateCommitReport(report: unknown, key: Pick<ReportKey, "repo
       || new Set(parents).size !== parents.length || rev.base !== (parents[0] ?? null)) {
       fail("baseline_mismatch", "parents or base are not consistent");
     }
-    if (r.status !== "ok" && r.status !== "partial") fail("status_not_storable", `status ${String(r.status)}`);
+    if (r.status !== "ok" && r.status !== "partial") fail("status_not_storable", "status is not ok or partial"); // never the value itself: it may be anything (F030)
     if (!Array.isArray(r.files) || !isStrings(r.warnings)) fail("wrong_schema", "files or warnings missing");
     const malformed = validateFiles(r.files as unknown[], r.status as "ok" | "partial", options.malformedOutput ?? "refuse");
     return { ok: true, malformed };

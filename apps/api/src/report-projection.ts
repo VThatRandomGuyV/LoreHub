@@ -15,7 +15,7 @@
  */
 import type { ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionReport, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
 import type { FileReport, HandlerOutput, ProcessingCode as StoredCode } from "@lorehub/core";
-import { HANDLER_ERROR_SUMMARIES, PROCESSING_MESSAGES, type StoredReport } from "@lorehub/report-store";
+import { handlerErrorSummary, type StoredReport } from "@lorehub/report-store";
 import type { DiffResult } from "@lorehub/uasset-diff"; // SD-6: type only, the parser is never loaded
 
 export interface ProjectionLimits {
@@ -144,7 +144,7 @@ class Filler {
  */
 function displayLines(file: FileReport, output: HandlerOutput): { summary: string[]; warnings: string[] } {
   if (output.status !== "error") return output;
-  return { summary: [HANDLER_ERROR_SUMMARIES[file.processing.handler ?? ""] ?? PROCESSING_MESSAGES.handler_error], warnings: [] };
+  return { summary: [handlerErrorSummary(file.processing.handler)], warnings: [] };
 }
 
 function fillSemantic(semantic: SemanticDiff, file: FileReport, filler: Filler): void {

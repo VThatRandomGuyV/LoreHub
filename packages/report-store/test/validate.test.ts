@@ -62,6 +62,13 @@ test("status error, or ok with an error file, is not storable", () => {
   assert.equal(reason(validateCommitReport(report(good().slice(0, 2), { status: "ok" }), KEY)), "ok");
 });
 
+test("F030: a status that can't be converted to text is refused, not thrown, in both modes", () => {
+  for (const json of ['{"toString":null,"valueOf":null}', '{"__proto__":null}', "{}", "[]", "null", "1"]) {
+    const r = report(good(), { status: JSON.parse(json) as never });
+    for (const malformedOutput of ["refuse", "list"] as const) assert.equal(reason(validateCommitReport(r, KEY, { malformedOutput })), "status_not_storable", json);
+  }
+});
+
 test("incoherent entries are inconsistent_entries", () => {
   const cases: [string, CommitReport][] = [
     ["duplicate key", report([...good(), good()[6]])],

@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { InvalidReason } from "@lorehub/api-types";
+import type { InvalidReason, ReportLookup } from "@lorehub/api-types";
 import type { FileReport } from "@lorehub/core";
 import { keyDirSegments, validateStoredReport } from "@lorehub/report-store";
 import {
@@ -193,6 +193,23 @@ describe("criterion 16: every InvalidReason", () => {
     }
   });
 
+  test("F030: a status of any type is status_not_storable, also one that can't be converted to text", async t => {
+    const s = setup(t);
+    const statuses: unknown[] = [JSON.parse('{"toString":null,"valueOf":null}'), JSON.parse('{"__proto__":null}'), {}, [], [["ok"]], null, true, 1, "", "OK", "error", "x".repeat(100_000)];
+    for (const status of statuses) {
+      const stored = envelope() as unknown as Any;
+      stored.report.status = status;
+      await s.publish(stored);
+      const label = JSON.stringify(status).slice(0, 60);
+      const r = await s.raw();
+      assert.equal(r.statusCode, 200, label);
+      assert.deepEqual(r.json(), { state: "invalid", repositoryId: ID, revision: REV, reason: "status_not_storable" }, label);
+    }
+    assert.ok(s.logs.every(l => l.length < 1000), "the stored value is not copied to the log");
+    await s.publish(envelope());
+    assert.equal((await s.lookup()).state, "available", "the read slot is free");
+  });
+
   test("too_large_to_show (more in report-budget.test.ts)", async t => {
     const s = setup(t, { limits: { maxResponseBytes: 4096 } });
     await s.publish(envelope([outcome(`a/${"x".repeat(2100)}`, "no_handler")]));
@@ -313,6 +330,63 @@ describe("criterion 17: incoherent entries and malformed handler output", () => 
     const wrong = envelope([outcome("a", "read_failed")]);
     wrong.report.status = "ok";
     assert.equal(validateStoredReport(wrong, KEY, { malformedOutput: "list" }).ok, false, "a real error file still needs partial");
+  });
+
+  test("F031: handler_error summaries are strings whatever the handler is called", async t => {
+    const s = setup(t);
+    const generic = "The file could not be read by its handler.";
+    const handlers: [string, string][] = [
+      ["uasset-diff", "The file could not be read as a supported Unreal package"],
+      ["some-other-handler", generic], ["", generic], ["__proto__", generic], ["constructor", generic], ["toString", generic],
+      ["hasOwnProperty", generic], ["valueOf", generic],
+    ];
+    for (const [handler, summary] of handlers) {
+      const file = outcome("a.uasset", "handler_error");
+      file.processing.handler = handler;
+      await s.publish(envelope([file]));
+      const r = await s.raw();
+      assert.equal(r.statusCode, 200, handler);
+      const [f] = available(r.json()).files;
+      assert.deepEqual([f!.handler, f!.semantic!.summary, f!.semantic!.warnings], [handler, [summary], []], handler);
+    }
+  });
+
+  test("no value anywhere in a stored report causes an error response", async t => {
+    const s = setup(t);
+    await s.publish(envelope());
+    const hostile = [
+      '{"toString":null,"valueOf":null}', '{"length":1e9}', "[]", "[null]", "null", "true", "-1", "1e308", '"__proto__"', '"constructor"', '"toString"', '""',
+      '{"__proto__":{"status":"ok"},"constructor":null,"hasOwnProperty":1}',
+    ];
+    const good = envelope(everyOutcome(), { report: report(everyOutcome(), { warnings: ["w"] }) }) as unknown as Any;
+    const path = s.store.reportPath(KEY);
+    const counts: Record<string, number> = {};
+    /** Replaces, one at a time, every value below `node` by each hostile one, and looks the report up. */
+    const sweep = async (node: Any, where: string): Promise<void> => {
+      for (const key of Object.keys(node)) {
+        const original = node[key];
+        node[key] = "@@HOSTILE@@";
+        const text = JSON.stringify(good);
+        node[key] = original;
+        for (const value of hostile) {
+          writeFileSync(path, text.replace('"@@HOSTILE@@"', () => value));
+          const r = await s.raw();
+          const label = `${where}.${key} = ${value}`;
+          assert.equal(r.statusCode, 200, label);
+          const found = r.json() as ReportLookup;
+          counts[found.state] = (counts[found.state] ?? 0) + 1;
+          if (found.state !== "available") continue;
+          for (const f of found.report.files) {
+            for (const line of [...f.semantic?.summary ?? [], ...f.semantic?.warnings ?? []]) assert.equal(typeof line, "string", label);
+            for (const e of f.semantic?.events ?? []) for (const field of ["op", "kind", "name", "text"] as const) assert.equal(typeof e[field], "string", label);
+          }
+        }
+        if (original && typeof original === "object") await sweep(original, `${where}.${key}`);
+      }
+    };
+    await sweep(good, "envelope");
+    assert.ok(counts.available! > 100 && counts.invalid! > 1000, JSON.stringify(counts));
+    t.diagnostic(`${JSON.stringify(counts)} lookups, no error response`);
   });
 
   test("unknown op and kind values are kept", async t => {

@@ -16,7 +16,7 @@ export type { StoreProblem, BoundedRead, BoundedReadFailure, BoundedReadOptions,
 export { KeyLock, LockHeldError, readLock, defaultLockEnvironment } from "./lock.ts";
 export type { LockRecord, LockEnvironment } from "./lock.ts";
 export {
-  PROCESSING_MESSAGES, HANDLER_ERROR_SUMMARIES, MAX_PATH_BYTES, MAX_GRAPH_ID,
+  PROCESSING_MESSAGES, handlerErrorSummary, MAX_PATH_BYTES, MAX_GRAPH_ID,
   isRepositoryPath, validateStoredReport, validateCommitReport,
 } from "./envelope.ts";
 export type { StoredReport, ReportLimits, InvalidReason, Validation, ValidationOptions } from "./envelope.ts";
