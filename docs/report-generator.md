@@ -1,0 +1,251 @@
+# Semantic report generator
+
+`lorehub-lore report --store` generates the semantic report for one Lore
+revision in a separate worker process and publishes it to a report store on
+disk. It is step 1 of section 15 in
+[design/semantic-diff-integration.md](design/semantic-diff-integration.md)
+(the approved design). Nothing reads the store yet: the read-only API endpoint
+and the revision-page UI are later, separately reviewed steps.
+
+Generation is manual only. No HTTP request generates a report (SD-9 is
+deferred), and nothing discovers revisions automatically.
+
+```sh
+npm run lore -- report --url lore://<host>:<port>/<repository> \
+  --repository-id <32 hex> --revision <64 hex> --store <reports directory> \
+  [--replace] [--max-files N] [--max-file-mib N] [--timeout-s N] [--heap-mib N]
+```
+
+- `--store` needs `--url` (not `--instance`), the repository's id and the
+  revision's full hash. Short hashes and branch specifiers are refused (exit 2)
+  before anything is touched. Store-only flags without `--store` are refused
+  too.
+- Without `--store`, the command prints the report to stdout exactly as
+  before ([lore-integration.md](lore-integration.md)).
+- `.lorehub-reports/` is git-ignored, for a store kept in the repository
+  folder.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Published. The one stdout line names the file, generation id, status, file counts and duration. |
+| 1 | Generation failed; nothing was published. The reason is on stderr. |
+| 2 | Usage. |
+| 3 | Refused before any work: the lock is held, a report exists without `--replace` (or appeared during the run), the store is untrusted, or there is too little free disk. |
+| 4 | The run ended, published or not, and something needs the operator: a leftover lock or work directory, or a published report whose directory sync failed. The message and paths are on stderr. |
+
+The stdout line `published …` is printed whenever the report was published and
+stdout works, so with exit 4 it tells the two cases apart. Exit 1 is never used
+after the report became visible.
+
+## Packages
+
+| Unit | Role |
+|---|---|
+| `packages/core` | Additive (SD-11): `buildCommitReport(input, handlers, { maxHandledFiles, maxFileBytes })`, `FileVersion.size()`, `read({ maxBytes })`, `ContentTooLargeError`, and `processing.code` on every outcome except `diffed`. Without options, core behaves as before. |
+| `packages/lore-client` | `openRevision(target, { workDir, expectedRepositoryId, log })`, `size()` from the revision tree, the post-write size check, `RevisionOpenError`. `@lorehub/lore-client/server-url` is SDK-free (server key, URL parsing). |
+| `packages/report-store` | New. The stored-report contract shared with the future API: key layout, trust checks, bounded read, lock, publication, fixed messages, validation (section 7.3). Node filesystem only. |
+| `apps/cli` | `report/generate.ts` (parent), `report/worker.ts` (worker), `report/protocol.ts`, `report/worker-runtime.ts`, `report/sanitize.ts`. |
+
+The parent process never loads the Lore SDK and never parses asset bytes.
+Only the worker does.
+
+## Store layout
+
+```text
+<store>/
+  .locks/<serverKey>-<repositoryId>-<revision>-<processorVersion>.lock
+  .work/<generation>/                     the worker's clone, content files, report.json
+  <serverKey>/<repositoryId>/<revision>/<processorVersion>.json
+```
+
+Every path segment is a pattern-checked id (`serverKey` 16 hex, repository id
+32 hex, revision 64 hex, processor version decimal, generation 32 hex). The
+server key is the browser's: SHA-256 of the canonical server URL, first 16 hex
+characters. The store package checks this itself: every function that builds a
+path, takes a lock, publishes, or checks or creates a directory refuses an
+invalid key, generation id or directory with `InvalidKeyError` before it
+touches the disk, whether or not the caller validated its input.
+
+The stored file is a `lorehub.stored-report/v1` envelope: `key`,
+`generation`, `processor` (`version`, `handlers`, SDK `client`), `limits`
+(the profile it was generated under), `generatedAt`, `durationMs`, and the
+`report` (`lorehub.commit-report/v1`).
+
+`PROCESSOR_VERSION` (in `packages/report-store/src/key.ts`, now `1`) must be
+bumped by hand when a code change could alter a report for the same input and
+limits: handler behaviour, classification, report shape or outcome codes.
+
+## Sequence
+
+**Parent**
+
+1. Parse and check the arguments; compute the key.
+2. Open the store: create it if missing (mode 0700), refuse it if untrusted
+   (below). Check `.locks`, `.work` and the key's existing directories.
+3. Warn about leftover `.work` entries. They are never deleted
+   automatically.
+4. Refuse with less than 2 GiB free on the store's disk (`statfs`).
+5. Take the key's lock (`wx`), recording pid, host, start time and a new
+   generation id. A held lock is refused with exit 3. A stale lock (its process
+   is gone) is reported as stale but never removed.
+6. An existing report without `--replace`: exit 3.
+7. Create `.work/<generation>/` and fork the worker with IPC and
+   `--max-old-space-size`. Start the wall-clock timer.
+
+**Worker**
+
+8. Bare clone into the work directory, keeping its data there instead of a
+   machine-wide shared store.
+9. `repositoryInfo`: the id must be `--repository-id`, else
+   `identity_mismatch`. Then `revisionInfo`: the hash must resolve to itself,
+   else `revision_not_found`. Nothing is listed or read before both checks.
+10. List the changes; `buildCommitReport` with the budgets; write
+    `report.json`. A failure writes `failure.json` with a code and exits 1.
+    Details go to stderr only.
+
+**Parent**
+
+11. Read `report.json` with the bounded read (at most 16 MiB).
+12. Validate it as the API will (section 7.3): schema, key, base equal to
+    the first parent, the shape of `source` and of the optional repository and
+    revision fields, status `ok` or `partial`, coherent entries, well-formed
+    handler output (for `uasset-diff`, also that the result's own status is the
+    output's). Any problem: nothing is published. (The future API instead
+    downgrades a file whose handler output is malformed; `malformed` lists
+    them.)
+13. Build the stored report (diagnostic rules, below), wrap it in the
+    envelope, validate the envelope, search it for forbidden strings, and check
+    its size (16 MiB).
+14. Check that the lock file still holds this generation. Publish: write
+    `<version>.json.tmp-<generation>` exclusively, `fsync`, check again under
+    the lock that no report exists (without `--replace`), then rename. On
+    Windows, a rename over a file that is open fails with `EPERM`, so it is
+    retried up to 10 times, 100 ms apart. **The rename is the point of no
+    return:** an error before it means nothing was published and any old
+    report stays; nothing after it is reported as a failed generation. On POSIX
+    the directory is then fsynced. If that fails, the new report is visible and
+    the old one is gone, but a power loss could undo the rename: the generator
+    prints the `published` line and a warning, and exits 4. On Windows Node
+    can't sync a directory, so that step is skipped.
+15. Always: stop the worker if it is alive, wait for its exit, remove the work
+    directory, then release the lock if it still holds this generation.
+
+## Limits: what is enforced, and how
+
+| Limit | Default | Flag | Class | Enforced by | Does not bound |
+|---|---|---|---|---|---|
+| Wall clock | 10 min | `--timeout-s` | **Hard**, if the kill works | The parent kills the worker's process tree (Windows `taskkill /T /F`; POSIX `SIGKILL` to the worker's process group). No cooperation from the worker. | A worker that survives the kill (see "Termination"). |
+| Worker JS heap | 1 GiB | `--heap-mib` | **Hard for JS** | V8 aborts the worker (`--max-old-space-size`). | Native (lorelib) allocations. |
+| Files compared | 500 | `--max-files` | **Pre-check** before hydration | Core, in path order, before any `size()` or `read()` call. Over budget: `error`/`file_limit`. | The bare clone itself. |
+| File size, before download | 64 MiB | `--max-file-mib` | **Pre-check** from metadata | Core asks `size()` for both sides before reading. lore-client gives the revision tree's size, and only if the tree's content hash equals the diff's. Over: `size_limit`. Missing, failing or invalid size: `size_unknown`. Nothing is read in either case. | A tree entry whose recorded size is wrong. |
+| File size, after download | same | | **Post-check** | lore-client checks the written file's size before reading it into memory (the file is deleted unread); core checks the length again. | The network, disk and native memory that download already used. |
+| Worker report | 16 MiB | | **Check** | The worker refuses to write a larger `report.json`; the parent reads at most 16 MiB through one descriptor. | Worker memory used to build it. |
+| Stored file | 16 MiB | | **Check** before publication | The serialized envelope's size. | |
+| Free disk at start | 2 GiB | | **Pre-check** | `statfs` on the store. | Growth during the run. |
+| Concurrency | one per key | | **Lock** | The key's lock. Different keys can run at once; the operator runs one at a time. | |
+| Native memory | none | | **Open (R1)** | | lorelib allocations. Needs OS limits later. |
+| Disk during a run | none | | **Open (R2)** | | The clone and temp files. |
+
+Measured on the sandbox (Windows 11, Node 22.12): each `size()` costs one
+storage open and tree load, 18–23 ms per side. 500 files would add about
+20 s.
+
+## Termination and cleanup
+
+- **Kill.** The wall clock, SIGINT/SIGTERM to the parent, or any message from
+  the worker (the protocol is one-way) kills the worker's whole process tree.
+  The parent then **waits for the worker's `exit`** (up to 30 s) before it
+  touches the work directory.
+- **Worker that will not die.** If the worker hasn't exited 30 s after the
+  kill, the parent keeps the lock and the work directory (fail closed: that
+  process may still use them), prints the worker's pid and both paths, lets go
+  of the worker and exits 4, even while the worker is still running. The 30 s
+  cover the kill command too, so one that fails or never returns changes
+  nothing. Delete the lock and the work directory once the process is gone. The
+  next run for that key is refused while the lock stays. Two limits:
+  - The surviving worker still has the parent's stderr open, so in a pipeline
+    such as `… 2>&1 | tee log` the pipe ends only when the worker does. The
+    generator process itself has exited.
+  - On Windows, the OS tries to kill the worker again when the parent exits
+    (below). The kept lock and work directory don't depend on that working.
+- **Cleanup.** After the worker's exit, the parent removes the work directory
+  (`fs.rm` with up to 10 retries, linear backoff, about 5.5 s in all). If that
+  fails, it prints the path and exits 4, but it still releases the lock,
+  because the worker has exited.
+- **Parent killed.** On Windows, the OS kills the worker when its parent
+  exits, even a blocked one (seen in a probe with Node 22.12: Node's
+  non-detached children die with their parent). Everywhere, a worker also
+  exits when its IPC channel disconnects. On POSIX that is the only mechanism.
+  That is a JavaScript callback: it fires
+  while the worker's event loop is free (SDK calls are asynchronous), but not
+  in the middle of synchronous work. A parent killed hard runs no cleanup: the
+  lock and the work directory stay, and the next run reports them.
+- **Not relied on.** No IPC message stops native work. The parent never
+  assumes that a pending native call can be interrupted, only that the process
+  can be killed.
+
+Verified on Windows 11 with Node 22.12 (tests below, plus a manual run): a
+worker killed in the middle of the clone, and killed with tree and file-write
+calls in flight, exited within about 150 ms and its work directory was
+removed, leaving no lock or work directory. Linux: see the PR report.
+
+## Diagnostics: what is stored
+
+Repository content may be stored: paths, asset/graph/node/pin/variable/key
+names, event text, handler summaries and warnings derived from asset data, and
+lore-client's templated warnings. Operational diagnostics are never stored:
+Lore and filesystem error messages, exception text, server URLs, local paths.
+
+- **Allow-list.** The stored report keeps `source.system/client/access`,
+  `repository.id/name/defaultBranch` and `revision.id/number/parents/base`.
+  Other fields, including the server URL and the repository URL, are dropped.
+- **Fixed messages.** Every `reason` is replaced by the fixed message for its
+  code (`PROCESSING_MESSAGES`). The worker prints the original reasons of
+  `read_failed`, `size_unknown`, `handler_threw` and `no_content` to stderr.
+- **Handler errors.** For `handler_error`, the summary becomes a fixed message
+  ("The file could not be read as a supported Unreal package" for
+  `uasset-diff`). The handler result's `error` text is dropped.
+- **Fail closed.** The whole envelope (keys and values) is searched, ignoring
+  case and slash direction, for the URL given, the canonical server URL, its
+  `host:port`, the work directory, the store (as given and resolved), the home
+  directory and the OS temp directory. Any hit: nothing is published. This is a
+  substring match, so a repository path that happens to contain one of these
+  strings also stops publication.
+
+## Store trust
+
+- The given store path must not be a link. It is resolved with `realpath` once.
+- Every directory the generator uses below the root (`.locks`, `.work`, the
+  key's directories) is checked with `lstat`: it must be a directory, not a
+  link. Node reports Windows junctions as symbolic links, so junctions are
+  refused too. The report path itself must be a regular file if it exists.
+- **POSIX:** each of those directories must be owned by the current user and
+  not group- or world-writable. Directories are created with mode 0700.
+- **Windows:** owners and ACLs are not checked. Keep the store in a directory
+  only your user can write (documented, not verified).
+- A local attacker who can write the store can still race these checks (R4,
+  accepted for the private prototype).
+
+## Operator recovery
+
+| Message | What to do |
+|---|---|
+| `refused: … being generated by process N … no longer seems to run` (exit 3) | A stale lock. Check that no generator runs for this revision, delete the lock file, run again. |
+| `warning: … work directories left from earlier runs` | Delete them once no generator runs. |
+| `did not exit within 30 s of being killed` (exit 4) | Make sure that pid is gone, then delete the printed lock and work directory. |
+| `cleanup incomplete` (exit 4) | Delete the printed work directory or lock. |
+| `warning: the report was published, … syncing its directory to disk failed` (exit 4) | The report is in place. Check the disk, then run again with `--replace`. |
+| `generation failed: identity_mismatch` | The URL's repository doesn't have that id: the name now belongs to another repository, or the id is wrong. |
+
+## Tests
+
+| File | Covers |
+|---|---|
+| `packages/core/test/budgets.test.ts` | Criterion 4: file budget and pre-read size before any `read()`; `size_unknown` for missing, failing or invalid sizes; codes match statuses. |
+| `packages/lore-client/test/revision-read.test.ts` | Criterion 5: a written file over the limit is deleted and never read into memory. |
+| `packages/report-store/test/store.test.ts` | Criteria 9, 10 and 13 at the store level: lock, publication, trust checks, bounded read; invalid keys, generations and directories (F027); directory sync failure (F029). |
+| `packages/report-store/test/validate.test.ts` | Criterion 12 and the 7.3 rules the generator applies, including metadata and nested status (F028). |
+| `apps/cli/test/report-args.test.ts` | Criterion 1; forbidden-string matching; path rule parity with the browser. |
+| `apps/cli/test/report-generate.test.ts` | Criteria 6–13 with a fake worker (`test/fixtures/fake-worker.ts`): tree kill, fail-closed lock on a surviving worker, failing or hanging kill command, cleanup retries and leftovers, parent kill, locks, replacement, errors before and after the rename, diagnostics, key checks, store links. |
+| `apps/cli/test/report-exit.test.ts` | F026, with a real parent process and a blocked worker that survives the kill: the process exits 4 by itself and keeps the lock and work directory. One case runs the unmodified CLI with its 30 s wait. |
+| `apps/cli/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): criteria 2 and 3, budgets preventing downloads (counted with `observeLoreCalls`), kills mid-run. |

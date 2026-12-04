@@ -1,8 +1,10 @@
 # Proposal: semantic diff reports on revision pages
 
-Status: **Proposed, revised after the review of PR #11 (F018–F025). Not
-approved.** For independent review and owner decision before any generator,
-API or UI implementation.
+Status: **Approved by the owner on 2026-12-01: SD-1–SD-8 and SD-10–SD-12.
+SD-9 (HTTP-triggered generation) stays deferred.** Revised after the review of
+PR #11 (F018–F025). Step 1 of section 15 (the generator) is implemented; see
+section 16 and [../report-generator.md](../report-generator.md). The API and
+UI steps are not implemented.
 
 - Code baseline: main `324420e` (PR #9), plus the browser follow-ups in PR #11.
 - Decisions marked **SD-n** are requested in section 13. They are not approved
@@ -939,3 +941,54 @@ Each step is its own PR, reviewed before the next.
 
 SD-9 (an HTTP trigger), report history, durable jobs and runners stay for
 later milestones.
+
+## 16. Implementation notes (step 1, generator)
+
+Where the generator differs from, or adds to, the text above. Each is reported
+in the generator PR for review.
+
+- **A worker that does not exit keeps the lock (section 5.3, 5.2 step 13).**
+  If the worker has not exited 30 s after the tree kill, the parent keeps the
+  lock *and* the work directory, prints both with the worker's pid, and exits
+  4. Section 5.3 said the lock is released in that case. Keeping it follows the
+  second review's checkpoint (do not release ownership while a process that may
+  use it could still run). When the worker has exited but the work directory
+  can't be removed, the lock is released and the exit is 4, as designed.
+- **`size_unknown` (section 5.5).** A new `error` code: a size limit is set,
+  but a side's size is missing, failing or invalid. Nothing is read. The
+  review asked for an explicit outcome; the alternatives (`read_failed`, or
+  reading anyway) would misdescribe it or hydrate content the budget should
+  have stopped.
+- **`packages/report-store` (section 3).** The store layout, trust checks,
+  bounded read, lock, publication, fixed messages and validation are in a new
+  package, so the API can reuse them instead of duplicating the contract.
+  `processorVersion` lives there too. `@lorehub/lore-client/server-url` exports
+  the SDK-free server key, so the parent never loads the SDK.
+- **Exit 3 for too little free disk.** Section 5.1 lists exit 3 for refusals;
+  the free-disk pre-check (section 5.4) is treated as one.
+- **Ownership check before publication.** The parent checks that the lock
+  file still holds its generation right before publishing; otherwise nothing is
+  published (exit 1) and that lock is left alone.
+- **Windows identity check in the bounded read (section 7.2).** `lstat`
+  reports `dev` 0 on Windows while `fstat` reports the volume serial (Node
+  22.12), so only `ino` is compared there; POSIX compares both.
+- **Worker stdout.** The SDK writes to stdout, so the worker's stdout goes to
+  the operator's stderr (the parent doesn't buffer it). The worker never sends
+  IPC messages: one from the worker is a protocol error.
+- **The process exits even if the worker lives (section 5.3; F026).** After a
+  failed kill the parent drops its reference to the worker, so it really exits
+  4. The lock and the work directory stay. One 30 s wait covers both the kill
+  command and the worker's exit.
+- **Store functions check their own input (section 5.7; F027).** Invalid keys,
+  generation ids and directories are refused inside `packages/report-store`,
+  not only by the CLI.
+- **More fields validated (section 7.3; F028).** `source.system`, `client` and
+  `access`; `repository.name` and `defaultBranch`; `revision.number` (failure:
+  `wrong_schema`). For `uasset-diff`, per file: `result.status` must equal the
+  output's status, and `identical` and each side's `class` must have the right
+  type (failure: `malformed_output`).
+- **Exit 4 also covers "published, sync failed" (sections 5.1 and 5.2 step 12;
+  F029).** Section 5.1 defines exit 4 as incomplete cleanup. A directory sync
+  that fails after the rename, or any other error after it, is now also exit 4,
+  with the `published` line and a warning, because the new report is already
+  visible. Exit 1 keeps its meaning: nothing was published.

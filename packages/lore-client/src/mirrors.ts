@@ -18,7 +18,8 @@
  *   work starts on it, its completion file is removed (so a restart recreates
  *   it), and it is deleted and recreated once no operation is using it.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { canonicalServerUrl, serverKey } from "./server-url.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -33,28 +34,7 @@ const COMPLETION_FILE = "lorehub-clone.json";
 const COMPLETION_FORMAT = 1;
 const LOCK_FILE = "lorehub.lock";
 
-/**
- * The canonical form of a Lore server URL: `lore://host[:port]`, host lower-cased.
- * Credentials, paths, queries and fragments are refused: a server URL names a server only.
- */
-export function canonicalServerUrl(url: string): string {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    throw new Error(`not a valid Lore server URL: ${url}`);
-  }
-  if (u.protocol !== "lore:") throw new Error(`a Lore server URL must start with lore:// (got ${u.protocol}//)`);
-  if (!u.host) throw new Error("a Lore server URL needs a host");
-  if (u.username || u.password) throw new Error("a Lore server URL must not contain credentials");
-  if ((u.pathname && u.pathname !== "/") || u.search || u.hash) throw new Error("a Lore server URL must name only the server (lore://host:port), not a repository or path");
-  return `lore://${u.host.toLowerCase()}`;
-}
-
-/** First 16 hex characters of the SHA-256 of the canonical server URL. */
-export function serverKey(url: string): string {
-  return createHash("sha256").update(canonicalServerUrl(url)).digest("hex").slice(0, 16);
-}
+export { canonicalServerUrl, serverKey } from "./server-url.ts";
 
 // ---------------------------------------------------------------- data directory lock
 

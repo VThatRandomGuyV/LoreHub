@@ -12,6 +12,7 @@
   "dependencies": {
     "@lorehub/core": "0.0.0",
     "@lorehub/uasset-diff": "0.0.0",
-    "@lorehub/lore-client": "0.0.0"
+    "@lorehub/lore-client": "0.0.0",
+    "@lorehub/report-store": "0.0.0"
   }
 }

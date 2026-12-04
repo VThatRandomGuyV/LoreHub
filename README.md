@@ -10,6 +10,7 @@ An npm workspaces monorepo:
 | `packages/core` | Shared contracts: file changes, the file handler interface, the commit report. |
 | `packages/uasset-diff` | The `.uasset` differ. Standalone: no editor, no Lore, no network. |
 | `packages/lore-client` | Reads a Lore revision's changed files through Epic's official Lore SDK. |
+| `packages/report-store` | The stored semantic report contract (store layout, checks, validation). |
 | `packages/api-types` | The browser API's JSON contract (types only). |
 | `apps/api` | The read-only browser API (`docs/browser-api.md`); also serves the web app. |
 | `apps/web` | The repository browser web app (`docs/web-app.md`). |
@@ -79,3 +80,8 @@ $ npm run lore -- report --url lore://127.0.0.1:41337/lorehub-test --revision ma
 It talks to Lore only through Epic's official SDK (`@lore-vcs/sdk`, pinned to
 0.14.0). The Lore APIs used, the version assumptions and the limitations are
 in [docs/lore-integration.md](docs/lore-integration.md).
+
+With `--store <directory> --repository-id <id> --revision <full hash>`, the
+report is generated in a separate, bounded worker process and published to a
+report store for the (upcoming) revision page; see
+[docs/report-generator.md](docs/report-generator.md).

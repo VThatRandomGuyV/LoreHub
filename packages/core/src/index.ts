@@ -10,12 +10,41 @@
 
 export type FileChangeKind = "added" | "removed" | "modified" | "moved" | "copied";
 
-/** One side of a change. `read` fetches the content, so files no handler wants are never downloaded. */
+/** Options for `FileVersion.read`. */
+export interface ReadOptions {
+  /**
+   * The largest content, in bytes, the caller accepts. A source that can check the size
+   * before holding the content in memory should throw `ContentTooLargeError` instead of
+   * returning more. A source that ignores it is still safe: `buildCommitReport` checks the
+   * length it gets back (but by then the content is in memory).
+   */
+  maxBytes?: number;
+}
+
+/**
+ * One side of a change. `read` fetches the content, so files no handler wants are never
+ * downloaded. `size`, when the source has it, gives the content's size from metadata
+ * without fetching the content; `buildCommitReport` uses it to leave files over a size
+ * limit unread.
+ */
 export interface FileVersion {
   path: string;
   /** Source-specific content id (e.g. a Lore content address), for traceability. */
   contentId?: string;
-  read(): Promise<Uint8Array>;
+  read(options?: ReadOptions): Promise<Uint8Array>;
+  size?(): Promise<number>;
+}
+
+/** Thrown by `FileVersion.read` when the content is larger than `ReadOptions.maxBytes`. */
+export class ContentTooLargeError extends Error {
+  readonly size: number;
+  readonly limit: number;
+  constructor(size: number, limit: number) {
+    super(`the content is ${size} bytes, more than the limit of ${limit}`);
+    this.name = "ContentTooLargeError";
+    this.size = size;
+    this.limit = limit;
+  }
 }
 
 export interface FileChange {
@@ -59,6 +88,50 @@ export interface FileHandler {
  */
 export type ProcessingStatus = "diffed" | "skipped" | "unsupported" | "error";
 
+/**
+ * Why a file was not diffed. Set on every outcome except `diffed`. Generic: not specific to a
+ * version control system or a handler. Additive in commit-report/v1, so reports made before
+ * codes existed have none.
+ *
+ * skipped:     added, removed, unchanged (content unchanged)
+ * unsupported: no_handler (no handler accepts the path), handler_unsupported (the handler
+ *              returned status unsupported)
+ * error:       no_content (the source gave no content for a side), read_failed (reading
+ *              failed), file_limit (over `maxHandledFiles`; not read), size_limit (over
+ *              `maxFileBytes`; not read into memory), size_unknown (a size limit is set but
+ *              the size could not be determined from metadata; not read), handler_threw,
+ *              handler_error (the handler returned status error)
+ */
+export type ProcessingCode =
+  | "added" | "removed" | "unchanged"
+  | "no_handler" | "handler_unsupported"
+  | "no_content" | "read_failed" | "file_limit" | "size_limit" | "size_unknown" | "handler_threw" | "handler_error";
+
+/** Every processing code, with the status it goes with. */
+export const PROCESSING_CODES: Readonly<Record<ProcessingCode, Exclude<ProcessingStatus, "diffed">>> = {
+  added: "skipped", removed: "skipped", unchanged: "skipped",
+  no_handler: "unsupported", handler_unsupported: "unsupported",
+  no_content: "error", read_failed: "error", file_limit: "error", size_limit: "error", size_unknown: "error",
+  handler_threw: "error", handler_error: "error",
+};
+
+/** Processing budgets. Without them `buildCommitReport` reads every file a handler accepts, whatever its size. */
+export interface ReportOptions {
+  /**
+   * Compare at most this many files, in path order. A file past the budget that a handler
+   * would compare is `error`/`file_limit`, and neither side is read.
+   */
+  maxHandledFiles?: number;
+  /**
+   * The largest side, in bytes, that is read. Checked before reading, through
+   * `FileVersion.size()`: a side over it is `error`/`size_limit` and nothing is read. A side
+   * without `size`, or whose size can't be determined, is `error`/`size_unknown` and nothing
+   * is read. The limit is also passed to `read` (`ReadOptions.maxBytes`), and the length
+   * read is checked again.
+   */
+  maxFileBytes?: number;
+}
+
 export interface FileReport {
   path: string;
   previousPath?: string;
@@ -66,7 +139,7 @@ export interface FileReport {
   contentChanged: boolean;
   before?: { path: string; contentId?: string };
   after?: { path: string; contentId?: string };
-  processing: { status: ProcessingStatus; handler?: string; reason?: string; output?: HandlerOutput };
+  processing: { status: ProcessingStatus; code?: ProcessingCode; handler?: string; reason?: string; output?: HandlerOutput };
 }
 
 export interface CommitReport {
@@ -107,37 +180,95 @@ export interface RevisionChanges {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-async function processChange(change: FileChange, handlers: FileHandler[]): Promise<FileReport["processing"]> {
-  if (change.kind === "added") return { status: "skipped", reason: "added: no previous version to compare" };
-  if (change.kind === "removed") return { status: "skipped", reason: "removed: no current version to compare" };
-  if (!change.contentChanged) return { status: "skipped", reason: "content unchanged" };
-  const handler = handlers.find(h => h.accepts(change.path));
-  if (!handler) return { status: "unsupported", reason: "no handler for this file type" };
-  if (!change.before || !change.after) return { status: "error", handler: handler.id, reason: "source gave no content for one side" };
-  let before: Uint8Array, after: Uint8Array;
-  try {
-    before = await change.before.read();
-  } catch (e) {
-    return { status: "error", handler: handler.id, reason: `could not read the previous version: ${message(e)}` };
+type Processing = FileReport["processing"];
+
+function checkOptions(options: ReportOptions): void {
+  for (const name of ["maxHandledFiles", "maxFileBytes"] as const) {
+    const v = options[name];
+    if (v !== undefined && !(Number.isSafeInteger(v) && v >= 0)) throw new RangeError(`${name} must be a non-negative integer`);
   }
+}
+
+/** A side's size from metadata, or why there is no usable size. */
+async function sizeOf(version: FileVersion): Promise<number | string> {
+  if (typeof version.size !== "function") return "the source gives no size for this file";
+  let size: unknown;
   try {
-    after = await change.after.read();
+    size = await version.size();
   } catch (e) {
-    return { status: "error", handler: handler.id, reason: `could not read the current version: ${message(e)}` };
+    return `could not get the size: ${message(e)}`;
+  }
+  return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : `the source gave an invalid size (${String(size)})`;
+}
+
+/** Counts the files compared against `maxHandledFiles`. `take` uses one slot; false once none is left. */
+interface FileBudget { take(): boolean }
+function fileBudget(max: number | undefined): FileBudget {
+  let used = 0;
+  return {
+    take() {
+      if (max !== undefined && used >= max) return false;
+      used++;
+      return true;
+    },
+  };
+}
+
+/**
+ * One file's outcome. Order: skip (added, removed, unchanged), no handler, no content, then
+ * the budgets (file count, then size from metadata) before anything is read, then the reads
+ * and the handler. Every outcome other than diffed carries a code.
+ */
+async function processChange(change: FileChange, handlers: FileHandler[], options: ReportOptions, budget: FileBudget): Promise<Processing> {
+  if (change.kind === "added") return { status: "skipped", code: "added", reason: "added: no previous version to compare" };
+  if (change.kind === "removed") return { status: "skipped", code: "removed", reason: "removed: no current version to compare" };
+  if (!change.contentChanged) return { status: "skipped", code: "unchanged", reason: "content unchanged" };
+  const handler = handlers.find(h => h.accepts(change.path));
+  if (!handler) return { status: "unsupported", code: "no_handler", reason: "no handler for this file type" };
+  if (!change.before || !change.after) return { status: "error", code: "no_content", handler: handler.id, reason: "source gave no content for one side" };
+  const fail = (code: ProcessingCode, reason: string): Processing => ({ status: "error", code, handler: handler.id, reason });
+
+  if (!budget.take()) return fail("file_limit", `not compared: more than ${options.maxHandledFiles} files to compare`);
+  const max = options.maxFileBytes;
+  const sides = [["previous", change.before], ["current", change.after]] as const;
+  if (max !== undefined) {
+    for (const [side, version] of sides) {
+      const size = await sizeOf(version);
+      if (typeof size === "string") return fail("size_unknown", `not compared: the ${side} version's size is unknown: ${size}`);
+      if (size > max) return fail("size_limit", `not compared: the ${side} version is ${size} bytes, more than the limit of ${max}`);
+    }
+  }
+
+  const content: Uint8Array[] = [];
+  for (const [side, version] of sides) {
+    try {
+      const bytes = max === undefined ? await version.read() : await version.read({ maxBytes: max });
+      if (max !== undefined && bytes.length > max) throw new ContentTooLargeError(bytes.length, max);
+      content.push(bytes);
+    } catch (e) {
+      if (e instanceof ContentTooLargeError) return fail("size_limit", `not compared: the ${side} version is ${e.size} bytes, more than the limit of ${e.limit}`);
+      return fail("read_failed", `could not read the ${side} version: ${message(e)}`);
+    }
   }
   let output: HandlerOutput;
   try {
-    output = await handler.diff(before, after, change.path);
+    output = await handler.diff(content[0], content[1], change.path);
   } catch (e) {
-    return { status: "error", handler: handler.id, reason: `handler failed: ${message(e)}` };
+    return fail("handler_threw", `handler failed: ${message(e)}`);
   }
-  const status: ProcessingStatus = output.status === "error" ? "error" : output.status === "unsupported" ? "unsupported" : "diffed";
-  if (status === "diffed") return { status, handler: handler.id, output };
-  return { status, handler: handler.id, reason: output.summary[0] ?? `handler reported ${output.status}`, output };
+  if (output.status === "error") return { status: "error", code: "handler_error", handler: handler.id, reason: output.summary[0] ?? "handler reported error", output };
+  if (output.status === "unsupported") return { status: "unsupported", code: "handler_unsupported", handler: handler.id, reason: output.summary[0] ?? "handler reported unsupported", output };
+  return { status: "diffed", handler: handler.id, output };
 }
 
-/** Dispatch each changed file to the first handler that accepts it and collect the results. */
-export async function buildCommitReport(input: RevisionChanges, handlers: FileHandler[]): Promise<CommitReport> {
+/**
+ * Dispatch each changed file to the first handler that accepts it and collect the results.
+ * `options` sets processing budgets (see ReportOptions); without them every accepted file is
+ * read and compared, as before budgets existed.
+ */
+export async function buildCommitReport(input: RevisionChanges, handlers: FileHandler[], options: ReportOptions = {}): Promise<CommitReport> {
+  checkOptions(options);
+  const budget = fileBudget(options.maxHandledFiles);
   const files: FileReport[] = [];
   for (const change of [...input.changes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     files.push({
@@ -147,7 +278,7 @@ export async function buildCommitReport(input: RevisionChanges, handlers: FileHa
       contentChanged: change.contentChanged,
       ...(change.before && { before: { path: change.before.path, ...(change.before.contentId && { contentId: change.before.contentId }) } }),
       ...(change.after && { after: { path: change.after.path, ...(change.after.contentId && { contentId: change.after.contentId }) } }),
-      processing: await processChange(change, handlers),
+      processing: await processChange(change, handlers, options, budget),
     });
   }
   const partial = input.incomplete

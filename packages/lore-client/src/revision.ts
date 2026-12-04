@@ -11,13 +11,15 @@
  *   fileWrite       → a file's content, by content address (or by path and revision for a
  *                     first revision), when a handler reads it
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { FileChange, FileVersion, RevisionChanges } from "@lorehub/core";
-import { LoreSession } from "./sdk.ts";
+import { ContentTooLargeError, type FileChange, type FileVersion, type ReadOptions, type RevisionChanges } from "@lorehub/core";
+import { LoreCallError, LoreErrorCodes, LoreSession } from "./sdk.ts";
 import { classify, classifyRootDelta, type ClassifiedFile } from "./classify.ts";
+import { withRevisionTree } from "./tree.ts";
+import { canonicalServerUrl } from "./server-url.ts";
 
 export interface LoreTarget {
   /** A Lore repository URL, e.g. lore://127.0.0.1:41337/my-repo. A temporary bare clone is made and removed. */
@@ -31,7 +33,59 @@ export interface LoreTarget {
 /** RevisionChanges plus `close`, which removes the temporary files. Call it after the report is built. */
 export interface OpenRevision extends RevisionChanges { close(): void }
 
+export interface OpenRevisionOptions {
+  /**
+   * A directory the caller owns (it exists, and the caller removes it). The bare clone and
+   * content files are made inside it, the clone keeps its data there rather than in a
+   * machine-wide shared store, and `close()` removes only what was made inside. Without it,
+   * a temporary directory is made in the OS temp folder and removed by `close()`.
+   */
+  workDir?: string;
+  /**
+   * The Lore repository id (32 hex) the repository must have. Checked right after the clone
+   * (or on the instance), before the revision is resolved or anything is listed or read:
+   * otherwise `RevisionOpenError` with code `identity_mismatch`.
+   */
+  expectedRepositoryId?: string;
+  /** Operator diagnostics (for example a revision tree that failed to close). Default: none. */
+  log?: (line: string) => void;
+}
+
+/** Why `openRevision` refused a repository or revision. The message is for the operator. */
+export class RevisionOpenError extends Error {
+  readonly code: "identity_mismatch" | "revision_not_found";
+  constructor(code: RevisionOpenError["code"], message: string) {
+    super(message);
+    this.name = "RevisionOpenError";
+    this.code = code;
+  }
+}
+
 const isZero = (hash: string) => /^0*$/.test(hash);
+const FULL_HASH = /^[0-9a-f]{64}$/;
+
+/**
+ * Reads a file a Lore call wrote to `out`, then removes it. With `maxBytes`, the written
+ * size is checked first: over the limit, the file is removed and never read into memory
+ * (ContentTooLargeError). Exported for tests; `readFile` is replaceable for them.
+ */
+export async function readWritten(
+  out: string,
+  write: (out: string) => Promise<void>,
+  options: ReadOptions | undefined,
+  readFile: (path: string) => Uint8Array = path => new Uint8Array(readFileSync(path)),
+): Promise<Uint8Array> {
+  try {
+    await write(out);
+    if (options?.maxBytes !== undefined) {
+      const size = statSync(out).size;
+      if (size > options.maxBytes) throw new ContentTooLargeError(size, options.maxBytes);
+    }
+    return readFile(out);
+  } finally {
+    rmSync(out, { force: true });
+  }
+}
 
 /** A first revision's file, from its delta: added, readable only by path and revision. */
 export interface RootFile { type: "root"; path: string }
@@ -91,15 +145,43 @@ export function sdkVersion(): string {
   }
 }
 
-export async function openRevision(target: LoreTarget): Promise<OpenRevision> {
+/**
+ * Opens `target`'s revision: a temporary bare clone (with a URL) or a local instance, the
+ * revision and its parents, and the changed files, each side readable on demand.
+ *
+ * Each side also has `size()`: the size recorded in the revision tree (the base for the
+ * previous version, the revision for the current one), read without fetching the content.
+ * It fails if the path isn't a file there, or if the tree's content hash differs from the
+ * diff's. `read({ maxBytes })` checks the size of the written file before reading it.
+ */
+export async function openRevision(target: LoreTarget, options: OpenRevisionOptions = {}): Promise<OpenRevision> {
   if (!target.url === !target.instance) throw new Error("give exactly one of a repository URL or a local instance path");
-  const temp = mkdtempSync(join(tmpdir(), "lorehub-lore-"));
-  const close = () => rmSync(temp, { recursive: true, force: true });
+  const log = options.log ?? (() => {});
+  const dir = options.workDir ?? mkdtempSync(join(tmpdir(), "lorehub-lore-"));
+  const instancePath = join(dir, "instance");
+  // With a caller-owned work directory, remove only what was made inside it.
+  const close = options.workDir
+    ? () => rmSync(instancePath, { recursive: true, force: true, maxRetries: 5 })
+    : () => rmSync(dir, { recursive: true, force: true });
   try {
-    const session = target.instance ? new LoreSession(target.instance) : await LoreSession.clone(target.url!, join(temp, "instance"), true);
+    const session = target.instance
+      ? new LoreSession(target.instance)
+      : await LoreSession.clone(target.url!, instancePath, true, { ownStore: options.workDir !== undefined });
     const repo = await session.repository();
-    const rev = await session.revision(target.revision ?? "");
-    if (isZero(rev.revision)) throw new Error(`revision ${target.revision || "(current)"} not found, or the repository has no revisions`);
+    if (options.expectedRepositoryId !== undefined && repo.id !== options.expectedRepositoryId) {
+      throw new RevisionOpenError("identity_mismatch", `the repository has id ${repo.id}, expected ${options.expectedRepositoryId}`);
+    }
+    let rev;
+    try {
+      rev = await session.revision(target.revision ?? "");
+    } catch (e) {
+      if (e instanceof LoreCallError && e.code === LoreErrorCodes.NOT_FOUND) throw new RevisionOpenError("revision_not_found", e.message);
+      throw e;
+    }
+    if (isZero(rev.revision)) throw new RevisionOpenError("revision_not_found", `revision ${target.revision || "(current)"} not found, or the repository has no revisions`);
+    if (target.revision !== undefined && FULL_HASH.test(target.revision) && rev.revision !== target.revision) {
+      throw new RevisionOpenError("revision_not_found", `revision ${target.revision} resolved to ${rev.revision}`);
+    }
 
     const parents = rev.parents.filter(p => !isZero(p));
     const base = parents[0] ?? null;
@@ -107,17 +189,33 @@ export async function openRevision(target: LoreTarget): Promise<OpenRevision> {
     if (parents.length > 1) warnings.push(`merge revision: changes are listed against the first parent ${parents[0]}`);
 
     let reads = 0;
-    const readVia = (write: (out: string) => Promise<void>) => async () => {
-      const out = join(temp, `content-${reads++}`);
-      await write(out);
-      try {
-        return new Uint8Array(readFileSync(out));
-      } finally {
-        rmSync(out, { force: true });
-      }
+    const readVia = (write: (out: string) => Promise<void>) => (readOptions?: ReadOptions) =>
+      readWritten(join(dir, `content-${reads++}`), write, readOptions);
+
+    let remote = "";
+    try {
+      remote = canonicalServerUrl(repo.remoteUrl);
+    } catch {
+      // A local instance without a server: trees read the local store only.
+    }
+    /** The size of `path` in `revision`'s tree; with `hash`, the tree's content hash must equal it. */
+    const sizeAt = (revision: string, path: string, hash?: string) => async (): Promise<number> => {
+      const node = await withRevisionTree(session, { serverUrl: remote, repositoryId: repo.id, revision }, async tree => {
+        const id = await session.treeResolve(tree, path);
+        if (id === null) throw new Error("the path is not in the revision tree");
+        return session.treeNodeInfo(tree, id);
+      }, detail => log(`revision tree release failed (${revision}): ${detail}`));
+      if (node.kind !== 1) throw new Error("the path is not a file in the revision tree");
+      if (hash !== undefined && node.address.hash !== hash) throw new Error("the revision tree's content hash differs from the change's");
+      return node.size;
     };
-    const version = (path: string, address: string): FileVersion =>
-      ({ path, contentId: address, read: readVia(out => session.writeContent(address, out)) });
+    const version = (path: string, address: string, revision: string | null): FileVersion => ({
+      path,
+      contentId: address,
+      read: readVia(out => session.writeContent(address, out)),
+      // A content address is <hash>-<context>; the hash is hex.
+      ...(revision !== null && { size: sizeAt(revision, path, address.split("-")[0]) }),
+    });
 
     const listed = await listChanges(session, rev.revision, base);
     warnings.push(...listed.warnings);
@@ -125,14 +223,14 @@ export async function openRevision(target: LoreTarget): Promise<OpenRevision> {
     const changes: FileChange[] = listed.changes.map(c => c.type === "root" ? {
       // A first revision's file: its content is read by path and revision (delta entries carry no address).
       path: c.path, kind: "added" as const, contentChanged: true,
-      after: { path: c.path, read: readVia(out => session.writeFileAt(c.path, rev.revision, out)) },
+      after: { path: c.path, read: readVia(out => session.writeFileAt(c.path, rev.revision, out)), size: sizeAt(rev.revision, c.path) },
     } : {
       path: c.path,
       ...(c.previousPath !== undefined && { previousPath: c.previousPath }),
       kind: c.kind,
       contentChanged: c.contentChanged,
-      ...(c.before && { before: version(c.before.path, c.before.address) }),
-      ...(c.after && { after: version(c.after.path, c.after.address) }),
+      ...(c.before && { before: version(c.before.path, c.before.address, base) }),
+      ...(c.after && { after: version(c.after.path, c.after.address, rev.revision) }),
     });
 
     return {
