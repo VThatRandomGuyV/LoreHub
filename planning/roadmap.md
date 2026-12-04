@@ -68,3 +68,8 @@ Revised open PR #14 `c0b4f47`: F032 resolved at source level, timing corrections
 
 ## PR #14 merge reconciliation and proposed next PR
 Verified PR #14 merged as `2771a3b`, current main; no open PRs at inspection. Read-only repository browser and manual semantic report integration are implemented/merged; criteria 21–27 have source review and implementer-reported runtime evidence. F032 resolved in merged source. Criterion 28 remains unauthorized/unrun; private sandbox only, no deployment verification. Proposed PR #15: targeted workload measurement and design-only durable report processing/optional remote runner proposal, not implementation. Reuse prior benchmark evidence; measure missing bottlenecks and compare alternatives with explicit decision gates before storage/protocol implementation. Owner authorization required for this PR and subsequent implementation separately.
+
+## PR #15 review gate (2026-12-04)
+- Open design/measurement PR #15 at `2c6d1d6`; changes requested F033–F038; no code milestone advanced. Current main `2771a3b` (PR #14).
+- After revised design review and explicit owner authorization: stage 1 generator cleanup/stdio and producer split (existing Windows defects), optional independent tree reuse optimization, pure lifecycle, SQLite metadata store, local protocol and fenced publication, page status, remote runner, discovery/backfill/retention. Each stage separately reviewed and authorized.
+- Before remote/real use: authenticated Lore and TLS verification, target Linux and containment tests, approved redistributable large assets and mixed browsing/publication benchmarks. Do not enable browser generation or scratch pushes without explicit authorization.
