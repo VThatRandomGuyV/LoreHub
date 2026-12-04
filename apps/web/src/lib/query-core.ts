@@ -16,6 +16,11 @@
  *   no page uses them (gcTime 0), so returning to a page later also resolves afresh.
  *   Repository lists are refetched whenever a list is shown.
  *
+ * - **Semantic reports** are mutable metadata too, although they are about one revision: a
+ *   report can appear, be replaced or become unusable (design 9.4, F018). They are keyed by
+ *   entry to the page (useEntry) and refetched only by "Reload report" or "Check again". Text diffs read revision
+ *   data and don't depend on them.
+ *
  * Everything about one repository is under ["repo", server, repo], so starting over after an
  * identity change cancels and drops it in one step.
  */
@@ -62,6 +67,9 @@ export function queries(api: Api) {
 
     branches: (server: string, repo: string, visit: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "branches", visit], queryFn: ({ signal }) => api.branches(server, repo, signal), ...perVisit }),
+
+    report: (server: string, repo: string, rev: string, entry: string) =>
+      queryOptions({ queryKey: [...repoKey(server, repo), "live", "report", rev, entry], queryFn: ({ signal }) => api.report(server, repo, rev, signal), ...perVisit }),
 
     tree: (server: string, repo: string, rev: string, path: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "rev", rev, "tree", path], queryFn: ({ signal }) => api.tree(server, repo, rev, path, signal) }),

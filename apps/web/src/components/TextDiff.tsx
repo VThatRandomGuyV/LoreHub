@@ -1,0 +1,171 @@
+/**
+ * A text diff of one changed file, on demand (design
+ * docs/design/semantic-diff-integration.md, section 9.5). Opening it fetches the two versions
+ * of that file and nothing else. It does not depend on the semantic report. The diff itself is
+ * made by lib/textdiff.ts.
+ */
+import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
+import { Link } from "react-router";
+import type { ChangedPath } from "@lorehub/api-types";
+import { formatSize } from "../lib/format.ts";
+import { plural, textDiffSides } from "../lib/report.ts";
+import { routes } from "../lib/routes.ts";
+import { hasBidiControls, visibleMessage } from "../lib/text.ts";
+import { diffText, TEXT_DIFF_LIMITS, type DiffRow, type Hunk, type TextDiff } from "../lib/textdiff.ts";
+import { useBlob, useIdentityAgreement } from "../queries.ts";
+import { ErrorView, Loading } from "./States.tsx";
+
+/** Diff lines put on the page before "Show all". */
+export const INITIAL_ROWS = 500;
+
+interface Side { rev: string; path: string }
+interface Context { server: string; repo: string; branch: string | null; repositoryId: string; label: string }
+
+/** "Show text diff" for one changed path. Nothing when there are no two versions to compare. */
+export function TextDiffToggle({ change, base, revision, ...context }: Context & { change: ChangedPath; base: string | null; revision: string }) {
+  const [open, setOpen] = useState(false);
+  const panel = useId();
+  const sides = textDiffSides(change, base, revision);
+  if (!sides) return null;
+  return (
+    <div className="mt-1 font-sans text-sm">
+      <button type="button" aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)} className="rounded text-xs text-blue-700 hover:underline">
+        {open ? "Hide text diff" : "Show text diff"}{" "}<span className="sr-only">of {context.label}</span>
+      </button>
+      <div id={panel}>{open && <FileTextDiff {...sides} {...context} />}</div>
+    </div>
+  );
+}
+
+function FileTextDiff({ server, repo, branch, repositoryId, label, before, after }: Context & { before: Side; after: Side }) {
+  const oldBlob = useBlob(server, repo, before.rev, before.path);
+  const newBlob = useBlob(server, repo, after.rev, after.path);
+  // Both versions must come from the repository whose changed paths are on screen.
+  const oldConflict = useIdentityAgreement(server, repo, repositoryId, oldBlob.data?.repositoryId);
+  const newConflict = useIdentityAgreement(server, repo, repositoryId, newBlob.data?.repositoryId);
+  const conflict = oldConflict ?? newConflict;
+  if (conflict) return <ErrorView error={conflict} />;
+
+  const link = (side: Side, text: string) => <Link to={routes.blob(server, repo, side.rev, side.path, branch)} className="text-blue-700 hover:underline">{text}</Link>;
+  const links = <p className="mt-1 text-xs">Open {link(before, "the version before")} or {link(after, "the version after")}.</p>;
+  const failed = oldBlob.isError ? oldBlob : newBlob.isError ? newBlob : null;
+  if (failed) return <div className="mt-2"><ErrorView error={failed.error} onRetry={() => void failed.refetch()} />{links}</div>;
+  if (!oldBlob.data || !newBlob.data) return <Loading label="Reading both versions…" />;
+  return (
+    <div className="mt-2">
+      <DiffOfBytes before={oldBlob.data.bytes} after={newBlob.data.bytes} label={label} />
+      {links}
+    </div>
+  );
+}
+
+function DiffOfBytes({ before, after, label }: { before: Uint8Array; after: Uint8Array; label: string }) {
+  const diff = useMemo(() => diffText(before, after, { hasBidi: hasBidiControls }), [before, after]);
+  switch (diff.kind) {
+    case "identical": return <Note>Identical bytes</Note>;
+    case "binary": return <Note>Binary file; no text diff</Note>;
+    case "too-large":
+      return <Note>Too large for an inline diff (over {diff.reason === "bytes" ? formatSize(TEXT_DIFF_LIMITS.maxBytes) : plural(TEXT_DIFF_LIMITS.maxInputLines, "line")})</Note>;
+    case "too-complex":
+      return <Note>{diff.reason === "lines" ? `Too large for an inline diff (over ${plural(TEXT_DIFF_LIMITS.maxLines, "line")} from the first change to the last)` : "Too many changes for an inline diff"}</Note>;
+    case "diff": return <ShownDiff diff={diff} label={label} />;
+  }
+}
+
+const Note = ({ children }: { children: ReactNode }) => <p className="rounded-md border border-dashed border-neutral-300 px-3 py-2 text-neutral-600">{children}</p>;
+
+type Shown = Extract<TextDiff, { kind: "diff" }>;
+
+/** The changes that are not in the text of any line, each in words. */
+function otherChanges({ bom, eol, finalNewline }: Shown): string[] {
+  const notes: string[] = [];
+  if (bom) notes.push(`Byte order mark ${bom}`);
+  if (eol) {
+    const where = `${eol.examples.length < eol.count ? "for example " : ""}${eol.examples.length === 1 ? "line" : "lines"} ${eol.examples.join(", ")}`;
+    notes.push(`Line endings changed on ${plural(eol.count, "line")} (${eol.change}): ${where}`);
+  }
+  if (finalNewline) notes.push(`Final newline ${finalNewline}`);
+  return notes;
+}
+
+function onlyOther({ bom, eol, finalNewline }: Shown): string {
+  const what = [...(eol ? ["line endings"] : []), ...(finalNewline ? ["the final newline"] : []), ...(bom ? ["the byte order mark"] : [])];
+  return `No changes to the text: only ${new Intl.ListFormat("en").format(what)} changed`;
+}
+
+function ShownDiff({ diff, label }: { diff: Shown; label: string }) {
+  const [all, setAll] = useState(false);
+  const limit = all ? diff.shownRows : Math.min(INITIAL_ROWS, diff.shownRows);
+  const notes = otherChanges(diff);
+  let left = limit;
+  const hunks = diff.hunks.map(hunk => {
+    const rows = hunk.rows.slice(0, left);
+    left -= rows.length;
+    return { hunk, rows };
+  }).filter(h => h.rows.length > 0);
+  return (
+    <>
+      {!diff.textChanged && <p className="mb-1 font-medium">{onlyOther(diff)}</p>}
+      {notes.length > 0 && <ul className="mb-1 list-disc pl-5 text-xs text-neutral-700">{notes.map(n => <li key={n}>{n}</li>)}</ul>}
+      {diff.bidi && (
+        <p role="note" className="mb-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+          This file contains bidirectional Unicode control characters, which can make text read differently than it is stored. They are written out below.
+        </p>
+      )}
+      {hunks.length > 0 && (
+        <>
+          <p className="mb-1 text-xs text-neutral-600">{plural(diff.addedLines, "line")} added, {plural(diff.removedLines, "line")} removed</p>
+          <div tabIndex={0} role="region" aria-label={`Text diff of ${label}`} className="overflow-x-auto rounded-md border border-neutral-200">
+            <table className="w-full border-collapse font-mono text-[13px] leading-5">
+              <thead className="sr-only"><tr><th>Line before</th><th>Line after</th><th>Change</th><th>Text</th></tr></thead>
+              <tbody>{hunks.map(({ hunk, rows }, i) => <HunkRows key={i} hunk={hunk} rows={rows} />)}</tbody>
+            </table>
+          </div>
+          {limit < diff.shownRows && (
+            <p className="mt-1">Showing {limit} of {diff.shownRows} diff lines. <button type="button" onClick={() => setAll(true)} className="rounded text-blue-700 hover:underline">Show all</button></p>
+          )}
+          {diff.shownRows < diff.totalRows && <p className="mt-1 text-amber-950">The diff is cut: it has {diff.totalRows} lines, and only the first {diff.shownRows} can be shown.</p>}
+        </>
+      )}
+    </>
+  );
+}
+
+const ROW: Record<DiffRow["type"], { marker: string; word: string; className: string }> = {
+  context: { marker: "", word: "", className: "" },
+  removed: { marker: "−", word: "removed", className: "bg-red-50" },
+  added: { marker: "+", word: "added", className: "bg-green-50" },
+};
+
+const lineNumber = "w-px px-2 text-right align-top text-neutral-500 select-none";
+
+function HunkRows({ hunk, rows }: { hunk: Hunk; rows: DiffRow[] }) {
+  return (
+    <>
+      <tr className="bg-neutral-50 text-neutral-600">
+        <td colSpan={4} className="px-3 py-0.5">{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`}</td>
+      </tr>
+      {rows.map((r, i) => {
+        const { marker, word, className } = ROW[r.type];
+        return (
+          <Fragment key={i}>
+            <tr className={className} data-row={r.type}>
+              <td className={lineNumber}>{r.oldLine}</td>
+              <td className={lineNumber}>{r.newLine}</td>
+              <td className="w-px px-1 align-top"><span aria-hidden="true">{marker}</span><span className="sr-only">{word}</span></td>
+              <td dir="ltr" className="pr-3 whitespace-pre">
+                {visibleMessage(r.text)}{r.cutChars > 0 && <span className="text-neutral-500">… ({plural(r.cutChars, "more character")})</span>}
+              </td>
+            </tr>
+            {r.noNewline && (
+              <tr className={className}>
+                <td colSpan={3} />
+                <td className="pr-3 text-neutral-600">\ No newline at end of file</td>
+              </tr>
+            )}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}

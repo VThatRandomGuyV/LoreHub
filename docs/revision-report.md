@@ -1,0 +1,210 @@
+# Semantic reports and text diffs on the revision page
+
+The revision page shows what a commit changed inside its files. This is step 3
+of section 15 in
+[design/semantic-diff-integration.md](design/semantic-diff-integration.md), the
+approved design. The page only reads reports. It never makes one, and there is
+no button that starts it ([report-generator.md](report-generator.md) does,
+[report-api.md](report-api.md) serves them).
+
+![A revision with its semantic report](images/revision-report.png)
+
+## The details come first
+
+- **The revision's details** decide which files changed. They come first and
+  never wait for the report.
+- **The report** only adds to a changed file it agrees with.
+
+| Check | If it fails |
+|---|---|
+| The report and the details have the same repository id | The conflict page replaces everything. Nothing of either is shown. |
+| The report compared against the same base revision | The report is not used: "compared against a different revision" |
+| A report entry has the same kind, path and previous path as a changed path | The entry is listed in a warning and not used |
+| The entry and the changed path agree on whether the content changed | That file shows "the report contradicts this revision's details" |
+| A changed path is listed only once | Its entry is not used, because it could belong to either |
+
+The response itself is checked before any of this (`src/lib/api.ts`): its
+shape, its revision, that coverage adds up, that counts fit, that each code
+fits its status, and that no entry appears twice. A response that fails is an
+error in the panel.
+
+## The panel
+
+| State | What you see |
+|---|---|
+| Loading | "Looking for a semantic report…", in the panel only |
+| Available | Processor, time, generation id, coverage, warnings, "Reload report" |
+| Missing | "No semantic report for this revision", how to make one, "Check again" |
+| Invalid | Why it can't be used, "Check again" |
+| API error | The usual error box, inside the panel |
+| Different repository | The conflict page |
+
+"Partial" and "not proof that nothing changed" appear whenever some file was
+not compared completely. That includes reports whose own status is `ok` but
+that contain unsupported files.
+
+**The command.** The repository's name is untrusted text that people copy into
+a shell. It is filled in only if it has nothing but letters, digits, `.`, `_`
+and `-`. Otherwise the command has a placeholder.
+
+## Each file
+
+Every outcome is worded from its code, never from stored text
+(`outcome` in `src/lib/report.ts`). Three rules hold for all of them:
+
+- Only a complete comparison can say that nothing changed.
+- Limits read as "Not compared", never as "Failed".
+- A file without an entry says "Not in the report".
+
+The first three changes and warnings are on the page right away. "Show details"
+adds the rest, 200 events at first. Changes are grouped for reading:
+
+| File | Groups |
+|---|---|
+| Blueprint | Class, Variables, Components, Graphs, then one group per graph |
+| Blackboard | Keys, Properties |
+| Both | "Other changes" for kinds the page doesn't know |
+
+A graph's group is found by its id. Two graphs with one name stay apart, and
+their titles get a short id. Every change has a text marker (`+` `−` `→` `~`),
+and a word for screen readers.
+
+If the API left events out, the page says how many it got and how many exist.
+
+## When a report is looked up
+
+- On every entry to the page, back and forward included.
+- When you choose "Reload report", "Check again" or "Try again".
+- Never otherwise. There is no polling, and focus or reconnect does nothing.
+
+After a reload the panel says what happened: the same report, a replaced one
+(with both generation ids), a new one, or none. If the reload fails, the page
+keeps what it had and says that it may be out of date.
+
+Each entry has its own cache key (`useEntry`), and the answer is dropped when
+the page is left. Starting over drops it with everything else about the
+repository. An answer that was on its way is refused, as for every request
+([web-app.md](web-app.md), Repository identity).
+
+## Text diffs
+
+"Show text diff" is offered for modified files, and for moved or copied files
+whose content changed. Opening one reads that file's two versions, and nothing
+else. A moved file's old version is read at its previous path. Text diffs work
+without a report.
+
+`src/lib/textdiff.ts` makes the diff, in this order:
+
+1. **Size in bytes**, before looking at any content.
+2. **Identical bytes.**
+3. **Binary** (a NUL byte), then the **number of lines**, both on raw bytes.
+4. **Byte order mark**, then decoding (strict UTF-8, in 64 KiB pieces), then
+   splitting into lines.
+5. **Common start and end** are taken off. What is left goes through Myers'
+   algorithm.
+6. **Hunks** with three lines of context, cut to the output limit.
+
+Line endings never make a line count as changed. They are counted next to the
+diff. A missing final newline does make the last line a change, as in git.
+Byte order marks are reported on their own. If only such things changed, the
+page says "No changes to the text: only …".
+
+| Limit | Value | Past it |
+|---|---|---|
+| Bytes per side | 2 MiB | "Too large for an inline diff" |
+| Lines per side, before decoding | 50,000 | "Too large for an inline diff" |
+| Lines per side, after the common start and end | 10,000 | "Too large for an inline diff" |
+| Lines removed plus added | 2,000 | "Too many changes for an inline diff" |
+| Search memory | 2,003,001 numbers (8 MB) | "Too many changes for an inline diff" |
+| Time | 150 ms | "Too many changes for an inline diff" |
+| Output | 4,000 lines, 1,000,000 characters | The diff is cut, and says so |
+| One line | 2,000 characters | Cut, with a count |
+| On the page at first | 500 lines | "Show all" |
+
+**The time limit is not a hard guarantee.** Every loop reads the clock after at
+most 4,096 units of work, in every step: comparing bytes, counting, decoding,
+splitting, preparing, searching, going back, and output. But one built-in call
+can't be stopped halfway: looking for a NUL byte or a bidirectional character,
+decoding one piece, or comparing or hashing one line. The byte limit is what
+bounds those. Putting the rows on the page comes after the diff and isn't part
+of the 150 ms.
+
+## Untrusted text
+
+Everything from the repository is shown as plain text. Invisible and
+direction-changing characters are written out as `‹U+XXXX›`, in events, names,
+warnings and also in diff lines. A diff with direction-changing characters gets
+a warning.
+
+## Measurements
+
+Measured on 2026-12-03 with `scripts/report-browser-check.ts`: one Windows 11
+PC, headless Chrome, Node 22.12. These are single runs, not promises.
+
+**Real report.** Sandbox Lore server, `lorehub-test` revision 2, 9 files.
+
+| What | Result |
+|---|---|
+| Report lookup in the page, 5 lookups | 11 to 19 ms |
+| Repeat lookup (API cache), median of 10 | 16 ms |
+| Repository list alone, median of 10 | 16 ms |
+| Parsing the response | 0.006 ms |
+| Report size on disk, and as sent | 6,912 bytes, 3,164 bytes |
+| Making the report (whole process) | about 1.2 s |
+| Text diff of the edited file, with both reads | 83 ms |
+
+Almost all of a lookup is the repository list that every lookup asks for.
+
+**Made-up data near the limits.** A fake API, so this says nothing about Lore.
+
+| What | Result |
+|---|---|
+| Report of 3.91 MiB with 2,000 files: parsing in the page | 9.9 ms |
+| The same report: parsing and all checks (Node) | 32 to 57 ms |
+| Longest pauses while that page loaded | 80, 245 and 178 ms |
+| Opening a file with 1,000 events, then showing all | 145 ms, 174 ms |
+| Text diff, 10,000 lines, 1,800 edits: click to shown | 298 ms |
+| The same diff: showing all its rows | 342 ms |
+
+**The text diff alone.** Node, median and worst of 15 runs.
+
+| What | Median | Worst |
+|---|---|---|
+| 200 lines, one changed | 0.3 ms | 0.9 ms |
+| 10,000 lines, 1,800 edits | 33 ms | 40 ms |
+| 1,000 lines, all replaced (2,000 edits) | 23 ms | 26 ms |
+| 9,000 lines, all replaced (stopped by the edit limit) | 42 ms | 43 ms |
+| About 2 MiB in 30,000 lines, one changed | 29 ms | 41 ms |
+| 2 MiB in one line | 29 ms | 31 ms |
+
+## Files and tests
+
+| File | Role |
+|---|---|
+| `src/lib/report.ts` | Matching, wording, grouping, the command |
+| `src/lib/textdiff.ts` | The text diff |
+| `src/components/ReportPanel.tsx` | The panel |
+| `src/components/SemanticDetails.tsx` | One file's outcome, changes and warnings |
+| `src/components/TextDiff.tsx` | Reading the two versions, showing the diff |
+| `src/pages/Revision.tsx` | The page |
+
+| Test | Covers |
+|---|---|
+| `test/report.test.ts` | Response checks, matching, wording, groups, cache, late answers |
+| `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
+| `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |
+| `test/ui/text-diff.test.tsx` | Criterion 26, in the rendered app |
+| `scripts/report-browser-check.ts` | Criterion 27, in a real browser, against a Lore server. Not part of `npm test` |
+
+## Known limits
+
+- **One thread.** The diff and the report's checks run on the page's main
+  thread.
+- **Long commits.** All changed paths are on the page at once. Only the events
+  and diff lines inside them are limited.
+- **Blackboard or Blueprint.** If the API left the asset class out, the page
+  decides by the kinds of events it got.
+- **Added and removed graphs** share one "Graphs" group, because the API sends
+  no graph id with such an event.
+- **Windows only.** Chrome was used on Windows. See the PR for what ran on
+  Linux.

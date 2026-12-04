@@ -97,6 +97,18 @@ export class RepositoryIdentities {
     }
   }
 
+  /**
+   * Records a conflict between two pieces of data already on hand that should describe the
+   * same repository, such as a report lookup and the revision's details (F020). check() sees
+   * most of these; this one doesn't depend on which id was seen first, or on any being recorded.
+   */
+  recordConflict(server: string, repo: string, expected: string, actual: string): void {
+    const k = key(server, repo);
+    if (expected === actual || this.#conflicts.has(k)) return;
+    this.#conflicts.set(k, new IdentityMismatchError(server, repo, expected, actual));
+    this.#notify();
+  }
+
   get(server: string, repo: string): string | undefined {
     return this.#ids.get(key(server, repo));
   }

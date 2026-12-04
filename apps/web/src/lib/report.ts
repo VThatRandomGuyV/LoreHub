@@ -1,0 +1,300 @@
+/**
+ * What the revision page makes of a semantic report (design
+ * docs/design/semantic-diff-integration.md, sections 4.2 and 9.1 to 9.3): whether it belongs
+ * to the revision on screen, which entry belongs to which changed path, how each outcome is
+ * worded, and how events are grouped. Pure: no DOM, no React.
+ *
+ * The revision's own details are authoritative. A report only ever adds to a changed path it
+ * agrees with; nothing is taken from it otherwise.
+ */
+import type {
+  ChangedPath, ChangeKind, InvalidReason, ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionDetail, RevisionReport,
+  SemanticDiff, SemanticEvent,
+} from "@lorehub/api-types";
+import { formatSize } from "./format.ts";
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+// ---------------------------------------------------------------- reconciliation
+
+type EntryId = Pick<ChangedPath, "kind" | "path" | "previousPath">;
+
+/** The match key of design section 9.2: (kind, path, previousPath). */
+export const entryKey = (c: EntryId): string => JSON.stringify([c.kind, c.path, c.previousPath ?? null]);
+
+/** What the report says about one changed path. */
+export type EntryMatch =
+  | { state: "matched"; file: ReportFile }
+  | { state: "absent" }
+  /** The report has an entry, but it contradicts the revision's details. It is not used. */
+  | { state: "disagrees" };
+
+export type Reconciled =
+  | { state: "missing"; otherProcessorVersions: string[] }
+  | { state: "invalid"; reason: InvalidReason | "different_base" }
+  | {
+    state: "available";
+    report: RevisionReport;
+    entry(change: ChangedPath): EntryMatch;
+    /** Report entries that belong to no changed path. Shown as a warning, never merged. */
+    unmatched: ReportFile[];
+    /** Changed paths whose report entry contradicts the revision's details. */
+    disagreeing: ChangedPath[];
+    /** Changed paths without a report entry. */
+    absent: ChangedPath[];
+  };
+
+/** A lookup held against the revision's details. The caller has already compared the repository ids. */
+export function reconcile(detail: RevisionDetail, lookup: ReportLookup): Reconciled {
+  if (lookup.state === "missing") return { state: "missing", otherProcessorVersions: lookup.otherProcessorVersions };
+  if (lookup.state === "invalid") return { state: "invalid", reason: lookup.reason };
+  const { report } = lookup;
+  if (report.base !== detail.base) return { state: "invalid", reason: "different_base" };
+
+  const files = new Map(report.files.map(f => [entryKey(f), f]));
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>(); // listed twice in the details: no telling which one the entry is about
+  for (const c of detail.changes) {
+    const key = entryKey(c);
+    if (seen.has(key)) ambiguous.add(key);
+    seen.add(key);
+  }
+  const entry = (change: ChangedPath): EntryMatch => {
+    const key = entryKey(change);
+    const file = files.get(key);
+    if (!file) return { state: "absent" };
+    return ambiguous.has(key) || file.contentChanged !== change.contentChanged ? { state: "disagrees" } : { state: "matched", file };
+  };
+  return {
+    state: "available",
+    report,
+    entry,
+    unmatched: report.files.filter(f => !seen.has(entryKey(f))),
+    disagreeing: detail.changes.filter(c => entry(c).state === "disagrees"),
+    absent: detail.changes.filter(c => entry(c).state === "absent"),
+  };
+}
+
+// ---------------------------------------------------------------- wording
+
+export const INVALID_WORDING: Record<InvalidReason | "different_base", string> = {
+  too_large: "The stored report is larger than LoreHub reads.",
+  not_regular_file: "The stored report is not a regular file.",
+  store_link: "The report store contains a link where a folder or file should be.",
+  store_untrusted: "The report store's folders are not safe to read from.",
+  changed_while_reading: "The report changed while it was being read. Checking again may help.",
+  malformed_json: "The stored report is not valid JSON.",
+  wrong_schema: "The stored report has a format this version of LoreHub does not read.",
+  key_mismatch: "The stored report belongs to a different repository, revision or processor version.",
+  baseline_mismatch: "The stored report names a baseline that does not fit its own revision.",
+  status_not_storable: "The stored report has a status that can't be shown.",
+  inconsistent_entries: "The stored report contradicts itself.",
+  too_large_to_show: "The stored report lists too many files to show.",
+  unreadable: "The stored report could not be read.",
+  different_base: "The report compared against a different revision.",
+};
+
+/** Reasons where generating the report again can help. */
+export const REPLACEABLE: ReadonlySet<InvalidReason | "different_base"> = new Set<InvalidReason | "different_base">([
+  "too_large", "malformed_json", "wrong_schema", "key_mismatch", "baseline_mismatch", "status_not_storable", "inconsistent_entries", "different_base",
+]);
+
+/**
+ * How an outcome is marked. Always shown as text too, never by colour alone.
+ * `none` is used only when a complete comparison found nothing.
+ */
+export type Tone = "changes" | "none" | "partial" | "not-compared" | "failed" | "neutral";
+
+export interface Outcome { tone: Tone; text: string }
+
+const count = (s: SemanticDiff) => plural(s.eventCount, "change");
+
+function diffedOutcome(semantic: SemanticDiff): Outcome {
+  if (semantic.status === "partial") return { tone: "partial", text: `Partial: ${count(semantic)} found; some data could not be decoded` };
+  if (semantic.eventCount > 0) return { tone: "changes", text: count(semantic) };
+  if (semantic.identical === true) return { tone: "none", text: "No changes" };
+  if (semantic.identical === false) return { tone: "none", text: "No semantic changes (bytes differ in data LoreHub does not compare)" };
+  // The handler listed no events and did not say whether the bytes are the same: claim nothing.
+  return { tone: "neutral", text: "Compared; no change events were recorded" };
+}
+
+const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
+  added: () => ({ tone: "neutral", text: "Added" }),
+  removed: () => ({ tone: "neutral", text: "Removed" }),
+  unchanged: f => ({
+    tone: "neutral",
+    text: f.kind === "moved" || f.kind === "copied" ? `${f.kind === "moved" ? "Moved" : "Copied"} from ${f.previousPath ?? ""}, content unchanged` : "Content unchanged",
+  }),
+  no_handler: () => ({ tone: "not-compared", text: "Not compared: no semantic diff for this file type" }),
+  handler_unsupported: f => {
+    const identical = f.semantic?.identical ?? null;
+    const bytes = identical === null ? "whether the bytes differ was not recorded" : identical ? "the bytes are identical" : "the bytes differ";
+    return { tone: "not-compared", text: `Not supported: ${f.semantic?.assetClass ?? "this asset type"} (${bytes})` };
+  },
+  file_limit: () => ({ tone: "not-compared", text: "Not compared: over this report's file limit" }),
+  size_limit: () => ({ tone: "not-compared", text: "Not compared: larger than this report's size limit" }),
+  size_unknown: () => ({ tone: "not-compared", text: "Not compared: the file's size could not be determined, so it was not read" }),
+  read_failed: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
+  no_content: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
+  handler_threw: () => ({ tone: "failed", text: "Failed: the file could not be read as a supported Unreal package" }),
+  handler_error: () => ({ tone: "failed", text: "Failed: the file could not be read as a supported Unreal package" }),
+  malformed_output: () => ({ tone: "failed", text: "Failed: the stored result is malformed" }),
+};
+
+/** One report entry, worded by its code and never by stored free text (section 9.2). May contain repository names: show it through visibleName. */
+export function outcome(file: ReportFile): Outcome {
+  if (file.code !== null) return BY_CODE[file.code](file);
+  return file.semantic ? diffedOutcome(file.semantic) : { tone: "failed", text: "Failed: the stored result is malformed" };
+}
+
+export const ABSENT: Outcome = { tone: "not-compared", text: "Not in the report" };
+export const DISAGREES: Outcome = { tone: "not-compared", text: "Not shown: the report contradicts this revision's details for this file" };
+
+/** Coverage in words: one part per kind of outcome that occurs. */
+export function coverageParts(c: ReportCoverage): string[] {
+  const parts: Array<[number, string]> = [
+    [c.diffed, "compared"],
+    [c.partial, "partly compared"],
+    [c.unsupported, "not supported"],
+    [c.limited, "not compared because of limits"],
+    [c.error, "failed or unreadable"],
+    [c.skipped, "with nothing to compare (added, removed or unchanged)"],
+  ];
+  return parts.filter(([n]) => n > 0).map(([n, text]) => `${n} ${text}`);
+}
+
+/** Some changed file was not, or not completely, compared: a short list of changes proves nothing. */
+export const coverageIncomplete = (r: RevisionReport): boolean =>
+  r.status === "partial" || r.coverage.partial + r.coverage.unsupported + r.coverage.error + r.coverage.limited > 0;
+
+export const limitsText = (r: RevisionReport): string =>
+  `${plural(r.coverage.limited, "file was", "files were")} not compared because of this report's limits (${plural(r.limits.maxHandledFiles, "file")}, ${formatSize(r.limits.maxFileBytes)} per file)`;
+
+/** Names that mean the same thing in every shell, so that a copied command can't run anything else. */
+const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+/**
+ * The generation command (section 9.1). The Lore URL and the store are placeholders: the
+ * browser knows neither. A repository name that a shell could read as something else is
+ * a placeholder too (`nameLeftOut`), because it is untrusted text that gets copied.
+ */
+export function generateCommand(repo: string, repositoryId: string, revision: string): { command: string; nameLeftOut: boolean } {
+  const nameLeftOut = !PLAIN_NAME.test(repo);
+  const command = `npm run lore -- report --url lore://<host>:<port>/${nameLeftOut ? "<repository>" : repo} --repository-id ${repositoryId} --revision ${revision} --store <reports directory>`;
+  return { command, nameLeftOut };
+}
+
+// ---------------------------------------------------------------- events
+
+/** Events listed before "Show all" (section 8). */
+export const INITIAL_EVENTS = 200;
+/** Events shown under a changed path before anything is expanded. */
+export const PREVIEW_EVENTS = 3;
+
+export interface EventGroup { key: string; title: string; graphId: string | null; events: SemanticEvent[] }
+
+/** Text markers, so that meaning never depends on colour. An unknown op gets a dot and its own name. */
+export function opMarker(op: string): { marker: string; word: string } {
+  switch (op) {
+    case "added": return { marker: "+", word: "added" };
+    case "removed": return { marker: "−", word: "removed" };
+    case "renamed": return { marker: "→", word: "renamed" };
+    case "rewired": return { marker: "→", word: "rewired" };
+    case "changed": return { marker: "~", word: "changed" };
+    default: return { marker: "•", word: op };
+  }
+}
+
+const BLACKBOARD_CLASS = "BlackboardData";
+
+/** Whether a file's events read as a Blackboard's. The class is display text and can be missing from a cut response. */
+function isBlackboard(semantic: SemanticDiff): boolean {
+  if (semantic.assetClass !== null) return semantic.assetClass === BLACKBOARD_CLASS;
+  return semantic.events.some(e => e.kind === "key" || e.kind === "blackboard");
+}
+
+/** The fixed groups, in the order they are shown; graph groups come between "graphs" and "other". */
+const FIXED_GROUPS = ["keys", "properties", "class", "variables", "components", "graphs"] as const;
+type FixedGroup = typeof FIXED_GROUPS[number] | "other";
+const TITLES: Record<FixedGroup, string> = {
+  keys: "Keys", properties: "Properties", class: "Class", variables: "Variables", components: "Components", graphs: "Graphs", other: "Other changes",
+};
+
+function fixedGroup(kind: string, blackboard: boolean): FixedGroup {
+  switch (kind) {
+    case "key": return "keys";
+    case "blackboard": return "properties";
+    case "asset": case "default": case "property": return blackboard ? "properties" : "class";
+    case "blueprint": case "interface": return "class";
+    case "variable": return "variables";
+    case "component": return "components";
+    // A graph itself added, removed or renamed: such an event names no graph it is in.
+    case "graph": return "graphs";
+    default: return "other";
+  }
+}
+
+const SHORT_ID = 8;
+
+/**
+ * The first `shown` events, grouped for reading (section 9.3). Within a group they keep the
+ * differ's order. Graph groups are keyed by graph id and follow the differ's order of graphs;
+ * a name that more than one graph has, or that is empty, is labelled with a short id.
+ */
+export function groupEvents(semantic: SemanticDiff, shown: number): EventGroup[] {
+  const blackboard = isBlackboard(semantic);
+  const fixed = new Map<FixedGroup, SemanticEvent[]>();
+  const graphs = new Map<string, SemanticEvent[]>();
+  const push = <K>(map: Map<K, SemanticEvent[]>, key: K, e: SemanticEvent) => {
+    const list = map.get(key);
+    if (list) list.push(e);
+    else map.set(key, [e]);
+  };
+  // Names come from every event that was sent, so a label doesn't change with "Show all".
+  const names = new Map<string, string>();
+  for (const e of semantic.events) if (e.graph && !names.has(e.graph.id)) names.set(e.graph.id, e.graph.name);
+  for (const e of semantic.events.slice(0, shown)) {
+    if (e.graph) push(graphs, e.graph.id, e);
+    else push(fixed, fixedGroup(e.kind, blackboard), e);
+  }
+
+  const sameName = new Map<string, number>();
+  for (const name of names.values()) sameName.set(name, (sameName.get(name) ?? 0) + 1);
+  const ids = [...names.keys()];
+  const shortId = (id: string) => {
+    let length = SHORT_ID;
+    while (length < id.length && ids.some(other => other !== id && other.startsWith(id.slice(0, length)))) length += SHORT_ID;
+    return id.slice(0, length);
+  };
+  const graphTitle = (id: string) => {
+    const name = names.get(id)!;
+    const repeated = sameName.get(name)! > 1;
+    if (name === "") return `Graph without a name (id ${shortId(id)})`;
+    return repeated ? `Graph ${name} (id ${shortId(id)})` : `Graph ${name}`;
+  };
+
+  const groups: EventGroup[] = [];
+  const addFixed = (key: FixedGroup) => {
+    const events = fixed.get(key);
+    if (events) groups.push({ key, title: TITLES[key], graphId: null, events });
+  };
+  for (const key of FIXED_GROUPS) addFixed(key);
+  for (const [id, events] of graphs) groups.push({ key: `graph:${id}`, title: graphTitle(id), graphId: id, events });
+  addFixed("other");
+  return groups;
+}
+
+/** Graphs with changes of which no event was sent. */
+export function graphsNotSent(semantic: SemanticDiff): number {
+  const sent = new Set(semantic.events.flatMap(e => (e.graph ? [e.graph.id] : [])));
+  return semantic.graphIds.filter(id => !sent.has(id)).length;
+}
+
+// ---------------------------------------------------------------- text diffs
+
+/** The two versions a text diff compares, or null when there is nothing to compare (section 9.5). */
+export function textDiffSides(change: ChangedPath, base: string | null, revision: string): { before: { rev: string; path: string }; after: { rev: string; path: string } } | null {
+  const offered: Record<ChangeKind, boolean> = { modified: true, moved: change.contentChanged, copied: change.contentChanged, added: false, removed: false };
+  if (base === null || !offered[change.kind]) return null;
+  return { before: { rev: base, path: change.previousPath ?? change.path }, after: { rev: revision, path: change.path } };
+}

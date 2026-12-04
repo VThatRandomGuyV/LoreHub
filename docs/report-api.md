@@ -3,8 +3,8 @@
 The API can look up semantic reports that the generator has already made
 ([report-generator.md](report-generator.md)). This is step 2 of section 15 in
 [design/semantic-diff-integration.md](design/semantic-diff-integration.md), the
-approved design. The web page that shows reports is step 3 and doesn't exist
-yet.
+approved design. The web page that shows reports is step 3
+([revision-report.md](revision-report.md)).
 
 The API only reads. No request makes a report, starts a process, or parses an
 Unreal file.
@@ -56,8 +56,8 @@ The exact cause goes to the server's log only.
 older one. The cache and the sharing of one read between lookups both use the
 file's identity from step 4, not just its name.
 
-**For the future page.** `repositoryId` in the answer is the id from step 2. The
-page must compare it with the id of the revision details it shows, because those
+**For the page.** `repositoryId` in the answer is the id from step 2. The page
+compares it with the id of the revision details it shows, because those
 still come through the 30-second map (design section 4.2).
 
 ## What is sent

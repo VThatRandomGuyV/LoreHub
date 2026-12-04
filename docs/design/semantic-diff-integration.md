@@ -4,8 +4,9 @@ Status: **Approved by the owner on 2026-12-01: SD-1–SD-8 and SD-10–SD-12.
 SD-9 (HTTP-triggered generation) stays deferred.** Revised after the review of
 PR #11 (F018–F025). Step 1 of section 15 (the generator) is implemented; see
 section 16 and [../report-generator.md](../report-generator.md). Step 2 (the
-API) is implemented; see section 17 and [../report-api.md](../report-api.md).
-The UI step is not implemented.
+API) is implemented; see section 17 and [../report-api.md](../report-api.md). Step 3
+(the web page) is implemented; see section 18 and
+[../revision-report.md](../revision-report.md).
 
 - Code baseline: main `324420e` (PR #9), plus the browser follow-ups in PR #11.
 - Decisions marked **SD-n** are requested in section 13. They are not approved
@@ -1030,3 +1031,42 @@ API PR for review.
   `malformed_json`.
 - **Two repositories listed under one name**, or an id that is not 32 hex, is
   `lore_error`.
+
+## 18. Implementation notes (step 3, web)
+
+Where the page differs from, or adds to, the text above. Each is reported in the
+web PR for review.
+
+- **Cache key (section 9.4).** Keyed by the entry to the page instead of the
+  visit alone. A back step that came before the unused query was dropped could
+  show the earlier lookup.
+- **Failed reload (section 9.1).** What was loaded before stays, with the error
+  and a note that it may be out of date.
+- **Contradicting entries (section 9.2).** An entry that matches a changed path
+  but disagrees about `contentChanged`, or whose path the details list twice, is
+  not used, and the file says so.
+- **Response checks.** The client refuses a lookup whose coverage, counts, codes
+  or graph ids don't fit each other, or that lists an entry twice.
+- **Wording added (section 9.2).** `size_unknown`; `unchanged` for a modified file;
+  `diffed` with no events and `identical: null`, which claims nothing.
+- **Preview (section 9.3).** The first three events and warnings of a file are
+  shown before it is opened.
+- **Graphs (section 9.3).** Events about a graph itself carry no graph id in the
+  response, so they share one "Graphs" group. `object` events are "Other changes".
+- **Op markers (section 9.3).** `rewired` is `→`. An unknown op is `•`.
+- **Command (section 9.1).** A repository name with any character beyond
+  letters, digits, `.`, `_` and `-` becomes a placeholder.
+- **Matching lines (section 9.5).** Two lines are the same if their text is the
+  same *and* both or neither end the file without a line break. The result is
+  what section 9.5 describes, without a special case for the last pair.
+- **Trace memory (section 9.5).** `d + 1` numbers per step instead of `2d + 1`:
+  8 MB at `D = 2,000` instead of 16.
+- **New text limits (section 9.5).** 2 MiB and 50,000 lines per side before
+  decoding; 4,000 rows, 1,000,000 characters and 2,000 characters per row of
+  output; 500 rows on the page at first.
+- **Time (section 9.5).** The clock is read in every loop of every step. It is
+  still not a hard guarantee ([../revision-report.md](../revision-report.md)).
+- **Diff lines (section 9.5).** Invisible characters are written out, as in
+  names.
+- **Text diffs check identity** against the details on screen, besides the
+  registry.
