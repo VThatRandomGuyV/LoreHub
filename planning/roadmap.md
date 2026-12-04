@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-03 · Merged baseline: `82dbb35` (PR #11). PR #12 `655ba49` second-reviewed; merge recommended.
+Last reviewed: 2026-12-03 · Merged baseline: `8a77088` (PR #13). PR #14 `e4cf5d0` first-reviewed; changes requested.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -35,7 +35,7 @@ Owner approved product-first sequencing on 2026-11-30. Build a usable private sa
 Acceptance: navigate a real repository from list to branch to directory/history to revision detail, with actual metadata from Lore and explicit treatment of unsupported operations. No mock data as evidence of integration. Bound requests/results and avoid fetching unrelated file content. Keep the prototype private, restricted to trusted targets, and free of real project data until operational security is addressed.
 
 ## Subsequent milestones (in order; scope/design subject to owner approval)
-- Current: PR #12 generator merged (`784e424`); PR #13 report API open at `c711aa7`, second review recommends merge (F030/F031 resolved). Separate UI/text-diff PR after owner merge and authorization. No HTTP generation or distributed pipeline.
+- Current: PR #13 report API merged (`8a77088`); PR #14 revision-page report UI/text diff open at `e4cf5d0`, first review requests F032 fix. No HTTP generation or distributed pipeline.
 - Measure browsing and report processing latency, memory and metadata needs; add only the persistence/caching needed by observed usage.
 - Durable report jobs and optional remote runner: revisit the existing report-pipeline design proposal, including leases, heartbeats, immutable revision/base and processor-version keys, idempotency, per-file and job resource limits, and interrupted-runner recovery.
 - Automatic revision discovery, deduplication, backfill and reconciliation.
@@ -59,3 +59,6 @@ Review comments, broader Unreal asset/property support, visual graph rendering, 
 
 ## PR #13 second-review status
 Open PR #13 `c711aa7`: F030/F031 resolved at source level; recommend owner merge. Step 3 remains separate: revision-page report panel, identity/baseline/file reconciliation, replacement/refresh and bounded text diff, criteria 21 onward. Start only after merge and owner authorization. No database/runner/automatic discovery added.
+
+## PR #14 first-review status (2026-12-03)
+PR #13 merged as `8a77088`; F030/F031 resolved in merged source. Step 3 PR #14 `e4cf5d0` is the only open PR; targets current main and is mergeable. Criteria 21–27 in scope; criterion 28 remains unauthorized and unrun. **Changes requested (F032):** reload feedback must use reconciled availability, not raw lookup availability; regress valid/missing/wrong-base transitions. Architecture and package scope pass. Do not merge or begin another milestone until re-review and owner decision. Runtime evidence remains implementer-reported. No durable jobs, automatic discovery, database, runner or external exposure authorized.

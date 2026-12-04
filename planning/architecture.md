@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-03 · Merged baseline: `784e424` (PR #12); PR #13 `c711aa7` second-reviewed, merge recommended.
+Last reviewed: 2026-12-03 · Merged baseline: `8a77088` (PR #13); PR #14 `e4cf5d0` first-reviewed, changes requested.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -70,3 +70,6 @@ PR #12 merged into main at `784e424`; owner acceptance of its decisions and auth
 
 ## PR #13 report API (second review)
 Revised head `c711aa7`: F030/F031 resolved at source level; recommend merge for private sandbox. Shared handlerErrorSummary uses own-property lookup in both API and generator; invalid status diagnostics no longer coerce stored values. No architectural change. Step 3 remains separate and owner-authorized only; report identity/baseline/path reconciliation, visit-scoped refresh and bounded text diffs remain review gates. No public exposure or real data before operational gates.
+
+## PR #14 revision page (open, first review)
+PR #13 merged into main at `8a77088`; F030/F031 resolved. PR #14 `e4cf5d0` implements step 3: visit-entry report queries, independent authoritative revision paths, repository-ID and first-parent reconciliation, per-file outcome labels, lazy semantic events and on-demand text diffs via the existing two blob queries. No new dependencies or API/core/generator/SDK boundary changes. F032: reload announcement currently derives generation from raw available lookups even when reconciled state is invalid (wrong base); make it use reconciled usable generations and test transitions. No merge recommendation until correction. Cooperative time/size limits are not hard process or page-wide resource limits; browser main-thread/rendering and aggregate retained data remain follow-ups. Private sandbox only.
