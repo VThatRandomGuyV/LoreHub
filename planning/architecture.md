@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-01 · Merged baseline: `324420e` (PR #9); PR #11 `c5b13e6` second-reviewed, merge recommended, owner decisions pending.
+Last reviewed: 2026-12-03 · Merged baseline: `82dbb35` (PR #11); PR #12 `2bfca0b` changes requested.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -22,7 +22,7 @@ Browser -> minimal LoreHub API -> lore-client -> configured Lore server
 - Start with repository discovery/configuration, branch listing, revision-pinned directory browsing, history and changed paths. Validate SDK capabilities and pagination; avoid N+1 lookups, full hydration and arbitrary client-supplied server URLs or instance paths.
 - Separate metadata queries from heavy report generation. Commit detail may consume existing manually generated reports or later explicitly triggered, bounded subprocess results. Page requests must not block on large binary parsing.
 - Current LoreBrowser uses server/repository-identity-keyed bare clones, serialized creation and a fail-closed directory lock; stale locks require manual recovery. Limits are provisional (8 running, 32 queued, 30 s deadline, 5 MiB blob, 5,000 tree entries). Timed-out native work retains resources until completion; shutdown drains it. Hard cancellation and Linux/authenticated operation remain open.
-- HTTP is no-store. UI caching must distinguish mutable branch heads from pinned revision data; on identity mismatch, prevent mixed cached content and stale in-flight recovery. Merged PR #9 implements visit-scoped mutable metadata, pinned revision caching, conflict registry/route guards, epoch-fenced recovery and byte/name-bound download URLs. F011–F015 addressed in merged browser. F016/F017 resolved in open PR #11; component tests committed there. Identity across reloads and bounded aggregate cache memory remain deferred.
+- HTTP is no-store. UI caching must distinguish mutable branch heads from pinned revision data; on identity mismatch, prevent mixed cached content and stale in-flight recovery. Merged PR #9 implements visit-scoped mutable metadata, pinned revision caching, conflict registry/route guards, epoch-fenced recovery and byte/name-bound download URLs. F011–F015 addressed in merged browser. F016/F017 resolved in merged PR #11; component tests committed there. Identity across reloads and bounded aggregate cache memory remain deferred.
 - Do not add a database or distributed job protocol merely to support this read-only prototype. Measure actual access patterns first. Keep interfaces narrow and test against the real sandbox server.
 - Keep deployment private and trusted; no public access or real project data before security gates.
 
@@ -58,5 +58,7 @@ Repository identity across servers; canonical revision and base resolution; job 
 ## Security and public demo
 Enforce authentication and repository authorization, least privilege, verified TLS and tested backup/restore before using real data. Public mode should expose only explicitly designated content, never administrative APIs or private source data. Private deployment specifics are not part of this public planning branch.
 
-## Proposed semantic report milestone (PR #11; not approved)
-Manual CLI worker -> filesystem report envelope -> read-only API projection -> revision page. No database, queue, runner, automatic discovery, auth, or new parser. Text diffs on demand via existing blob endpoint. Revised design addresses F018–F025; merge and implementation recommended subject to owner approval of SD-1–SD-12 (SD-9 deferred). Reports are replaceable and use per-visit lookups; fresh repository ID resolution, pre-hydration limits, parent-owned worker directories, bounded reads and projection, coded diagnostics, and graph IDs are proposed. Implementation review gates remain. See reviews.md. Native memory and disk limits remain open, not solved by JS heap or post-write file checks.
+## Semantic report milestone (PR #11 design merged; generator open)
+Manual CLI worker -> filesystem report envelope -> read-only API projection -> revision page. No database, queue, runner, automatic discovery, auth, or new parser. Text diffs on demand via existing blob endpoint. Revised design addresses F018–F025; SD-1–SD-8 and SD-10–SD-12 owner approval reported in PR #12 (SD-9 deferred). Reports are replaceable and use per-visit lookups; fresh repository ID resolution, pre-hydration limits, parent-owned worker directories, bounded reads and projection, coded diagnostics, and graph IDs are proposed. Implementation review gates remain. See reviews.md. Native memory and disk limits remain open, not solved by JS heap or post-write file checks.
+
+PR #12 implements generator only: parent-owned work directories, per-key locks, isolated worker, pre-read budgets, coded diagnostics and shared `packages/report-store` (owner acceptance recommended). F026–F029 must be addressed before merge. API/UI not implemented; native memory/disk, OS termination edge cases and target deployment gates remain open.
