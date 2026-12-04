@@ -35,7 +35,7 @@ Owner approved product-first sequencing on 2026-11-30. Build a usable private sa
 Acceptance: navigate a real repository from list to branch to directory/history to revision detail, with actual metadata from Lore and explicit treatment of unsupported operations. No mock data as evidence of integration. Bound requests/results and avoid fetching unrelated file content. Keep the prototype private, restricted to trusted targets, and free of real project data until operational security is addressed.
 
 ## Subsequent milestones (in order; scope/design subject to owner approval)
-- Current: PR #12 generator-only (criteria 1–13) at `655ba49`, second review recommends merge; F026–F029 resolved in open PR. Owner decisions and merge pending. Next: separate read-only report API PR, then UI/text-diff PR, after owner authorization. No HTTP generation or distributed pipeline. See reviews.md.
+- Current: PR #12 generator merged (`784e424`); PR #13 read-only report API open at `66e697a`, changes requested (F030/F031). Re-review before owner merge, then separate UI/text-diff PR after owner authorization. No HTTP generation or distributed pipeline.
 - Measure browsing and report processing latency, memory and metadata needs; add only the persistence/caching needed by observed usage.
 - Durable report jobs and optional remote runner: revisit the existing report-pipeline design proposal, including leases, heartbeats, immutable revision/base and processor-version keys, idempotency, per-file and job resource limits, and interrupted-runner recovery.
 - Automatic revision discovery, deduplication, backfill and reconciliation.
@@ -51,3 +51,8 @@ Private operational details stay outside the public repository. Before real proj
 
 ## Later / not in current milestone
 Review comments, broader Unreal asset/property support, visual graph rendering, multi-engine support, arbitrary builds and general CI orchestration. Full GitHub parity and hosted multi-tenant service are not goals for v1. Keep the standalone differ usable outside Lore.
+
+## Semantic report milestone status (PR #13 review)
+- Merged — PR #12 generator (main `784e424`), F026–F029 resolved at source level; owner acceptance reported in PR #13.
+- Open — PR #13 report API, head `66e697a`, criteria 14–20. First review requests fixes F030/F031, then re-review; not merged/independently runtime verified.
+- Next after owner-approved merge/authorization: separate revision-page UI and text-diff PR, including report/authoritative revision identity, baseline and file reconciliation, visit-scoped refresh and bounded text diff. No DB, queue, runner or automatic discovery in this milestone.

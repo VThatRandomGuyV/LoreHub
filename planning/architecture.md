@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-03 · Merged baseline: `82dbb35` (PR #11); PR #12 `655ba49` second-reviewed, merge recommended.
+Last reviewed: 2026-12-03 · Merged baseline: `784e424` (PR #12); PR #13 `66e697a` first-reviewed, changes requested.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -58,9 +58,12 @@ Repository identity across servers; canonical revision and base resolution; job 
 ## Security and public demo
 Enforce authentication and repository authorization, least privilege, verified TLS and tested backup/restore before using real data. Public mode should expose only explicitly designated content, never administrative APIs or private source data. Private deployment specifics are not part of this public planning branch.
 
-## Semantic report milestone (PR #11 design merged; generator open)
+## Semantic report milestone (PR #11 design and PR #12 generator merged; API open)
 Manual CLI worker -> filesystem report envelope -> read-only API projection -> revision page. No database, queue, runner, automatic discovery, auth, or new parser. Text diffs on demand via existing blob endpoint. Revised design addresses F018–F025; SD-1–SD-8 and SD-10–SD-12 owner approval reported in PR #12 (SD-9 deferred). Reports are replaceable and use per-visit lookups; fresh repository ID resolution, pre-hydration limits, parent-owned worker directories, bounded reads and projection, coded diagnostics, and graph IDs are proposed. Implementation review gates remain. See reviews.md. Native memory and disk limits remain open, not solved by JS heap or post-write file checks.
 
-PR #12 implements generator only: parent-owned work directories, per-key locks, isolated worker, pre-read budgets, coded diagnostics and shared `packages/report-store` (owner acceptance recommended). F026–F029 resolved in revised open PR; merge recommended. Worker handles are unreferenced after failed termination, keys/segments checked at storage boundary, report metadata validated, and rename is the publication boundary. API/UI not implemented; native memory/disk, OS termination edge cases and target deployment gates remain open.
+Merged PR #12 implements generator only: parent-owned work directories, per-key locks, isolated worker, pre-read budgets, coded diagnostics and shared `packages/report-store` (owner acceptance recommended). F026–F029 resolved in revised open PR; merge recommended. Worker handles are unreferenced after failed termination, keys/segments checked at storage boundary, report metadata validated, and rename is the publication boundary. API in open PR #13; UI not implemented; native memory/disk, OS termination edge cases and target deployment gates remain open.
 
 API review gate: use checked store paths, bounded descriptor reads and aggregate resource budgets; validate/project consumed fields, downgrade malformed outputs as designed, reconcile fresh repository identity and revision detail, avoid diagnostics/raw report exposure. Exit 4 now denotes operator intervention (publication may have occurred), pending owner acceptance. Automated process/pipe ownership and crash durability remain operational follow-ups.
+
+## PR #13 report API (open, first review)
+PR #12 merged into main at `784e424`; owner acceptance of its decisions and authorization of step 2 reported in PR #13. PR #13 `66e697a` implements criteria 14–20: fresh repository identity, checked shared report store, descriptor reads, identity-aware single-flight and bounded cache, field-by-field projection and read/parse queue. API only, no parser at runtime or generation endpoint. Changes requested (F030/F031): untrusted status coercion and inherited handler-summary properties can throw instead of returning the defined response. Fix both and test the HTTP boundary. UI reconciliation of report repository ID, baseline and changed paths with revision detail remains step 3; no UI authorization implied. Measured event-loop pause and memory are implementer reports, not hard memory or latency guarantees. Private trusted sandbox only.
