@@ -93,3 +93,6 @@ PR #19 reports owner acceptance of I1–I12 (I3 read-only, I10 HTTP 429 deferred
 
 ## PR #19 — Second review (2026-12-05)
 Recommend N1 (explicit published-with-problems result/exit 4) subject to F050, N2 (strict schema equality and known statistics tolerance) subject to literal filter correction F048, N3 (14 paired races, forced orders and default 20 rounds) accepted as reviewer recommendation; timing-dependent overlap/winner coverage is an acknowledged test portability risk. D7 acceptance gap resolved at source level; prior D1–D6/D8–D10 recommendations stand subject to owner approval. Require explicit trusted backup directory assumptions, no hostile filesystem sandbox. No owner approval inferred.
+
+## PR #19 — Third review (2026-12-05)
+Recommend owner accept D1–D10 and N1–N5 at `d094d0c`. N4 private staging, held descriptor, pre/post-link identity checks and documented trusted destination boundary; N5 exact sqlite_stat1–4 table allowlist (future unknown statistics object refused). N1 exit 4/explicit durability and N2 strict schema validation conditions satisfied; N3 paired race coverage accepted, D7 resolved without broader checker. Use supported patched Node; single production writer. No owner acceptance inferred; merge and Stage 4 separately authorized.

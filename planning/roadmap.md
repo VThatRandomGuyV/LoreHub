@@ -106,3 +106,6 @@ PR #18 merged `8ee84de`; PR #19 sole open PR at `f6cd4b2`, Stage 3 scope passes.
 
 ## PR #19 — Second review (2026-12-05)
 PR #19 revised `5d40ca1`, main `8ee84de`. F046/F049 resolved; F047 normal paths resolved. Changes requested for narrow F048 schema filter and F050 verified backup publication. No additional scheduler feature or Stage 4 work requested. Owner merge and separate authorization only after review; previous deployment and recovery gates unchanged.
+
+## PR #19 — Third review (2026-12-05)
+PR #19 `d094d0c` sole open PR, main `8ee84de`. All F046–F050 resolved at source/test level; recommend owner merge and accept disclosed decisions. After observed merge and separate owner authorization, Stage 4 local protocol, actual filesystem recovery/reconciliation, bounded upload/spool and fenced publication according to approved design §18; settle I10/429 before protocol. Stage 5+ and target deployment remain separate. No real data, scratch push, external exposure or criterion 28 authorization.
