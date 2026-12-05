@@ -39,14 +39,22 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
+/**
+ * Resolves when the child has exited **and its stdout and stderr are closed**. Node may emit
+ * "exit" before the last output written by the child has been read; waiting for "exit" alone lost
+ * the last acknowledgements of a killed stream (seen on Linux), so the test then compared the file
+ * with too short a prefix of calls.
+ */
+const closedOf = new WeakMap<ChildProcess, Promise<void>>();
 function exited(child: ChildProcess): Promise<void> {
-  return child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise(resolve => child.once("exit", () => resolve()));
+  return closedOf.get(child)!;
 }
 
 /** A child in `mode`, with stdout read as lines. */
 function start(mode: string, args: Record<string, unknown>) {
   const child = spawn(process.execPath, [...EXEC_ARGV, CHILD, mode, JSON.stringify(args)], { stdio: ["ignore", "pipe", "pipe"] });
   children.add(child);
+  closedOf.set(child, new Promise(resolve => child.once("close", () => resolve())));
   const lines: string[] = [];
   const waiters: { test: (l: string) => boolean; resolve: (l: string) => void }[] = [];
   let buffered = "";
@@ -66,7 +74,7 @@ function start(mode: string, args: Record<string, unknown>) {
     if (found !== undefined) return resolve(found);
     const timer = setTimeout(() => reject(new Error(`timed out waiting in ${mode}; stderr: ${stderr}`)), ms);
     waiters.push({ test, resolve: l => { clearTimeout(timer); resolve(l); } });
-    child.once("exit", code => { if (!lines.some(test)) { clearTimeout(timer); reject(new Error(`${mode} exited ${code} first; stderr: ${stderr}`)); } });
+    child.once("close", code => { if (!lines.some(test)) { clearTimeout(timer); reject(new Error(`${mode} exited ${code} first; stderr: ${stderr}`)); } });
   });
   const finished = async () => {
     await exited(child);
@@ -254,7 +262,19 @@ describe("processes killed at random points of a stream of calls", () => {
           return false;
         }
       });
-      assert.ok(matches.some(Boolean), `kill ${k} after ack ${last}: the file matches neither ${last + 1} nor ${last + 2} calls`);
+      if (!matches.some(Boolean)) {
+        // Diagnostics only: which nearby prefix, if any, the file does hold.
+        const near = [];
+        for (let n = Math.max(0, last - 3); n <= last + 8; n++) {
+          const c = reference(seed, n, k);
+          const at = Math.max(c.clock.now(), candidates[1].clock.now());
+          const copy = openChecked(path, at);
+          const same = JSON.stringify(snapshot(copy)) === JSON.stringify(snapshotAt(c.store, at));
+          copy.close();
+          if (same) near.push(n);
+        }
+        assert.fail(`kill ${k} after ack ${last}: the file matches neither ${last + 1} nor ${last + 2} calls; nearby prefixes it matches: [${near}]`);
+      }
       if (matches[0] && matches[1]) outcomes.either += 1;
       else if (matches[1]) outcomes.inFlightCommitted += 1;
       else outcomes.inFlightAbsent += 1;
