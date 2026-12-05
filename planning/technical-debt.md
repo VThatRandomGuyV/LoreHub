@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-03 · Merged baseline: `2771a3b` (PR #14). No open PRs at inspection.
+Last reviewed: 2026-12-04 local · Merged baseline: `7b6ad78` (PR #16). PR #17 open at inspection.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -96,3 +96,8 @@ F033–F038 resolved at design/source level. Final tests specified A33.11, A34.1
 - F040/F041 remain resolved; trusted callback contract and first-wins/late sink failure behavior explicit, late-output regression added.
 - Nonblocking test hygiene: regular-file test registers directory removal before separate reap hook (`report-produce.test.ts`, regular-file test); use same beforeRemove pattern as runNoisy to guarantee ordering, and clear the losing 10s end-wait timer. Numeric PID cleanup is best effort and subject to reuse; don't promote fixture helper into production ownership logic. No new blocker.
 - D1 Windows env exception requires owner acceptance; Windows print mode null-stderr/temporary leftovers still disclosed. Target Linux, native cancellation, resource quotas, auth/TLS, real data, backups, CI and criterion 28 remain open.
+
+## PR #17 Stage P findings (open)
+- No blocking implementation defects identified. T009 per-file tree churn substantially mitigated in open PR; not marked resolved (clone cost/cleanup remains). Reported same-day synthetic r2 size pre-check 14.4→1.30 s Windows, 5.8→0.92 s WSL2; 408→2 opens/loads. Windows target not met; recommend explicit owner exception P4(a), defer directory cache/concurrency. Content write speedup not attributed; one worker wall-clock anomaly, use monotonic timing in future measurement work.
+- **F042 low/nonblocking:** `tree.ts` revisionTrees retirement removes entry before last user releases it; concurrent new lookup can open replacement while retired handle(s) remain in use. Contract should say one cached active entry per revision, not a hard one-handle cap under concurrent errors. Current core awaits sizes serially, so not a demonstrated production defect. Before concurrent processing, test replacement during retirement, close while open/release pending and real SDK concurrency/resource bounds; do not infer safety from fake-session tests or scratch timing.
+- Existing native cancellation/worker kill ownership remains T002; retained tree data over very large revisions not measured. Release attempts are best effort, not proof that failed native closes freed resources. Print-mode leftovers/null-stderr, Windows env exception, target Linux, quotas, auth/TLS, real assets, backups, CI, and criterion 28 remain open. No independent test execution.

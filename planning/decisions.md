@@ -1,5 +1,5 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-03.
+Last reviewed: 2026-12-04 (local).
 
 Accepted entries describe existing owner-approved direction or implementation accepted into main. Proposed entries require owner approval; this file is not permission to expand scope.
 
@@ -78,3 +78,6 @@ D1–D8 recommendations unchanged, no owner acceptance independently inspected. 
 
 ## PR #16 third-review decisions (recommendations only)
 Recommend accepting N1 revised 32 KiB volume cap, N2 declined-output semantics, N3 trusted concurrent startup hook, N4 cosmetic newline, N5 default no worker diagnostics on pipes/sockets/devices/unknown, N6 reasoned loss count, N7 late sink failure logged without changing settled outcome. Accept loss of raw worker output under CI/supervisor capture for Stage 1; future runner supplies bounded nonblocking sink. D1–D8 recommendations unchanged, particularly explicit Windows A36.1 qualification and print-mode deferral. No owner decision inferred. F039–F041 resolved at source-review level; recommend merge only, not later-stage authorization.
+
+## PR #16 merge reconciliation and PR #17 decisions (recommendations only)
+PR #16 merged at `7b6ad78`; D1–D8 and N1–N7 are now merged behavior, not separately verified owner decisions. PR #17: recommend P1 async awaited OpenRevision.close (necessary for native release); P2 retire failed lookup entry without poisoning later files; P3 do not cache failed opens; P4(a) accept 1.30 s Windows size pre-check versus under-1 s target, Linux WSL2 0.92 s; P5 log release failures at final close, or immediately for failed/retired entries. Do not pursue directory-name cache (resolution semantics unverified) or concurrent core processing in Stage P. P1–P5 remain owner decisions, and P4 is an explicit exception to the design target. Recommend Stage 2 only after owner acceptance/merge and separate authorization; no deployment, scratch push, criterion 28 or later stages implied.

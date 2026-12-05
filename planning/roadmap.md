@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-03 · Merged baseline: `2771a3b` (PR #14). No open PRs at inspection.
+Last reviewed: 2026-12-04 local · Merged baseline: `7b6ad78` (PR #16). PR #17 open at inspection.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -91,3 +91,6 @@ Main `332f4ae`, PR #16 only open/mergeable at `e06396f` (2 commits), planning `1
 
 ## PR #16 third-review gate (2026-12-04 local)
 Main `332f4ae`, PR #16 sole open PR at `83a088b` (3 commits), REST mergeable true/clean. Recommend owner merge Stage 1: F039–F041 resolved at source-review level. Windows A36.1 documented exception and D1–D8/N1–N7 decisions require owner acceptance; print-mode limitations remain. Stage P/2/4 or later implementation requires separate owner authorization. No target deployment, real data, scratch pushes or criterion 28 authorized.
+
+## PR #17 Stage P review gate (2026-12-04 local)
+PR #16 merged at `7b6ad78`; F039–F041 source-review resolutions now in main. Open PR #17 `c4b4243` is sole open PR, mergeable, Stage P only. Recommend owner merge subject to P1–P5 acceptance and explicit P4(a) Windows target exception (1.30 s vs under 1 s; WSL2 0.92 s); same-report and handle lifecycle evidence reported, no independently run suite. No blocking implementation findings. After owner merges, next proposed PR is Stage 2 pure job lifecycle/in-memory store/fake clock, no SQLite or runner/API, separately authorized under design section 18. Target host, resource limits, auth/TLS, real data, backup/restore, scratch pushes and criterion 28 gates remain unchanged.

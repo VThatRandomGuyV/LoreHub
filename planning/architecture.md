@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-03 · Merged baseline: `2771a3b` (PR #14). No open PRs at inspection.
+Last reviewed: 2026-12-04 local · Merged baseline: `7b6ad78` (PR #16). PR #17 open at inspection.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -100,3 +100,6 @@ Head `e06396f` retains split and ownership. Adds 32 KiB cap, skips pending async
 
 ## PR #16 third review
 Head `83a088b` implements fd classification using isatty/fstat without initializing process.stderr, defaults to drain/drop for pipes, sockets, nonterminal devices and unknown destinations, retains capped forwarding for terminal/file or trusted caller sink. First-wins outcome and late sink failure diagnostics documented. No minimum pipe size assumed. F039 resolved in scoped default worker-output policy; F040/F041 remain resolved. Parent operator output and blocking terminal/file I/O remain limitations, Windows shared-pipe spawn/console stall disclosed. Runner's future bounded log ring and nonblocking lifecycle remain separate. Recommend merge Stage 1; no schema, store, lock or later-stage expansion.
+
+## PR #16 merged; PR #17 Stage P (open, 2026-12-04 local)
+Main `7b6ad78` contains Stage 1 and F039–F041 corrections. PR #17 `c4b4243` introduces lazy per-revision storage/tree reuse for size metadata only, within lore-client; browsing retains withRevisionTree. Failed initialization is retried; resolve/node-info failures retire the entry and the last user releases it; missing paths and file/hash validation errors do not retire it. Awaited idempotent close drains in-flight lookups, attempts tree then storage release, then removes the clone. Both CLI callers await it. Core's existing sequential size and content processing, report schema, producer/publication boundary and trust model are unchanged. Under concurrent failures a retired in-use tree can coexist with a replacement: one cached active entry per revision, not a global hard handle bound; native concurrent behavior is not established by fake-session tests. No new dependencies or scheduler/SQLite/API/runner work. Recommend merge conditional on owner acceptance of P1–P5 and Windows performance exception; no later implementation authorization.
