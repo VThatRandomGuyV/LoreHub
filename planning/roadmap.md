@@ -82,3 +82,6 @@ Open PR `53bb766`: conditional merge recommendation for design/measurements only
 
 ## PR #15 final review gate
 PR #15 open at `6f2d833`, mergeable clean, main `2771a3b`. Final documentation corrections verified; recommend owner merge and accept design decisions. Stage 1 generator cleanup/stdio/environment allow-list and producer/publication split is next only after explicit authorization; no SQLite, scheduler, runner or API endpoint implementation in stage 1. Subsequent stages and their acceptance gates remain separate. No scratch push, real data, external deployment or criterion 28 authorization.
+
+## PR #15 merge reconciliation and PR #16 first-review gate (2026-12-04 local)
+PR #15 merged at main `332f4ae`; PR #16 reports owner acceptance of PD-1–18 and explicit authorization of Stage 1 only (not separately inspected). PR #16 is open, mergeable, head `fd0dfe9`, one commit ahead, no other open PR. Stage 1 scope appropriate; **changes requested** for F039/F040 (bounded output and exception-safe producer lifecycle); F041 small cleanup-contract correction. Do not advance to Stage P/2/4 or deployment on this review. A36.1 Windows exception requires owner acceptance; prior target-host, auth/TLS, real-data, scratch push and criterion 28 gates unchanged.
