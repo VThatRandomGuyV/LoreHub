@@ -11,14 +11,17 @@
  *   - a completion fenced by the lease token is refused after the lease expired and another
  *     process reclaimed the job (stale-worker protection);
  *   - claim latency and SQLITE_BUSY counts under contention.
+ *
+ * Every child process is awaited, also when one fails, before the database is removed
+ * (review finding F037).
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-// @ts-ignore -- node:sqlite types are not in @types/node 22.10
+import { releaseOwned } from "./ownership.ts";
 import { DatabaseSync } from "node:sqlite";
 
 const arg = (name: string, d: number) => {
@@ -83,15 +86,19 @@ try {
 
   // 1. Contention: N processes drain the queue.
   const t = performance.now();
-  const outputs = await Promise.all(Array.from({ length: processes }, () => new Promise<{ claimed: number[]; latency: number[]; busy: number }>((resolve, reject) => {
+  const settled = await Promise.allSettled(Array.from({ length: processes }, () => new Promise<{ claimed: number[]; latency: number[]; busy: number }>((resolve, reject) => {
     const child = spawn(process.execPath, ["--experimental-sqlite", "--experimental-strip-types", "--no-warnings", fileURLToPath(import.meta.url)],
       { env: { ...process.env, LOREHUB_CLAIM_DB: path }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", d => { out += d; });
     child.stderr.on("data", d => { err += d; });
+    child.on("error", e => { if (child.pid === undefined) reject(e); });
     child.on("exit", code => (code === 0 ? resolve(JSON.parse(out)) : reject(new Error(`child exit ${code}: ${err}`))));
   })));
+  const failed = settled.filter(r => r.status === "rejected");
+  if (failed.length) throw new Error(`${failed.length} claiming process(es) failed: ${(failed[0] as PromiseRejectedResult).reason}`);
+  const outputs = settled.map(r => (r as PromiseFulfilledResult<{ claimed: number[]; latency: number[]; busy: number }>).value);
   const elapsedMs = performance.now() - t;
   const all = outputs.flatMap(o => o.claimed);
   const unique = new Set(all);
@@ -125,5 +132,5 @@ try {
     staleWorker: { reclaimedSameJob: b?.id === a.id, staleCompletionRowsChanged: staleChanges, currentCompletionRowsChanged: freshChanges, final },
   }, null, 2));
 } finally {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  releaseOwned([{ path: dir }]);
 }

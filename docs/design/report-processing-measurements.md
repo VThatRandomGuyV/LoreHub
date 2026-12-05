@@ -4,6 +4,11 @@ Evidence for [report-processing-pipeline.md](report-processing-pipeline.md).
 Measured on main `2771a3b` (2026-12-03/04). These are measurements of one
 workstation and one sandbox, not benchmarks or guarantees.
 
+Revision 2 (review findings F035, F037) adds section 8.3 (publication work on
+the event loop, Synthetic) and section 9 (measurement scripts no longer delete
+what a surviving process may own); "What was not measured" moves to 8.4 and
+gains items. Sections 2–8.2 are unchanged from the first revision.
+
 ## 1. Setup and how to reproduce
 
 | Label | What it is |
@@ -11,6 +16,10 @@ workstation and one sandbox, not benchmarks or guarantees.
 | **Real** | The sandbox Lore server (Lore 0.14.0, a separate machine on the local network, no authentication) and its existing seeded test repository: 2 revisions; revision 2 changes 9 files, 4 of them compared (Blueprint and Blackboard assets). Read-only: nothing was pushed to it. |
 | **Synthetic** | Epic's `loreserver` 0.14.0 started locally with no configuration (loopback, ephemeral store), with repositories made by `scripts/measure/seed-scale.ts`: random bytes named `.uasset` and generated text. No real or private assets. Client and server share one machine, so the network cost is close to zero. |
 | **Model** | Synthetic test of a pattern outside LoreHub (the SQLite claim test). |
+| **Synthetic (no Lore)** | LoreHub's own code on made-up input, with no Lore server (the publication test, section 8.3). |
+
+The design cites these as **M§n**. A claim the design makes that no section
+here measured is marked there as an assumption or unverified.
 
 | Platform | Details |
 |---|---|
@@ -29,6 +38,8 @@ it creates under the OS temp directory):
 | `worker-probe.ts` | Worker peak memory (incl. native), Lore call timings, clone and download bytes |
 | `cleanup-race.ts` | When a job's clone can be deleted |
 | `claim-sqlite.ts` | Lease claiming on SQLite through Node's built-in `node:sqlite` (Model) |
+| `publish-load.ts` | Event-loop pause while one large result is parsed, validated and published, on the main thread or in a worker thread (Synthetic, no Lore) |
+| `ownership.ts` | Not a measurement: the shared cleanup rule of section 9, with `ownership.test.ts` |
 | `seed-scale.ts` | Seeds a synthetic repository; refuses anything but a loopback server and a name ending in `-scale` |
 
 ```sh
@@ -36,10 +47,14 @@ node --experimental-strip-types --no-warnings scripts/measure/pipeline.ts genera
   --url lore://<host>:<port>/<repo> --repository-id <32 hex> --revision <64 hex> --runs 5
 LOREHUB_MEASURE_INSTANCE=1 …   # also records the clone's size after every download (slower)
 node --experimental-sqlite --experimental-strip-types --no-warnings scripts/measure/claim-sqlite.ts
+node --experimental-strip-types --no-warnings scripts/measure/publish-load.ts --mib 15 --runs 5
+node --experimental-strip-types --no-warnings --test scripts/measure/ownership.test.ts
 ```
 
 Each script's header lists its options. `pipeline.ts concurrent` pipes the
-generator's stderr instead of discarding it (section 8.2).
+generator's stderr instead of discarding it (section 8.2). A script that keeps
+a directory because a process may still own it says so on stderr and in its
+JSON (`kept`), and exits 4 (section 9).
 
 ## 2. Earlier evidence reused (not repeated)
 
@@ -228,7 +243,50 @@ manager that discards stderr) fails **every** generation with exit 1, and
 the report is never published. Not seen on Linux. A runner must give the
 worker a real stderr (a pipe it drains, or a file).
 
-### 8.3 What was not measured
+### 8.3 Publication work on the API's event loop (Synthetic, no Lore)
+
+Review finding F035: the API would parse, validate and publish uploaded
+runner results in the process that also serves the browser.
+`publish-load.ts` builds one made-up stored report (500 diffed files of
+invented change events; no asset, no Lore) and, per run, does what the
+proposed API would do with an uploaded result: read the spool file,
+`JSON.parse`, `validateStoredReport`, check the generation, `KeyLock.acquire`,
+`publishReport` of the uploaded bytes (temporary file, fsync, rename over the
+previous report), release. Either all of it on the main thread (`inline`) or
+all of it in a `worker_threads` Worker started for that publication
+(`thread`). A 1 ms timer on the main thread records the longest pause a
+request on that event loop would see. 5 runs per mode and size; Windows as in
+section 1, Linux as uid 65534 (WSL2).
+
+| Envelope | Mode | Windows total ms (median) | Windows longest main-thread pause | Linux total ms (median) | Linux longest main-thread pause |
+|---|---|---|---|---|---|
+| 15 MiB | inline | 193 | 176–231 ms (median 192) | 165 | 150–240 ms (median 165) |
+| 15 MiB | thread | 306 | 15–16 ms (the timer resolution) | 348 | 1–3 ms |
+| 4 MiB | inline | 53 | 43–66 ms | 45 | 43–60 ms |
+| 4 MiB | thread | 146 | 15–16 ms (the timer resolution) | 147 | 0–3 ms |
+
+Phases at 15 MiB (both platforms): parse 106–211 ms, validation 5–10 ms,
+publication 30–99 ms (write, fsync, rename). Main-process RSS rose 15–37 MiB
+inline and 61–106 MiB with a worker thread (its heap is in the same process).
+
+Findings:
+
+1. **On the main thread one 15 MiB result blocks every other request for
+   150–240 ms**, as PR #13 measured for reading a 13.5 MiB report (214 ms).
+   Almost all of it is `JSON.parse` and the write; validation is cheap.
+2. **In a worker thread the main thread stays free**: 1–3 ms on Linux; on
+   Windows below the ~15.6 ms timer resolution, so not resolved further.
+3. A worker thread started per publication adds about 100–180 ms (start-up
+   and module loading) and its heap to the API process. A long-lived
+   publisher thread would avoid the start-up; not measured.
+
+Not measured here: concurrent browsing during publication, the upload itself
+(streaming to the spool file and hashing), the forbidden-string scan, a
+long-lived publisher thread, and real report shapes (the events are invented;
+real handler output may validate more slowly). The design makes a mixed-load
+test a stage 4 acceptance criterion (design section 10.4).
+
+### 8.4 What was not measured
 
 - A real large repository or real large Unreal assets: the sandbox repository
   is small, and seeding the shared sandbox needs owner approval. Synthetic
@@ -239,4 +297,64 @@ worker a real stderr (a pipe it drains, or a file).
 - Browsing during a heavy (synthetic r2) generation, or with Lore on the same
   machine.
 - PostgreSQL: not installed or measured; compared on requirements only.
+- Browsing while results are uploaded and published (mixed load), and any
+  part of the proposed job lifecycle, runner protocol, recovery or admission
+  rules: none of it exists yet. Section 8.3 measures publication alone.
+- Crash recovery, partially written lock files and power loss: not tested.
+  The design's rules for them (section 10.3) are unverified.
 - Criterion 28 (real repository recreation) remains unauthorized and unrun.
+
+## 9. Measurement scripts and process ownership (review finding F037)
+
+The first revision's `pipeline.ts generate` removed its report store in a
+`finally`, even after the generator had returned exit 4: the code that means
+"a worker may have survived; its lock and work directory are kept" (PR #12,
+fail closed). `pipeline.ts concurrent` removed the generators' stores on its
+error path while generator processes could still be running.
+
+Corrections (all in `scripts/measure/`; production code unchanged):
+
+- `ownership.ts` holds one rule for every script: a directory is removed only
+  when no process can still own something in it. A report store is **kept**
+  when its run ended with exit 4 or an exception, or while its `.locks` or
+  `.work` folder holds anything. Kept paths are printed on stderr and listed
+  in the result's `kept`, and the script exits 4. `ownership.test.ts`: 5
+  tests (clean store removed; leftover lock kept; leftover work directory
+  kept; a caller's keep honoured; a plain directory removed).
+- `pipeline.ts generate`: an exit 4 or an exception keeps the store and stops
+  further runs; a failing `browse-once` keeps its data directory. New
+  `--timeout-s` (the generator's wall clock) for testing.
+- `pipeline.ts concurrent`: on any error, it first stops starting
+  generations, then **waits for every generator process to exit**, then
+  closes the browser, then applies the rule above. A generator that exits 4
+  or cannot be started keeps its store. `LOREHUB_MEASURE_FAULT=loaded`
+  injects an error one second into the loaded phase (for testing this path).
+- `claim-sqlite.ts` waits for every claiming process (`Promise.allSettled`)
+  before it reports a failure or removes the database. `cleanup-race.ts`
+  removes its directories through the same rule.
+
+Verification (real sandbox revision, read-only; the "survive" cases preload
+`apps/cli/test/fixtures/survive-kill.mjs`, the PR #12 test fixture whose
+worker ignores the kill for 120 s):
+
+| Case | Windows | Linux (uid 65534) |
+|---|---|---|
+| `ownership.test.ts` | 5/5 pass | 5/5 pass |
+| `generate --runs 3 --timeout-s 2`, worker survives the kill | exit 4 after 32 s; 1 run only; store kept with its lock and work directory | exit 4; store kept; the worker was still running when the script exited and 67 s later |
+| `concurrent`, injected fault, normal workers | exit 1 after 4 s; waited for the generators; nothing left | exit 1; waited; nothing left |
+| `concurrent`, injected fault, workers survive (`--timeout-s 2`) | waited 33 s for both generators (each exit 4); both stores kept with lock and work directory; exit 1 | not run |
+| Happy paths: `generate`, `concurrent`, `browse`, `claim-sqlite`, `cleanup-race` | all exit 0, `kept` empty | all exit 0, `kept` empty |
+| Left in the temp directory afterwards | only the kept stores (removed by hand after the workers had gone) | only the kept store |
+
+Notes:
+
+- With an injected fault the script exits **1**, not 4, because the injected
+  error is rethrown after cleanup; kept stores are still listed on stderr and
+  set the exit code only when nothing else failed. Check stderr for
+  `[measure] kept`.
+- The verification harness for the Linux run (a shell script outside the
+  repository) failed to read the surviving worker's pid, which the generator
+  logs into the JSON, not stderr. It therefore deleted the kept store while
+  that worker was still alive (blocked in a wait, writing nothing), and the
+  worker exited on its own afterwards. That was the harness's mistake, not the
+  script's; the script kept the store as designed.

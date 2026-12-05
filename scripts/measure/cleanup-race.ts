@@ -13,7 +13,9 @@
  *   after-exit    a child process does the calls and exits; then the parent deletes once,
  *                 with no retries (as the generator parent does after the worker's exit)
  *
- * Read-only against Lore. Everything is made under the OS temp directory and removed.
+ * Read-only against Lore. Everything is made under the OS temp directory. Each directory is
+ * removed once the process that used it has exited or after the waits below; one that still
+ * can't be removed is reported under "kept" (exit 4) instead of failing the script.
  */
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -21,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LoreSession } from "@lorehub/lore-client";
+import { releaseOwned, type Kept } from "./ownership.ts";
 
 const [url, revision, ...rest] = process.argv.slice(2);
 if (!url || !/^[0-9a-f]{64}$/.test(revision ?? "")) {
@@ -65,6 +68,7 @@ if (process.env.LOREHUB_CLEANUP_CHILD) {
 }
 
 const results: Record<string, unknown>[] = [];
+const kept: Kept[] = [];
 for (let run = 1; run <= runs; run++) {
   // in-process
   {
@@ -76,7 +80,7 @@ for (let run = 1; run <= runs; run++) {
     results.push({ run, mode: "in-process", callsMs: Math.round(callsMs), deleteMs: Math.round(performance.now() - t), outcome });
     // Not counted: give the native side time, then remove what is left.
     await new Promise(r => setTimeout(r, 3000));
-    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+    kept.push(...releaseOwned([{ path: dir }]));
   }
   // watch
   {
@@ -95,7 +99,7 @@ for (let run = 1; run <= runs; run++) {
     let outcome = "ok";
     try { rmSync(instance, { recursive: true, force: true }); } catch (e) { outcome = errCode(e); }
     results.push({ run, mode: "watch", changesSeen: changes, lastChangeAfterCallsMs: Math.round(lastChangeMs), deleteAfter3sOutcome: outcome });
-    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+    kept.push(...releaseOwned([{ path: dir }]));
   }
   // after-exit
   {
@@ -107,7 +111,8 @@ for (let run = 1; run <= runs; run++) {
     let outcome = child.status === 0 ? "ok" : `child exit ${child.status}`;
     try { rmSync(instance, { recursive: true, force: true }); } catch (e) { outcome = errCode(e); }
     results.push({ run, mode: "after-exit", deleteMs: Math.round(performance.now() - t), outcome });
-    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+    // spawnSync returned: the child has exited.
+    kept.push(...releaseOwned([{ path: dir }]));
   }
 }
 
@@ -118,4 +123,4 @@ for (const r of results) {
   summary[key] ??= {};
   summary[key]![outcome] = (summary[key]![outcome] ?? 0) + 1;
 }
-console.log(JSON.stringify({ platform: process.platform, node: process.version, uid: process.getuid?.() ?? null, runs, summary, results }, null, 2));
+console.log(JSON.stringify({ platform: process.platform, node: process.version, uid: process.getuid?.() ?? null, runs, summary, results, kept }, null, 2));

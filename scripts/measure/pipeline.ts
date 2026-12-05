@@ -8,19 +8,29 @@
  *               Cold and warm browsing. Each run is a fresh process. Run 1 starts with an empty
  *               data directory (no clone); later runs reuse it (clone on disk, new process).
  *               Each operation runs twice per process: "first" and "again".
- *   generate    --url … --repository-id <32 hex> --revision <64 hex> [--runs 3]
+ *   generate    --url … --repository-id <32 hex> --revision <64 hex> [--runs 3] [--timeout-s 600]
  *               The real generator (generateReport) with the real worker wrapped by
  *               worker-probe.ts: wall time, worker peak memory incl. native, Lore calls,
  *               clone and download bytes, stored report bytes, time after the worker exits.
- *   concurrent  --url … --repository-id … --revision … [--seconds 20] [--parallel 1]
+ *               Stops after a run that exits 4.
+ *   concurrent  --url … --repository-id … --revision … [--seconds 20] [--parallel 1] [--timeout-s 600]
  *               Browsing latency in this process (LoreBrowser, warm clone) with no generation,
  *               then while `--parallel` generator CLI processes run back to back.
  *   storage     <stored report file>…
  *               Bytes per stored report, per file entry and per event.
  *
  * Read-only against Lore: it clones, lists and reads; it never pushes. All stores and data
- * directories are made under the OS temp directory and removed at the end. Prints one JSON
- * document on stdout; progress goes to stderr.
+ * directories are made under the OS temp directory. Prints one JSON document on stdout;
+ * progress goes to stderr.
+ *
+ * Cleanup (ownership.ts, review finding F037): generator processes are always stopped and
+ * awaited before anything is removed. A report store is kept, never deleted, when a
+ * generator exited 4 (it kept a lock or work directory because its worker may still run),
+ * ended by a signal or an exception, or left anything in `.locks` or `.work`. Kept paths are
+ * printed and listed under "kept", and the script exits 4.
+ *
+ * Fault injection, only to check that cleanup: LOREHUB_MEASURE_FAULT=loaded makes
+ * `concurrent` throw one second into its loaded phase, while generators run.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync, lstatSync, readdirSync, existsSync } from "node:fs";
@@ -29,8 +39,9 @@ import { dirname, join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { LoreBrowser, observeLoreCalls, parseRepositoryUrl } from "@lorehub/lore-client";
-import { generateReport } from "../../apps/cli/src/report/generate.ts";
+import { EXIT, generateReport } from "../../apps/cli/src/report/generate.ts";
 import { DEFAULT_REPORT_LIMITS } from "../../apps/cli/src/lorehub-lore.ts";
+import { releaseOwned, type Kept } from "./ownership.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const probe = fileURLToPath(new URL("./worker-probe.ts", import.meta.url));
@@ -117,18 +128,25 @@ async function browse() {
   const runs = num("--runs", 4);
   const dataDir = mkdtempSync(join(tmpdir(), "lorehub-measure-browse-"));
   const results = [];
+  // Each run is spawnSync: its process has exited when the call returns. A failed run's data
+  // directory (and its lock file) is kept for inspection, as the browser's lock fails closed.
+  let keep: string | null = null;
+  let kept: Kept[] = [];
   try {
     for (let i = 0; i < runs; i++) {
       progress(`browse run ${i + 1}/${runs} (${i === 0 ? "empty data directory" : "existing clone"}), fresh process`);
       const t = performance.now();
       const child = spawnSync(process.execPath, [...NODE_FLAGS, self, "browse-once", "--url", url, "--data-dir", dataDir], { cwd: root, encoding: "utf8", maxBuffer: 16 * 2 ** 20 });
-      if (child.status !== 0) throw new Error(`browse-once failed (${child.status}): ${child.stderr.slice(-2000)}`);
+      if (child.status !== 0) {
+        keep = `browse-once run ${i + 1} failed (${child.status ?? child.signal})`;
+        throw new Error(`browse-once failed (${child.status ?? child.signal}): ${child.stderr.slice(-2000)}`);
+      }
       results.push({ run: i + 1, processWallMs: r1(performance.now() - t), ...JSON.parse(child.stdout) });
     }
   } finally {
-    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    kept = releaseOwned([{ path: dataDir, keep }]);
   }
-  return { command: "browse", environment: environment(), runs: results };
+  return { command: "browse", environment: environment(), runs: results, kept };
 }
 
 async function generate() {
@@ -136,10 +154,14 @@ async function generate() {
   const repositoryId = need("--repository-id");
   const revision = need("--revision");
   const runs = num("--runs", 3);
+  const limits = { ...DEFAULT_REPORT_LIMITS, timeoutMs: num("--timeout-s", DEFAULT_REPORT_LIMITS.timeoutMs / 1000) * 1000 };
   const store = mkdtempSync(join(tmpdir(), "lorehub-measure-store-"));
   const out = join(mkdtempSync(join(tmpdir(), "lorehub-measure-probe-")), "probe.jsonl");
   process.env.LOREHUB_MEASURE_OUT = out;
   const results = [];
+  /** Why the store must be kept: the generator may have left a live worker's lock and work directory. */
+  let keepStore: string | null = null;
+  let kept: Kept[] = [];
   try {
     for (let i = 0; i < runs; i++) {
       progress(`generate run ${i + 1}/${runs}`);
@@ -148,15 +170,21 @@ async function generate() {
       let workerStartedAt = 0;
       const t = performance.now();
       const startedAt = Date.now();
-      const code = await generateReport(
-        { url, repositoryId, revision, store, replace: true, limits: { ...DEFAULT_REPORT_LIMITS } },
-        {
-          workerScript: probe,
-          log: line => lines.push(line),
-          out: line => { published = line; },
-          onWorkerStart: () => { workerStartedAt = Date.now(); },
-        },
-      );
+      let code: number;
+      try {
+        code = await generateReport(
+          { url, repositoryId, revision, store, replace: true, limits },
+          {
+            workerScript: probe,
+            log: line => lines.push(line),
+            out: line => { published = line; },
+            onWorkerStart: () => { workerStartedAt = Date.now(); },
+          },
+        );
+      } catch (e) {
+        keepStore = `run ${i + 1}: generateReport threw (${e instanceof Error ? e.message : String(e)}); its worker's state is unknown`;
+        throw e;
+      }
       const endedAt = Date.now();
       const records = existsSync(out) ? readFileSync(out, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
       const w = records[records.length - 1];
@@ -169,28 +197,38 @@ async function generate() {
         stored: path ? (i === 0 ? analyzeStored(path) : { bytes: statSync(path).size }) : null,
         published: published.replace(/^published .+? \(/, "("),
         worker: w ?? null,
-        log: code === 0 ? undefined : lines.slice(-5),
+        log: code === 0 ? undefined : lines.slice(-8),
       });
       rmSync(out, { force: true });
+      if (code === EXIT.cleanupIncomplete) {
+        keepStore = `run ${i + 1} exited 4: the generator kept its lock or work directory (its worker may still run)`;
+        progress("a run exited 4; no further runs");
+        break;
+      }
     }
   } finally {
-    for (const d of [store, dirname(out)]) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    kept = releaseOwned([{ path: store, keep: keepStore, reportStore: true }, { path: dirname(out) }]);
   }
-  return { command: "generate", environment: environment(), limits: DEFAULT_REPORT_LIMITS, runs: results };
+  return { command: "generate", environment: environment(), limits, runs: results, kept };
 }
 
 /** One generation through the CLI, as a separate process (as a runner would run it). */
-function cliGeneration(url: string, repositoryId: string, revision: string, store: string): Promise<{ ms: number; code: number | null; line: string }> {
+interface CliGeneration { ms: number; code: number | null; signal: string | null; spawnError?: string; line: string }
+
+/** Resolves only once the CLI process has exited (or could not be started); never rejects. */
+function cliGeneration(url: string, repositoryId: string, revision: string, store: string, timeoutS: number): Promise<CliGeneration> {
   return new Promise(resolve => {
     const t = performance.now();
     const child = spawn(process.execPath, [...NODE_FLAGS, join(root, "apps/cli/src/lorehub-lore.ts"), "report",
-      "--url", url, "--repository-id", repositoryId, "--revision", revision, "--store", store, "--replace"], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      "--url", url, "--repository-id", repositoryId, "--revision", revision, "--store", store, "--replace",
+      "--timeout-s", String(timeoutS)], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
     // stderr must not be the null device: on Windows a process that loaded the Lore SDK then
     // exits 127 (see the measurements document), so it is piped and discarded here.
     let stdout = "";
     child.stdout.on("data", d => { stdout += d; });
     child.stderr.resume();
-    child.on("exit", code => resolve({ ms: r1(performance.now() - t), code, line: stdout.trim().replace(/^published .+? \(/, "(") }));
+    child.on("error", e => { if (child.pid === undefined) resolve({ ms: r1(performance.now() - t), code: null, signal: null, spawnError: e.message, line: "" }); });
+    child.on("exit", (code, signal) => resolve({ ms: r1(performance.now() - t), code, signal, line: stdout.trim().replace(/^published .+? \(/, "(") }));
   });
 }
 
@@ -200,10 +238,16 @@ async function concurrent() {
   const revision = need("--revision");
   const seconds = num("--seconds", 20);
   const parallel = num("--parallel", 1);
+  const timeoutS = num("--timeout-s", DEFAULT_REPORT_LIMITS.timeoutMs / 1000);
   const { serverUrl, name } = parseRepositoryUrl(url);
   const dataDir = mkdtempSync(join(tmpdir(), "lorehub-measure-concurrent-"));
   const stores = Array.from({ length: parallel }, () => mkdtempSync(join(tmpdir(), "lorehub-measure-cstore-")));
   const browser = LoreBrowser.open({ dataDir, servers: [{ id: "m", url: serverUrl }] });
+  let generating = false;
+  let runners: Promise<void>[] = [];
+  /** Stores to keep, with the reason: a generator there exited 4 or by a signal. */
+  const keepStores = new Map<string, string>();
+  let result: Record<string, unknown> | null = null;
   try {
     const head = (await browser.branches("m", name)).branches.find(b => b.isDefault)!.latestRevision;
     // Warm up: clone and first calls.
@@ -243,21 +287,51 @@ async function concurrent() {
 
     progress(`loaded: ${seconds} s of page views while ${parallel} generator process(es) run back to back`);
     end = Date.now() + seconds * 1000;
-    const generations: { ms: number; code: number | null; line: string }[] = [];
-    let generating = true;
-    const runners = stores.map(async store => {
-      while (generating) generations.push(await cliGeneration(url, repositoryId, revision, store));
+    const generations: CliGeneration[] = [];
+    generating = true;
+    runners = stores.map(async store => {
+      while (generating) {
+        const g = await cliGeneration(url, repositoryId, revision, store, timeoutS);
+        generations.push(g);
+        if (g.spawnError) break;
+        if (g.code === EXIT.cleanupIncomplete || g.code === null) {
+          keepStores.set(store, `a generator exited ${g.code ?? `by ${g.signal}`}: it may have kept a lock or work directory`);
+          break;
+        }
+      }
     });
+    if (process.env.LOREHUB_MEASURE_FAULT === "loaded") {
+      await new Promise(r => setTimeout(r, 1000));
+      throw new Error("injected fault during the loaded phase (LOREHUB_MEASURE_FAULT=loaded)");
+    }
     const loaded = await pageViews(() => Date.now() > end);
     generating = false;
     await Promise.all(runners);
-    return {
+    result = {
       command: "concurrent", environment: environment(), seconds, parallel, baseline, loaded,
-      generations: { ...stats(generations.map(g => g.ms)), failures: generations.filter(g => g.code !== 0).length, sample: generations[0]?.line },
+      generations: {
+        ...stats(generations.map(g => g.ms)),
+        failures: generations.filter(g => g.code !== 0).length,
+        exitCodes: [...new Set(generations.map(g => g.code ?? g.signal ?? g.spawnError))],
+        sample: generations[0]?.line,
+      },
     };
+    return result;
   } finally {
-    await browser.close();
-    for (const d of [dataDir, ...stores]) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // Stop starting generations, then wait for every running one to exit (each is bounded by
+    // its own wall clock plus the generator's 30 s kill wait) before removing anything.
+    generating = false;
+    if (runners.length) {
+      progress("waiting for the generator processes to exit before cleaning up");
+      await Promise.allSettled(runners);
+    }
+    try {
+      await browser.close();
+    } catch (e) {
+      progress(`closing the browser failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const kept = releaseOwned([{ path: dataDir }, ...stores.map(path => ({ path, reportStore: true, keep: keepStores.get(path) ?? null }))]);
+    if (result) result.kept = kept;
   }
 }
 
