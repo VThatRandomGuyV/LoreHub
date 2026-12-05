@@ -66,6 +66,7 @@ const STATUS: Record<ErrorCode, number> = {
   unknown_server: 404,
   repository_not_found: 404,
   branch_not_found: 404,
+  branch_empty: 404,
   revision_not_found: 404,
   path_not_found: 404,
   not_a_directory: 409,

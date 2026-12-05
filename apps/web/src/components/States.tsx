@@ -28,6 +28,7 @@ const TITLES: Record<FailureCode, string> = {
   unknown_server: "This Lore server isn't configured",
   repository_not_found: "Repository not found",
   branch_not_found: "Branch not found",
+  branch_empty: "This branch has no revisions yet",
   revision_not_found: "Revision not found",
   path_not_found: "Path not found in this revision",
   not_a_directory: "This path is a file, not a folder",

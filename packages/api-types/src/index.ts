@@ -29,7 +29,11 @@ export interface RepositoryDetail extends RepositorySummary {
 export interface BranchSummary {
   name: string;
   id: string;
-  /** Hash, from the server's branch list (location 1). */
+  /**
+   * Hash, from the server's branch list (location 1). Enumeration only, not authoritative: a
+   * Lore 0.15 server may answer the list from a read up to about a second old. Navigate to a
+   * branch's head through `ResolvedBranch` (`/resolve`).
+   */
   latestRevision: string;
   createdAt: number | null;
   isDefault: boolean;
@@ -38,6 +42,10 @@ export interface BranchSummary {
 /** The server's branches of one repository, default branch first. */
 export interface BranchList { repositoryId: string; branches: BranchSummary[] }
 
+/**
+ * A branch's head on the server now, from a single-branch lookup (authoritative). `branch` is
+ * the branch's own spelling; the lookup compares names regardless of case.
+ */
 export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
 
 /** One revision with its Lore metadata. `author` is null: Lore returned no author (docs/lore-sdk-browsing.md). */
@@ -92,7 +100,7 @@ export interface Health { ok: true; loreCallsRunning: number; loreCallsQueued: n
 export interface ApiError { error: { code: ErrorCode; message: string } }
 
 export type ErrorCode =
-  | "bad_request" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found"
+  | "bad_request" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
   | "busy" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
 

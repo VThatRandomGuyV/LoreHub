@@ -94,10 +94,13 @@ Vite. `npm run typecheck` covers both the Node packages and the web app.
    clone is deleted or recreated only when that count is zero.
 6. **Freshness: resolve branches on the server, read by hash.** A bare clone's
    own branch pointer is stale after a push, but reads by hash work at once,
-   and `branchList` location 1 reports the server's current branch heads
-   (findings, Freshness). So:
-   - branch to hash goes through `branchList`, location 1, on each request
-     that names a branch;
+   and the server reports its current branch heads (findings, Freshness). So:
+   - branch to hash goes through a single-branch lookup on the server
+     (`revisionGraphBranchResolve` with `remote`, through a storage handle on
+     the clone) on each request that names a branch. Changed in stage 3.5
+     (F051): it used `branchList` location 1, which a Lore 0.15 server may
+     answer from a shared read up to about a second old; the list now serves
+     enumeration only (docs/lore-0.15.md);
    - every other read takes a hash;
    - the clone is never synced, so the browser makes no local writes after
      creation.
@@ -150,8 +153,9 @@ local paths.
 - Paths are relative to the repository root and use `/`. They're rejected with
   400 if they contain `..`, `.`, a leading `/`, `\`, NUL or an empty segment.
 
-**Anchoring.** A branch is resolved to a hash once, by `/branches` or
-`/resolve`. Every page of history, folder listing and file view is then read
+**Anchoring.** A branch is resolved to a hash once, by `/resolve` (not by
+`/branches`, whose heads may be about a second old on a Lore 0.15 server,
+F051). Every page of history, folder listing and file view is then read
 by hash. A user browsing a branch keeps a consistent snapshot until they
 reload, even if someone pushes meanwhile.
 
@@ -187,7 +191,7 @@ export interface RepositoryDetail extends RepositorySummary {
 export interface BranchSummary {
   name: string;
   id: string;
-  latestRevision: string;         // hash, from the server's branch list (location 1)
+  latestRevision: string;         // hash, from the server's branch list (location 1); enumeration only, not authoritative (F051)
   createdAt: number | null;
   isDefault: boolean;
 }
@@ -233,7 +237,7 @@ export interface Health { ok: true; loreCallsRunning: number; loreCallsQueued: n
 export interface ApiError { error: { code: ErrorCode; message: string } }
 
 export type ErrorCode =
-  | "bad_request" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found"
+  | "bad_request" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
   | "busy" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
 
@@ -249,8 +253,8 @@ export type RepositoryIdHeader = "x-lorehub-repository-id";
 | `GET /api/servers` | `ServerSummary[]` | none (configuration) | |
 | `GET /api/servers/{server}/repositories` | `RepositorySummary[]`, sorted by name | `repositoryList` | `unknown_server`, `lore_unavailable` |
 | `GET /api/repos/{server}/{repo}` | `RepositoryDetail` | `repositoryInfo` on the clone (made on first use) | `repository_not_found` |
-| `GET /api/repos/{server}/{repo}/branches` | `BranchList` (`{ repositoryId, branches }`), default branch first, archived excluded | `branchList`, location 1 entries only | |
-| `GET /api/repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch` | `branchList`, location 1 | `branch_not_found` |
+| `GET /api/repos/{server}/{repo}/branches` | `BranchList` (`{ repositoryId, branches }`), default branch first, archived excluded; heads not authoritative | `branchList` with `remote`, location 1 entries only | |
+| `GET /api/repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch`, the authoritative head; name compared regardless of case | `revisionGraphBranchResolve` with `remote` on a storage handle (stage 3.5, F051) | `branch_not_found`, `branch_empty` |
 | `GET /api/repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` with `anchor = rev` | `revisionHistory({ revision: cursor ?? rev, length: limit + 1 })` | `bad_request` (limit 1–100, default 30; cursor must be a full hash), `revision_not_found` |
 | `GET /api/repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (or the delta for a first revision), through the existing `openRevision` code without reading content | `revision_not_found` |
 | `GET /api/repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (empty `path` = root) | `withRevisionTree`: resolve the path, list its children | `path_not_found`, `not_a_directory`, `too_large` (over 5,000 entries) |
@@ -273,7 +277,8 @@ name and a revision in the same call, so there is no shortcut.
 | Host header or peer address is not loopback (section 5) | 403 | `forbidden_host` |
 | Server id not configured | 404 | `unknown_server` |
 | Lore code 89, or the name isn't in `repositoryList` after one fresh lookup | 404 | `repository_not_found` |
-| Lore code 87 | 404 | `branch_not_found` |
+| Lore code 87 (after the repository name re-check), or an archived branch | 404 | `branch_not_found` |
+| The branch has no revisions yet (zero head; stage 3.5) | 404 | `branch_empty` |
 | Lore code 79 for a revision | 404 | `revision_not_found` |
 | Path not in the tree | 404 | `path_not_found` |
 | Directory requested as file or the reverse | 409 | `not_a_file` / `not_a_directory` |
@@ -361,7 +366,7 @@ replaces every view of that repository, cached or not, until the user starts ove
 
 | ID | Question | Status |
 |---|---|---|
-| Q-1 | Does a bare clone see revisions pushed after it was made? | **Settled.** Reads by hash work at once, and only the clone's own branch pointer is stale. Rule 6 uses `branchList` location 1. |
+| Q-1 | Does a bare clone see revisions pushed after it was made? | **Settled.** Reads by hash work at once, and only the clone's own branch pointer is stale. Rule 6 resolves branches on the server (a single-branch lookup since stage 3.5, F051). |
 | Q-2 | Does an ordinary call in one process block another process for its duration? | Open. Not needed, because the server owns its clones (rule 1). |
 | Q-3 | Lore error codes | **Settled in step 2:** 79, 87 and 89 seen; an unreachable server gives 28, and cloning an unknown repository name gives 79 (`docs/lore-sdk-browsing.md`). |
 | Q-4 | History paging and branch semantics | **Settled:** start revision included, `limit + 1` paging, branch and revision can't be combined, history crosses branch points, numbers repeat across branches. |
