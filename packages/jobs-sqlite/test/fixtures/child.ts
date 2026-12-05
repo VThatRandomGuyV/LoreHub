@@ -180,6 +180,42 @@ switch (mode) {
     break;
   }
 
+  /**
+   * One side of a controlled race (F049), round after round: "prepare" opens the store on the
+   * round's file and time with this racer's random source; "go" spins until the given time (epoch
+   * milliseconds, fractional: `performance.timeOrigin + performance.now()`, so that both racers
+   * start within a fraction of a millisecond of what the parent chose), performs the call, closes
+   * the store and reports the result and when the call ran.
+   */
+  case "racer": {
+    let store: SqliteJobStore | null = null;
+    let call: Call | null = null;
+    process.on("message", (msg: { prepare?: { path: string; now: number; seed: number; call: Call }; go?: number; exit?: boolean }) => {
+      if (msg.exit) {
+        process.disconnect();
+        return;
+      }
+      if (msg.prepare) {
+        const random = new CountingRandom(msg.prepare.seed);
+        store = new SqliteJobStore({ path: msg.prepare.path, clock: new FakeClock(msg.prepare.now), random: random.next, busyTimeoutMs: 30_000 });
+        call = msg.prepare.call;
+        process.send!({ ready: true });
+        return;
+      }
+      if (msg.go !== undefined) {
+        while (performance.timeOrigin + performance.now() < msg.go) { /* spin */ }
+        const started = performance.timeOrigin + performance.now();
+        const result = perform(store!, call!);
+        const ended = performance.timeOrigin + performance.now();
+        store!.close();
+        store = null;
+        process.send!({ result, started, ended });
+      }
+    });
+    process.send!({ ready: true });
+    break;
+  }
+
   /** Holds the file exclusively (no other connection can even read it) for `ms`, then closes. */
   case "exclusive": {
     const { DatabaseSync } = loadSqlite();
