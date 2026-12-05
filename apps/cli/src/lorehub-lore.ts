@@ -41,7 +41,7 @@ export async function loreReport(target: LoreTarget, handlers = HANDLERS): Promi
   try {
     return await buildCommitReport(open, handlers);
   } finally {
-    open.close();
+    await open.close();
   }
 }
 

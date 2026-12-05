@@ -13,8 +13,12 @@
  *
  * The storage handle is opened with the server as its remote, so the tree fetches
  * directory data the clone does not hold yet. A bare clone holds almost none.
+ *
+ * `revisionTrees` (below) is the one exception to "one operation": it keeps a storage
+ * handle and tree per revision for the life of one opened revision (openRevision's size
+ * lookups, stage P), and releases them on close with the same checks.
  */
-import type { LoreSession } from "./sdk.ts";
+import type { LoreSession, TreeNode } from "./sdk.ts";
 
 /** The part of LoreSession withRevisionTree uses; tests pass a fake. */
 export type TreeSession = Pick<LoreSession, "storageOpen" | "storageClose" | "treeLoad" | "treeClose">;
@@ -53,4 +57,134 @@ export async function withRevisionTree<T>(
     }
     if (failures.length) onReleaseFailure(failures.join("; "));
   }
+}
+
+/** The part of LoreSession revisionTrees uses; tests pass a fake. */
+export type NodeSession = TreeSession & Pick<LoreSession, "treeResolve" | "treeNodeInfo">;
+
+/**
+ * Revision trees kept open for the life of one opened revision (openRevision): at most one
+ * storage handle and one tree per revision, opened on the first lookup and reused by later
+ * ones (stage P, docs/design/report-processing-pipeline.md section 18). Unlike
+ * withRevisionTree, handles outlive one operation, so their release is `close()`'s job.
+ *
+ * - A failed open is not kept: the storage handle of a tree that failed to load is closed at
+ *   once, and the next lookup tries again (as each lookup did when it opened its own tree).
+ * - A lookup whose Lore call fails retires its tree: no later lookup uses it, it is released
+ *   once no lookup is using it, and the next lookup opens a new one. A path with no node is
+ *   not a failure.
+ * - `close()` waits for the lookups in progress, then releases every tree and storage handle
+ *   (the tree first), each once. It never rejects; a failed release is reported through
+ *   `onReleaseFailure`. Lookups after `close()` are refused and open nothing.
+ */
+export interface RevisionTrees {
+  /** The node at `path` in `revision`'s tree, or null when the tree has no node at that path. */
+  node(revision: string, path: string): Promise<TreeNode | null>;
+  close(): Promise<void>;
+}
+
+interface Held { store: number; tree: number; users: number; retired: boolean }
+
+const detailOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function revisionTrees(
+  session: NodeSession,
+  source: { serverUrl: string; repositoryId: string },
+  onReleaseFailure: (revision: string, detail: string) => void,
+): RevisionTrees {
+  const held = new Map<string, Promise<Held>>();
+  const inFlight = new Set<Promise<unknown>>();
+  let closing: Promise<void> | null = null;
+
+  const report = (revision: string, detail: string) => {
+    try {
+      onReleaseFailure(revision, detail);
+    } catch {
+      // A failing report must not make a release throw.
+    }
+  };
+  /** Closes the tree (if any), then the storage handle; never throws. */
+  const release = async (revision: string, store: number, tree?: number) => {
+    const failures: string[] = [];
+    if (tree !== undefined) {
+      try {
+        await session.treeClose(tree);
+      } catch (e) {
+        failures.push(`tree close: ${detailOf(e)}`);
+      }
+    }
+    try {
+      await session.storageClose(store);
+    } catch (e) {
+      failures.push(`storage close: ${detailOf(e)}`);
+    }
+    if (failures.length) report(revision, failures.join("; "));
+  };
+  const open = async (revision: string): Promise<Held> => {
+    const store = await session.storageOpen(source.serverUrl);
+    let tree: number;
+    try {
+      tree = await session.treeLoad(store, source.repositoryId, revision);
+    } catch (e) {
+      await release(revision, store);
+      throw e;
+    }
+    return { store, tree, users: 0, retired: false };
+  };
+
+  const acquire = (revision: string): Promise<Held> => {
+    const existing = held.get(revision);
+    if (existing) return existing;
+    const opening = open(revision);
+    held.set(revision, opening);
+    opening.catch(() => {
+      if (held.get(revision) === opening) held.delete(revision);
+    });
+    return opening;
+  };
+
+  const lookup = async (revision: string, path: string): Promise<TreeNode | null> => {
+    const entry = acquire(revision);
+    const h = await entry;
+    h.users++;
+    let failed = false;
+    try {
+      const id = await session.treeResolve(h.tree, path);
+      return id === null ? null : await session.treeNodeInfo(h.tree, id);
+    } catch (e) {
+      failed = true;
+      throw e;
+    } finally {
+      h.users--;
+      if (failed && !h.retired) {
+        h.retired = true;
+        if (held.get(revision) === entry) held.delete(revision);
+      }
+      // Released once: by the last lookup using it. close() never sees a retired tree (it is
+      // no longer in `held`) and waits for this lookup to finish.
+      if (h.retired && h.users === 0) await release(revision, h.store, h.tree);
+    }
+  };
+
+  return {
+    node(revision, path) {
+      if (closing) return Promise.reject(new Error("the revision trees are closed"));
+      const p = lookup(revision, path);
+      inFlight.add(p);
+      const done = () => { inFlight.delete(p); };
+      p.then(done, done);
+      return p;
+    },
+    close() {
+      closing ??= (async () => {
+        while (inFlight.size) await Promise.allSettled([...inFlight]);
+        for (const [revision, entry] of [...held]) {
+          held.delete(revision);
+          const h = await entry.catch(() => null);
+          if (h) await release(revision, h.store, h.tree);
+        }
+      })();
+      return closing;
+    },
+  };
 }
