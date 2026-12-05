@@ -1,5 +1,5 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-04 (local).
+Last reviewed: 2026-12-05 (local).
 
 Accepted entries describe existing owner-approved direction or implementation accepted into main. Proposed entries require owner approval; this file is not permission to expand scope.
 
@@ -81,3 +81,6 @@ Recommend accepting N1 revised 32 KiB volume cap, N2 declined-output semantics, 
 
 ## PR #16 merge reconciliation and PR #17 decisions (recommendations only)
 PR #16 merged at `7b6ad78`; D1–D8 and N1–N7 are now merged behavior, not separately verified owner decisions. PR #17: recommend P1 async awaited OpenRevision.close (necessary for native release); P2 retire failed lookup entry without poisoning later files; P3 do not cache failed opens; P4(a) accept 1.30 s Windows size pre-check versus under-1 s target, Linux WSL2 0.92 s; P5 log release failures at final close, or immediately for failed/retired entries. Do not pursue directory-name cache (resolution semantics unverified) or concurrent core processing in Stage P. P1–P5 remain owner decisions, and P4 is an explicit exception to the design target. Recommend Stage 2 only after owner acceptance/merge and separate authorization; no deployment, scratch push, criterion 28 or later stages implied.
+
+## PR #17 merge reconciliation and PR #18 interpretations (recommendations only)
+PR #17 merged `b15de55`; PR #18 reports owner P1–P5 acceptance including P4(a) and Stage 2 approval. Recommend I1 expiry timestamp/backoff, I2 matching publishing heartbeat 200 without renewal, I4 API-controlled failure-code whitelist, I5 leave unattributable lock and temp fail-closed, I6 reset cycle outcome, I7 last retry reason, I8 external success attempt outcome, I9 named codes, I11 no priority until discovery (order availableAt then numeric/creation ID), I12 shared jobs receipt classifier and explicit runner dependency edge; Node built-in crypto and synchronous store contract appropriate. I3: prefer approved read-only admission, with expiry projected and cancel refusal before upload; if owner wants eager T5/expiry persistence, explicitly revise design and document transactional admission; avoid claiming current code is read-only. I10: unknown answers discard as safe fallback; 429 should be considered transient and retry while valid if Stage 4 rate limiter can emit it on result; define before HTTP integration. No owner acceptance inferred for I1–I12. F043/F044 require corrections before merge; actual recovery I/O and SQLite remain separate. F045 audit attribution follow-up.

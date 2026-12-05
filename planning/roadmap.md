@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-04 local · Merged baseline: `7b6ad78` (PR #16). PR #17 open at inspection.
+Last reviewed: 2026-12-05 local · Merged baseline: `b15de55` (PR #17). PR #18 open at inspection.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -94,3 +94,6 @@ Main `332f4ae`, PR #16 sole open PR at `83a088b` (3 commits), REST mergeable tru
 
 ## PR #17 Stage P review gate (2026-12-04 local)
 PR #16 merged at `7b6ad78`; F039–F041 source-review resolutions now in main. Open PR #17 `c4b4243` is sole open PR, mergeable, Stage P only. Recommend owner merge subject to P1–P5 acceptance and explicit P4(a) Windows target exception (1.30 s vs under 1 s; WSL2 0.92 s); same-report and handle lifecycle evidence reported, no independently run suite. No blocking implementation findings. After owner merges, next proposed PR is Stage 2 pure job lifecycle/in-memory store/fake clock, no SQLite or runner/API, separately authorized under design section 18. Target host, resource limits, auth/TLS, real data, backup/restore, scratch pushes and criterion 28 gates remain unchanged.
+
+## PR #17 merge reconciliation and PR #18 Stage 2 first review (2026-12-05 local)
+PR #17 merged at main `b15de55`; P1–P5 including P4(a) and separate Stage 2 authorization reported in PR #18, not independently inspected. PR #18 sole open PR, mergeable, head `6f12205`, 22 files. Stage 2 scope appropriate; **changes requested F043/F044** (cancellation invariant and recovery ownership/commit ordering). F045 audit attribution follow-up. Resolve I3 admission write/read-only contract before Stage 3; remaining interpretations recommendations in decisions.md. No SQLite, HTTP, runner, discovery or UI expansion requested. Stage 3 only after re-review, owner merge and separate authorization; A33.9 and all actual filesystem recovery and protocol tests remain future gates. No real data, target deployment, scratch push or criterion 28 authorization.
