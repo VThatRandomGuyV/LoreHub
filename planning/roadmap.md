@@ -76,3 +76,6 @@ Verified PR #14 merged as `2771a3b`, current main; no open PRs at inspection. Re
 
 ## PR #15 second review gate (2026-12-04 local)
 Head `3f57013`, design and measurement scope only. Request narrow revision of F033/F034/F035/F037; F036/F038 resolved as design. No new milestone advanced. Stage 1 remains first after revised review and explicit owner authorization. No scope expansion, real data, scratch push or criterion 28 authorization.
+
+## PR #15 third review gate
+Open PR `53bb766`: conditional merge recommendation for design/measurements only after narrow documentation corrections (no further full review required if only these change). Stage 1 generator fixes and producer split remains first, following owner merge and explicit approval; stage 2/4 must test startup cancellation/expiry ordering, retryable 409 and spool admission/ownership. No remote exposure, real data, scratch push or criterion 28 authorization.
