@@ -88,3 +88,6 @@ PR #15 merged at main `332f4ae`; PR #16 reports owner acceptance of PD-1–18 an
 
 ## PR #16 second-review gate
 Main `332f4ae`, PR #16 only open/mergeable at `e06396f` (2 commits), planning `1b64591` at inspection. F040/F041 resolved for reviewed cases; F039 unbounded queue corrected but termination still depends on stderr pipe capacity. **Changes requested**, one narrow blocker. Do not advance Stage 1 or authorize Stage P/2/4 or deployment. Windows A36.1 exception and disclosed decisions require owner approval; prior gates unchanged.
+
+## PR #16 third-review gate (2026-12-04 local)
+Main `332f4ae`, PR #16 sole open PR at `83a088b` (3 commits), REST mergeable true/clean. Recommend owner merge Stage 1: F039–F041 resolved at source-review level. Windows A36.1 documented exception and D1–D8/N1–N7 decisions require owner acceptance; print-mode limitations remain. Stage P/2/4 or later implementation requires separate owner authorization. No target deployment, real data, scratch pushes or criterion 28 authorized.
