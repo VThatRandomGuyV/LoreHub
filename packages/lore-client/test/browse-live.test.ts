@@ -172,6 +172,24 @@ ${calls.describe()}`, { cause: e });
 describe("live: clone lifecycle", { skip }, () => {
   const { server, repo } = split(URL_ ?? "lore://unset:1/unset");
 
+  test("a bare clone's branch list is the server's (location 1), with the branch's latest revision", async () => {
+    // Lore 0.15 lists only the instance's own branches unless the call asks for the remote's;
+    // browsing resolves branches from the server's entries alone, so the session must ask.
+    const dir = mkdtempSync(join(tmpdir(), "lorehub-branches-live-"));
+    try {
+      const session = await LoreSession.clone(`${server}/${repo}`, join(dir, "clone"), true, { ownStore: true });
+      const branches = await session.branches();
+      assert.ok(branches.length > 0, "the server lists at least one branch");
+      assert.deepEqual([...new Set(branches.map(b => b.location))], [1], JSON.stringify(branches));
+      const main = branches.find(b => b.name === "main");
+      assert.ok(main && /^[0-9a-f]{64}$/.test(main.latest) && !/^0+$/.test(main.latest));
+      const [head] = await session.history(main.latest, 1);
+      assert.equal(head.revision, main.latest);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a brand-new clone reads nested folders and files before any other revision call", async () => {
     // A bare clone holds almost no tree data; the storage handle must fetch it from the server.
     const dataDir = newDataDir();
@@ -275,7 +293,10 @@ describe("live: freshness after a push (scratch repository only)", {
       await wc.push();
 
       const after = await browser.resolveBranch("s", repo, "main");
-      assert.notEqual(after.revision, before.revision);
+      // A Lore 0.15 server answers branch lists from shared reads up to its
+      // `branch_list_share_window_millis` old (default 1000 ms); this test expects a server
+      // whose listing is current (Lore 0.14, or 0.15 with the window set to 0). See docs/lore-0.15.md.
+      assert.notEqual(after.revision, before.revision, "the server's branch list still names the head from before the push");
       const page = await browser.history("s", repo, after.revision, { limit: 2 });
       assert.deepEqual([page.revisions[0].revision, page.revisions[0].parents[0], page.revisions[0].message],
         [after.revision, before.revision, "LoreHub browse live test: freshness"]);

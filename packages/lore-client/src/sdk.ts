@@ -30,7 +30,7 @@ export class LoreCallError extends Error {
   }
 }
 
-/** Lore error codes LoreHub acts on (seen live with Lore 0.14.0; see docs/lore-sdk-browsing.md). */
+/** Lore error codes LoreHub acts on (seen live with Lore 0.14.0 and 0.15.0; see docs/lore-sdk-browsing.md, docs/lore-0.15.md). */
 export const LoreErrorCodes = {
   /** Invalid arguments. Also what revisionTreeResolvePath returns for a path that does not exist. */
   INVALID_ARGUMENTS: 3,
@@ -263,9 +263,14 @@ export class LoreSession {
     return revisionsWithMetadata(events, LoreEventTag.REVISION_HISTORY_ENTRY);
   }
 
-  /** `lore_branch_list`: each branch per location (see BranchLocation). Archived local branches are left out by Lore. */
+  /**
+   * `lore_branch_list` with the global `remote` flag: the server's branches, each entry with
+   * location REMOTE (1), the server's current heads. Lore 0.15 lists only the instance's own
+   * (stale, for a clone that is never synced) local branches unless `remote` is set; Lore 0.14
+   * listed both locations by default and lists only the server's with the flag too.
+   */
   async branches(): Promise<BranchData[]> {
-    const events = await this.call("branch list", () => lore.branchList(this.globals, { archived: false }));
+    const events = await this.call("branch list", () => lore.branchList({ ...this.globals, remote: true }, { archived: false }));
     return ofTag(events, LoreEventTag.BRANCH_LIST_ENTRY).map(({ data: d }) => ({
       location: d.location, id: String(d.id), name: d.name, latest: d.latest, created: d.created, archived: Boolean(d.archived),
     }));
