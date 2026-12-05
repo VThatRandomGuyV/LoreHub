@@ -1,6 +1,7 @@
 # Proposal: durable report processing and optional remote runners
 
-Status: **Proposed, not approved. Revision 3.** Design only: nothing here is
+Status: **Proposed, not approved. Revision 3, with the third review's
+documentation corrections.** Design only: nothing here is
 implemented, and no choice below is approved by being written down. Baseline:
 main `2771a3b` (PR #14). Evidence: [report-processing-measurements.md](report-processing-measurements.md)
 (cited as **M§n**). Decisions for the owner are **PD-n** (section 19).
@@ -12,7 +13,9 @@ upload reservation, spool ownership, byte accounting, validation outcomes)
 and F037 (the probe directory). The rules are in the body (sections 6–16),
 and section 21 gives, per finding, the correction, the rationale, the failure
 scenarios and the acceptance criteria; "Revision 3" paragraphs there say what
-changed. The direction is
+changed. The third review's three corrections (start-up order and
+cancellation, the retryable `409 result_in_progress`, downstream capacity and
+spool ownership) are marked "third review" where they apply. The direction is
 unchanged: SQLite job metadata, the existing file report store, separate
 runner processes that reach only the API, one host by default, remote runners
 optional. Nothing new is added: no PostgreSQL, Redis, ORM, broker or other
@@ -279,6 +282,7 @@ its runner is `runnerId`, and the job is in the stated state.
 | T8 | `running` | lease expired (rule E) | `cancelRequested` | `cancelled` | — |
 | T9 | `running` | lease expired (rule E) | otherwise | as T7 with code `lost` | — |
 | T10 | `running` | any runner call | not current (other token, other runner, older cycle) | unchanged; event `stale_call` | 409 |
+| T10b | any state but `running` with this attempt | heartbeat or failure with a finished attempt's token | the attempt ended `cancelled` (T5, T8, R0) → 410; otherwise → 409 `stale` (results: section 9) | unchanged | 410 or 409 |
 | T11 | `publishing` | published (rename done) | — | `succeeded` (`publishedGeneration`, `external` false) | — |
 | T12 | `publishing` | report exists and must not be replaced (section 10.2) | — | `succeeded` (`publishedGeneration` = the existing one, `external` true) | — |
 | T13 | `publishing` | lock held or rename busy | `deferrals + 1 < 10` | `queued`, `deferrals + 1`, +30 s; the result is discarded | — |
@@ -351,8 +355,16 @@ the fact.
 1. Every runner call names the job and carries the attempt's token. The API
    compares its SHA-256 with the stored hash, and the runner id with the
    lease owner, inside the write transaction, after rule E (T10).
-2. A runner that gets 409 or 410 on any call kills its worker, discards the
-   result and cleans up.
+2. A runner acts on the **code** in a 409 answer, never on the status alone
+   (third review). 410, and 409 `stale` or `digest_conflict`, on any call:
+   it kills its worker if one still runs, discards the result and cleans up.
+   The one exception is **409 `result_in_progress`**, which only the
+   `result` call returns: the attempt is still current, and an earlier
+   request of the same runner holds its reservation. The runner keeps the
+   result, keeps heartbeating and resends after `Retry-After`, as the receipt
+   rules of section 10.4 say. A 409 with any other or no code is treated as
+   `stale` (discarding is always safe: the lease expires and the job is
+   retried).
 3. A result is accepted only if its envelope's generation equals the
    attempt's generation and its key and base equal the job's (T6).
 4. Publication happens only from `publishing`, which no claim can take, under
@@ -395,7 +407,7 @@ A `publishing` job can't be cancelled (T21).
 | Worker dies | The runner parent sees the exit, reports `worker_crashed`, deletes the work directory (now safe, M§7). |
 | Runner parent dies (worker may survive) | The lease expires; the job is retried. On Windows the OS kills the worker with its parent (PR #12 finding); on POSIX the worker exits on IPC disconnect, or is found at the runner's restart. |
 | Runner restart | The runner holds an exclusive lock on its work root (fail closed, like the data directory). Each work directory records the worker's pid and start time. On start, a leftover whose worker is gone is deleted; one whose worker still runs is reported and kept, and the runner refuses to claim (fail closed, as `generate.ts` does today). |
-| Runner loses the API | It keeps heartbeating with backoff while its lease can still be valid; once 60 s have passed since the last successful heartbeat it kills the worker and discards the attempt (the API has expired it by then). If the API restarted, its first answer to the runner is 409: every running attempt was ended at start (rule R0). |
+| Runner loses the API | It keeps heartbeating with backoff while its lease can still be valid; once 60 s have passed since the last successful heartbeat it kills the worker and discards the attempt (the API has expired it by then). If the API restarted, its first answer to the runner is 409 `stale`, or 410 if the job's cancel had been committed: every running attempt was ended at start (R0, section 10.3). |
 
 API-side recovery (publication, store divergence) is section 10.3.
 
@@ -493,30 +505,51 @@ records the API in `.locks/api-publisher.json` (created with `wx`; start
 refused while it names another data directory), so that two APIs on one
 report store, which is unsupported, are refused rather than tolerated.
 
-**Start-up order (revision 3).** At every start, after taking the
-data-directory lock and before any listener opens:
+**Start-up order.** At every start, after taking the data-directory lock and
+before any listener opens, in this order (third review: R1 now runs first,
+and R0 is defined against rule E and cancellation):
 
-- **R0, no lease survives a start.** Every `running` attempt is ended as
-  `interrupted` (T16/T17: requeued at once, or failed at the third
-  interruption), so its token is stale from then on. The API cannot tell a
-  restart from a restore of an older job store: a backup taken while a lease
-  was valid, restored before `leaseExpiresAt`, would otherwise make a token
-  current again, possibly for an attempt whose work another attempt has
-  since published. R0 makes that impossible whatever was restored, by any
-  means. The cost is the in-flight work of each running attempt (seconds to
-  minutes, W1). Restoring is supported only while the API is stopped (the
-  data-directory lock).
-- **R1, evidence of a live old publisher stops the start.** Before changing
-  anything, recovery reads the key lock of every job in `publishing`. If one
-  parses, names that job's generation, names this host, and its pid is alive
-  and is not this process, an older API (or another process with that pid)
-  may still be writing this job store and the report store, although its
-  data-directory lock was deleted. The API refuses to start and changes
-  nothing; the message names the lock and the pid. The operator checks and
-  deletes the lock. (Pid reuse can cause a false refusal; that fails closed.)
-- **R2**, the recovery rule below, for each job in `publishing`; then the
-  reconciliation of the two stores; then all spool files are removed (no job
-  is left in `publishing` and no request is in progress).
+1. **R1, live-publisher preflight (read-only).** Recovery reads the key lock
+   of every job in `publishing`, and **changes nothing** while doing so. If
+   one parses, names that job's generation, names this host, and its pid is
+   alive and is not this process, an older API (or another process with
+   that pid) may still be writing this job store and the report store,
+   although its data-directory lock was deleted. The API refuses to start;
+   no job row, lock, temporary file or spool file has been changed (R0 has
+   not run yet). The message names the lock and the pid; the operator checks
+   and deletes the lock. (Pid reuse can cause a false refusal; that fails
+   closed.)
+2. **R0, no lease survives a start.** One transaction, with `now` read once,
+   ends every `running` attempt. For each `running` job, in this precedence:
+   1. `cancelRequested` set → `cancelled` (as T8), whatever the lease: a
+      committed cancel is never turned into a requeue, a failure or an
+      interruption;
+   2. otherwise lease no longer valid (`now ≥ leaseExpiresAt`) → rule E as
+      usual: `lost`, a failure (T9, with its backoff or `failed`);
+   3. otherwise (lease still valid) → `interrupted` (T16/T17: requeued at
+      once, or failed at the third interruption).
+
+   R0 changes only `running` jobs. `queued` jobs keep `availableAt`; jobs
+   already `cancelled` stay `cancelled` (terminal; never requeued by a
+   start); `publishing` jobs go to R2 (a `publishing` job cannot carry a
+   cancel, T21). After R0, a call with a token of an attempt that R0 ended
+   `cancelled` gets 410, any other gets 409 `stale`; either way the runner
+   kills its worker (section 7.1).
+
+   Why R0: the API cannot tell a restart from a restore of an older job
+   store. A backup taken while a lease was valid, restored before
+   `leaseExpiresAt`, would otherwise make a token current again, possibly
+   for an attempt whose work another attempt has since published. R0 makes
+   that impossible whatever was restored, by any means. The cost is the
+   in-flight work of each running attempt (seconds to minutes, W1).
+   Cancellation survives a restart because it is committed state that R0
+   reads first. A restore can only bring back what the backup holds: a
+   cancel committed after the backup was taken is lost with the restore and
+   must be issued again. Restoring is supported only while the API is
+   stopped (the data-directory lock).
+3. **R2**, the recovery rule below, for each job in `publishing`; then the
+   reconciliation of the two stores; then all spool files are removed (no
+   job is left in `publishing` and no request is in progress).
 
 **Recovery rule for each job in `publishing`** (generation G). The published
 report decides first; the lock never overrides it:
@@ -613,32 +646,51 @@ admin request would stall browsing (W11). Rules (defaults are PD-16):
   requests can't both take it. A request for an attempt that already holds a
   reservation gets 409 `result_in_progress` with `Retry-After: 2`, body not
   read (section 9). The reservation lasts through receiving, validation and
-  the commit (T6 or T28) and is released when that transaction commits or
-  the request is refused or aborted. After T6, the job's `publishing` state
+  the commit (T6 or T28) and is released when that transaction commits, or
+  when the request is refused, or ends before its body is complete (a
+  disconnect after that does not release it; see "Who owns the spool file"). After T6, the job's `publishing` state
   answers duplicates. This closes revision 2's gap: a second upload sent after
   the first had finished receiving, but before T6, could be admitted and write
   the same spool file.
 - **Spool files are exclusive per request.** Each admitted request writes its
   own file, `spool/<attemptId>-<requestId>.part` (random request id; created
-  with `wx`, 0600), never opened by another request. The path is held by the
-  reservation and, from T6, recorded in the job row; the file is removed when
-  its request is refused or aborted, when T28 commits, or after P5.
-- **Byte accounting.** Admission reserves the declared `Content-Length`.
-  The reserved bytes stay counted through every phase (receiving,
-  validating, waiting for T6, waiting for the publisher, publishing) until
-  the spool file is removed. Limits: at most 48 MiB reserved in total; one
-  request receiving at a time (`uploadSlots` 1); at most 2 results between
-  "received" and "published" (validating, waiting or publishing). Beyond
-  any limit: 503 with `Retry-After: 5`, body not read. Other runner and admin
+  with `wx`, 0600), never opened by another request.
+- **Capacity is reserved at admission, all of it (third review).** Before
+  reading the body, admission takes in one synchronous step on the main
+  thread: (a) the receiving slot (`uploadSlots` 1), (b) **one of the 2
+  downstream slots** (a result between "received" and "published":
+  validating, waiting for T6, waiting for the publisher, publishing), and
+  (c) the declared `Content-Length` bytes against the 48 MiB total. If any
+  of the three is unavailable, it takes none and answers 503 with
+  `Retry-After: 5`, body not read. So an admitted upload never waits for
+  downstream capacity after its body has arrived, and the publisher's queue
+  can never hold more than 2 results. Release: the receiving slot when the
+  body has been received or the request ends early; the downstream slot and
+  the bytes when the spool file is removed (below). Other runner and admin
   routes: JSON bodies of at most 4 KiB (heartbeat progress at most 2 KiB).
+- **Who owns the spool file (third review).**
+
+  | Phase | Owner | The file is removed when |
+  |---|---|---|
+  | receiving (body incomplete) | the request | the connection closes or times out before `Content-Length` bytes: refused, no lifecycle change (the attempt stays `running`); the runner resends |
+  | received, validating, waiting for the commit | the attempt's reservation, **not** the connection | T28 commits (refused result), or the transaction finds the attempt no longer current (409/410), or the API could not validate (503) |
+  | from T6's commit | **the API's publisher**: the path is recorded in the job row in the T6 transaction, and the reservation hands the file over in the same synchronous step | after P5, or by recovery (section 10.3); never by the request |
+
+  After the body has arrived complete with the right digest, a client
+  disconnect no longer cancels anything. Validation and the commit (T6 or
+  T28) still happen, and the runner learns the outcome by resending (the
+  answers of section 9). After T6, a disconnect, a lost 202 or a request
+  timeout cannot remove the committed input: the cleanup path of the
+  request deletes the file only while the reservation still owns it, and
+  the handover happens on the main thread right after the commit returns,
+  with no await in between, so no disconnect event can run in that gap.
+  (This relies on the job store's commit being a synchronous call on the
+  main thread, as `node:sqlite`'s `DatabaseSync` and `better-sqlite3` both
+  are [A: stage 3 keeps it so].)
 - **Stream, don't buffer; exact length.** The body is piped to the spool file
   with a byte counter and an incremental SHA-256; nothing of it is held in
-  memory. If the connection closes or times out before `Content-Length`
-  bytes have arrived, the request is refused (no lifecycle change: the
-  attempt stays `running`), the file removed and the reservation released;
-  the runner resends. HTTP ends the body at `Content-Length`, so more bytes
-  can't belong to it. A digest that differs from the header → T28 with
-  `digest_mismatch`.
+  memory. HTTP ends the body at `Content-Length`, so more bytes can't belong
+  to it. A digest that differs from the header → T28 with `digest_mismatch`.
 - **Validation decides the lifecycle (revision 3).** The publisher thread
   validates the spool file before T6. One transaction then applies rule E
   and the guards:
@@ -658,8 +710,8 @@ admin request would stall browsing (W11). Rules (defaults are PD-16):
   |---|---|
   | 202 (T6) or 200 (already published) | done: clean up, claim the next job |
   | 422 | done: the API has recorded the failure |
-  | 409 `stale`, 410 | discard, clean up |
-  | 409 `result_in_progress`, 503, no answer, connection error | resend the same bytes (same digest) after `Retry-After` or backoff, while the lease is valid; keep heartbeating |
+  | 409 `stale`, 409 `digest_conflict`, 409 with another or no code, 410 | discard, clean up (section 7.1) |
+  | **409 `result_in_progress`** (the only retryable 409), 503, no answer, connection error | resend the same bytes (same digest) after `Retry-After` or backoff, while the lease is valid; keep heartbeating |
   | 400, 411, 413 | a runner bug: report `internal_error` through `failure` |
 
   The runner's HTTP timeout for `result` is 5 min: 120 s to send, plus at
@@ -1070,7 +1122,8 @@ deliver one durable job end to end on one machine. Acceptance criteria named
   transition table of section 6.5 as one pure function, failure
   classification, backoff, recovery decisions of 10.3 as a pure function of
   what is on disk, `JobStore` interface, in-memory store, fake clock.
-- **Acceptance.** A33.1–A33.8, A34.1 and A34.12 (the pure decision), A38.1.
+- **Acceptance.** A33.1–A33.8, A33.11, A34.1, A34.12 and A34.14 (the pure
+  decisions), A38.1.
 - **Security.** Tokens compared by hash in constant time.
 
 ### Stage 3: SQLite job store
@@ -1092,7 +1145,8 @@ Possibly 4a (API side with a scripted fake runner) and 4b (`apps/runner`).
   atomic lock (PD-15), `apps/runner` with the stage 1 producer, profile A
   supervision and profile B documentation.
 - **Acceptance.** Enqueue → claim → published report visible through the
-  existing lookup and page; A33.10, A34.2–A34.13, A35.1–A35.11, A36.1–A36.6;
+  existing lookup and page; A33.10, A34.2–A34.13, A34.15, A34.16,
+  A35.1–A35.14, A36.1–A36.6;
   Windows and Linux (non-root); live against the sandbox, read-only.
 - **Security.** Tokens never logged; each listener serves only its routes
   (tested); body limits per route; the API never sends Lore credentials.
@@ -1140,7 +1194,7 @@ outcomes). None is approved.
 | PD-4 (rev. 2) | Runner listener | Separate listener, per-runner tokens; plain HTTP only on loopback; any other bind needs TLS, with no exception; Compose keeps loopback through `network_mode: "service:api"`; the runner verifies the certificate (`node:https`, CA file or system store) | TLS on the Compose network; a "trusted network" switch (rejected) |
 | PD-5 | Job identity | `(serverKey, repositoryId, revision, baseline, processorVersion)`; limits a profile; store key unchanged | Limits in the key |
 | PD-6 (rev. 3) | Lifecycle | Rule E; the transition table and precedence of sections 6.5–6.6 (cancel or result: first commit wins; results after expiry refused; no cancel during publication); lease 60 s, heartbeat 15 s; counters count outcomes and the limit-th outcome is terminal: failures 3 (2 delays: 30 s, 2 min), deferrals 10 (30 s apart), interruptions 3; at most 14 claims per cycle | Accept results after expiry until reclaimed (revision 1); cancel interrupting publication |
-| PD-7 (rev. 3) | Publication and recovery | The API is the only automatic publisher, in a publisher thread, through `publishing` and `KeyLock`; replace by generation (compare-and-replace); at start no lease survives (R0) and a live old publisher stops the start (R1); recovery as section 10.3: only files naming its own `publishing` generations, a valid published report decides first, an unreadable lock is never removed (it blocks only when no report G exists); reconciliation never deletes reports | Never remove locks automatically (every API crash during publication needs the operator) |
+| PD-7 (rev. 3) | Publication and recovery | The API is the only automatic publisher, in a publisher thread, through `publishing` and `KeyLock`; replace by generation (compare-and-replace); at start a read-only preflight refuses the start if an old publisher may be live (R1), then no lease survives (R0: a committed cancel ends `cancelled`, an expired lease is `lost`, otherwise `interrupted`); recovery as section 10.3: only files naming its own `publishing` generations, a valid published report decides first, an unreadable lock is never removed (it blocks only when no report G exists); reconciliation never deletes reports | Never remove locks automatically (every API crash during publication needs the operator) |
 | PD-8 (rev. 2) | Admin and browser actions | Admin listener on loopback with an admin token file; a page "generate" action later, only with CSRF guards | CLI writes SQLite directly; Unix socket / named pipe |
 | PD-9 (rev. 2) | Page polling | Every 3 s while the state is active (queued, running, publishing), with the stop rules of 16.1 | No polling: manual refresh |
 | PD-10 | Download budget per job | New additive core option, default 2 GiB | Keep today's implicit 64 GiB bound |
@@ -1149,7 +1203,7 @@ outcomes). None is approved.
 | PD-13 (rev. 2) | Measurement scripts | Keep `scripts/measure/` outside CI, with the ownership rule of M§9 | Remove after review |
 | PD-14 | Stage order | 1 → (P) → 2 → 3 → 4 → 5 → 6 → 7 | Merge 2 and 3; postpone P |
 | PD-15 (new) | Atomic key lock | Stage 4: `KeyLock.acquire` writes a temporary record and links it into place, so a lock is never partial; contract otherwise unchanged; also used by the CLI | Keep create-then-write (partial locks after a crash always need the operator) |
-| PD-16 (rev. 3) | API admission and timeouts | Section 10.4: authenticate in `onRequest`; a reservation per attempt from admission to commit; one exclusive spool file per request; declared bytes counted until the file is removed (48 MiB, one receiving, 2 between received and published); 503 with `Retry-After`; validation outcomes mapped to T6/T28/503; one publisher thread; listener timeouts, including new `headersTimeout`/`requestTimeout` on the browser listener | Parse on the main thread (blocks 150–240 ms per 15 MiB, M§8.3); a child process instead of a thread |
+| PD-16 (rev. 3) | API admission and timeouts | Section 10.4: authenticate in `onRequest`; a reservation per attempt from admission to commit; the receiving slot, a downstream slot and the bytes reserved together at admission; the publisher owns the spool file from T6 (no disconnect removes it); `409 result_in_progress` the only retryable 409; one exclusive spool file per request; declared bytes counted until the file is removed (48 MiB, one receiving, 2 between received and published); 503 with `Retry-After`; validation outcomes mapped to T6/T28/503; one publisher thread; listener timeouts, including new `headersTimeout`/`requestTimeout` on the browser listener | Parse on the main thread (blocks 150–240 ms per 15 MiB, M§8.3); a child process instead of a thread |
 | PD-17 (new) | Runner isolation | Profiles A (sandbox only), B (separate OS user, recommended on one host), C (container or machine); environment allow-list; token on stdin | Profile A everywhere (a worker exploit owns the API's data) |
 | PD-18 (new) | Job store durability | `synchronous=FULL` | `NORMAL` (faster; may lose the last commits on power loss) |
 
@@ -1250,6 +1304,11 @@ are at most 14 (section 6.4). Validation refusals have their own transition
 - **A33.8** Every row of the idempotency table in section 9 is a test.
 - **A33.9** (stage 3) A33.1–A33.8 pass unchanged on the SQLite store, and
   with two processes calling the store concurrently.
+- **A33.11** (stage 2, third review) The runner's answer classifier is a pure
+  function tested per answer: 409 `result_in_progress` → resend; 409
+  `stale`, `digest_conflict`, an unknown code or no code, and 410 → discard;
+  202, 200, 422 → done; 503 and network errors → resend while the lease is
+  valid.
 - **A33.10** (stage 4) Over HTTP with a fake runner: cancel during upload;
   repeated result during and after publication; result after expiry.
 
@@ -1284,6 +1343,10 @@ place and listed, and evidence of a live old publisher (a lock naming one of
 our generations with a live pid on this host) stops the whole start before
 anything changes (R1), instead of blocking one job.
 
+**Third review.** R1's preflight now runs before R0 and changes nothing when
+it refuses; R0 honours a committed cancel first, then rule E, then
+interrupts (section 10.3); A34.14–A34.16.
+
 **Failure scenarios.** The crash table of 10.3 (nine crash points), the CLI
 table of 10.5, and:
 
@@ -1295,6 +1358,8 @@ table of 10.5, and:
 | Job store backed up while attempt A held a valid lease; A later published; the backup is restored within A's lease | R0 ends A as `interrupted` before any listener opens: A's token gets 409; recovery and reconciliation see report A and record it (`external` or `succeeded`); nothing republished over it |
 | Report G published, lock unreadable (damaged after the rename) | `succeeded`; the lock left and listed (`lockLeft`); later publications of the key defer on it |
 | Report G invalid, lock names G | `recovery_blocked`; neither touched |
+| A running job's cancel committed, then the API restarts | R0: `cancelled`, not requeued; the runner gets 410 |
+| A live old publisher's lock and running jobs at start | refused by R1 before R0: nothing changed |
 | Existing report unreadable when a job publishes without replace | `store_conflict`; the report untouched |
 | Job store restored from backup, reports newer | reconciliation records them `external`; no report deleted |
 | Power loss after a committed `succeeded`, rename lost | reconciliation requeues (`report_missing`) |
@@ -1334,7 +1399,22 @@ table of 10.5, and:
   lock naming G, report G invalid: `succeeded` + lock left and listed;
   `succeeded` + lock removed; `recovery_blocked` + nothing touched.
 - **A34.13** R0: after any start, no attempt that was `running` before it is
-  current; each counted once as an interruption.
+  current; each is ended exactly once, as R0's precedence says.
+- **A34.14** (stage 2, third review) The start-up function is pure and tested
+  per case: a running, cancel-requested job with a valid lease and with an
+  expired lease → `cancelled` (never requeued, no counter changed); an
+  expired lease without cancel → `lost` (a failure, with backoff or
+  `failed`); a valid lease → `interrupted`; a `queued` or `cancelled` job →
+  unchanged; when R1 finds a live owner, the function returns "refuse" and
+  no change at all (R0 is never computed).
+- **A34.15** (stage 4, third review) With a lock naming a `publishing` job's
+  generation and a live pid of another process on this host, and other jobs
+  `running` (one cancel-requested), the start is refused and the job store
+  file, every lock, temporary and spool file are byte-identical afterwards.
+- **A34.16** (stage 4, third review) Restart with a running job whose
+  cancel was committed: after the start the job is `cancelled`; the old
+  runner's next heartbeat gets 410 and it kills its worker; a retry request
+  is then needed to run the job again.
 
 ### F035 (high): bounded work in the shared API process
 
@@ -1361,6 +1441,12 @@ in every phase until the file is removed, a short body or a disconnect is
 defined, and every validation outcome maps to one transition (T6, T28) or
 to "API's fault, resend" (503), with the runner's receipt rules (10.4).
 
+**Third review.** Admission now reserves a downstream slot with the
+receiving slot and the bytes, so an admitted upload never waits after its
+body arrives; from T6 the publisher owns the spool file and no client
+disconnect can remove it; `409 result_in_progress` is the one retryable 409
+(sections 7.1, 10.4); A35.12–A35.14, A33.11.
+
 **Failure scenarios.**
 
 | Scenario | Outcome |
@@ -1372,6 +1458,9 @@ to "API's fault, resend" (503), with the runner's receipt rules (10.4).
 | The same result sent again after T6 | 202 or 200 from the job's state (section 9) |
 | Upload stalls (slow client) | `requestTimeout` 120 s closes it; spool file removed; reservation released; attempt still `running` |
 | The connection closes before `Content-Length` bytes | refused; file removed; reservation released; attempt still `running`; the runner resends |
+| The connection closes after the body arrived, before T6 | validation and T6/T28 still happen; the resend gets the outcome |
+| The connection closes after T6, or the 202 is lost | the publisher keeps the spool file until P5; the resend gets 202 or 200 |
+| Both downstream slots taken, receiving slot free | 503 before the body |
 | The digest differs | T28 `digest_mismatch`, 422 |
 | Validation refuses the envelope | T28 with the code, 422 |
 | Cancel or lease expiry during validation | 410 `cancelled` or 409; file and reservation released |
@@ -1400,6 +1489,21 @@ to "API's fault, resend" (503), with the runner's receipt rules (10.4).
   T28/422 with that code; validation in progress when a cancel commits →
   410; when the lease expires → 409; publisher thread killed during
   validation → 503 and the attempt unchanged.
+- **A35.12** (stage 4, third review) Downstream capacity at admission: with
+  the receiving slot free but both downstream slots taken, a new upload gets
+  503 before its body is read; with all slots free, admission takes the
+  receiving slot, a downstream slot and the bytes together; an admitted
+  upload is never refused or kept waiting for capacity after its body
+  arrives; the publisher queue never exceeds 2 (asserted continuously).
+- **A35.13** (stage 4, third review) Client disconnect on either side of T6,
+  each a test: before the body is complete → spool file removed, slots and
+  bytes released, attempt still `running`; after the body is complete and
+  before T6 → validation and T6 (or T28) still happen and the resend gets
+  the state's answer; after T6 (including a lost 202) → the spool file stays
+  until P5, publication completes, the resend gets 202 or 200.
+- **A35.14** (stage 4, third review) The runner, against a fake API,
+  resends on 409 `result_in_progress` and keeps heartbeating, and discards
+  on 409 `stale` and `digest_conflict`.
 - **A35.3** Peak heap of the main thread does not grow with upload size
   (a 16 MiB upload streamed, not buffered).
 - **A35.4** Mixed load (Linux, non-root, and Windows): the M§6 browsing loop
