@@ -11,7 +11,7 @@ import {
 } from "../src/index.ts";
 import {
   DIGEST, DIGEST2, GEN, GEN2, GEN3, KEY, MIN, OTHER_RUNNER, RUNNER, SEC, T0, TOKEN,
-  assertAnswer, claimEvent, commitEvent, failure, heartbeat, newJob, offer, publishingJob, runningJob, step, validVerdict,
+  admit, assertAnswer, claimEvent, commitEvent, failure, heartbeat, newJob, offer, publishingJob, runningJob, step, validVerdict,
 } from "./helpers.ts";
 
 const TERMINAL_JOBS = (): Record<"succeeded" | "failed" | "cancelled", Job> => {
@@ -88,7 +88,7 @@ describe("A33.1 transition table, row by row", () => {
 
   test("T5: heartbeat, failure or result of a cancel-requested attempt → cancelled, 410", () => {
     const requested = step(runningJob(), { kind: "cancel" }, T0 + SEC).job;
-    const events: LifecycleEvent[] = [heartbeat(), failure("lore_error"), offer(), commitEvent(requested)];
+    const events: LifecycleEvent[] = [heartbeat(), failure("lore_error"), commitEvent(requested)];
     for (const event of events) {
       const r = step(requested, event, T0 + 2 * SEC);
       assert.equal(r.row, "T5", event.kind);
@@ -97,6 +97,12 @@ describe("A33.1 transition table, row by row", () => {
       assert.equal(r.job.failures, 0);
       assertAnswer(r.answer, { status: 410, code: "cancelled", state: "cancelled" });
     }
+    // Admission (I3) answers 410 from the headers but commits nothing: T5 is left to the transaction.
+    const a = admit(requested, offer(), T0 + 2 * SEC);
+    assert.equal(a.proceed, false);
+    assert.equal(a.row, "T5.projected");
+    assertAnswer(a.answer, { status: 410, code: "cancelled" });
+    assert.equal(requested.state, "running");
   });
 
   test("T6: result committed, current, envelope matches → publishing with the digest, 202", () => {
@@ -168,7 +174,7 @@ describe("A33.1 transition table, row by row", () => {
   test("T10: a runner call that is not current (other token, other runner) → 409 stale, unchanged, stale_call recorded", () => {
     const job = runningJob();
     const calls: LifecycleEvent[] = [
-      heartbeat("wrong"), heartbeat(TOKEN, OTHER_RUNNER.id), failure("lore_error", "wrong"), offer({ token: "wrong" }),
+      heartbeat("wrong"), heartbeat(TOKEN, OTHER_RUNNER.id), failure("lore_error", "wrong"),
       commitEvent(job, { token: "wrong" }), commitEvent(job, { runnerId: OTHER_RUNNER.id }),
     ];
     for (const event of calls) {
@@ -177,6 +183,12 @@ describe("A33.1 transition table, row by row", () => {
       assert.equal(r.job, job, "unchanged");
       assertAnswer(r.answer, { status: 409, code: "stale" });
       assert.deepEqual(r.history.map(h => h.kind), ["stale_call"]);
+    }
+    // Admission of a stale offer: 409 from the headers, nothing recorded.
+    for (const o of [offer({ token: "wrong" }), offer({ runnerId: OTHER_RUNNER.id })]) {
+      const a = admit(job, o, T0 + SEC);
+      assert.equal(a.row, "T10.projected");
+      assertAnswer(a.answer, { status: 409, code: "stale" });
     }
   });
 
@@ -262,9 +274,9 @@ describe("A33.1 transition table, row by row", () => {
     assert.equal(last.job.deferrals, 10);
   });
 
-  test("T16: interrupted (publishing or running) → queued now, interruptions + 1", () => {
-    for (const job of [publishingJob(), runningJob()]) {
-      const r = step(job, { kind: "interrupted" }, T0 + 5 * SEC);
+  test("T16: interrupted (publishing; running only through R0) → queued now, interruptions + 1", () => {
+    for (const [job, event] of [[publishingJob(), { kind: "interrupted" }], [runningJob(), { kind: "restart" }]] as [Job, LifecycleEvent][]) {
+      const r = step(job, event, T0 + 5 * SEC);
       assert.equal(r.row, "T16");
       assert.equal(r.job.state, "queued");
       assert.equal(r.job.availableAt, T0 + 5 * SEC);
@@ -275,8 +287,8 @@ describe("A33.1 transition table, row by row", () => {
   });
 
   test("T17: the 3rd interruption → failed publication_interrupted, interruptions = 3", () => {
-    for (const job of [publishingJob(T0, { interruptions: 2 }), runningJob(T0, { interruptions: 2 })]) {
-      const r = step(job, { kind: "interrupted" }, T0 + 5 * SEC);
+    for (const [job, event] of [[publishingJob(T0, { interruptions: 2 }), { kind: "interrupted" }], [runningJob(T0, { interruptions: 2 }), { kind: "restart" }]] as [Job, LifecycleEvent][]) {
+      const r = step(job, event, T0 + 5 * SEC);
       assert.equal(r.row, "T17");
       assert.equal(r.job.state, "failed");
       assert.equal(r.job.code, "publication_interrupted");
@@ -433,8 +445,8 @@ describe("events with no row in the table", () => {
     }
   });
 
-  test("interrupted outside running or publishing throws", () => {
-    for (const job of [newJob(), ...Object.values(TERMINAL_JOBS())]) {
+  test("interrupted outside publishing throws (a running attempt is interrupted only by R0)", () => {
+    for (const job of [newJob(), runningJob(), ...Object.values(TERMINAL_JOBS())]) {
       assert.throws(() => step(job, { kind: "interrupted" }, T0 + 5 * SEC), InvalidTransitionError);
     }
   });
@@ -477,13 +489,14 @@ describe("A33.4 cancel against result: first commit wins", () => {
 
 describe("A33.5 a call at or after leaseExpiresAt is refused, with and without a reclaim", () => {
   const expiry = T0 + LEASE_MS;
-  const calls = (job: Job): LifecycleEvent[] => [heartbeat(), failure("lore_error"), offer(), commitEvent(job)];
+  const calls = (job: Job): LifecycleEvent[] => [heartbeat(), failure("lore_error"), commitEvent(job)];
 
   test("one millisecond before the expiry the attempt is still current", () => {
     const job = runningJob();
     assert.equal(isCurrent(job, RUNNER.id, TOKEN, expiry - 1), true);
     assert.equal(step(job, heartbeat(), expiry - 1).row, "T4");
     assert.equal(step(job, commitEvent(job), expiry - 1).row, "T6");
+    assert.equal(admit(job, offer(), expiry - 1).proceed, true);
   });
 
   test("at the expiry, no sweep, no reclaim: 409 and the attempt is lost", () => {
@@ -496,6 +509,11 @@ describe("A33.5 a call at or after leaseExpiresAt is refused, with and without a
         assertAnswer(r.answer, { status: 409, code: "stale" });
         assert.equal(r.job.state, "queued");
         assert.equal(r.job.attempt!.outcome, "lost");
+        // Admission projects the expiry (409) and writes nothing: the input is still running.
+        const a = admit(job, offer(), now);
+        assert.equal(a.proceed, false);
+        assertAnswer(a.answer, { status: 409, code: "stale" });
+        assert.equal(job.state, "running");
       }
     }
   });
@@ -510,6 +528,7 @@ describe("A33.5 a call at or after leaseExpiresAt is refused, with and without a
       assert.equal(r.job, reclaimed);
       assertAnswer(r.answer, { status: 409, code: "stale" });
     }
+    assertAnswer(admit(reclaimed, offer(), lost.availableAt + SEC).answer, { status: 409, code: "stale" });
   });
 
   test("a heartbeat does not resurrect an expired lease", () => {
@@ -598,9 +617,86 @@ describe("A33.7 counters: outcome L − 1 requeues, outcome L is terminal", () =
     assert.equal(job.claims, 1);
     assert.equal(job.deferrals, 2);
     job = step(job, claimEvent({ token: "t2", attemptId: "a2" }), job.availableAt).job;
-    job = step(job, { kind: "interrupted" }, job.availableAt + SEC).job;
+    job = step(job, commitEvent(job, { token: "t2" }), job.availableAt + SEC).job;
+    job = step(job, { kind: "interrupted" }, job.availableAt + 2 * SEC).job;
     assert.equal(job.failures, 1);
     assert.equal(job.interruptions, 1);
     assert.equal(job.claims, 2);
+  });
+});
+
+describe("F043: a committed cancel is never turned into an interruption", () => {
+  const requested = () => step(runningJob(), { kind: "cancel" }, T0 + SEC).job;
+
+  test("claim → cancel (T20) → interrupted: refused before the expiry, at it and after it; the cancel stands", () => {
+    const job = requested();
+    for (const now of [T0 + 2 * SEC, T0 + LEASE_MS - 1, T0 + LEASE_MS, T0 + LEASE_MS + 1, T0 + 10 * MIN]) {
+      assert.throws(() => step(job, { kind: "interrupted" }, now), InvalidTransitionError, `at +${now - T0}`);
+    }
+    // What the job becomes instead: still cancel-requested before the expiry, cancelled (T8) at it.
+    assert.equal(step(job, { kind: "expire" }, T0 + LEASE_MS - 1).job.attempt!.cancelRequested, true);
+    assert.equal(step(job, { kind: "expire" }, T0 + LEASE_MS).job.state, "cancelled");
+  });
+
+  test("R0 on a cancel-requested attempt: cancelled with a valid lease, at the expiry and after it; no counter changes", () => {
+    const job = requested();
+    for (const now of [T0 + 2 * SEC, T0 + LEASE_MS - 1, T0 + LEASE_MS, T0 + LEASE_MS + 1]) {
+      const r = step(job, { kind: "restart" }, now);
+      assert.equal(r.job.state, "cancelled", `at +${now - T0}`);
+      assert.deepEqual([r.job.failures, r.job.deferrals, r.job.interruptions], [0, 0, 0]);
+      assert.equal(r.job.attempt!.outcome, "cancelled");
+    }
+  });
+
+  test("interrupted on a running attempt without a cancel is refused too: R0 is the only way", () => {
+    assert.throws(() => step(runningJob(), { kind: "interrupted" }, T0 + 2 * SEC), InvalidTransitionError);
+  });
+});
+
+describe("F045: history attribution", () => {
+  test("a stale call names the caller, not the current attempt", () => {
+    const job = runningJob();
+    const r = step(job, heartbeat("old-token", OTHER_RUNNER.id), T0 + SEC);
+    const [h] = r.history;
+    assert.equal(h.kind, "stale_call");
+    assert.equal(h.callerRunnerId, OTHER_RUNNER.id);
+    assert.equal(h.attemptId, null, "the current attempt was not affected");
+    assert.equal(h.runnerId, null);
+    assert.equal(JSON.stringify(r.history).includes("old-token"), false, "never the token");
+  });
+
+  test("a current runner call names both the caller and the attempt it changed", () => {
+    const r = step(runningJob(), heartbeat(), T0 + SEC);
+    assert.deepEqual([r.history[0].callerRunnerId, r.history[0].attemptId, r.history[0].runnerId], [RUNNER.id, "attempt-1", RUNNER.id]);
+    const claim = step(newJob(), claimEvent(), T0);
+    assert.deepEqual([claim.history[0].callerRunnerId, claim.history[0].attemptId], [RUNNER.id, "attempt-1"]);
+  });
+
+  test("new cycles (T23, T24, T27) name no attempt: the new cycle has none yet", () => {
+    const { succeeded, failed, cancelled } = TERMINAL_JOBS();
+    const lost = step(step(runningJob(T0, { failures: 2 }), { kind: "expire" }, T0 + LEASE_MS).job, { kind: "retry" }, T0 + LEASE_MS + SEC);
+    const cases: [Job, LifecycleEvent, string][] = [
+      [failed, { kind: "retry" }, "T23"], [cancelled, { kind: "retry" }, "T23"],
+      [succeeded, { kind: "replace", currentGeneration: GEN }, "T24"], [failed, { kind: "replace", currentGeneration: null }, "T27"],
+    ];
+    for (const [job, event, row] of cases) {
+      const [h] = step(job, event, T0 + 10 * SEC).history;
+      assert.equal(h.row, row);
+      assert.equal(h.cycle, job.cycle + 1);
+      assert.deepEqual([h.attemptId, h.runnerId, h.callerRunnerId], [null, null, null], row);
+    }
+    assert.equal(lost.history.at(-1)!.attemptId, null);
+  });
+
+  test("rows that leave the attempt untouched name none: T15, T19; rule E and the API's own events name no caller", () => {
+    const failedOnce = step(runningJob(), failure("lore_error"), T0 + SEC).job;
+    const t15 = step(failedOnce, claimEvent({ lockPresent: true }), failedOnce.availableAt);
+    assert.deepEqual([t15.history[0].row, t15.history[0].attemptId, t15.history[0].callerRunnerId], ["T15", null, RUNNER.id]);
+    const t19 = step(failedOnce, { kind: "cancel" }, T0 + 2 * SEC);
+    assert.deepEqual([t19.history[0].row, t19.history[0].attemptId], ["T19", null]);
+    const expired = step(runningJob(), heartbeat(), T0 + LEASE_MS);
+    assert.deepEqual([expired.history[0].row, expired.history[0].attemptId, expired.history[0].callerRunnerId], ["T9", "attempt-1", null]);
+    const published = step(publishingJob(), { kind: "published", generation: GEN }, T0 + 2 * SEC);
+    assert.deepEqual([published.history[0].attemptId, published.history[0].callerRunnerId], ["attempt-1", null]);
   });
 });

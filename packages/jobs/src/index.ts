@@ -20,11 +20,11 @@ export { FakeClock, systemClock } from "./clock.ts";
 export type { Clock } from "./clock.ts";
 export { attemptRecord } from "./job.ts";
 export type { Job, Attempt, AttemptOutcome, AttemptRecord, HistoryEntry } from "./job.ts";
-export { createJob, transition, expire, observe, isCurrent, inScope, claimable, InvalidTransitionError } from "./transition.ts";
-export type { LifecycleEvent, RunnerInfo, EnvelopeIdentity, ResultVerdict, Answer, AnswerCode, TransitionResult } from "./transition.ts";
-export { decidePublicationRecovery, findLiveOwners, planStartup } from "./recovery.ts";
+export { createJob, transition, admitResult, expire, observe, isCurrent, inScope, claimable, InvalidTransitionError } from "./transition.ts";
+export type { LifecycleEvent, RunnerInfo, EnvelopeIdentity, ResultVerdict, Answer, AnswerCode, TransitionResult, ResultOffer, Admission } from "./transition.ts";
+export { decidePublicationRecovery, planPublicationRecovery, completePublicationRecovery, findLiveOwners, planStartup } from "./recovery.ts";
 export type {
-  ReportObservation, LockObservation, PublicationObservation, HostIdentity, RecoveryActions, RecoveryDecision, LiveOwner, StartupStep, StartupPlan,
+  ReportObservation, LockObservation, PublicationObservation, HostIdentity, RecoveryAction, RecoveryDecision, RecoveryPlan, RecoveryCompletion, LiveOwner, R0Step, StartupPlan,
 } from "./recovery.ts";
 export { classifyResultAnswer } from "./receipt.ts";
 export type { ResultReceipt, ResultAnswer } from "./receipt.ts";

@@ -3,12 +3,22 @@
  * functions of what is on disk. The caller (stage 4) reads the files and performs the actions;
  * these functions read nothing and change nothing.
  *
- * - `decidePublicationRecovery`: the recovery rule for one job in `publishing` (generation G).
- *   The published report decides first; the lock never overrides it. Used at start (R2) and in
- *   process after the publisher thread has exited.
- * - `planStartup`: the start-up order. R1 (read-only live-publisher preflight) first: if it
- *   finds a live owner, the plan is "refuse" and nothing else is computed. Then R0 (no lease
- *   survives a start) for every `running` job, then R2 for every `publishing` job.
+ * The recovery protocol (F044), in this order:
+ *
+ * 1. **R1** (read-only): `findLiveOwners`. A live old publisher refuses the start; nothing changes.
+ * 2. **R0**: `planStartup` gives one transition per `running` job; the store commits them all
+ *    in one transaction. R0 touches no file.
+ * 3. **R2**, per `publishing` job of generation G: `planPublicationRecovery` gives the event
+ *    the job will get and the file actions, in order (temporary file G, then lock G). The job
+ *    **stays `publishing`** while the caller performs them, so its files keep their owner.
+ *    Then `completePublicationRecovery` commits the event, fenced: only if the job is still
+ *    `publishing` with the plan's attempt and generation, and only if every action was
+ *    performed. If an action fails, nothing is committed (fail closed); the next start plans
+ *    again from what is then on disk. A crash anywhere in between leaves the job `publishing`,
+ *    and recovery runs again from disk.
+ *
+ * The same plan and completion serve the in-process recovery after the publisher thread has
+ * exited (section 10.4); R1 is then not needed.
  */
 import type { Job } from "./job.ts";
 import { isGenerationId } from "./key.ts";
@@ -30,7 +40,7 @@ export type LockObservation =
 export interface PublicationObservation {
   report: ReportObservation;
   lock: LockObservation;
-  /** The lock file's path, recorded as `lockLeft` when an unreadable lock is left in place. */
+  /** The lock file's path: what a lock removal names, and `lockLeft` when an unreadable lock is left in place. */
   lockPath: string;
   /** Generations of the key's temporary files (`<version>.json.tmp-<generation>`) present. */
   temporaries: readonly string[];
@@ -43,23 +53,34 @@ export interface HostIdentity {
   isAlive(pid: number): boolean;
 }
 
-/** The files recovery may remove: only those naming this job's generation G. */
-export interface RecoveryActions {
-  removeLock: boolean;
-  /** Always empty or `[G]`. */
-  removeTemporaries: string[];
-  /** Set when an unreadable lock is left beside a published report G. */
-  lockLeft: string | null;
-}
+/**
+ * One file removal recovery may make; it only ever names this job's generation G. The caller
+ * removes a file only while it still names G (the lock's record is re-read, as
+ * `KeyLock.release` does); a file already gone counts as removed.
+ */
+export type RecoveryAction =
+  | { kind: "remove_temporary"; generation: string }
+  | { kind: "remove_lock"; generation: string; lockPath: string };
 
 export interface RecoveryDecision {
   /** The row of the rule that applied, for logs and tests. */
   case:
     | "published_lock_removed" | "published_lock_missing" | "published_lock_other" | "published_lock_unreadable"
     | "report_invalid" | "lock_unreadable" | "interrupted";
-  /** The event to apply to the job (T11, T18 `recovery_blocked`, or T16/T17). */
+  /** The event the job gets once the actions are done (T11, T18 `recovery_blocked`, or T16/T17). */
   event: Extract<LifecycleEvent, { kind: "published" | "publication_refused" | "interrupted" }>;
-  actions: RecoveryActions;
+  /** In order: the temporary file G first, then the lock G (the key stays locked until G's other files are gone). */
+  actions: readonly RecoveryAction[];
+  /** Set when an unreadable lock is left beside a published report G. */
+  lockLeft: string | null;
+}
+
+/** R2 for one job: the decision, fenced to the attempt and generation it was made for. */
+export interface RecoveryPlan {
+  jobId: string;
+  attemptId: string;
+  generation: string;
+  decision: RecoveryDecision;
 }
 
 function generationOf(job: Job): string {
@@ -73,41 +94,64 @@ function generationOf(job: Job): string {
 export function decidePublicationRecovery(job: Job, seen: PublicationObservation): RecoveryDecision {
   const g = generationOf(job);
   const { report, lock } = seen;
-  const nothing: RecoveryActions = { removeLock: false, removeTemporaries: [], lockLeft: null };
+  const removeLock: RecoveryAction = { kind: "remove_lock", generation: g, lockPath: seen.lockPath };
+  const published = (c: RecoveryDecision["case"], actions: RecoveryAction[], lockLeft: string | null): RecoveryDecision =>
+    ({ case: c, event: { kind: "published", generation: g, lockLeft }, actions, lockLeft });
+  const blocked = (c: RecoveryDecision["case"]): RecoveryDecision =>
+    ({ case: c, event: { kind: "publication_refused", code: "recovery_blocked" }, actions: [], lockLeft: null });
 
   // Step 1: the published report decides first.
   if (report.kind === "valid" && report.generation === g) {
-    if (lock.kind === "record" && lock.generation === g) {
-      return { case: "published_lock_removed", event: { kind: "published", generation: g, lockLeft: null }, actions: { ...nothing, removeLock: true } };
-    }
-    if (lock.kind === "missing") {
-      return { case: "published_lock_missing", event: { kind: "published", generation: g, lockLeft: null }, actions: nothing };
-    }
-    if (lock.kind === "record") {
-      return { case: "published_lock_other", event: { kind: "published", generation: g, lockLeft: null }, actions: nothing };
-    }
-    return {
-      case: "published_lock_unreadable",
-      event: { kind: "published", generation: g, lockLeft: seen.lockPath },
-      actions: { ...nothing, lockLeft: seen.lockPath },
-    };
+    if (lock.kind === "record" && lock.generation === g) return published("published_lock_removed", [removeLock], null);
+    if (lock.kind === "missing") return published("published_lock_missing", [], null);
+    if (lock.kind === "record") return published("published_lock_other", [], null);
+    return published("published_lock_unreadable", [], seen.lockPath);
   }
-  if (report.kind === "invalid") {
-    // Unreadable or invalid: left untouched, and so are the lock and the temporary files.
-    return { case: "report_invalid", event: { kind: "publication_refused", code: "recovery_blocked" }, actions: nothing };
-  }
+  // Unreadable or invalid: left untouched, and so are the lock and the temporary files.
+  if (report.kind === "invalid") return blocked("report_invalid");
 
   // Missing, or another valid generation: the rename of G did not happen.
-  // Step 2: the key's lock file.
-  if (lock.kind === "unreadable") {
-    // Can't be attributed: left in place; the job is blocked. Nothing else is touched either.
-    return { case: "lock_unreadable", event: { kind: "publication_refused", code: "recovery_blocked" }, actions: nothing };
+  // Step 2: an unreadable lock can't be attributed: left in place, the job blocked, nothing else touched.
+  if (lock.kind === "unreadable") return blocked("lock_unreadable");
+  // Step 3: only G's files are ours. Step 4: an interruption.
+  const actions: RecoveryAction[] = [];
+  if (seen.temporaries.includes(g)) actions.push({ kind: "remove_temporary", generation: g });
+  if (lock.kind === "record" && lock.generation === g) actions.push(removeLock);
+  return { case: "interrupted", event: { kind: "interrupted" }, actions, lockLeft: null };
+}
+
+/** R2's plan for one job in `publishing`. */
+export function planPublicationRecovery(job: Job, seen: PublicationObservation): RecoveryPlan {
+  const decision = decidePublicationRecovery(job, seen);
+  return { jobId: job.id, attemptId: job.attempt!.id, generation: job.attempt!.generation, decision };
+}
+
+function sameAction(a: RecoveryAction, b: RecoveryAction): boolean {
+  if (a.kind !== b.kind || a.generation !== b.generation) return false;
+  return a.kind !== "remove_lock" || a.lockPath === (b as typeof a).lockPath;
+}
+
+export type RecoveryCompletion =
+  /** The job got the plan's event. */
+  | { kind: "committed"; transition: TransitionResult }
+  /** Not every action of the plan was performed: nothing committed; the job stays `publishing` (fail closed). */
+  | { kind: "incomplete" }
+  /** The job is no longer `publishing` with the plan's attempt and generation: nothing committed. */
+  | { kind: "stale" };
+
+/**
+ * Completes R2 for one job: commits the plan's event only if the job is still `publishing`
+ * with the plan's attempt and generation, and `performed` is exactly the plan's actions, in
+ * order. Pure; the store applies it in one transaction.
+ */
+export function completePublicationRecovery(job: Job, plan: RecoveryPlan, performed: readonly RecoveryAction[], now: number): RecoveryCompletion {
+  const a = job.attempt;
+  if (job.id !== plan.jobId || job.state !== "publishing" || !a || a.outcome !== null || a.id !== plan.attemptId || a.generation !== plan.generation) {
+    return { kind: "stale" };
   }
-  const removeLock = lock.kind === "record" && lock.generation === g;
-  // Step 3: only G's temporary file is ours.
-  const removeTemporaries = seen.temporaries.includes(g) ? [g] : [];
-  // Step 4: an interruption.
-  return { case: "interrupted", event: { kind: "interrupted" }, actions: { removeLock, removeTemporaries, lockLeft: null } };
+  const wanted = plan.decision.actions;
+  if (performed.length !== wanted.length || !wanted.every((w, i) => sameAction(w, performed[i]))) return { kind: "incomplete" };
+  return { kind: "committed", transition: transition(job, plan.decision.event, now) };
 }
 
 /** R1's finding: a lock naming one of our `publishing` generations, held by a live process on this host other than this one. */
@@ -133,35 +177,33 @@ export function findLiveOwners(jobs: readonly Job[], observations: ReadonlyMap<s
   return found;
 }
 
-export interface StartupStep {
+/** R0 for one job: the transition to commit. */
+export interface R0Step {
   jobId: string;
-  phase: "R0" | "R2";
   transition: TransitionResult;
-  /** R2 only: the decision whose actions the caller performs on disk. */
-  recovery: RecoveryDecision | null;
 }
 
 export type StartupPlan =
   | { kind: "refuse"; owners: LiveOwner[] }
-  | { kind: "proceed"; steps: StartupStep[] };
+  /** `r0`: committed together by the store. `recoveries`: R2 plans, each completed separately after its actions. */
+  | { kind: "proceed"; r0: R0Step[]; recoveries: RecoveryPlan[] };
 
 /**
  * The start-up plan, in the design's order (third review): R1 preflight, then R0, then R2.
  * When R1 refuses, R0 and R2 are never computed and the plan holds no change. Otherwise every
- * job that changes has exactly one step; `queued` and terminal jobs are left as they are.
+ * `running` job has one R0 step, and every `publishing` job one recovery plan; `queued` and
+ * terminal jobs are left as they are.
  */
 export function planStartup(jobs: readonly Job[], observations: ReadonlyMap<string, PublicationObservation>, host: HostIdentity, now: number): StartupPlan {
   const owners = findLiveOwners(jobs, observations, host);
   if (owners.length > 0) return { kind: "refuse", owners };
-  const steps: StartupStep[] = [];
+  const r0: R0Step[] = [];
   for (const job of jobs) {
-    if (job.state !== "running") continue;
-    steps.push({ jobId: job.id, phase: "R0", transition: transition(job, { kind: "restart" }, now), recovery: null });
+    if (job.state === "running") r0.push({ jobId: job.id, transition: transition(job, { kind: "restart" }, now) });
   }
+  const recoveries: RecoveryPlan[] = [];
   for (const job of jobs) {
-    if (job.state !== "publishing") continue;
-    const recovery = decidePublicationRecovery(job, observations.get(job.id)!);
-    steps.push({ jobId: job.id, phase: "R2", transition: transition(job, recovery.event, now), recovery });
+    if (job.state === "publishing") recoveries.push(planPublicationRecovery(job, observations.get(job.id)!));
   }
-  return { kind: "proceed", steps };
+  return { kind: "proceed", r0, recoveries };
 }

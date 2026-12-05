@@ -2,7 +2,8 @@
  * A33.2 (invariants over random interleavings) and A33.3 (determinism with and without sweeps).
  *
  * Each sequence is a list of abstract operations generated from a seed (claim, heartbeat,
- * result offer and commit, failure, cancel, retry, replace, publication outcomes, restart,
+ * result admission (read-only) and commit, failure, cancel, retry, replace, publication
+ * outcomes, restart (R1, R0, then R2 plans completed, or a crash before their completion),
  * sweep, clock advances that land on, just before and after lease expiries). They run
  * against the in-memory store with a fake clock. The checks use facts taken from the answers
  * (the lease each answer granted, cancels the API accepted, the latest token issued), not the
@@ -45,7 +46,7 @@ type Op =
   | { t: "call"; call: "heartbeat" | "failure" | "offer" | "commit"; job: number; pick: number; wrongRunner: boolean; forged: boolean; code: string; reserved: boolean; verdict: "valid" | "refused" | "wrong_generation" | "wrong_digest"; otherDigest: boolean }
   | { t: "admin"; what: "cancel" | "retry" | "replace"; job: number; currentGeneration: string | null }
   | { t: "publication"; job: number; outcome: "published" | "kept" | "store_locked" | "store_busy" | "refused" | "interrupted" }
-  | { t: "restart"; report: ("missing" | "g" | "other" | "invalid")[]; lock: ("missing" | "g" | "other" | "unreadable" | "live")[] }
+  | { t: "restart"; report: ("missing" | "g" | "other" | "invalid")[]; lock: ("missing" | "g" | "other" | "unreadable" | "live")[]; crash: boolean }
   | { t: "sweep" };
 
 function generate(seed: number): { jobs: number; ops: Op[] } {
@@ -71,6 +72,7 @@ function generate(seed: number): { jobs: number; ops: Op[] } {
         t: "restart",
         report: Array.from({ length: jobs }, () => pick(["missing", "g", "other", "invalid"] as const)),
         lock: Array.from({ length: jobs }, () => pick(["missing", "g", "g", "other", "unreadable", "live"] as const)),
+        crash: r() < 0.3,
       });
     } else ops.push({ t: "sweep" });
   }
@@ -166,10 +168,30 @@ function run(seed: number, ops: Op[], jobs: number, checks: boolean): Trace {
         const digest = op.otherDigest ? DIGEST2 : DIGEST;
         const before = store.get(id)!;
         const wasCurrent = isCurrent(before, runnerId, token, now());
+        if (op.call === "offer") {
+          // I3: admission from headers is read-only, whatever it answers.
+          const stored = JSON.stringify(model.ids.map(x => [store.get(x), store.history(x), store.attempts(x)]));
+          const a = store.admitResult(id, { runnerId, token, digest, reserved: op.reserved });
+          answers.push(a.answer ?? (a.proceed ? "proceed" : null));
+          if (checks) {
+            if (JSON.stringify(model.ids.map(x => [store.get(x), store.history(x), store.attempts(x)])) !== stored) fail(index, "admission changed the store");
+            const issued = tokens.find(x => x.token === token && x.runnerId === runnerId);
+            if (a.proceed !== (a.answer === null)) fail(index, "admission proceeds with an answer, or refuses without one");
+            if (a.proceed) {
+              if (!issued || issued !== model.latest[i]) fail(index, "admission for a token that is not the latest issued");
+              if (now() >= issued!.lease) fail(index, "admission at or after the lease expiry");
+              if (model.cancelCycle[i] === before.cycle) fail(index, "admission after an accepted cancel");
+              if (op.reserved) fail(index, "admission while a reservation is held");
+            }
+            if (a.answer?.status === 410 && (model.cancelCycle[i] === null || !issued || issued.cycle !== model.cancelCycle[i])) {
+              fail(index, "410 from admission for a token whose cycle had no accepted cancel");
+            }
+          }
+          break;
+        }
         let r: TransitionResult;
         if (op.call === "heartbeat") r = store.apply(id, { kind: "heartbeat", runnerId, token });
         else if (op.call === "failure") r = store.apply(id, { kind: "failure", runnerId, token, code: op.code });
-        else if (op.call === "offer") r = store.apply(id, { kind: "result_offer", runnerId, token, digest, reserved: op.reserved });
         else {
           const generation = op.verdict === "wrong_generation" ? GEN3 : chosen?.generation ?? GEN3;
           const verdict = op.verdict === "refused"
@@ -177,7 +199,7 @@ function run(seed: number, ops: Op[], jobs: number, checks: boolean): Trace {
             : validVerdict({ ...before, attempt: { ...before.attempt!, generation } } as Job, { generation, digest: op.verdict === "wrong_digest" ? (digest === DIGEST ? DIGEST2 : DIGEST) : digest });
           r = store.apply(id, { kind: "result_commit", runnerId, token, digest, verdict });
         }
-        answers.push(r.answer ?? (r.proceed ? "proceed" : null));
+        answers.push(r.answer);
         if (checks) {
           const after = store.get(id)!;
           const issued = tokens.find(x => x.token === token && x.runnerId === runnerId);
@@ -224,9 +246,8 @@ function run(seed: number, ops: Op[], jobs: number, checks: boolean): Trace {
           : { kind: "deferred" as const, code: op.outcome };
         if (job.state === "publishing") {
           answers.push(store.apply(id, event).row);
-        } else if (op.outcome === "interrupted" && job.state === "running") {
-          answers.push("skip");
         } else {
+          // F043: `interrupted` on a running job is refused too (R0 handles running jobs at start-up).
           const before = JSON.stringify([store.list(), store.history(id)]);
           assert.throws(() => store.apply(id, event), InvalidTransitionError, `seed ${seed}, op ${index}: ${event.kind} in ${job.state}`);
           if (checks && JSON.stringify([store.list(), store.history(id)]) !== before) fail(index, "a refused transition changed the store");
@@ -251,14 +272,31 @@ function run(seed: number, ops: Op[], jobs: number, checks: boolean): Trace {
             : { kind: l as "missing" | "unreadable" };
           observations.set(id, { report, lock, lockPath: "/l", temporaries: [g] });
         }
-        const before = JSON.stringify(model.ids.map(id => [store.get(id), store.history(id)]));
-        const out = store.startup(observations, { hostname: "h", pid: 1, isAlive: pid => pid === 4242 });
+        const state = () => JSON.stringify(model.ids.map(id => [store.get(id), store.history(id)]));
+        const publishing = () => JSON.stringify(model.ids.map(id => [store.get(id)!, store.history(id)]).filter(([j]) => (j as Job).state === "publishing"));
+        const before = state();
+        const publishingBefore = publishing();
+        const out = store.beginStartup(observations, { hostname: "h", pid: 1, isAlive: pid => pid === 4242 });
         answers.push(out.kind);
         if (checks) {
           if (out.kind === "refused" !== live) fail(index, `startup ${out.kind} with live=${live}`);
-          if (out.kind === "refused" && JSON.stringify(model.ids.map(id => [store.get(id), store.history(id)])) !== before) fail(index, "a refused start changed something");
-          if (out.kind === "recovered" && store.list().some(j => j.state === "running")) fail(index, "a lease survived a start (R0)");
+          if (out.kind === "refused" && state() !== before) fail(index, "a refused start changed something");
         }
+        if (out.kind === "refused") break;
+        if (checks) {
+          if (store.list().some(j => j.state === "running")) fail(index, "a lease survived a start (R0)");
+          // F044: R0 does not touch publishing jobs; R2 commits nothing before its actions are done.
+          if (publishing() !== publishingBefore) fail(index, "beginStartup changed a publishing job");
+        }
+        // The process dies before completing R2: the next restart plans again from disk.
+        if (op.crash) break;
+        for (const plan of out.recoveries) {
+          // The disk removes exactly the planned files (the mock disk tests cover failures and partial work).
+          const c = store.completeRecovery(plan, plan.decision.actions);
+          answers.push(c.kind === "committed" ? c.transition.row : c.kind);
+          if (checks && c.kind !== "committed") fail(index, `recovery not committed: ${c.kind}`);
+        }
+        if (checks && store.list().some(j => j.state === "publishing")) fail(index, "a publishing job survived a completed start");
         break;
       }
     }

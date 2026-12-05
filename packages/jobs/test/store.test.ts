@@ -8,7 +8,8 @@ import {
   FakeClock, InMemoryJobStore, InvalidJobKeyError, InvalidTransitionError, LEASE_MS, UnknownJobError, hashToken,
   type HostIdentity, type JobKey, type RunnerInfo, type StoreEvent,
 } from "../src/index.ts";
-import { DIGEST, GEN, KEY, OTHER_RUNNER, RUNNER, SEC, T0, validVerdict } from "./helpers.ts";
+import { DIGEST, DIGEST2, GEN, GEN2, KEY, OTHER_RUNNER, RUNNER, SEC, T0, validVerdict } from "./helpers.ts";
+import { Crash, MockDisk, startUp } from "./recovery-driver.ts";
 
 const NO_LOCKS = { lockExists: () => false };
 const HOST: HostIdentity = { hostname: "api-host", pid: 1000, isAlive: pid => pid === 4242 };
@@ -160,8 +161,9 @@ describe("apply", () => {
     const { token, job: running } = store.claim(RUNNER, NO_LOCKS)!;
     clock.advance(15 * SEC);
     assert.equal(store.apply(job.id, { kind: "heartbeat", runnerId: RUNNER.id, token }).row, "T4");
-    const admitted = store.apply(job.id, { kind: "result_offer", runnerId: RUNNER.id, token, digest: DIGEST, reserved: false });
+    const admitted = store.admitResult(job.id, { runnerId: RUNNER.id, token, digest: DIGEST, reserved: false });
     assert.equal(admitted.proceed, true);
+    assert.equal(store.history(job.id).length, 3, "admission writes no history");
     clock.advance(SEC);
     assert.equal(store.apply(job.id, { kind: "result_commit", runnerId: RUNNER.id, token, digest: DIGEST, verdict: validVerdict(running) }).answer?.status, 202);
     store.apply(job.id, { kind: "published", generation: running.attempt!.generation });
@@ -196,9 +198,12 @@ describe("apply", () => {
     const { store } = setup();
     const { job } = store.enqueue(KEY);
     store.claim(RUNNER, NO_LOCKS);
-    const r = store.apply(job.id, { kind: "heartbeat", runnerId: RUNNER.id, token: "forged" });
+    const r = store.apply(job.id, { kind: "heartbeat", runnerId: OTHER_RUNNER.id, token: "forged" });
     assert.equal(r.answer?.status, 409);
-    assert.equal(store.history(job.id).at(-1)!.kind, "stale_call");
+    const h = store.history(job.id).at(-1)!;
+    assert.equal(h.kind, "stale_call");
+    assert.deepEqual([h.callerRunnerId, h.attemptId, h.runnerId], [OTHER_RUNNER.id, null, null], "F045: the caller, not the current attempt");
+    assert.equal(JSON.stringify(store.history(job.id)).includes("forged"), false);
     assert.equal(store.get(job.id)!.state, "running");
   });
 
@@ -226,43 +231,196 @@ describe("rule E on reads and in the sweep", () => {
   });
 });
 
-describe("startup", () => {
+describe("I3: result admission is read-only", () => {
+  test("admission commits nothing: valid, reserved, cancel-requested, expired, stale, publishing", () => {
+    const { clock, store } = setup();
+    const { job } = store.enqueue(KEY);
+    const { token } = store.claim(RUNNER, NO_LOCKS)!;
+    const request = (over: Partial<{ token: string; runnerId: string; digest: string; reserved: boolean }> = {}) =>
+      ({ runnerId: RUNNER.id, token, digest: DIGEST, reserved: false, ...over });
+    const check = (expected: { proceed: boolean; status?: number; code?: string }, over = {}) => {
+      const before = snapshot(store);
+      const a = store.admitResult(job.id, request(over));
+      assert.deepEqual(snapshot(store), before, "admission wrote nothing");
+      assert.equal(a.proceed, expected.proceed);
+      assert.equal(a.answer?.status, expected.status);
+      assert.equal(a.answer?.code, expected.code);
+    };
+    check({ proceed: true });
+    check({ proceed: false, status: 409, code: "result_in_progress" }, { reserved: true });
+    check({ proceed: false, status: 409, code: "stale" }, { token: "forged", runnerId: OTHER_RUNNER.id });
+    store.apply(job.id, { kind: "cancel" });
+    check({ proceed: false, status: 410, code: "cancelled" });
+    assert.equal(store.get(job.id)!.state, "running", "no T5 without the commit transaction");
+    clock.advance(LEASE_MS);
+    // Expired with a cancel requested: rule E projects T8 (the attempt ended cancelled), not written.
+    check({ proceed: false, status: 410, code: "cancelled" });
+    assert.deepEqual(store.history(job.id).map(h => h.row), ["T1", "T3", "T20"], "rule E was projected, not written");
+    assert.equal(store.sweep(), 1);
+    assert.equal(store.history(job.id).at(-1)!.row, "T8");
+    // Publishing: the same answers from admission as from a commit would give, nothing written.
+    const { store: s2 } = setup();
+    const j2 = s2.enqueue(KEY).job;
+    const c2 = s2.claim(RUNNER, NO_LOCKS)!;
+    s2.apply(j2.id, { kind: "result_commit", runnerId: RUNNER.id, token: c2.token, digest: DIGEST, verdict: validVerdict(c2.job) });
+    const before = snapshot(s2);
+    assert.equal(s2.admitResult(j2.id, { runnerId: RUNNER.id, token: c2.token, digest: DIGEST, reserved: false }).answer?.status, 202);
+    assert.equal(s2.admitResult(j2.id, { runnerId: RUNNER.id, token: c2.token, digest: DIGEST2, reserved: false }).answer?.code, "digest_conflict");
+    assert.deepEqual(snapshot(s2), before);
+  });
+});
+
+describe("startup (F044: R0 committed; R2 planned, acted on, then committed per job)", () => {
+  const LOCK = (generation: string, pid = 7) => ({ kind: "record" as const, generation, hostname: "api-host", pid });
+  const OTHER_GEN = "f".repeat(32);
+
+  /** Two publishing jobs (p: no report, lock and temporary G; q: report G and lock G), one running, one cancel-requested. */
   function withPublishing() {
     const { clock, store } = setup();
-    const p = store.enqueue(key(1)).job;
-    const claimed = store.claim(RUNNER, NO_LOCKS)!;
-    store.apply(p.id, { kind: "result_commit", runnerId: RUNNER.id, token: claimed.token, digest: DIGEST, verdict: validVerdict(claimed.job) });
+    const publish = (n: number) => {
+      const job = store.enqueue(key(n)).job;
+      const claimed = store.claim(RUNNER, NO_LOCKS)!;
+      store.apply(job.id, { kind: "result_commit", runnerId: RUNNER.id, token: claimed.token, digest: DIGEST, verdict: validVerdict(claimed.job) });
+      return { job, generation: claimed.job.attempt!.generation };
+    };
+    const p = publish(1);
     const r = store.enqueue(key(2)).job;
     const running = store.claim(RUNNER, NO_LOCKS)!;
     const c = store.enqueue(key(3)).job;
     const cancelling = store.claim(OTHER_RUNNER as RunnerInfo, NO_LOCKS)!;
     store.apply(c.id, { kind: "cancel" });
-    return { clock, store, p, r, c, generation: claimed.job.attempt!.generation, runningToken: running.token, cancelToken: cancelling.token };
+    const q = publish(4);
+    const disks = new Map([
+      [p.job.id, new MockDisk({ report: { kind: "missing" }, lock: LOCK(p.generation), temporaries: [p.generation, OTHER_GEN], lockPath: "/p.lock" })],
+      [q.job.id, new MockDisk({ report: { kind: "valid", generation: q.generation }, lock: LOCK(q.generation), temporaries: [OTHER_GEN], lockPath: "/q.lock" })],
+    ]);
+    return { clock, store, disks, p: p.job, q: q.job, r, c, gp: p.generation, gq: q.generation, runningToken: running.token, cancelToken: cancelling.token };
+  }
+  const disksOf = (disks: Map<string, MockDisk>) => [...disks.values()].map(d => d.snapshot());
+
+  /** The no-crash run: the state every interrupted start must converge to. */
+  function baseline() {
+    const f = withPublishing();
+    const out = startUp(f.store, f.disks, HOST);
+    assert.equal(out.kind, "started");
+    return { f, out, store: snapshot(f.store), disks: disksOf(f.disks), steps: out.kind === "started" ? out.steps : [] };
+  }
+
+  /** Files of generation G go in order (temporary G, then lock G); nothing of another generation is ever removed. */
+  function assertOwnership(f: ReturnType<typeof withPublishing>) {
+    const [dp, dq] = [f.disks.get(f.p.id)!, f.disks.get(f.q.id)!];
+    if (dp.lock.kind === "missing") assert.equal(dp.temporaries.includes(f.gp), false, "lock G removed before temporary G");
+    assert.ok(dp.temporaries.includes(OTHER_GEN) && dq.temporaries.includes(OTHER_GEN), "another generation's file removed");
+    for (const name of [...dp.removed, ...dq.removed]) assert.ok(name.endsWith(f.gp) || name.endsWith(f.gq), name);
   }
 
   test("R1 refuses: nothing changed, not even the running jobs", () => {
-    const { store, p, generation } = withPublishing();
+    const { store, disks, p, gp } = withPublishing();
+    disks.get(p.id)!.lock = LOCK(gp, 4242);
     const before = snapshot(store);
-    const out = store.startup(new Map([[p.id, {
-      report: { kind: "missing" }, lock: { kind: "record", generation, hostname: "api-host", pid: 4242 }, lockPath: "/l", temporaries: [],
-    }]]), HOST);
-    assert.equal(out.kind, "refused");
+    assert.equal(startUp(store, disks, HOST).kind, "refused");
     assert.deepEqual(snapshot(store), before);
+    assert.deepEqual(disks.get(p.id)!.removed, []);
   });
 
-  test("R0 and R2 committed together; old tokens get 409 or 410 afterwards", () => {
-    const { clock, store, p, r, c, generation, runningToken, cancelToken } = withPublishing();
+  test("beginStartup commits R0 only: running jobs are ended, publishing jobs stay publishing with their plans", () => {
+    const { clock, store, disks, p, q, r, c, gp, runningToken, cancelToken } = withPublishing();
     clock.advance(SEC);
-    const out = store.startup(new Map([[p.id, {
-      report: { kind: "valid", generation }, lock: { kind: "record", generation, hostname: "api-host", pid: 7 }, lockPath: "/l", temporaries: [],
-    }]]), HOST);
-    assert.equal(out.kind, "recovered");
-    assert.equal(store.get(p.id)!.state, "succeeded");
-    assert.equal(store.get(r.id)!.state, "queued");
+    const before = snapshot(store).filter(s => s.job.state === "publishing");
+    const out = store.beginStartup(new Map([[p.id, disks.get(p.id)!.observe()], [q.id, disks.get(q.id)!.observe()]]), HOST);
+    assert.equal(out.kind, "started");
+    if (out.kind !== "started") return;
+    assert.deepEqual(out.r0.map(s => [s.jobId, s.transition.row]), [[r.id, "T16"], [c.id, "R0.cancelled"]]);
+    assert.deepEqual(snapshot(store).filter(s => s.job.state === "publishing"), before, "R2 committed nothing");
+    assert.deepEqual(out.recoveries.map(plan => plan.jobId), [p.id, q.id]);
+    assert.deepEqual(out.recoveries[0].decision.actions.map(a => a.kind), ["remove_temporary", "remove_lock"]);
+    assert.equal(out.recoveries[0].generation, gp);
     assert.equal(store.get(r.id)!.interruptions, 1);
-    assert.equal(store.get(c.id)!.state, "cancelled");
     assert.equal(store.apply(r.id, { kind: "heartbeat", runnerId: RUNNER.id, token: runningToken }).answer?.status, 409);
     assert.equal(store.apply(c.id, { kind: "heartbeat", runnerId: OTHER_RUNNER.id, token: cancelToken }).answer?.status, 410);
-    if (out.kind === "recovered") assert.equal(out.steps.find(s => s.jobId === p.id)!.recovery!.actions.removeLock, true);
+    // Completing without the actions commits nothing (fail closed); with them, the event.
+    assert.deepEqual(store.completeRecovery(out.recoveries[0], []), { kind: "incomplete" });
+    assert.equal(store.get(p.id)!.state, "publishing");
+    const done = store.completeRecovery(out.recoveries[0], out.recoveries[0].decision.actions);
+    assert.equal(done.kind, "committed");
+    assert.equal(store.get(p.id)!.state, "queued");
+    assert.deepEqual(store.completeRecovery(out.recoveries[0], out.recoveries[0].decision.actions), { kind: "stale" }, "a second completion is fenced off");
+    assert.equal(store.get(p.id)!.interruptions, 1);
+  });
+
+  test("a full start: p interrupted, q succeeded; only G's files removed, temporary before lock", () => {
+    const { f, out } = baseline();
+    assert.equal(out.kind === "started" && out.completions.every(c => c.kind === "committed"), true);
+    assert.equal(f.store.get(f.p.id)!.state, "queued");
+    assert.equal(f.store.get(f.p.id)!.interruptions, 1);
+    assert.equal(f.store.get(f.q.id)!.state, "succeeded");
+    assert.deepEqual(f.disks.get(f.p.id)!.removed, [`tmp-${f.gp}`, `lock-${f.gp}`]);
+    assert.deepEqual(f.disks.get(f.q.id)!.removed, [`lock-${f.gq}`]);
+    assertOwnership(f);
+  });
+
+  test("a crash at any step: every job not yet completed stays publishing; the next start converges to the same state", () => {
+    const base = baseline();
+    assert.ok(base.steps.length >= 5, base.steps.join());
+    for (let n = 0; n < base.steps.length; n++) {
+      const f = withPublishing();
+      assert.throws(() => startUp(f.store, f.disks, HOST, { crashAt: n }), Crash);
+      const completedBefore = base.steps.slice(0, n).filter(s => s.startsWith("complete:")).map(s => s.slice(9));
+      for (const id of [f.p.id, f.q.id]) {
+        assert.equal(f.store.get(id)!.state === "publishing", !completedBefore.includes(id), `crash at ${base.steps[n]}: job ${id}`);
+      }
+      assertOwnership(f);
+      assert.equal(startUp(f.store, f.disks, HOST).kind, "started", `rerun after a crash at ${base.steps[n]}`);
+      assert.deepEqual(snapshot(f.store), base.store, `converges after a crash at ${base.steps[n]}`);
+      assert.deepEqual(disksOf(f.disks), base.disks);
+      assertOwnership(f);
+    }
+  });
+
+  test("a crash during recovery itself (a second crash in the rerun) still converges", () => {
+    const base = baseline();
+    for (let n = 0; n < base.steps.length; n++) {
+      for (let m = 0; m < base.steps.length; m++) {
+        const f = withPublishing();
+        assert.throws(() => startUp(f.store, f.disks, HOST, { crashAt: n }), Crash);
+        try { startUp(f.store, f.disks, HOST, { crashAt: m }); } catch (error) { if (!(error instanceof Crash)) throw error; }
+        assertOwnership(f);
+        assert.equal(startUp(f.store, f.disks, HOST).kind, "started");
+        assert.deepEqual(snapshot(f.store), base.store, `crash at ${n}, then ${m}`);
+        assert.deepEqual(disksOf(f.disks), base.disks);
+      }
+    }
+  });
+
+  test("a failed removal stops the start and commits nothing for that job (fail closed); the next start converges", () => {
+    const base = baseline();
+    const removals = base.steps.flatMap((s, i) => s.startsWith("act:") ? [i] : []);
+    assert.equal(removals.length, 3);
+    for (const n of removals) {
+      const f = withPublishing();
+      const out = startUp(f.store, f.disks, HOST, { failAt: n });
+      assert.equal(out.kind, "stopped");
+      if (out.kind === "stopped") assert.deepEqual(out.completions.at(-1), { kind: "incomplete" });
+      const failedJob = base.steps[n].split(":")[1];
+      assert.equal(f.store.get(failedJob)!.state, "publishing", base.steps[n]);
+      assertOwnership(f);
+      assert.equal(startUp(f.store, f.disks, HOST).kind, "started");
+      assert.deepEqual(snapshot(f.store), base.store, `after a failure at ${base.steps[n]}`);
+    }
+  });
+
+  test("a lock that no longer names G when it is removed: the removal fails closed, the job stays publishing", () => {
+    const f = withPublishing();
+    const out = f.store.beginStartup(new Map([[f.p.id, f.disks.get(f.p.id)!.observe()], [f.q.id, f.disks.get(f.q.id)!.observe()]]), HOST);
+    assert.equal(out.kind, "started");
+    if (out.kind !== "started") return;
+    const disk = f.disks.get(f.p.id)!;
+    disk.lock = LOCK(GEN2);
+    const [temp, lock] = out.recoveries[0].decision.actions;
+    disk.perform(temp);
+    assert.throws(() => disk.perform(lock));
+    assert.deepEqual(f.store.completeRecovery(out.recoveries[0], [temp]), { kind: "incomplete" });
+    assert.equal(f.store.get(f.p.id)!.state, "publishing");
+    assert.deepEqual(disk.lock, LOCK(GEN2), "another generation's lock is never removed");
   });
 });

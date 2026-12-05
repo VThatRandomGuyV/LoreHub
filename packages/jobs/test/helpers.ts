@@ -1,8 +1,8 @@
 /** Shared fixtures for the @lorehub/jobs tests (not a test file itself). */
 import assert from "node:assert/strict";
 import {
-  createJob, hashToken, transition,
-  type Answer, type Job, type JobKey, type LifecycleEvent, type ResultVerdict, type RunnerInfo, type TransitionResult,
+  admitResult, createJob, hashToken, transition,
+  type Admission, type Answer, type Job, type JobKey, type LifecycleEvent, type ResultOffer, type ResultVerdict, type RunnerInfo, type TransitionResult,
 } from "../src/index.ts";
 
 export const T0 = Date.UTC(2026, 0, 1);
@@ -86,8 +86,16 @@ export function publishingJob(now = T0, over: Partial<Job> = {}): Job {
 
 export const heartbeat = (token = TOKEN, runnerId = RUNNER.id): LifecycleEvent => ({ kind: "heartbeat", runnerId, token });
 export const failure = (code: string, token = TOKEN, runnerId = RUNNER.id): LifecycleEvent => ({ kind: "failure", runnerId, token, code });
-export const offer = (opts: { token?: string; runnerId?: string; digest?: string; reserved?: boolean } = {}): LifecycleEvent =>
-  ({ kind: "result_offer", runnerId: opts.runnerId ?? RUNNER.id, token: opts.token ?? TOKEN, digest: opts.digest ?? DIGEST, reserved: opts.reserved ?? false });
+export const offer = (opts: { token?: string; runnerId?: string; digest?: string; reserved?: boolean } = {}): ResultOffer =>
+  ({ runnerId: opts.runnerId ?? RUNNER.id, token: opts.token ?? TOKEN, digest: opts.digest ?? DIGEST, reserved: opts.reserved ?? false });
+
+/** Result admission on a frozen copy: checks that it is read-only (the input is never changed). */
+export function admit(job: Job, request: ResultOffer, now: number): Admission {
+  const before = structuredClone(job);
+  const a = admitResult(deepFreeze(job), request, now);
+  assert.deepEqual(job, before, "admission mutated its input");
+  return a;
+}
 
 export function assertAnswer(actual: Answer | null, expected: Partial<Answer> | null): void {
   if (expected === null) return assert.equal(actual, null);

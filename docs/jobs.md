@@ -28,16 +28,16 @@ page status (stage 5), discovery (stage 7).
 | `policy.ts` | `LEASE_MS`, `LIMITS`, `FAILURE_BACKOFF_MS`, `DEFERRAL_DELAY_MS`, `MAX_CLAIMS_PER_CYCLE` (14), `FAILURE_CODES` with kind and source | §6.4, §7, §8.1 |
 | `token.ts` | `hashToken`, `tokenMatches` (constant time over the 32-byte digests) | §7.1, §12 |
 | `clock.ts` | `Clock`, `systemClock`, `FakeClock` (moves only forward, only when told) | §6.3 |
-| `job.ts` | `Job`, `Attempt`, `HistoryEntry` (`job_events`), `AttemptRecord` (`job_attempts`) | §6.2, §6.7 |
-| `transition.ts` | `expire` (rule E), `observe` (a read), `isCurrent`, `createJob` (T1), `transition(job, event, now)` | §6.3–6.6, §9 |
-| `recovery.ts` | `decidePublicationRecovery` (R2 and in-process recovery), `findLiveOwners` (R1), `planStartup` (R1 → R0 → R2) | §10.3 |
+| `job.ts` | `Job`, `Attempt`, `HistoryEntry` (`job_events`: the affected attempt and the calling runner, separately), `AttemptRecord` (`job_attempts`) | §6.2, §6.7 |
+| `transition.ts` | `expire` (rule E), `observe` (a read), `isCurrent`, `createJob` (T1), `transition(job, event, now)`, `admitResult` (read-only admission) | §6.3–6.6, §9, §10.4 |
+| `recovery.ts` | `decidePublicationRecovery`, `planPublicationRecovery` and `completePublicationRecovery` (R2 and in-process recovery), `findLiveOwners` (R1), `planStartup` (R1 → R0 → R2 plans) | §10.3 |
 | `receipt.ts` | `classifyResultAnswer`: the runner's receipt rules for a `result` answer | §7.1, §10.4, A33.11 |
 | `store.ts` | the `JobStore` interface | §14.3 |
 | `memory-store.ts` | `InMemoryJobStore` | stage 2 |
 
 ## The transition function
 
-`transition(job, event, now)` returns `{ job, row, expired, answer, proceed, history, changed }`.
+`transition(job, event, now)` returns `{ job, row, expired, answer, history, changed }`.
 It never mutates its input.
 
 - **Rule E comes first.** A `running` job with `now >= leaseExpiresAt` ends its attempt
@@ -52,14 +52,21 @@ It never mutates its input.
   - `R0.cancelled` and `R0.unchanged` (§10.3);
   - `claim.not_queued`, `claim.not_due`, `claim.out_of_scope`, `failure.invalid_code`, `none`.
 - **`answer`** is the HTTP status and code the table gives (null for the API's own events).
-  `proceed` is true only for a `result_offer` that may read its body (§9's first row).
 - **Events** come in three groups:
-  - runner calls: `claim`, `heartbeat`, `failure`, `result_offer` (admission from headers),
-    `result_commit` (the transaction after validation);
+  - runner calls: `claim`, `heartbeat`, `failure`, `result_commit` (the transaction after
+    validation);
   - admin requests: `enqueue` (T2), `cancel`, `retry`, `replace`;
   - the API's own events: `published` (T11), `kept_existing` (T12), `deferred` (T13/T14),
-    `publication_refused` (T18), `interrupted` (T16/T17), `restart` (R0), `expire` (rule E
-    only).
+    `publication_refused` (T18), `interrupted` (T16/T17, from `publishing` only: F043),
+    `restart` (R0, the only interruption of a `running` job), `expire` (rule E only).
+- **Admission is read-only (I3).** `admitResult(job, offer, now)` answers a result from its
+  headers, before the body is read, and returns `{ proceed, row, answer }`. It projects rule E
+  and writes nothing: no T5, no rule E row, no history. `proceed` is true only for §9's first
+  row. A cancel-requested attempt gets 410 `cancelled` (`T5.projected`); a token that is not
+  current, or a lease that expired, gets 409 `stale` (`T10.projected`), or 410 when rule E
+  would end the attempt `cancelled` (T8); a held reservation gets 409 `result_in_progress`.
+  Outside `running`, admission gives the same §9 answers as the commit transaction. The commit
+  transaction (`result_commit`) then applies T5, T6, T10 or T28.
 - **Events with no row.** One of the API's own events raised in a state where the table has
   no row (for example `published` while `queued`) throws `InvalidTransitionError`. The store
   then commits nothing. Runner and admin events always match a row, which may be a refusal.
@@ -70,7 +77,13 @@ It never mutates its input.
   equals the attempt's (else `invalid_report`); baseline equals the job's (else
   `baseline_mismatch`). A refusal is T28.
 - **Each transition writes a `job_events` row**, T4 included. A T10 stale call writes a
-  `stale_call` row and changes nothing. Answers that change nothing write no row: T2, T21,
+  `stale_call` row and changes nothing.
+- **History attribution (F045).** `attemptId` and `runnerId` name the attempt the row created
+  or changed, and are null when no attempt was affected: T1, T10 (stale), T15, T19, and the new
+  cycles T23, T24 and T27 (the new cycle has no attempt yet). `callerRunnerId` names the runner
+  that made the call (`claim`, `heartbeat`, `failure`, `result_commit`), and is null for admin
+  requests, the API's own events and rule E rows. So a stale call names its caller and no
+  attempt. No row holds a token or its hash. Answers that change nothing write no row: T2, T21,
   T22, T25, T26, T10b, §9, and a repeated T20.
 
 ## Recovery
@@ -82,13 +95,39 @@ It never mutates its input.
   - the lock's path;
   - the generations of the temporary files present.
 
-  It returns the event to apply and the file actions: remove the lock, remove `[G]`, or
-  record `lockLeft`. It only ever removes files that name G. A valid report G decides first.
+  It returns the event to apply, the file actions as an ordered list (temporary file G, then
+  lock G) and `lockLeft`. It only ever names files of G. A valid report G decides first.
 - `planStartup(jobs, observations, host, now)` runs R1 first: a lock naming a `publishing`
   job's G, on this host, with a live pid that is not this process, makes the plan `refuse`.
-  In that case nothing else is computed. Otherwise the plan has one R0 step per `running` job,
-  then one R2 step per `publishing` job.
-- Removing files, reconciling the two stores and clearing the spool are stage 4's work.
+  In that case nothing else is computed. Otherwise the plan has one R0 transition per `running`
+  job, and one R2 **plan** per `publishing` job.
+
+### The recovery protocol (F044)
+
+A crash between committing an R2 outcome and removing G's files would leave the lock and the
+temporary file of G with no `publishing` job to own them. So R2 is planned, acted on, then
+committed, per job:
+
+1. **R1** (read-only). A live old publisher refuses the start; nothing changes.
+2. **R0**: `beginStartup` commits the R0 transitions in one transaction and returns the R2
+   plans. It commits nothing of R2: every `publishing` job stays `publishing`.
+3. **R2 actions**, per plan, in order. The caller removes a file only while it still names G
+   (it re-reads the lock record); a file already gone counts as removed. A failed removal
+   stops the start (fail closed).
+4. **R2 completion**: `completeRecovery(plan, performed)` commits the plan's event only if the
+   job is still `publishing` with the plan's attempt and generation (`stale` otherwise), and
+   `performed` is exactly the plan's actions in order (`incomplete` otherwise). Either refusal
+   commits nothing.
+
+A crash or a failure anywhere before step 4 leaves the job `publishing`, and the next start
+plans again from what is then on disk. That plan has the same event, and its actions are the
+ones not yet done. The start must not go on (no listener opens) until every plan has
+committed. Stage 4 implements the file reads and removals; the tests here drive the protocol
+against a mock disk.
+
+- The same plan and completion serve the in-process recovery after the publisher thread has
+  exited (§10.4).
+- Reconciling the two stores and clearing the spool are stage 4's work.
 
 ## The store
 
@@ -107,8 +146,10 @@ It never mutates its input.
 
   The token (256 bits, base64url) is returned once. The job keeps only its SHA-256, and the
   history and attempt records keep neither.
-- `startup(observations, host)` applies R1, R0 and R2 in one transaction, or changes nothing
-  when R1 refuses.
+- `beginStartup(observations, host)` applies R1, then commits R0 and returns the R2 plans,
+  or changes nothing when R1 refuses. `completeRecovery(plan, performed)` commits one plan,
+  fenced (see the recovery protocol).
+- `admitResult(id, offer)` is read-only (I3).
 - The in-memory store computes everything before it commits, so a throwing `lockExists` or an
   invalid transition leaves it unchanged (tested).
 
@@ -121,35 +162,39 @@ for owner approval in the PR.
 |---|---|---|
 | I1 | When the backoff of a `lost` attempt starts | At `leaseExpiresAt`, not at the time rule E is applied. Otherwise sweep timing would change `availableAt`, against §6.3 and A33.3. |
 | I2 | A heartbeat from the attempt whose result is being published: T10b says 409 `stale`; §12's heartbeat answers list `200 { state: "publishing" }` | `200 { state: "publishing" }`, nothing changes. That attempt's `failure` call gets 409 `stale` (T10b). |
-| I3 | Admission of a result (`result_offer`) for a current, cancel-requested attempt: §10.4 runs T6's guards "read-only"; T5 covers "heartbeat, result or failure" | T5 is committed at admission (410, `cancelled`). If stage 4 keeps admission read-only, the job still ends `cancelled`, later, through T5 or T8. |
+| I3 | Admission of a result for a current, cancel-requested attempt: §10.4 runs T6's guards "read-only"; T5 covers "heartbeat, result or failure" | Revised after the PR #18 review: admission is read-only, as §10.4 specifies. It answers 410 `cancelled` from headers and commits nothing; the job ends `cancelled` through T5 (the next heartbeat, failure or result commit) or T8 (expiry). |
 | I4 | Which codes a runner may send in `failure` | Those §8.1 attributes to the worker or runner, plus the deterministic final codes it can detect (`baseline_mismatch`, `report_too_large`, `invalid_report`, `forbidden_content`). The API-only codes (`lost`, `store_locked`, `store_busy`, `publication_interrupted`, `digest_mismatch`, `store_error`, `store_conflict`, `recovery_blocked`) and unknown codes get 400 `invalid_code` and change nothing, so a runner cannot turn a failure into a deferral or an interruption. |
 | I5 | An unreadable lock blocks recovery (no report G), and a temporary file G exists | Nothing is removed, the temporary file included: recovery fails closed. §10.3's steps 2 and 3 don't say whether step 3 runs after step 2 has blocked. |
 | I6 | Fields at a new cycle (T23/T24/T27) | Counters reset, the attempt cleared (older tokens are stale), and the outcome cleared: `publishedGeneration`, `external`, `code`, `lockLeft`. T23 keeps `replace` and `replaceGeneration`. |
 | I7 | `code` while `queued` | The reason for the last requeue (for example `lore_unavailable`, `lost`, `store_locked`), for the page's "retrying" message (§16). |
 | I8 | Attempt outcomes | T12 ends the attempt `succeeded` (the job is `external`). §6.7's `stale` outcome is never produced, because no row ends an attempt as stale. |
 | I9 | Answer codes the design leaves unnamed | 409 `use_replace` (T26), 400 `invalid_code`, 410 `cancelled`. |
-| I10 | Answers missing from the receipt table (401, 429, 500, …) | Discard, since §7.1 says discarding is always safe. A 429 from the per-runner limit (§10.4) might deserve a resend: an open question. |
+| I10 | Answers missing from the receipt table (401, 429, 500, …) | Discard, since §7.1 says discarding is always safe. The review recommends treating a 429 as transient and resending while the lease is valid, if stage 4 can emit it; to be decided before the HTTP protocol (stage 4). Unchanged here. |
 | I11 | Claim priority (§7: interactive > new head > backfill) | Not implemented: §6.2 has no priority field, and every job is interactive until discovery (stage 7). Claims are ordered by `availableAt`, then creation. |
 | I12 | Where the runner's receipt classifier lives | In `packages/jobs`, because stage 2 must test it (A33.11). `apps/runner` (stage 4) would then depend on `packages/jobs`, an edge §4's table does not list. The classifier can move to the runner in stage 4 instead. |
 
 ## Tests
 
-`packages/jobs/test`, run by `npm test` (148 tests):
+`packages/jobs/test`, run by `npm test` (170 tests):
 
 | File | Covers |
 |---|---|
-| `transitions.test.ts` | A33.1 (every row with its answer), A33.4, A33.5, A33.6, A33.7, events with no row |
-| `idempotency.test.ts` | A33.8 (every row of §9, for both admission and commit) |
-| `recovery.test.ts` | A34.1 (every crash point of §10.3 and the F034 scenarios), A34.12, A34.14 |
+| `transitions.test.ts` | A33.1 (every row with its answer), A33.4, A33.5, A33.6, A33.7, events with no row, F043 (no direct interruption of a running job), F045 (history attribution) |
+| `idempotency.test.ts` | A33.8 (every row of §9, for both admission and commit), I3 (admission is read-only) |
+| `recovery.test.ts` | A34.1 (every crash point of §10.3 and the F034 scenarios), A34.12, A34.14, F044 (plans, action order, the completion fence, reruns after partial actions) |
 | `basics.test.ts` | A38.1, identity, tokens (including a source check for `timingSafeEqual`), policy, A33.11, the dependency boundary |
-| `store.test.ts` | the in-memory store: idempotent enqueue, claim order and scope, T15, atomicity, rule E on reads and in the sweep, history, start-up |
-| `property.test.ts` | A33.2 (10,000 random sequences of 60 operations; invariants checked against facts taken from the answers), A33.3 (3,000 sequences with and without sweeps, plus 1,000 with sweeps at intermediate times), row coverage, the 14-claim bound reached exactly |
+| `store.test.ts` | the in-memory store: idempotent enqueue, claim order and scope, T15, atomicity, rule E on reads and in the sweep, history, read-only admission, start-up. F044 against a mock disk (`recovery-driver.ts`): a crash at every step of a start, a second crash during the rerun, and a failed removal all converge to the state of an uninterrupted start; no file of another generation is ever removed |
+| `property.test.ts` | A33.2 (10,000 random sequences of 60 operations, restarts included, some crashing before R2 completes; invariants checked against facts taken from the answers; admission never writes; `interrupted` on a running job is refused), A33.3 (3,000 sequences with and without sweeps, plus 1,000 with sweeps at intermediate times), row coverage, the 14-claim bound reached exactly |
 
 - `JOBS_PROPERTY_SEQUENCES` and `JOBS_DETERMINISM_SEQUENCES` change the sequence counts, and
   `JOBS_PROPERTY_SEED=<n>` replays one sequence. A failure message names its seed.
-- **Mutation check.** Each of 56 deliberate defects was applied on its own and run against
+- **Mutation check.** Each of 72 deliberate defects was applied on its own and run against
   the suite; every one made the suite fail. The defects included accepting a call at
   `leaseExpiresAt`, dating the expiry at the time it was noticed, letting the limit-th outcome
   requeue, dropping T5, T8 or T21, ignoring the runner id or the envelope's generation, R1 never
   refusing, the lock overriding report G, removing other generations' files, claiming in
-  creation order, and a read that writes.
+  creation order, and a read that writes. Added after the PR #18 review: `interrupted` accepted
+  on a running job, R2 committed by `beginStartup`, a completion without its fence (state,
+  attempt and generation, actions, order, lock path), lock G removed before temporary G, history
+  naming the current attempt or omitting the caller, and admission that commits, ignores a
+  requested cancel, ignores rule E or accepts any token.

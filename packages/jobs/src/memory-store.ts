@@ -7,11 +7,11 @@ import { randomBytes } from "node:crypto";
 import type { Clock } from "./clock.ts";
 import { attemptRecord, type AttemptRecord, type HistoryEntry, type Job } from "./job.ts";
 import { checkJobKey, jobKeyString, type JobKey } from "./key.ts";
-import { planStartup, type HostIdentity, type PublicationObservation } from "./recovery.ts";
+import { completePublicationRecovery, planStartup, type HostIdentity, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryPlan } from "./recovery.ts";
 import type { ClaimOptions, Claimed, EnqueueResult, JobStore, StartupOutcome, StoreEvent } from "./store.ts";
 import { UnknownJobError } from "./store.ts";
 import { hashToken } from "./token.ts";
-import { claimable, createJob, expire, observe, transition, type RunnerInfo, type TransitionResult } from "./transition.ts";
+import { admitResult, claimable, createJob, expire, observe, transition, type Admission, type ResultOffer, type RunnerInfo, type TransitionResult } from "./transition.ts";
 
 export interface InMemoryJobStoreOptions {
   clock: Clock;
@@ -85,7 +85,7 @@ export class InMemoryJobStore implements JobStore {
     for (const job of this.#sorted()) {
       const e = expire(job, now);
       if (e.row) {
-        results.push({ job: e.job, row: e.row, expired: e.row, answer: null, proceed: false, history: e.history, changed: true });
+        results.push({ job: e.job, row: e.row, expired: e.row, answer: null, history: e.history, changed: true });
         staged.set(job.id, e.job);
       }
     }
@@ -128,18 +128,30 @@ export class InMemoryJobStore implements JobStore {
     const results: TransitionResult[] = [];
     for (const job of this.#sorted()) {
       const e = expire(job, now);
-      if (e.row) results.push({ job: e.job, row: e.row, expired: e.row, answer: null, proceed: false, history: e.history, changed: true });
+      if (e.row) results.push({ job: e.job, row: e.row, expired: e.row, answer: null, history: e.history, changed: true });
     }
     this.#commit(results);
     return results.length;
   }
 
-  startup(observations: ReadonlyMap<string, PublicationObservation>, host: HostIdentity): StartupOutcome {
+  beginStartup(observations: ReadonlyMap<string, PublicationObservation>, host: HostIdentity): StartupOutcome {
     const now = this.clock.now();
     const plan = planStartup(this.#sorted(), observations, host, now);
     if (plan.kind === "refuse") return { kind: "refused", owners: plan.owners };
-    this.#commit(plan.steps.map(s => s.transition));
-    return { kind: "recovered", steps: deepFreeze(plan.steps) };
+    // R0 only: the R2 plans are returned uncommitted (F044).
+    this.#commit(plan.r0.map(s => s.transition));
+    return deepFreeze({ kind: "started", r0: plan.r0, recoveries: plan.recoveries });
+  }
+
+  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[]): RecoveryCompletion {
+    const now = this.clock.now();
+    const completion = completePublicationRecovery(this.#require(plan.jobId), plan, performed, now);
+    if (completion.kind === "committed") this.#commit([completion.transition]);
+    return completion;
+  }
+
+  admitResult(id: string, offer: ResultOffer): Admission {
+    return admitResult(this.#require(id), offer, this.clock.now());
   }
 
   history(id: string): readonly HistoryEntry[] {

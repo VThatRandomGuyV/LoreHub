@@ -69,8 +69,11 @@ export interface HistoryEntry {
   kind: "transition" | "stale_call";
   from: JobState | null;
   to: JobState;
+  /** The attempt this transition created or changed, and its runner; null when no attempt was affected (T1, T10, T15, T19, new cycles). */
   attemptId: string | null;
   runnerId: string | null;
+  /** The runner that made the call (claim, heartbeat, failure, result); null for admin requests, rule E and the API's own events. */
+  callerRunnerId: string | null;
   code: FailureCode | null;
 }
 

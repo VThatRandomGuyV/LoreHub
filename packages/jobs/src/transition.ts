@@ -55,9 +55,7 @@ export type LifecycleEvent =
   | { kind: "claim"; runner: RunnerInfo; lockPresent: false; attemptId: string; generation: string; tokenHash: string }
   | { kind: "heartbeat"; runnerId: string; token: string }
   | { kind: "failure"; runnerId: string; token: string; code: string }
-  /** Admission of a result upload, from its headers, before the body is read (sections 9, 10.4). `reserved`: a request of this attempt already holds the reservation. */
-  | { kind: "result_offer"; runnerId: string; token: string; digest: string; reserved: boolean }
-  /** The commit transaction after the upload was received and checked: T6, T28 (or T5, stale). */
+  /** The commit transaction after the upload was received and checked: T6, T28 (or T5, stale). Admission before the body is `admitResult` (read-only). */
   | { kind: "result_commit"; runnerId: string; token: string; digest: string; verdict: ResultVerdict }
   | { kind: "cancel" }
   | { kind: "retry" }
@@ -71,7 +69,11 @@ export type LifecycleEvent =
   | { kind: "deferred"; code: DeferralCode }
   /** T18 */
   | { kind: "publication_refused"; code: RefusalCode }
-  /** T16/T17: a publication the API could not finish, or (R0) a running attempt at API start. */
+  /**
+   * T16/T17 from `publishing` only: a publication the API could not finish (recovery, section
+   * 10.3). A `running` attempt is interrupted only by `restart` (R0), which honours a committed
+   * cancel first (F043).
+   */
   | { kind: "interrupted" }
   /** R0 for one job, at API start (section 10.3): no lease survives a start. */
   | { kind: "restart" }
@@ -101,10 +103,27 @@ export interface TransitionResult {
   /** Rule E's row if it fired first in this call ("T8" or "T9"). */
   expired: "T8" | "T9" | null;
   answer: Answer | null;
-  /** Only for `result_offer`: the upload may be read (section 9's first row). */
-  proceed: boolean;
   history: HistoryEntry[];
   changed: boolean;
+}
+
+/** A result upload's headers, checked before the body is read (sections 9, 10.4). */
+export interface ResultOffer {
+  runnerId: string;
+  token: string;
+  digest: string;
+  /** A request of this attempt already holds the attempt's reservation (kept on the API's main thread, stage 4). */
+  reserved: boolean;
+}
+
+/** The answer to a result offer. Read-only: nothing is committed, not even rule E or T5. */
+export interface Admission {
+  /** The upload may be read (section 9's first row). */
+  proceed: boolean;
+  /** The rule that decided: "S9.*", or "T5.projected" / "T10.projected" (what the commit transaction would do). */
+  row: string;
+  /** Null when `proceed`. */
+  answer: Answer | null;
 }
 
 export class InvalidTransitionError extends Error {
@@ -122,12 +141,29 @@ function checkTime(now: number): void {
   if (!Number.isSafeInteger(now) || now < 0) throw new RangeError(`not a time in milliseconds: ${now}`);
 }
 
+/**
+ * A history row (F045). The attempt is named only when this transition created or changed it
+ * (T3, T4, T5–T9, T11–T14, T16–T18, T20, T28, R0); rows that leave the attempt untouched (T1,
+ * T10, T15, T19) or start a new cycle (T23, T24, T27) name none. Who made the call is
+ * `callerRunnerId`, set by `transition` for runner events; never the token.
+ */
 function entry(before: Job, after: Job, row: string, at: number, code: FailureCode | null, kind: HistoryEntry["kind"] = "transition"): HistoryEntry {
-  const attempt = after.attempt ?? before.attempt;
+  const attempt = after.attempt !== null && after.attempt !== before.attempt ? after.attempt : null;
   return {
     at, jobId: after.id, cycle: after.cycle, row, kind, from: before.state, to: after.state,
-    attemptId: attempt?.id ?? null, runnerId: attempt?.runnerId ?? null, code,
+    attemptId: attempt?.id ?? null, runnerId: attempt?.runnerId ?? null, callerRunnerId: null, code,
   };
+}
+
+/** The runner that made the call, for runner events (the history's `callerRunnerId`). */
+function callerOf(event: LifecycleEvent): string | null {
+  switch (event.kind) {
+    case "claim": return event.runner.id;
+    case "heartbeat":
+    case "failure":
+    case "result_commit": return event.runnerId;
+    default: return null;
+  }
 }
 
 function runningAttempt(job: Job): Attempt {
@@ -235,11 +271,11 @@ export function createJob(id: string, key: JobKey, now: number): TransitionResul
     claims: 0, failures: 0, deferrals: 0, interruptions: 0, attempt: null,
     publishedGeneration: null, external: false, code: null, lockLeft: null, createdAt: now, updatedAt: now,
   };
-  const history: HistoryEntry[] = [{ at: now, jobId: id, cycle: 1, row: "T1", kind: "transition", from: null, to: "queued", attemptId: null, runnerId: null, code: null }];
-  return { job, row: "T1", expired: null, answer: { status: 201, state: "queued" }, proceed: false, history, changed: true };
+  const history: HistoryEntry[] = [{ at: now, jobId: id, cycle: 1, row: "T1", kind: "transition", from: null, to: "queued", attemptId: null, runnerId: null, callerRunnerId: null, code: null }];
+  return { job, row: "T1", expired: null, answer: { status: 201, state: "queued" }, history, changed: true };
 }
 
-interface Applied { job: Job; row: string; answer: Answer | null; proceed?: boolean; history: HistoryEntry[] }
+interface Applied { job: Job; row: string; answer: Answer | null; history: HistoryEntry[] }
 
 const unchanged = (job: Job, row: string, answer: Answer | null): Applied => ({ job, row, answer, history: [] });
 const changedTo = (before: Job, step: Step, at: number, answer: Answer | null): Applied =>
@@ -250,10 +286,32 @@ export function transition(job: Job, event: LifecycleEvent, now: number): Transi
   checkTime(now);
   const e = expire(job, now);
   const applied = applyEvent(e.job, event, now);
+  const caller = callerOf(event);
   return {
-    job: applied.job, row: applied.row, expired: e.row, answer: applied.answer, proceed: applied.proceed ?? false,
-    history: [...e.history, ...applied.history], changed: applied.job !== job,
+    job: applied.job, row: applied.row, expired: e.row, answer: applied.answer,
+    history: [...e.history, ...applied.history.map(h => ({ ...h, callerRunnerId: caller }))], changed: applied.job !== job,
   };
+}
+
+/**
+ * Admission of a result upload from its headers, before the body is read (sections 9, 10.4;
+ * I3). Read-only: rule E is applied to a copy (an expired lease answers 409 as the commit
+ * would), a cancel-requested attempt answers 410 without committing T5, and a stale call is
+ * not recorded. Only the commit transaction (`result_commit`) changes the job.
+ */
+export function admitResult(job: Job, offer: ResultOffer, now: number): Admission {
+  checkTime(now);
+  const j = observe(job, now);
+  const refuse = (row: string, answer: Answer): Admission => ({ proceed: false, row, answer });
+  if (j.state !== "running") {
+    // The same answers as the commit transaction would give for a result in that state (section 9).
+    const applied = resultOutsideRunning(j, offer.runnerId, offer.token, offer.digest);
+    return refuse(applied.row, applied.answer!);
+  }
+  if (!holds(j, offer.runnerId, offer.token)) return refuse("T10.projected", { status: 409, code: "stale" });
+  if (runningAttempt(j).cancelRequested) return refuse("T5.projected", { status: 410, code: "cancelled" });
+  if (offer.reserved) return refuse("S9.result_in_progress", { status: 409, code: "result_in_progress", retryAfterSeconds: 2 });
+  return { proceed: true, row: "S9.admit", answer: null };
 }
 
 function applyEvent(job: Job, event: LifecycleEvent, now: number): Applied {
@@ -266,7 +324,6 @@ function applyEvent(job: Job, event: LifecycleEvent, now: number): Applied {
       return claim(job, event, now);
     case "heartbeat":
     case "failure":
-    case "result_offer":
     case "result_commit":
       return job.state === "running" ? runnerCallRunning(job, event, now) : runnerCallOther(job, event);
     case "cancel":
@@ -318,7 +375,8 @@ function applyEvent(job: Job, event: LifecycleEvent, now: number): Applied {
       return changedTo(job, { job: after, row: "T18", code: event.code }, now, null);
     }
     case "interrupted":
-      if (job.state !== "publishing" && job.state !== "running") throw new InvalidTransitionError(job.state, event.kind);
+      // Only from publishing (F043): a running attempt is interrupted only by R0 (`restart`).
+      publishingAttempt(job, event.kind);
       return changedTo(job, interruptionOutcome(job, now), now, null);
     case "restart":
       // R0 (section 10.3), after rule E: a committed cancel ends `cancelled` whatever the
@@ -375,7 +433,7 @@ function claim(job: Job, event: Extract<LifecycleEvent, { kind: "claim" }>, now:
   return changedTo(job, { job: after, row: "T3", code: null }, now, { status: 200, state: "running", leaseExpiresAt: attempt.leaseExpiresAt });
 }
 
-type RunnerCall = Extract<LifecycleEvent, { kind: "heartbeat" | "failure" | "result_offer" | "result_commit" }>;
+type RunnerCall = Extract<LifecycleEvent, { kind: "heartbeat" | "failure" | "result_commit" }>;
 
 function runnerCallRunning(job: Job, event: RunnerCall, now: number): Applied {
   if (!holds(job, event.runnerId, event.token)) {
@@ -396,9 +454,6 @@ function runnerCallRunning(job: Job, event: RunnerCall, now: number): Applied {
       const after = failureOutcome(job, now, event.code, "failed");
       return changedTo(job, { job: after, row: "T7", code: event.code }, now, { status: 200, state: after.state });
     }
-    case "result_offer":
-      if (event.reserved) return unchanged(job, "S9.result_in_progress", { status: 409, code: "result_in_progress", retryAfterSeconds: 2 });
-      return { ...unchanged(job, "S9.admit", null), proceed: true };
     case "result_commit": {
       const refusal = verdictRefusal(job, attempt, event);
       if (refusal) {
@@ -436,10 +491,18 @@ function runnerCallOther(job: Job, event: RunnerCall): Applied {
     if (endedCancelled) return unchanged(job, "T10b", { status: 410, code: "cancelled", state: job.state });
     return unchanged(job, "T10b", { status: 409, code: "stale" });
   }
-  // A result (offer or commit) with a token that is not of a running attempt: section 9.
+  return resultOutsideRunning(job, event.runnerId, event.token, event.digest);
+}
+
+/** A result (offer or commit) when the job is not `running`: section 9. Changes nothing. */
+function resultOutsideRunning(job: Job, runnerId: string, token: string, digest: string): Applied {
+  const attempt = job.attempt;
+  const own = holds(job, runnerId, token);
+  const endedCancelled = own && attempt!.outcome === "cancelled";
+  const publishingOwn = own && job.state === "publishing" && attempt!.outcome === null;
   if (!own) return unchanged(job, "S9.stale", { status: 409, code: "stale" });
   if (endedCancelled) return unchanged(job, "S9.cancelled", { status: 410, code: "cancelled", state: job.state });
-  const sameDigest = attempt!.resultDigest !== null && attempt!.resultDigest === event.digest;
+  const sameDigest = attempt!.resultDigest !== null && attempt!.resultDigest === digest;
   if (publishingOwn) {
     return sameDigest
       ? unchanged(job, "S9.publishing", { status: 202, state: "publishing", retryAfterSeconds: 2 })
