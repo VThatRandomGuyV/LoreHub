@@ -100,8 +100,10 @@ switch (mode) {
     const store = open(systemClock);
     const runner = { id: String(args.runner), servers: [String(args.server)], processorVersion: "1" };
     waitForGo();
+    const started = Date.now();
     const claimed: string[] = [];
     const outcomes: Record<string, string> = {};
+    const times: number[] = [];
     let idle = 0;
     for (;;) {
       pause();
@@ -112,6 +114,7 @@ switch (mode) {
         break;
       }
       claimed.push(c.job.id);
+      times.push(Date.now() - started);
       const id = c.job.id;
       const call = { runnerId: runner.id, token: c.token };
       const hb = store.apply(id, { kind: "heartbeat", ...call });
@@ -126,7 +129,7 @@ switch (mode) {
       store.apply(id, { kind: "published", generation: c.job.attempt!.generation });
       outcomes[id] = "published";
     }
-    say(JSON.stringify({ claimed, outcomes }));
+    say(JSON.stringify({ claimed, outcomes, started, ended: Date.now(), idle, first: times[0], last: times.at(-1) }));
     store.close();
     break;
   }

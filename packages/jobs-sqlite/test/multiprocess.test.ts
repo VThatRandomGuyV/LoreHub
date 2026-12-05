@@ -147,13 +147,15 @@ describe("concurrent claims from independent processes", () => {
     const canceller = start("canceller", { path, ids: toCancel, go });
     await Promise.all([...claimers, canceller].map(c => c.waitFor(l => l === "ready")));
     writeFileSync(go, "");
-    const reports = await Promise.all(claimers.map(async c => JSON.parse((await c.finished()).at(-1)!) as { claimed: string[]; outcomes: Record<string, string> }));
+    const reports = await Promise.all(claimers.map(async c => JSON.parse((await c.finished()).at(-1)!) as { claimed: string[]; outcomes: Record<string, string>; started: number; ended: number; idle: number; first?: number; last?: number }));
     await canceller.finished();
 
     const claimedBy = new Map<string, number>();
     for (const r of reports) for (const id of r.claimed) claimedBy.set(id, (claimedBy.get(id) ?? 0) + 1);
     assert.deepEqual([...claimedBy.values()].filter(n => n > 1), [], "a job was claimed twice");
-    assert.ok(reports.filter(r => r.claimed.length > 0).length >= 2, "at least two processes claimed jobs");
+    const t0 = Math.min(...reports.map(r => r.started));
+    const spread = JSON.stringify(reports.map(r => ({ n: r.claimed.length, start: r.started - t0, end: r.ended - t0, idle: r.idle, first: r.first, last: r.last })));
+    assert.ok(reports.filter(r => r.claimed.length > 0).length >= 2, `at least two processes claimed jobs: ${spread}`);
 
     const store = openChecked(path, Date.now());
     for (const id of ids) {
