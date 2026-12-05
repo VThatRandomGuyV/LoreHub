@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-05 local · Merged baseline: `b15de55` (PR #17). PR #18 open at inspection.
+Last reviewed: 2026-12-05 local · Merged baseline: `8ee84de` (PR #18). PR #19 open at inspection.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -100,3 +100,6 @@ PR #17 merged at main `b15de55`; P1–P5 including P4(a) and separate Stage 2 au
 
 ## PR #18 Stage 2 second-review gate (2026-12-05 local)
 Main `b15de55`, PR #18 sole open PR at `122f2d8`, 2 commits, 23 files, REST mergeable true/clean. **Recommend owner merge Stage 2**, F043–F045 and I3 resolved at source/contract level. No new blocking finding. Remaining interpretations require owner acceptance; I10/429 decision before Stage 4 protocol. Next Stage 3 SQLite store, migrations, FULL durability, backup and shared/multiprocess suite A33.9 only after owner merge and separate authorization. No filesystem recovery, HTTP, runner, UI, discovery or deployment expansion. Stage 4 must verify actual recovery crash/cleanup ownership, including durability across power loss and listener gating. No real data, scratch push, target deployment or criterion 28 authorization.
+
+## PR #19 — Stage 3 review (2026-12-05)
+PR #18 merged `8ee84de`; PR #19 sole open PR at `f6cd4b2`, Stage 3 scope passes. Changes requested F046–F048; F049 concurrent acceptance gap. Re-review after corrections, owner merge and separately authorized Stage 4 only. Actual filesystem recovery, spool/HTTP, publisher, status, remote runner, discovery, retention, target host, auth/TLS, real data and criterion 28 remain separate gates.

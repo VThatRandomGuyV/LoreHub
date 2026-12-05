@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-05 local · Merged baseline: `b15de55` (PR #17). PR #18 open at inspection.
+Last reviewed: 2026-12-05 local · Merged baseline: `8ee84de` (PR #18). PR #19 open at inspection.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -109,3 +109,6 @@ Main `b15de55` contains Stage P. PR #18 `6f12205` adds pure jobs package with ke
 
 ## PR #18 second review — recovery and admission contracts
 Head `122f2d8`: direct interrupted event restricted to publishing; R0 alone interrupts running and respects cancel/expiry. Result admission separated into read-only admitResult, projecting expiry and cancellation without committing history/state; T6/T28 and heartbeat/failure retain their transactional guards. History separates callerRunnerId from affected attempt/runner. Recovery beginStartup runs R1 before R0, commits only R0 and returns per-job R2 plans; remove owned temporary before lock when both present, then completeRecovery verifies job/attempt/generation and exact ordered actions before committing. The trusted Stage 4 caller must serialize recovery with publisher completion, enforce ownership at actual removal, stop on noncommitted completion, keep listeners closed until recovery/reconciliation complete. Real filesystem deletion durability (directory metadata sync or equivalent fail-closed protocol on unsupported filesystems), concurrent CLI changes/reconciliation and PD-15 lock staging-file cleanup remain Stage 4 work; mock convergence assumes no unrelated filesystem changes. Preserve pure lifecycle and synchronous SQLite contract; no schema or later-stage work in this revision.
+
+## PR #19 — Stage 3 review (2026-12-05)
+Stage 2 is merged at main `8ee84de`. PR #19 `f6cd4b2` is Stage 3 only: separate synchronous SQLite adapter, BEGIN IMMEDIATE, shared lifecycle and claim logic, CAS, STRICT schema, WAL/FULL, migrations and backup CLI. Keep architecture; resolve F046–F049. No API/runner/web integration or Stage 4 authorization.

@@ -87,3 +87,6 @@ PR #17 merged `b15de55`; PR #18 reports owner P1–P5 acceptance including P4(a)
 
 ## PR #18 second-review decisions (recommendations only)
 F043–F045 resolved at source level, I3 corrected to approved read-only admission (410 projected, no lifecycle/history writes; T5/T8 later settle cancellation). No new owner decision necessary for I3. Recommend accepting I1, I2, I4–I9, I11, I12, built-in crypto and synchronous store as previously recorded. I10 unknown responses discard remains acceptable fallback for Stage 2; decide retryable 429 semantics before Stage 4 if rate limiter emits it on result. Recovery plan/act/fenced-complete contract appropriate; Stage 4 caller is trusted and actual file ownership/durability verification remains required. No owner approval inferred. Recommend merge only, Stage 3 separately authorized.
+
+## PR #19 — Stage 3 review (2026-12-05)
+PR #19 reports owner acceptance of I1–I12 (I3 read-only, I10 HTTP 429 deferred to Stage 4) and Stage 3 authorization, not separately inspected. Recommend D1–D6, D8–D10 subject to F046–F048, supported patched Node and one production writer. D7 requires targeted competing-call tests or explicit owner acceptance of narrower A33.9. No new owner approval inferred.
