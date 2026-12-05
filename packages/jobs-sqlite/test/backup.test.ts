@@ -42,8 +42,20 @@ function populated(path: string, clock = new FakeClock(T0)) {
 const leftovers = () => readdirSync(dir).filter(f => f.includes(".tmp-"));
 const POSIX = process.platform !== "win32";
 const mode = (path: string) => statSync(path).mode & 0o777;
-/** Every file whose name starts with the target's (the temporary file, any journal SQLite made beside it). */
+/** Every name in the target's directory that starts with the target's (the staging directory). */
 const besideTarget = (target: string) => readdirSync(dirname(target)).filter(f => f.startsWith(basename(target))).map(f => join(dirname(target), f));
+/** Every file in the staging directory (the staged backup, any journal SQLite made beside it). */
+const staged = (temporary: string) => readdirSync(dirname(temporary)).map(f => join(dirname(temporary), f));
+/**
+ * Puts another file at the staged name without failing the step, the way another process could:
+ * the staged file is moved aside and a new one created at its name. (Renaming over it is refused
+ * on Windows while the backup holds its descriptor open.)
+ */
+function swapStaged(temporary: string, content: string | Buffer): void {
+  renameSync(temporary, `${temporary}.moved`);
+  writeFileSync(temporary, content);
+}
+const removeLeftovers = () => { for (const f of leftovers()) rmSync(join(dir, f), { recursive: true, force: true }); };
 
 describe("backup", () => {
   test("a copy of the store: same jobs, attempts and history; integrity checked; opens as a store", () => {
@@ -190,10 +202,13 @@ describe("F046: backups are owner-only from the first byte (POSIX)", { skip: !PO
       if (step === "vacuum") {
         assert.equal(statSync(temporary).size, 0, "nothing written yet");
         assert.equal(mode(temporary), 0o600, "private before the first byte");
+        assert.equal(mode(dirname(temporary)), 0o700, "in a private staging directory");
         seen.push(step);
       }
       if (step === "verify" || step === "link") {
-        for (const f of besideTarget(target)) assert.equal(mode(f), 0o600, `${step}: ${f}`);
+        assert.deepEqual(besideTarget(target), [dirname(temporary)], "only the staging directory beside the target");
+        assert.equal(mode(dirname(temporary)), 0o700, step);
+        for (const f of staged(temporary)) assert.equal(mode(f), 0o600, `${step}: ${f}`);
         assert.ok(statSync(temporary).size > 0);
         seen.push(step);
       }
@@ -266,21 +281,20 @@ describe("F047: publication (the hard link) is the commit point", () => {
     populated(source).close();
     const target = file("swapped");
     let temp = "";
-    // Replaced by rename, so the new file has another inode even where inodes are reused at once.
+    // The backup holds its file open, so the new file has another inode even where inodes are reused at once.
     setBackupFault((step, paths) => {
       if (step !== "verify") return;
       temp = paths.temporary;
-      writeFileSync(`${temp}.other`, "someone else's");
-      renameSync(`${temp}.other`, temp);
+      swapStaged(temp, "someone else's");
     });
     try {
-      assert.throws(() => backupJobStore(source, target), /nothing was published, but .* is no longer the file this backup created; left as it is/);
+      assert.throws(() => backupJobStore(source, target), /nothing was published, but .* is no longer the file this backup created; left as it is; the staging directory .* was left/);
     } finally {
       setBackupFault(undefined);
     }
     assert.equal(readFileSync(temp, "utf8"), "someone else's");
     assert.equal(existsSync(target), false);
-    rmSync(temp);
+    removeLeftovers();
   });
 
   test("a failure after publication (removing the temporary name) does not throw: the backup is published and valid, the problem is reported", () => {
@@ -295,14 +309,15 @@ describe("F047: publication (the hard link) is the commit point", () => {
     }
     assert.equal(result.path, target);
     assert.equal(result.durability, "synced");
-    assert.equal(result.problems.length, 1);
+    assert.equal(result.problems.length, 2);
     assert.match(result.problems[0], /temporary name .* \(a second name of the backup\) could not be removed: injected failure/);
-    assert.equal(leftovers().length, 1, "the second name is left, and reported");
+    assert.match(result.problems[1], /the staging directory .* was left/);
+    assert.equal(leftovers().length, 1, "the staging directory with the second name is left, and reported");
     const copy = new SqliteJobStore({ path: target, clock: new FakeClock(T0) });
     assert.deepEqual(snapshot(copy), snapshot(store));
     copy.close();
     store.close();
-    for (const f of leftovers()) rmSync(join(dir, f));
+    removeLeftovers();
   });
 
   test("a failed directory sync after publication: published, durability unconfirmed, reported (POSIX)", { skip: !POSIX && "no directory sync on Windows" }, () => {
@@ -329,5 +344,71 @@ describe("F047: publication (the hard link) is the commit point", () => {
     populated(source).close();
     const result = backupJobStore(source, file("clean"));
     assert.deepEqual([result.durability, result.problems], ["synced", []]);
+  });
+});
+
+describe("F050: publication is bound to the verified file", () => {
+  after(() => setBackupFault(undefined));
+
+  test("a file put at the staged name after verification, just before the link (the step does not fail): refused, nothing published", () => {
+    const source = file("src");
+    populated(source).close();
+    const target = file("unverified");
+    // A real job store, so that only identity (not content) can tell it apart.
+    const decoy = file("decoy");
+    populated(decoy).close();
+    let temp = "";
+    setBackupFault((step, paths) => {
+      if (step !== "link") return;
+      temp = paths.temporary;
+      swapStaged(temp, readFileSync(decoy));
+    });
+    try {
+      assert.throws(() => backupJobStore(source, target), /was replaced after it was verified; nothing was published/);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.equal(existsSync(target), false, "nothing was published");
+    assert.deepEqual(readFileSync(temp), readFileSync(decoy), "the other file is left as it is");
+    removeLeftovers();
+  });
+
+  test("a swap in the instant between the identity check and the link is detected after the link: the backup fails, nothing is deleted", () => {
+    const source = file("src");
+    populated(source).close();
+    const target = file("raced-swap");
+    let temp = "";
+    setBackupFault((step, paths) => {
+      if (step !== "after-identity-check") return;
+      temp = paths.temporary;
+      swapStaged(temp, "unverified");
+    });
+    try {
+      assert.throws(() => backupJobStore(source, target), /does not refer to the verified backup .*nothing was removed/);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.equal(readFileSync(target, "utf8"), "unverified", "the name is left for the operator, not deleted");
+    assert.equal(readFileSync(temp, "utf8"), "unverified");
+    rmSync(target);
+    removeLeftovers();
+  });
+
+  test("a clean backup leaves no staging directory, and the published file is the one that was verified", () => {
+    const store = populated(file("src"));
+    const target = file("clean-staging");
+    let stagedIno = 0n;
+    setBackupFault((step, paths) => { if (step === "after-identity-check") stagedIno = statSync(paths.temporary, { bigint: true }).ino; });
+    try {
+      backupJobStore(store.path, target);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.equal(statSync(target, { bigint: true }).ino, stagedIno);
+    assert.deepEqual(leftovers(), []);
+    const copy = new SqliteJobStore({ path: target, clock: new FakeClock(T0) });
+    assert.deepEqual(snapshot(copy), snapshot(store));
+    copy.close();
+    store.close();
   });
 });
