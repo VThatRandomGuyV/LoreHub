@@ -26,6 +26,13 @@ const waitForGo = () => {
   const sleep = new Int32Array(new SharedArrayBuffer(4));
   while (!existsSync(String(args.go))) Atomics.wait(sleep, 0, 0, 2);
 };
+/**
+ * A pause of about 1 ms between calls, as a real runner or the API has between requests. SQLite's
+ * locks are not fair: a process that loops on short write transactions re-takes the lock at once,
+ * while a waiting process backs off (1, 2, 5, 10 ms …), so without a pause one claimer could do all
+ * the work and the test would not exercise interleaving (seen on Linux).
+ */
+const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
 const open = (clock: Clock, random?: (n: number) => Uint8Array) =>
   new SqliteJobStore({ path: String(args.path), clock, random, busyTimeoutMs: Number(args.busyMs ?? 30_000) });
 
@@ -97,6 +104,7 @@ switch (mode) {
     const outcomes: Record<string, string> = {};
     let idle = 0;
     for (;;) {
+      pause();
       const c = store.claim(runner, { lockExists: () => false });
       if (!c) {
         // Every job here is due at once, so a queued job left means another claim is in progress elsewhere.
@@ -129,6 +137,7 @@ switch (mode) {
     waitForGo();
     const answers: Record<string, string> = {};
     for (const id of args.ids as string[]) {
+      pause();
       const r = store.apply(id, { kind: "cancel" });
       answers[id] = `${r.row}:${r.answer?.status}`;
     }

@@ -156,7 +156,7 @@ assertions; they get their store from `packages/jobs/test/harness.ts` (default: 
 | `stage2-store.sqlite.test.ts` | The JobStore contract tests (`store.test.ts`) on SQLite: enqueue, claim order and scope, T15, atomicity, rule E on reads and in the sweep, history, read-only admission, start-up and the F044 recovery protocol against the mock disk. |
 | `stage2-property.sqlite.test.ts` | A33.2 (10,000 random sequences) and A33.3 (3,000 + 1,000) on SQLite; each A33.2 sequence is also run on the in-memory store and the two traces (every answer; each job's final state, history and attempt records) must be equal. Takes about 5 minutes on the Windows test machine; `JOBS_PROPERTY_SEQUENCES` and `JOBS_DETERMINISM_SEQUENCES` change the counts. |
 | `multiprocess.test.ts` | On a database file, with child processes: A33.9's "two processes": 600 calls alternated between two processes, every answer and the state every 25 calls equal to the in-memory reference; concurrent claims (4 claimers and a canceller on 240 jobs: no job claimed twice, every job ends once, histories are chains); a process killed inside the claim transaction after rule E wrote (nothing remains, and a process waiting for the lock goes on); a process killed inside a migration; and `JOBS_SQLITE_KILLS` (default 12) processes killed at random points of a 5,000-call stream, where the file must equal the reference state after the last acknowledged call or after the call in flight. |
-| `schema.test.ts` | Pragmas, the application id, migration records and checksums, refusals (another database, another id, not a database, a newer version, an edited migration; each left unchanged), rollback of a failing migration, constraints and triggers, indexes used by the claim and the sweep (query plans), the compare-and-set, re-entrancy, a throwing clock, corrupt rows, ids, the busy timeout, the Node floor and the package boundary. |
+| `schema.test.ts` | Pragmas, the application id, migration records and checksums, refusals (another database, another id, not a database, a newer version, an edited migration; another database and a non-database file are checked to be byte-for-byte unchanged), rollback of a failing migration, constraints and triggers, indexes used by the claim and the sweep (query plans), the compare-and-set, re-entrancy, a throwing clock, corrupt rows, ids, the busy timeout, the Node floor and the package boundary. |
 | `backup.test.ts` | A copy equal to the source and usable as a store; `store.backup()`; refusals (existing target, missing or foreign source, missing directory) leaving nothing behind; a consistent copy taken while another process writes; R0 on a restored copy; the CLI's output and exit codes. |
 
 Kills are `SIGKILL` on POSIX and `TerminateProcess` on Windows; no cleanup runs in the child.
@@ -170,6 +170,11 @@ Kills are `SIGKILL` on POSIX and `TerminateProcess` on Windows; no cleanup runs 
 - **Claim cost** grows with the number of `queued` jobs that are due (they are read and filtered
   in JavaScript by the shared `claimable`), which is fine at this volume (W9) and revisited with
   discovery (stage 7), when priority (I11) also comes.
+- **Lock fairness.** SQLite's locks are not fair: a process that loops on short write
+  transactions re-takes the lock at once while a waiting connection backs off (1, 2, 5, 10 ms …),
+  and can wait until its `busy_timeout`. With one writer (the API) this does not arise; a second
+  writer that loops without pausing could starve it. Seen on Linux in the concurrent-claims test,
+  whose claimers now pause about 1 ms between calls.
 - **Windows file locking**: a store must be closed before its files can be removed.
 - `node:sqlite` is experimental (Q2): its API may change between Node releases. The store uses
   `DatabaseSync`, `prepare`, `exec`, `get`, `all`, `run` and `function` (tests only), all present
