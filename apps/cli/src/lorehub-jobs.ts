@@ -12,7 +12,8 @@
  * Giving the copy its name (a hard link) is the point of no return. The JSON line on stdout is
  * printed exactly when the backup was published. Exit codes:
  *   0 published and synced;
- *   1 failed: nothing was published (the message says if a temporary file was left);
+ *   1 failed: the backup was not published (the message says if anything was left: the staging
+ *     directory, or, if the staged file was swapped during publication, the name at --out);
  *   2 usage;
  *   4 published, but something after publication failed (a temporary name left, or the
  *     directory sync, so the name may not survive a power loss): see stderr. The backup is valid.

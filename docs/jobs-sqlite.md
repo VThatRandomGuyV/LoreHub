@@ -107,8 +107,10 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
     never edited);
   - a schema that differs from the one its recorded migrations create: the migrations are
     replayed once in an in-memory database and the two `sqlite_schema` listings compared, so an
-    added, dropped or changed table, view, index or trigger is refused. `sqlite_stat*` tables
-    (statistics from `ANALYZE`) are ignored.
+    added, dropped or changed table, view, index or trigger is refused. Only the statistics
+    tables `ANALYZE` creates are ignored, by exact name (`sqlite_stat1` to `sqlite_stat4`); a
+    pattern such as `LIKE 'sqlite_stat%'` would also hide user tables like `sqliteXstat_payload`,
+    since `_` is a wildcard (F048).
 - Each pending migration runs in its own `BEGIN IMMEDIATE` transaction together with its
   record, after re-reading the version under the lock (so two processes opening a new file don't
   both migrate). A failing or interrupted migration leaves the previous version intact (tested
@@ -137,28 +139,50 @@ online, consistent copy with `VACUUM INTO` (§14.2). It is safe while the API ru
 reads one snapshot and WAL readers do not block the writer.
 
 1. The target must not exist; an existing file, even an empty one, is refused and left alone.
-2. `<target>.tmp-<random>` is created in the target's directory, exclusively and empty, with mode
-   0600 on POSIX (set with `fchmod`, so the umask can't widen it), **before** `VACUUM INTO` writes
-   to it. The backup holds the same job metadata as the 0600 store; without this, `VACUUM INTO`
-   creates its file with the umask's mode (0644 under umask 0022) (F046).
+2. A private staging directory `<target>.tmp-<random>/` is created exclusively in the target's
+   directory (0700 on POSIX), and in it `backup.db`, exclusively and empty, with mode 0600 (set
+   with `fchmod`, so the umask can't widen it), **before** `VACUUM INTO` writes to it. The backup
+   holds the same job metadata as the 0600 store; without this, `VACUUM INTO` creates its file
+   with the umask's mode (0644 under umask 0022) (F046). A descriptor stays open on `backup.db`
+   until the end: its inode is the backup's identity, and cannot be reused meanwhile (F050).
 3. `VACUUM INTO` fills it. It is fsynced, then opened and checked: `integrity_check`,
    `foreign_key_check`, the complete LoreHub schema (as in Migrations) and the same schema
    version as the source.
-4. **Publication, the commit point** (F047): the file is hard-linked to the target name. The link
-   is atomic and never replaces an existing name (a name that appeared meanwhile is refused and
-   left alone). File systems without hard links (FAT, some network shares) are refused rather
-   than renamed over.
-5. The temporary name is removed, and on POSIX the directory is fsynced.
+4. **Publication, the commit point** (F047): right after checking that the staged name still
+   refers to the verified inode, the file is hard-linked to the target name. The link is atomic
+   and never replaces an existing name (a name that appeared meanwhile is refused and left
+   alone). Right after the link, the target name is checked to refer to the verified inode
+   (F050). File systems without hard links (FAT, some network shares) are refused rather than
+   renamed over.
+5. The staged name and the staging directory are removed, and on POSIX the target's directory is
+   fsynced.
+
+**Trust assumptions** (F050). Not a defence against a hostile file system:
+
+- The target's directory must be writable only by trusted principals: the account that makes
+  backups, and root or the administrators (as for any backup destination).
+- Other accounts cannot change the staging directory's entries (0700). A file put at the staged
+  name after verification is refused before the link, and nothing is published.
+- Only a principal that can write the staging directory or rename it (a trusted one) could swap
+  the file in the instant between that check and `link(2)`; the check after the link detects
+  it, and the backup fails with the name left for the operator, never deleted.
+- Identity is the inode number: this needs a file system with stable inode numbers (local POSIX
+  file systems, NTFS). On Windows the staging directory inherits the target directory's ACL
+  (there is no 0700), and an open descriptor already prevents renaming another file over the
+  staged one.
 
 What a failure means depends on which side of the commit point it happens (F047):
 
-- **Before publication** the backup throws, nothing is at the target, and the temporary file is
-  removed — only while it is still the file this backup created (same inode); a name that now
-  points to another file is left alone, and the error says so.
+- **Before publication** the backup throws, nothing is at the target, and the staged file is
+  removed — only while it is still the file this backup created (same inode) — and then the
+  staging directory if it is empty; a name that now points to another file is left alone, and
+  the error says so.
+- **A swap during publication** (the target name does not refer to the verified inode after the
+  link): the backup throws, and nothing is removed; the operator inspects the name.
 - **After publication** the backup exists under its name and is never removed again: nothing
   after the link deletes a target, so another process's file is never touched. A later failure
-  does not throw. It is returned in `problems`: the temporary name could not be removed (it is a
-  second name of the same backup), or the directory sync failed, which sets `durability` to
+  does not throw. It is returned in `problems`: the staged name or the staging directory could not
+  be removed (the staged name is a second name of the same backup), or the directory sync failed, which sets `durability` to
   `"unconfirmed"` (the file's contents were synced before the link, but its name might not
   survive a power loss). Windows has no directory sync; there the name relies on NTFS's metadata
   journal and `durability` is `"synced"` once the file was synced and linked.
@@ -166,7 +190,8 @@ What a failure means depends on which side of the commit point it happens (F047)
 The source is not migrated, and a missing source is refused (not created). The command prints
 one JSON line exactly when the backup was published: path, bytes, schema version, row counts,
 `durability` and `problems`. Exit codes, as the report generator's: 0 published and synced,
-1 failed (nothing published), 2 usage, 4 published with problems (printed as warnings; the
+1 failed (the backup was not published; in the swap case above the message says what is at the
+target), 2 usage, 4 published with problems (printed as warnings; the
 backup is valid).
 
 **Restore**, with the API stopped: move the database file and its `-wal` and `-shm` files
@@ -189,7 +214,7 @@ assertions; they get their store from `packages/jobs/test/harness.ts` (default: 
 | `races.test.ts` | A33.9 under competing transactions (F049): for 14 scenarios, two processes make conflicting calls on one file at the same instant, and the answers and the whole final state must equal the in-memory reference in one of the two serial orders. Scenarios: cancel vs result commit, the same result twice, two digests for one attempt, heartbeat vs cancel, claim vs cancel, two claims of one job, the same key and two keys enqueued, the old runner's result vs the reclaim, stale vs current token after a reclaim, heartbeat vs sweep at `leaseExpiresAt`, heartbeat vs a claim 1 ms before it, result vs a claim at it, admission vs cancel. Each runs 20 rounds (`JOBS_SQLITE_RACE_ROUNDS`) with the racers' start staggered by up to ±0.5 ms and their roles swapped, plus once in each forced order; the file checks that calls overlapped and that each order won some rounds. |
 | `multiprocess.test.ts` | On a database file, with child processes: opening a store and taking a backup while another process holds the file exclusively (they wait; past the timeout they fail and change nothing); A33.9's "two processes": 600 calls alternated between two processes, every answer and the state every 25 calls equal to the in-memory reference; concurrent claims (4 claimers and a canceller on 240 jobs: no job claimed twice, every job ends once, histories are chains); a process killed inside the claim transaction after rule E wrote (nothing remains, and a process waiting for the lock goes on); a process killed inside a migration; and `JOBS_SQLITE_KILLS` (default 12) processes killed at random points of a 5,000-call stream, where the file must equal the reference state after the last acknowledged call or after the call in flight (or, for a restart in flight, after R0 and any number of its R2 completions, each its own transaction). |
 | `schema.test.ts` | Pragmas, the application id, migration records and checksums, refusals (another database, a view-only database, a `user_version`-only file, another id, not a database, a marked file with an empty or deleted migration record, a newer version, an edited migration, a schema with an object added, dropped or changed; all but the other-id, newer-version and edited-migration cases are checked byte-for-byte unchanged, and the F048 cases also check that no WAL was created), statistics tables tolerated, rollback of a failing migration, constraints and triggers, indexes used by the claim and the sweep (query plans), the compare-and-set, re-entrancy, a throwing clock, corrupt rows, ids, the busy timeout, the Node floor and the package boundary. |
-| `backup.test.ts` | A copy equal to the source and usable as a store; `store.backup()`; refusals (existing target, missing or foreign source, missing directory) leaving nothing behind; a consistent copy taken while another process writes; R0 on a restored copy; the CLI's output and exit codes. F046 (POSIX, umask 0022): the temporary file is empty and 0600 before `VACUUM INTO`, and backups by all three entry points are 0600. F047, with a test-only fault hook (`setBackupFault`): a failure at each step before the link throws and leaves nothing; another process's file appearing at the target or replacing the temporary name is left untouched; failures after the link return a valid published backup with its problems. `apps/cli/test/jobs-backup.test.ts`: exit 4 and the JSON line for a backup published with problems. |
+| `backup.test.ts` | A copy equal to the source and usable as a store; `store.backup()`; refusals (existing target, missing or foreign source, missing directory) leaving nothing behind; a consistent copy taken while another process writes; R0 on a restored copy; the CLI's output and exit codes. F046 (POSIX, umask 0022): the temporary file is empty and 0600 before `VACUUM INTO`, and backups by all three entry points are 0600. F047, with a test-only fault hook (`setBackupFault`): a failure at each step before the link throws and leaves nothing; another process's file appearing at the target or replacing the staged file is left untouched; failures after the link return a valid published backup with its problems. F050: a job store put at the staged name just before the link, without failing the step, is refused and nothing is published; a swap between the identity check and the link is detected after it, with nothing deleted; a clean backup publishes the staged inode and leaves no staging directory. `apps/cli/test/jobs-backup.test.ts`: exit 4 and the JSON line for a backup published with problems. |
 
 Kills are `SIGKILL` on POSIX and `TerminateProcess` on Windows; no cleanup runs in the child.
 
