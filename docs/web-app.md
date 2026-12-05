@@ -158,15 +158,17 @@ Every page has loading, empty and error states.
   - "Open it as a file" for `not_a_directory`;
   - "Open it as a folder" for `not_a_file`;
   - "Open the containing folder" for `path_not_found` on a file;
-  - "Open the default branch" and "Check again" for an unknown branch (it may
-    have been created a moment ago);
+  - "Open the default branch" (when a branch was named) and "Check again" for
+    an unknown branch (it may have been created a moment ago). Only the lookup
+    decides that a branch is missing; the branch list, even an empty one, may
+    be stale and is not consulted (F052);
   - "Check again" for a branch with no revisions yet (`branch_empty`).
 - **Try again** is offered for transient failures (`busy`, `timeout`,
   `lore_unavailable`, `lore_error`, `network`). Only `busy` (503 with
   `Retry-After: 1`) is retried automatically, at most twice. A `timeout` may
   leave Lore work running, so it is not retried automatically.
-- **Empty states:** no servers configured, no repositories, no branches, a
-  branch with no revisions yet, an empty folder, an empty file, and a revision without changed paths.
+- **Empty states:** no servers configured, no repositories, a branch with no
+  revisions yet, an empty folder, an empty file, and a revision without changed paths.
 
 ## Untrusted repository content
 
@@ -323,6 +325,9 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   - names resolve regardless of case, links carry the server's spelling;
   - a missing branch (with "Open the default branch"), a branch that appears
     later ("Check again"), a branch without revisions;
+  - F052: with an empty branch list frozen, a missing branch still shows its
+    recovery actions, and once created it opens through "Check again" while
+    the list stays empty;
   - a `/resolve` answer from a recreated repository replaces the view;
   - an open branch view keeps its snapshot through focus and reconnect events
     (a control query proves they reach the mounted client);

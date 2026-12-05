@@ -187,3 +187,22 @@ test("a resolve answer from another repository replaces the branch view", async 
   await screen.findByText(CONFLICT);
   expect(screen.queryByRole("link", { name: "one.txt" })).toBeNull();
 });
+
+test("F052: an empty stale branch list proves nothing: a missing branch keeps its recovery actions and opens on 'Check again'", async () => {
+  const fake = new FakeLoreHub();
+  fake.addRepository("game"); // no branches yet
+  fake.freezeBranchList("game"); // the shared list read stays empty throughout
+  renderApp(fake, "/s/game?branch=late");
+  await screen.findByText(/The server has no branch named "late"/);
+  await waitFor(() => expect(fake.count(BRANCHES)).toBe(1)); // the empty list has arrived
+  expect(screen.queryByText(/This repository has no branches/)).toBeNull();
+  expect(screen.getByRole("link", { name: "Open the default branch" }).getAttribute("href")).toBe("/s/game");
+
+  const r1 = fake.commit("game", "late", { "late.txt": "l" }, "late work"); // created with a revision
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  expect((await fileLink("late.txt")).getAttribute("href")).toBe(`/s/game/blob/${r1}?path=late.txt&branch=late`);
+  expect(fake.count(RESOLVE)).toBe(2);
+  expect(fake.count(BRANCHES), "the retry resolved the branch without the list").toBe(1);
+  const select = await screen.findByRole("combobox") as HTMLSelectElement;
+  expect([...select.options].map(o => o.value)).toEqual(["late"]); // still not listed; offered because it resolved
+});

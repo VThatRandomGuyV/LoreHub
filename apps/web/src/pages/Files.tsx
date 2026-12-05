@@ -63,16 +63,16 @@ export function FilesAtBranch() {
     );
     if (code === "branch_empty") return <>{header}<Empty>The branch "{shown}" has no revisions yet. {again}</Empty></>;
     if (code === "branch_not_found") {
-      const none = branches.data?.branches.length === 0;
+      // Only the lookup decides that the branch is missing. The branch list is not consulted:
+      // it may be a stale shared read (an empty one included), so it can't prove that the
+      // repository has no branches, and it never hides the recovery actions (F052).
       return (
         <>
           {header}
-          {none ? <Empty>This repository has no branches.</Empty> : (
-            <ErrorView error={new ApiFailure("branch_not_found", `The server has no branch named "${shown}".`, null)}>
-              {branchParam !== null && <p className="mt-1"><Link to={routes.files(server, repo)} className="underline">Open the default branch</Link></p>}
-              {again}
-            </ErrorView>
-          )}
+          <ErrorView error={new ApiFailure("branch_not_found", `The server has no branch named "${shown}".`, null)}>
+            {branchParam !== null && <p className="mt-1"><Link to={routes.files(server, repo)} className="underline">Open the default branch</Link></p>}
+            {again}
+          </ErrorView>
         </>
       );
     }
