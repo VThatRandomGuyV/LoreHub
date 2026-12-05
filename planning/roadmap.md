@@ -73,3 +73,6 @@ Verified PR #14 merged as `2771a3b`, current main; no open PRs at inspection. Re
 - Open design/measurement PR #15 at `2c6d1d6`; changes requested F033–F038; no code milestone advanced. Current main `2771a3b` (PR #14).
 - After revised design review and explicit owner authorization: stage 1 generator cleanup/stdio and producer split (existing Windows defects), optional independent tree reuse optimization, pure lifecycle, SQLite metadata store, local protocol and fenced publication, page status, remote runner, discovery/backfill/retention. Each stage separately reviewed and authorized.
 - Before remote/real use: authenticated Lore and TLS verification, target Linux and containment tests, approved redistributable large assets and mixed browsing/publication benchmarks. Do not enable browser generation or scratch pushes without explicit authorization.
+
+## PR #15 second review gate (2026-12-04 local)
+Head `3f57013`, design and measurement scope only. Request narrow revision of F033/F034/F035/F037; F036/F038 resolved as design. No new milestone advanced. Stage 1 remains first after revised review and explicit owner authorization. No scope expansion, real data, scratch push or criterion 28 authorization.
