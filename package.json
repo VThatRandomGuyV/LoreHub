@@ -4,7 +4,7 @@
   "type": "module",
   "license": "AGPL-3.0-only",
   "engines": {
-    "node": ">=22.6"
+    "node": ">=22.13"
   },
   "workspaces": [
     "packages/*",
@@ -13,6 +13,7 @@
   "scripts": {
     "diff": "node --experimental-strip-types --no-warnings apps/cli/src/lorehub-diff.ts",
     "lore": "node --experimental-strip-types --no-warnings apps/cli/src/lorehub-lore.ts",
+    "jobs": "node --experimental-strip-types --no-warnings apps/cli/src/lorehub-jobs.ts",
     "api": "node --experimental-strip-types --no-warnings apps/api/src/main.ts",
     "web:dev": "npm run dev --workspace @lorehub/web",
     "web:build": "npm run build --workspace @lorehub/web",

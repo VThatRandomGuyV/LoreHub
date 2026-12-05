@@ -1,15 +1,17 @@
 /**
- * The in-memory JobStore: one transaction per method (all or nothing), the atomic claim and
+ * The JobStore contract, run against the store the harness selects (the in-memory store here;
+ * @lorehub/jobs-sqlite runs this file against SQLite): one transaction per method (all or nothing), the atomic claim and
  * its order, rule E on reads and writes, history, tokens returned once, start-up recovery.
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FakeClock, InMemoryJobStore, InvalidJobKeyError, InvalidTransitionError, LEASE_MS, UnknownJobError, hashToken,
-  type HostIdentity, type JobKey, type RunnerInfo, type StoreEvent,
+  FakeClock, InvalidJobKeyError, InvalidTransitionError, LEASE_MS, UnknownJobError, hashToken,
+  type HostIdentity, type JobKey, type JobStore, type RunnerInfo, type StoreEvent,
 } from "../src/index.ts";
 import { DIGEST, DIGEST2, GEN, GEN2, KEY, OTHER_RUNNER, RUNNER, SEC, T0, validVerdict } from "./helpers.ts";
 import { Crash, MockDisk, startUp } from "./recovery-driver.ts";
+import { harness } from "./harness.ts";
 
 const NO_LOCKS = { lockExists: () => false };
 const HOST: HostIdentity = { hostname: "api-host", pid: 1000, isAlive: pid => pid === 4242 };
@@ -29,11 +31,11 @@ function counter() {
 
 function setup() {
   const clock = new FakeClock(T0);
-  const store = new InMemoryJobStore({ clock, random: counter() });
+  const store = harness().create({ clock, random: counter() });
   return { clock, store };
 }
 
-function snapshot(store: InMemoryJobStore) {
+function snapshot(store: JobStore) {
   return store.list().map(job => ({ job: structuredClone(job), history: structuredClone(store.history(job.id)), attempts: structuredClone(store.attempts(job.id)) }));
 }
 

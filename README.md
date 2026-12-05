@@ -18,7 +18,9 @@ An npm workspaces monorepo:
 | `scripts/` | Development scripts (seeding a Lore test repository). |
 | `docs/` | Design notes, format support, the Lore integration. |
 
-Requires Node 22.6 or newer (22.12 or newer to build the web app). Run
+Requires Node 22.13 or newer (for `node:sqlite`, used by the job store; see
+[docs/jobs-sqlite.md](docs/jobs-sqlite.md)); the latest 22.x patch release is
+recommended. Run
 `npm install` first. `npm test` runs the tests and `npm run typecheck` checks
 types.
 

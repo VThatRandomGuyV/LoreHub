@@ -9,7 +9,7 @@ app has no database, runner, authentication or report generation.
 
 Stack, as approved: React 19, Vite 8, Tailwind CSS 4, TanStack Query 5 and
 React Router 7. React Router 8 needs Node 22.22, and this repository supports
-22.6, so version 7 is pinned. Vite 8 needs Node 22.12 to build.
+22.13 (22.6 before the job store), so version 7 is pinned. Vite 8 needs Node 22.12 to build.
 
 ## Running
 

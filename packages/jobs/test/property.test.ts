@@ -9,15 +9,20 @@
  * (the lease each answer granted, cancels the API accepted, the latest token issued), not the
  * implementation's own view, so a wrong transition is caught by a disagreement.
  *
+ * The store is the one the harness selects (harness.ts). When it is not the in-memory store, every
+ * A33.2 sequence is also run on the in-memory store and the two traces (every answer, and each
+ * job's final state, history and attempt records) must be equal.
+ *
  * A failure names the seed; `JOBS_PROPERTY_SEED=<n>` replays one sequence.
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  FakeClock, InMemoryJobStore, InvalidTransitionError, JOB_STATES, LIMITS, MAX_CLAIMS_PER_CYCLE, isCurrent, isTerminal,
-  type Answer, type HistoryEntry, type Job, type JobKey, type PublicationObservation, type RunnerInfo, type TransitionResult,
+  FakeClock, InvalidTransitionError, JOB_STATES, LIMITS, MAX_CLAIMS_PER_CYCLE, isCurrent, isTerminal,
+  type Answer, type AttemptRecord, type HistoryEntry, type Job, type JobKey, type PublicationObservation, type RunnerInfo, type TransitionResult,
 } from "../src/index.ts";
 import { DIGEST, DIGEST2, GEN3, KEY, SEC, T0, validVerdict } from "./helpers.ts";
+import { harness, memoryHarness, type StoreHarness } from "./harness.ts";
 
 const SEQUENCES = Number(process.env.JOBS_PROPERTY_SEQUENCES ?? 10_000);
 const DETERMINISM_SEQUENCES = Number(process.env.JOBS_DETERMINISM_SEQUENCES ?? 3_000);
@@ -90,16 +95,16 @@ interface Model {
   maxClaims: number;
 }
 
-interface Trace { answers: (Answer | null | string)[]; final: { job: Job; history: readonly HistoryEntry[] }[] }
+interface Trace { answers: (Answer | null | string)[]; final: { job: Job; history: readonly HistoryEntry[]; attempts: readonly AttemptRecord[] }[] }
 
 function keyOf(i: number): JobKey {
   return { ...KEY, revision: (i + 1).toString(16).padStart(64, "0") };
 }
 
-function run(seed: number, ops: Op[], jobs: number, checks: boolean): Trace {
+function run(seed: number, ops: Op[], jobs: number, checks: boolean, on: StoreHarness = harness()): Trace {
   const clock = new FakeClock(T0);
   let n = 0;
-  const store = new InMemoryJobStore({
+  const store = on.create({
     clock,
     random: bytes => {
       n += 1;
@@ -334,7 +339,7 @@ function run(seed: number, ops: Op[], jobs: number, checks: boolean): Trace {
     }
   }
   store.sweep();
-  const final = model.ids.map(id => ({ job: store.get(id)!, history: store.history(id) }));
+  const final = model.ids.map(id => ({ job: store.get(id)!, history: store.history(id), attempts: store.attempts(id) }));
   if (checks) maxClaimsSeen = Math.max(maxClaimsSeen, model.maxClaims);
   return { answers, final };
 }
@@ -354,6 +359,12 @@ describe("A33.2 random interleavings keep the invariants", () => {
       const { jobs, ops } = generate(seed);
       const trace = run(seed, ops, jobs, true);
       rows += trace.final.reduce((n, f) => n + f.history.length, 0);
+      if (harness() !== memoryHarness) {
+        // checks=true as above: the model's lease tracking (which some clock advances target) is updated only then.
+        const reference = run(seed, ops, jobs, true, memoryHarness);
+        assert.deepEqual(trace.answers, reference.answers, `seed ${seed}: ${harness().name} and memory answers differ`);
+        assert.deepEqual(trace.final, reference.final, `seed ${seed}: ${harness().name} and memory final states differ`);
+      }
     }
     assert.ok(rows > SEQUENCES, "the sequences did something");
     assert.ok(maxClaimsSeen >= 4, `the generator reaches several claims per cycle (max seen ${maxClaimsSeen})`);
@@ -422,7 +433,7 @@ describe("A33.3 determinism: sweeps inserted anywhere change nothing", () => {
 describe("the claims bound is reached exactly", () => {
   test("2 failures + 9 deferrals + 2 interruptions + 1 success = 14 claims in one cycle; every counter then at L − 1", () => {
     const clock = new FakeClock(T0);
-    const store = new InMemoryJobStore({ clock });
+    const store = harness().create({ clock });
     const { job } = store.enqueue(KEY);
     const claim = () => {
       clock.set(Math.max(clock.now(), store.get(job.id)!.availableAt));

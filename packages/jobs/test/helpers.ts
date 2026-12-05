@@ -4,6 +4,7 @@ import {
   admitResult, createJob, hashToken, transition,
   type Admission, type Answer, type Job, type JobKey, type LifecycleEvent, type ResultOffer, type ResultVerdict, type RunnerInfo, type TransitionResult,
 } from "../src/index.ts";
+import { harness } from "./harness.ts";
 
 export const T0 = Date.UTC(2026, 0, 1);
 export const SEC = 1000;
@@ -30,11 +31,21 @@ export function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** Applies an event to a frozen copy and checks the input was not mutated. */
+/**
+ * Applies an event to a frozen copy and checks the input was not mutated. The store harness may
+ * cross-check the transition (or the error it throws) through its store (harness.ts).
+ */
 export function step(job: Job, event: LifecycleEvent, now: number): TransitionResult {
   const before = structuredClone(job);
-  const r = transition(deepFreeze(job), event, now);
+  let r: TransitionResult;
+  try {
+    r = transition(deepFreeze(job), event, now);
+  } catch (error) {
+    harness().checkStep?.(structuredClone(before), event, now, { error });
+    throw error;
+  }
   assert.deepEqual(job, before, "transition mutated its input");
+  harness().checkStep?.(structuredClone(before), event, now, { result: r });
   return r;
 }
 
@@ -94,6 +105,7 @@ export function admit(job: Job, request: ResultOffer, now: number): Admission {
   const before = structuredClone(job);
   const a = admitResult(deepFreeze(job), request, now);
   assert.deepEqual(job, before, "admission mutated its input");
+  harness().checkAdmission?.(structuredClone(before), request, now, a);
   return a;
 }
 
