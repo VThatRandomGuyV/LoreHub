@@ -1,9 +1,12 @@
 /**
  * The job store's schema and its forward-only migrations (section 14.2).
  *
- * - The file is marked with `PRAGMA application_id` (LORE_JOBS). A database with another
- *   application id, or tables but no migration record, is refused: the store never adopts a
- *   file it did not create.
+ * - The file is marked with `PRAGMA application_id` (LORE_JOBS). Only a file with no schema at
+ *   all (no table, view, index or trigger) and no application id or user version counts as new.
+ *   Anything else must be a complete LoreHub job store: its application id, at least one
+ *   migration record, and exactly the schema its recorded migrations create (compared with the
+ *   same migrations replayed in memory). A foreign, incomplete or altered schema is refused
+ *   before anything is written: the store never adopts a file it did not create.
  * - `schema_migrations` records each applied migration with a SHA-256 of its SQL. Migrations are
  *   never edited once released: a recorded checksum that differs from the code's is refused, and
  *   so is a database recording a version this code does not know (written by a newer LoreHub;
@@ -17,7 +20,7 @@
  * `@lorehub/jobs` and are not repeated here.
  */
 import { createHash } from "node:crypto";
-import type { Database } from "./driver.ts";
+import { loadSqlite, type Database } from "./driver.ts";
 
 /** `PRAGMA application_id`: "LHJB" (0x4C484A42). */
 export const APPLICATION_ID = 0x4c484a42;
@@ -156,23 +159,68 @@ function checkMigrationList(migrations: readonly Migration[]): void {
 interface Recorded { version: number; name: string; checksum: string }
 
 /**
+ * The schema objects of a database, in a comparable form. `sqlite_stat*` tables (made by
+ * `ANALYZE` or `PRAGMA optimize`) are left out: they hold statistics, not schema.
+ */
+function schemaObjects(db: Database): string[] {
+  const rows = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_stat%' ORDER BY type, name").all() as { type: string; name: string; tbl_name: string; sql: string | null }[];
+  return rows.map(r => JSON.stringify([r.type, r.name, r.tbl_name, r.sql]));
+}
+
+/** The schema the first `version` migrations create, replayed once in memory and cached. */
+const expectedCache = new WeakMap<readonly Migration[], Map<number, string[]>>();
+function expectedSchema(migrations: readonly Migration[], version: number): string[] {
+  let byVersion = expectedCache.get(migrations);
+  if (!byVersion) expectedCache.set(migrations, byVersion = new Map());
+  let objects = byVersion.get(version);
+  if (!objects) {
+    const { DatabaseSync } = loadSqlite();
+    const mem = new DatabaseSync(":memory:");
+    try {
+      mem.exec(RECORD_TABLE);
+      for (const m of migrations.slice(0, version)) mem.exec(m.sql);
+      objects = schemaObjects(mem);
+    } finally {
+      mem.close();
+    }
+    byVersion.set(version, objects);
+  }
+  return objects;
+}
+
+/**
  * Reads the schema state without changing anything: `null` for an empty new file, else the
- * applied migrations. Refuses a file that is not a LoreHub job store, or whose records do not
- * match `migrations` (an edited migration, or a version from a newer LoreHub).
+ * applied migrations. Refuses a file that is not a complete LoreHub job store: another
+ * application, any schema object in an unmarked file (views included), a LoreHub mark without
+ * migration records, records that do not match `migrations` (an edited migration, or a version
+ * from a newer LoreHub), or a schema that differs from the one the recorded migrations create.
  */
 export function inspectSchema(db: Database, migrations: readonly Migration[] = MIGRATIONS): Recorded[] | null {
   const appId = Number((db.prepare("PRAGMA application_id").get() as { application_id: number }).application_id);
-  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
-  if (appId === 0 && tables.length === 0) return null;
-  if (appId !== APPLICATION_ID) throw new SchemaError(`not a LoreHub job store (application_id ${appId})`);
-  if (!tables.some(t => t.name === "schema_migrations")) throw new SchemaError("a LoreHub job store without its migration record");
+  const userVersion = Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
+  const objects = schemaObjects(db);
+  if (appId === 0 && userVersion === 0 && objects.length === 0) return null;
+  if (appId !== APPLICATION_ID) {
+    throw new SchemaError(appId === 0
+      ? `not a LoreHub job store (no LoreHub application_id; ${objects.length} schema objects, user_version ${userVersion})`
+      : `not a LoreHub job store (application_id ${appId})`);
+  }
+  if (!objects.some(o => o.startsWith('["table","schema_migrations",'))) throw new SchemaError("a LoreHub job store without its migration record");
   const recorded = db.prepare("SELECT version, name, checksum FROM schema_migrations ORDER BY version").all() as unknown as Recorded[];
+  if (recorded.length === 0) throw new SchemaError("an incomplete LoreHub job store: marked, but no migration is recorded");
   recorded.forEach((r, i) => {
     if (r.version !== i + 1) throw new SchemaError(`migration records are not 1…n (found ${r.version} at ${i + 1})`);
     const known = migrations[i];
     if (!known) throw new SchemaError(`schema version ${recorded.length} is newer than this LoreHub knows (${migrations.length}); there is no downgrade`);
     if (r.checksum !== checksum(known.sql)) throw new SchemaError(`migration ${r.version} (${r.name}) differs from the one applied to this database`);
   });
+  const expected = expectedSchema(migrations, recorded.length);
+  const missing = expected.filter(o => !objects.includes(o));
+  const extra = objects.filter(o => !expected.includes(o));
+  if (missing.length > 0 || extra.length > 0) {
+    const name = (o: string) => { const [type, n] = JSON.parse(o) as string[]; return `${type} ${n}`; };
+    throw new SchemaError(`the schema differs from the one migrations 1–${recorded.length} create (missing or changed: ${missing.map(name).join(", ") || "none"}; extra or changed: ${extra.map(name).join(", ") || "none"})`);
+  }
   return recorded;
 }
 

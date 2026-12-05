@@ -89,6 +89,75 @@ describe("migrations are forward-only and refuse what they did not make", () => 
     assert.deepEqual(bytes(path), before);
   });
 
+  // F048: each refusal below happens before the journal mode changes (bytes 18–19 of the header
+  // say rollback or WAL) or anything is migrated, so the file is byte-for-byte as it was.
+  const refusedUnchanged = (path: string, pattern: RegExp) => {
+    const before = bytes(path);
+    assert.throws(() => new SqliteJobStore({ path, clock: systemClock }), (e: Error) => e instanceof SchemaError && pattern.test(e.message));
+    assert.deepEqual(bytes(path), before);
+    assert.equal(existsSync(`${path}-wal`), false, "no WAL was created");
+  };
+
+  test("a foreign database with only a view (no table) is not taken for an empty one: refused, unchanged", () => {
+    const path = file();
+    const db = raw(path);
+    db.exec("CREATE VIEW v AS SELECT 1 AS x");
+    db.close();
+    assert.deepEqual(bytes(path).subarray(18, 20), Buffer.from([1, 1]), "a rollback-journal file");
+    refusedUnchanged(path, /not a LoreHub job store \(no LoreHub application_id; 1 schema objects/);
+  });
+
+  test("a file with no schema but a user_version (another application's) is refused, unchanged", () => {
+    const path = file();
+    const db = raw(path);
+    db.exec("PRAGMA user_version = 5");
+    db.close();
+    refusedUnchanged(path, /user_version 5/);
+  });
+
+  test("a LoreHub-marked database whose migration record is empty is refused, unchanged", () => {
+    const path = file();
+    const db = raw(path);
+    db.exec(`PRAGMA application_id = ${APPLICATION_ID}; CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT;`);
+    db.close();
+    refusedUnchanged(path, /incomplete LoreHub job store: marked, but no migration is recorded/);
+  });
+
+  test("a job store whose migration records were deleted is refused, unchanged", () => {
+    const path = file();
+    new SqliteJobStore({ path, clock: new FakeClock(T0) }).close();
+    const db = raw(path);
+    db.exec("DELETE FROM schema_migrations");
+    db.close();
+    refusedUnchanged(path, /no migration is recorded/);
+  });
+
+  test("a job store whose schema differs from its recorded migrations (an object added, dropped or changed) is refused", () => {
+    for (const [change, pattern] of [
+      ["CREATE VIEW extra_view AS SELECT id FROM jobs", /extra or changed: view extra_view/],
+      ["DROP TRIGGER job_events_no_update", /missing or changed: trigger job_events_no_update/],
+      ["DROP INDEX jobs_by_state; CREATE INDEX jobs_by_state ON jobs (state)", /missing or changed: index jobs_by_state; extra or changed: index jobs_by_state/],
+    ] as const) {
+      const path = file();
+      new SqliteJobStore({ path, clock: new FakeClock(T0) }).close();
+      const db = raw(path);
+      db.exec(change);
+      db.close();
+      const before = bytes(path);
+      assert.throws(() => new SqliteJobStore({ path, clock: systemClock }), pattern, change);
+      assert.deepEqual(bytes(path), before, change);
+    }
+  });
+
+  test("statistics from ANALYZE (sqlite_stat tables) are not schema: the store still opens", () => {
+    const path = file();
+    const store = new SqliteJobStore({ path, clock: new FakeClock(T0) });
+    store.enqueue(keyOf(0));
+    connectionOf(store).exec("ANALYZE");
+    store.close();
+    new SqliteJobStore({ path, clock: new FakeClock(T0) }).close();
+  });
+
   test("another application id is refused", () => {
     const path = file();
     const db = raw(path);
