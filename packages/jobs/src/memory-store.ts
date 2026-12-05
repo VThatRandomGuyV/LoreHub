@@ -5,13 +5,13 @@
  */
 import { randomBytes } from "node:crypto";
 import type { Clock } from "./clock.ts";
-import { attemptRecord, type AttemptRecord, type HistoryEntry, type Job } from "./job.ts";
+import type { AttemptRecord, HistoryEntry, Job } from "./job.ts";
 import { checkJobKey, jobKeyString, type JobKey } from "./key.ts";
 import { completePublicationRecovery, planStartup, type HostIdentity, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryPlan } from "./recovery.ts";
 import type { ClaimOptions, Claimed, EnqueueResult, JobStore, StartupOutcome, StoreEvent } from "./store.ts";
 import { UnknownJobError } from "./store.ts";
-import { hashToken } from "./token.ts";
-import { admitResult, claimable, createJob, expire, observe, transition, type Admission, type ResultOffer, type RunnerInfo, type TransitionResult } from "./transition.ts";
+import { attemptRecordsOf, claimLoop, expireAll } from "./store-steps.ts";
+import { admitResult, createJob, observe, transition, type Admission, type ResultOffer, type RunnerInfo, type TransitionResult } from "./transition.ts";
 
 export interface InMemoryJobStoreOptions {
   clock: Clock;
@@ -26,8 +26,6 @@ function deepFreeze<T>(value: T): T {
   }
   return value;
 }
-
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
 export class InMemoryJobStore implements JobStore {
   readonly clock: Clock;
@@ -80,38 +78,12 @@ export class InMemoryJobStore implements JobStore {
 
   claim(runner: RunnerInfo, options: ClaimOptions): Claimed | null {
     const now = this.clock.now();
-    const staged = new Map<string, Job>();
-    const results: TransitionResult[] = [];
-    for (const job of this.#sorted()) {
-      const e = expire(job, now);
-      if (e.row) {
-        results.push({ job: e.job, row: e.row, expired: e.row, answer: null, history: e.history, changed: true });
-        staged.set(job.id, e.job);
-      }
-    }
-    const current = (job: Job) => staged.get(job.id) ?? job;
-    const candidates = this.#sorted().map(current)
-      .filter(job => claimable(job, runner, now))
-      .sort((a, b) => a.availableAt - b.availableAt || this.#order.get(a.id)! - this.#order.get(b.id)!);
-    for (const job of candidates) {
-      if (options.lockExists(job.key)) {
-        const deferred = transition(job, { kind: "claim", runner, lockPresent: true }, now);
-        results.push(deferred);
-        staged.set(job.id, deferred.job);
-        continue;
-      }
-      const token = Buffer.from(this.#random(32)).toString("base64url");
-      const claimed = transition(job, {
-        kind: "claim", runner, lockPresent: false,
-        attemptId: hex(this.#random(16)), generation: hex(this.#random(16)), tokenHash: hashToken(token),
-      }, now);
-      if (claimed.row !== "T3") throw new Error(`claim of a claimable job gave ${claimed.row}`);
-      results.push(claimed);
-      this.#commit(results);
-      return { job: claimed.job, token, transition: claimed };
-    }
-    this.#commit(results);
-    return null;
+    // Rule E for every running job, then the claim loop over the jobs as rule E left them.
+    const expired = expireAll(this.#sorted(), now);
+    const staged = new Map(expired.map(r => [r.job.id, r.job]));
+    const loop = claimLoop(this.#sorted().map(job => staged.get(job.id) ?? job), runner, now, options.lockExists, this.#random);
+    this.#commit([...expired, ...loop.results]);
+    return loop.claimed ? { job: loop.claimed.result.job, token: loop.claimed.token, transition: loop.claimed.result } : null;
   }
 
   apply(id: string, event: StoreEvent): TransitionResult {
@@ -124,12 +96,7 @@ export class InMemoryJobStore implements JobStore {
   }
 
   sweep(): number {
-    const now = this.clock.now();
-    const results: TransitionResult[] = [];
-    for (const job of this.#sorted()) {
-      const e = expire(job, now);
-      if (e.row) results.push({ job: e.job, row: e.row, expired: e.row, answer: null, history: e.history, changed: true });
-    }
+    const results = expireAll(this.#sorted(), this.clock.now());
     this.#commit(results);
     return results.length;
   }
@@ -178,17 +145,17 @@ export class InMemoryJobStore implements JobStore {
   #commit(results: readonly TransitionResult[]): void {
     for (const r of results) {
       deepFreeze(r);
+      const records = attemptRecordsOf(this.#jobs.get(r.job.id) ?? null, r);
       this.#jobs.set(r.job.id, r.job);
       if (r.history.length > 0) {
         const list = this.#history.get(r.job.id) ?? [];
         list.push(...r.history);
         this.#history.set(r.job.id, list);
       }
-      const record = attemptRecord(r.job);
-      if (record) {
-        const records = this.#attempts.get(r.job.id) ?? new Map<string, AttemptRecord>();
-        records.set(record.attemptId, Object.freeze(record));
-        this.#attempts.set(r.job.id, records);
+      if (records.length > 0) {
+        const stored = this.#attempts.get(r.job.id) ?? new Map<string, AttemptRecord>();
+        for (const record of records) stored.set(record.attemptId, Object.freeze(record));
+        this.#attempts.set(r.job.id, stored);
       }
     }
   }

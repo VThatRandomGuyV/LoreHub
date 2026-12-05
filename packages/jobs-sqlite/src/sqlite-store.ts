@@ -1,0 +1,389 @@
+/**
+ * The JobStore on SQLite (stage 3; sections 6, 7, 10.3, 14; PD-1, PD-2, PD-18).
+ *
+ * Every method is one SQLite transaction on one synchronous connection (`DatabaseSync`):
+ *
+ * - Writes start with `BEGIN IMMEDIATE`: the write lock is taken first, then `now` is read once,
+ *   so the times of two transactions are in commit order even across processes. The jobs are
+ *   loaded, the pure functions of @lorehub/jobs compute every result (rule E, the transition
+ *   table, the claim loop, start-up and recovery decisions), and each result is written; any
+ *   throw, from the lifecycle, a callback or SQLite, rolls the whole transaction back. No
+ *   lifecycle rule is implemented here.
+ * - Each job update is a compare-and-set on `row_version`: a row that changed since it was
+ *   loaded aborts the transaction instead of being overwritten.
+ * - Reads run in a read transaction (one snapshot), apply rule E to the copy they return and
+ *   write nothing.
+ *
+ * Durability: WAL with `synchronous=FULL` (PD-18), checked after they are set; foreign keys on.
+ * The file must be on a local disk (Q8). Several processes may open the same file: SQLite's
+ * locks serialize the writers (`busyTimeoutMs`, default 5 s), which is what the multi-process
+ * tests exercise; the design's deployment still has one writer, the API.
+ */
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, openSync, statSync } from "node:fs";
+import {
+  UnknownJobError, admitResult, attemptRecordsOf, checkJobKey, claimLoop, completePublicationRecovery, createJob, expireAll,
+  observe, planStartup, transition,
+  type Admission, type AttemptRecord, type ClaimOptions, type Claimed, type Clock, type EnqueueResult, type HistoryEntry, type HostIdentity, type Job,
+  type JobKey, type JobStore, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryPlan, type ResultOffer,
+  type RunnerInfo, type StartupOutcome, type StoreEvent, type TransitionResult,
+} from "@lorehub/jobs";
+import { ATTEMPT_SELECT, JOB_COLUMNS, JOB_SELECT, attemptColumns, decodeAttempt, decodeEvent, decodeJob, deepFreeze, eventColumns, jobColumns, type Loaded } from "./codec.ts";
+import { checkSqliteVersion, loadSqlite, type Database, type StatementSync } from "./driver.ts";
+import { connections } from "./internal.ts";
+import { inspectSchema, migrate, rollback } from "./schema.ts";
+import { vacuumInto, type BackupResult } from "./backup.ts";
+
+export interface SqliteJobStoreOptions {
+  /** The database file, or ":memory:" (tests only: no WAL, no durability, one connection). */
+  path: string;
+  clock: Clock;
+  /** Random bytes for attempt ids, generations and tokens (default: node:crypto). */
+  random?: (bytes: number) => Uint8Array;
+  /** How long a transaction waits for another connection's lock before failing (default 5,000 ms). */
+  busyTimeoutMs?: number;
+}
+
+/** A concurrent writer changed a row this transaction had loaded (should not happen under BEGIN IMMEDIATE). */
+export class ConcurrentUpdateError extends Error {
+  constructor(jobId: string) {
+    super(`job ${jobId} changed under this transaction`);
+    this.name = "ConcurrentUpdateError";
+  }
+}
+
+const INSERT_JOB = `INSERT INTO jobs (${JOB_COLUMNS.join(", ")}, row_version) VALUES (${JOB_COLUMNS.map(() => "?").join(", ")}, 1)`;
+const UPDATE_JOB = `UPDATE jobs SET ${JOB_COLUMNS.slice(1).map(c => `${c} = ?`).join(", ")}, row_version = row_version + 1
+  WHERE id = ? AND row_version = ?`;
+const UPSERT_ATTEMPT = `INSERT INTO job_attempts (job_id, attempt_id, cycle, runner_id, generation, claimed_at, ended_at, outcome, code, result_digest)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (job_id, attempt_id) DO UPDATE SET ended_at = excluded.ended_at, outcome = excluded.outcome, code = excluded.code,
+    result_digest = excluded.result_digest
+  WHERE job_attempts.cycle = excluded.cycle AND job_attempts.runner_id = excluded.runner_id
+    AND job_attempts.generation = excluded.generation AND job_attempts.claimed_at = excluded.claimed_at`;
+const INSERT_EVENT = `INSERT INTO job_events (job_id, at, cycle, rule, kind, from_state, to_state, attempt_id, runner_id, caller_runner_id, code)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+export class SqliteJobStore implements JobStore {
+  readonly clock: Clock;
+  readonly path: string;
+  readonly #db: Database;
+  readonly #random: (bytes: number) => Uint8Array;
+  readonly #statements = new Map<string, StatementSync>();
+  #inTransaction = false;
+  #closed = false;
+
+  constructor(options: SqliteJobStoreOptions) {
+    this.clock = options.clock;
+    this.path = options.path;
+    this.#random = options.random ?? (n => randomBytes(n));
+    const memory = options.path === ":memory:";
+    const { DatabaseSync } = loadSqlite();
+    if (!memory) createPrivateFile(options.path);
+    const db = new DatabaseSync(options.path, { enableForeignKeyConstraints: true });
+    try {
+      configure(db, { memory, busyTimeoutMs: options.busyTimeoutMs ?? 5000 });
+      migrate(db, () => this.clock.now());
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    this.#db = db;
+    connections.set(this, db);
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#db.close();
+  }
+
+  // ----- writes -----
+
+  enqueue(key: JobKey): EnqueueResult {
+    checkJobKey(key);
+    return this.#write(now => {
+      const existing = this.#loadByKey(key);
+      if (existing) {
+        const result = transition(existing.job, { kind: "enqueue" }, now);
+        this.#save(existing, result);
+        return { job: result.job, created: false, answer: result.answer! };
+      }
+      const seq = this.#sql("SELECT seq FROM sqlite_sequence WHERE name = 'jobs'").get() as { seq: number } | undefined;
+      const result = createJob(String((seq?.seq ?? 0) + 1), key, now);
+      this.#save(null, result);
+      return { job: result.job, created: true, answer: result.answer! };
+    });
+  }
+
+  claim(runner: RunnerInfo, options: ClaimOptions): Claimed | null {
+    return this.#write(now => {
+      // Rule E for every running job, written first so the candidates below see it.
+      const running = this.#loadWhere("j.state = 'running' ORDER BY j.id");
+      this.#saveAll(running, expireAll(running.map(l => l.job), now));
+      // The claim loop over the queued jobs that are due (an index range); claimable() decides.
+      const queued = this.#loadWhere("j.state = 'queued' AND j.available_at <= ? ORDER BY j.id", now);
+      const loop = claimLoop(queued.map(l => l.job), runner, now, options.lockExists, this.#random);
+      this.#saveAll(queued, loop.results);
+      return loop.claimed ? { job: loop.claimed.result.job, token: loop.claimed.token, transition: loop.claimed.result } : null;
+    });
+  }
+
+  apply(id: string, event: StoreEvent): TransitionResult {
+    const kind = (event as { kind?: string }).kind;
+    if (kind === "enqueue" || kind === "claim" || kind === "restart") throw new TypeError(`${kind} is not applied with apply()`);
+    return this.#write(now => {
+      const loaded = this.#require(id);
+      const result = transition(loaded.job, event, now);
+      this.#save(loaded, result);
+      return result;
+    });
+  }
+
+  sweep(): number {
+    return this.#write(now => {
+      const running = this.#loadWhere("j.state = 'running' ORDER BY j.id");
+      const results = expireAll(running.map(l => l.job), now);
+      this.#saveAll(running, results);
+      return results.length;
+    });
+  }
+
+  beginStartup(observations: ReadonlyMap<string, PublicationObservation>, host: HostIdentity): StartupOutcome {
+    return this.#write(now => {
+      const all = this.#loadWhere("1 ORDER BY j.id");
+      const plan = planStartup(all.map(l => l.job), observations, host, now);
+      if (plan.kind === "refuse") return deepFreeze({ kind: "refused", owners: plan.owners });
+      // R0 only: the R2 plans are returned uncommitted (F044).
+      this.#saveAll(all, plan.r0.map(s => s.transition));
+      return deepFreeze({ kind: "started", r0: plan.r0, recoveries: plan.recoveries });
+    });
+  }
+
+  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[]): RecoveryCompletion {
+    return this.#write(now => {
+      const loaded = this.#require(plan.jobId);
+      const completion = completePublicationRecovery(loaded.job, plan, performed, now);
+      if (completion.kind === "committed") this.#save(loaded, completion.transition);
+      return deepFreeze(completion);
+    });
+  }
+
+  // ----- reads -----
+
+  get(id: string): Job | null {
+    return this.#read(now => {
+      const loaded = this.#load(id);
+      return loaded ? deepFreeze(observe(loaded.job, now)) : null;
+    });
+  }
+
+  getByKey(key: JobKey): Job | null {
+    checkJobKey(key);
+    return this.#read(now => {
+      const loaded = this.#loadByKey(key);
+      return loaded ? deepFreeze(observe(loaded.job, now)) : null;
+    });
+  }
+
+  list(): Job[] {
+    return this.#read(now => this.#loadWhere("1 ORDER BY j.id").map(l => deepFreeze(observe(l.job, now))));
+  }
+
+  admitResult(id: string, offer: ResultOffer): Admission {
+    return this.#read(now => admitResult(this.#require(id).job, offer, now));
+  }
+
+  history(id: string): readonly HistoryEntry[] {
+    return this.#read(() => {
+      this.#require(id);
+      const rows = this.#sql("SELECT * FROM job_events WHERE job_id = ? ORDER BY seq").all(jobRowId(id)!);
+      return Object.freeze(rows.map(r => deepFreeze(decodeEvent(r))));
+    });
+  }
+
+  attempts(id: string): readonly AttemptRecord[] {
+    return this.#read(() => {
+      this.#require(id);
+      const rows = this.#sql("SELECT * FROM job_attempts WHERE job_id = ? ORDER BY seq").all(jobRowId(id)!);
+      return Object.freeze(rows.map(r => deepFreeze(decodeAttempt(r))));
+    });
+  }
+
+  /**
+   * An online, consistent copy of this store (`VACUUM INTO`, section 14.2) at `target`, which
+   * must not exist. The copy is written beside the target, synced, checked and then linked into
+   * place; see backup.ts.
+   */
+  backup(target: string): BackupResult {
+    if (this.#inTransaction) throw new Error("backup inside a store transaction");
+    return vacuumInto(this.#db, target);
+  }
+
+  /** A prepared statement, compiled once per connection. */
+  #sql(source: string): StatementSync {
+    let statement = this.#statements.get(source);
+    if (!statement) {
+      statement = this.#db.prepare(source);
+      this.#statements.set(source, statement);
+    }
+    return statement;
+  }
+
+  // ----- transactions -----
+
+  #write<T>(body: (now: number) => T): T {
+    this.#enter();
+    try {
+      this.#db.exec("BEGIN IMMEDIATE");
+      try {
+        // `now` is read under the write lock: transaction times follow commit order.
+        const out = body(this.clock.now());
+        this.#db.exec("COMMIT");
+        return out;
+      } catch (error) {
+        rollback(this.#db);
+        throw error;
+      }
+    } finally {
+      this.#inTransaction = false;
+    }
+  }
+
+  #read<T>(body: (now: number) => T): T {
+    this.#enter();
+    try {
+      this.#db.exec("BEGIN");
+      try {
+        const out = body(this.clock.now());
+        this.#db.exec("COMMIT");
+        return out;
+      } catch (error) {
+        rollback(this.#db);
+        throw error;
+      }
+    } finally {
+      this.#inTransaction = false;
+    }
+  }
+
+  /** A callback (lockExists, isAlive, the clock) calling back into the store would nest a transaction: refused. */
+  #enter(): void {
+    if (this.#closed) throw new Error("the job store is closed");
+    if (this.#inTransaction) throw new Error("the job store was called from inside one of its own transactions");
+    this.#inTransaction = true;
+  }
+
+  // ----- rows -----
+
+  #load(id: string): Loaded | null {
+    const rowId = jobRowId(id);
+    if (rowId === null) return null;
+    const row = this.#sql(`${JOB_SELECT} WHERE j.id = ?`).get(rowId);
+    return row ? this.#decode(row) : null;
+  }
+
+  #require(id: string): Loaded {
+    const loaded = this.#load(id);
+    if (!loaded) throw new UnknownJobError(id);
+    return loaded;
+  }
+
+  #loadByKey(key: JobKey): Loaded | null {
+    const row = this.#sql(`${JOB_SELECT} WHERE j.server = ? AND j.repository_id = ? AND j.revision = ? AND j.baseline = ? AND j.processor_version = ?`)
+      .get(key.server, key.repositoryId, key.revision, key.baseline, key.processorVersion);
+    return row ? this.#decode(row) : null;
+  }
+
+  #loadWhere(where: string, ...params: number[]): Loaded[] {
+    return this.#sql(`${JOB_SELECT} WHERE ${where}`).all(...params).map(row => this.#decode(row));
+  }
+
+  /** A jobs row and its attempt's record (read in the caller's transaction). */
+  #decode(row: Record<string, unknown>): Loaded {
+    const attemptRow = row.attempt_id === null ? undefined : this.#sql(ATTEMPT_SELECT).get(row.id as number, row.attempt_id as string);
+    return decodeJob(row, attemptRow);
+  }
+
+  /** Saves each result over the loaded row of its job (a job may have several results; each save advances its version). */
+  #saveAll(loaded: readonly Loaded[], results: readonly TransitionResult[]): void {
+    const byId = new Map(loaded.map(l => [l.job.id, l]));
+    for (const result of results) {
+      const before = byId.get(result.job.id);
+      if (!before) throw new Error(`result for job ${result.job.id}, which this transaction did not load`);
+      byId.set(result.job.id, this.#save(before, result));
+    }
+  }
+
+  /**
+   * Writes one result: the job row if it changed (compare-and-set), the attempt record if the
+   * attempt changed, and the history rows. `before` null: T1, a new row.
+   */
+  #save(before: Loaded | null, result: TransitionResult): Loaded {
+    const job = result.job;
+    let version = before?.version ?? 1;
+    if (!before) {
+      this.#sql(INSERT_JOB).run(...jobColumns(job));
+    } else if (job !== before.job) {
+      const [id, ...rest] = jobColumns(job);
+      const r = this.#sql(UPDATE_JOB).run(...rest, id, before.version);
+      if (r.changes !== 1) throw new ConcurrentUpdateError(job.id);
+      version += 1;
+    }
+    for (const record of attemptRecordsOf(before?.job ?? null, result)) {
+      const r = this.#sql(UPSERT_ATTEMPT).run(...attemptColumns(record));
+      if (r.changes !== 1) throw new Error(`attempt ${record.attemptId} of job ${job.id}: its identity does not match the stored record`);
+    }
+    for (const h of result.history) this.#sql(INSERT_EVENT).run(...eventColumns(h));
+    deepFreeze(result);
+    return { job, version };
+  }
+}
+
+/** A job id is the decimal row id; anything else names no job. */
+function jobRowId(id: string): number | null {
+  if (typeof id !== "string" || !/^[1-9][0-9]{0,15}$/.test(id)) return null;
+  const n = Number(id);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/**
+ * Sets and checks the connection's pragmas: WAL (a file) and synchronous=FULL (PD-18), foreign
+ * keys, the busy timeout, and the SQLite version. A file that is not an empty database or a
+ * LoreHub job store of a known version is refused first, unchanged.
+ */
+function configure(db: Database, options: { memory: boolean; busyTimeoutMs: number }): void {
+  const one = <T>(sql: string) => db.prepare(sql).get() as T;
+  checkSqliteVersion(one<{ v: string }>("SELECT sqlite_version() AS v").v);
+  if (!Number.isSafeInteger(options.busyTimeoutMs) || options.busyTimeoutMs < 0) throw new RangeError("busyTimeoutMs must be a non-negative integer");
+  db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs}`);
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec("PRAGMA trusted_schema = OFF");
+  // Refuse a file this store did not make before anything below writes to it (WAL changes the header).
+  db.exec("BEGIN");
+  try {
+    inspectSchema(db);
+    db.exec("COMMIT");
+  } catch (error) {
+    rollback(db);
+    throw error;
+  }
+  const mode = one<{ journal_mode: string }>("PRAGMA journal_mode = WAL").journal_mode;
+  if (mode !== (options.memory ? "memory" : "wal")) throw new Error(`the job store could not enable WAL (journal_mode is ${mode})`);
+  db.exec("PRAGMA synchronous = FULL");
+  if (one<{ synchronous: number }>("PRAGMA synchronous").synchronous !== 2) throw new Error("the job store could not set synchronous=FULL");
+  if (one<{ foreign_keys: number }>("PRAGMA foreign_keys").foreign_keys !== 1) throw new Error("the job store could not enable foreign keys");
+}
+
+/** Creates a missing database file readable by its owner only (POSIX; SQLite gives -wal and -shm the same mode). */
+function createPrivateFile(path: string): void {
+  if (existsSync(path)) {
+    if (!statSync(path).isFile()) throw new Error(`the job store path is not a file: ${path}`);
+    return;
+  }
+  try {
+    closeSync(openSync(path, "wx", 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}

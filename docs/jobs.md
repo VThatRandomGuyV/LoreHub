@@ -4,9 +4,10 @@ Stage 2 of [design/report-processing-pipeline.md](design/report-processing-pipel
 (cited as **§n**): job identity, states, counters, rule E, the transition table, failure
 classification, backoff, the start-up and publication recovery decisions, the runner's receipt
 rules, the `JobStore` interface and an in-memory store. These are pure rules with no I/O.
-Nothing in the API, CLI, runner or web app uses this package yet.
+The SQLite store (stage 3) is [`@lorehub/jobs-sqlite`](jobs-sqlite.md), built on these
+functions. Nothing in the API, runner or web app uses either store yet.
 
-Not here: SQLite and migrations (stage 3), the runner and admin listeners, the protocol,
+Not here: the runner and admin listeners, the protocol,
 uploads and spool files, the publisher thread, reconciliation of the two stores (stage 4),
 page status (stage 5), discovery (stage 7).
 
@@ -33,6 +34,7 @@ page status (stage 5), discovery (stage 7).
 | `recovery.ts` | `decidePublicationRecovery`, `planPublicationRecovery` and `completePublicationRecovery` (R2 and in-process recovery), `findLiveOwners` (R1), `planStartup` (R1 → R0 → R2 plans) | §10.3 |
 | `receipt.ts` | `classifyResultAnswer`: the runner's receipt rules for a `result` answer | §7.1, §10.4, A33.11 |
 | `store.ts` | the `JobStore` interface | §14.3 |
+| `store-steps.ts` | steps both stores share: `expireAll`, `claimLoop` (the claim's order, T15 and T3), `newAttemptIdentity` (token, attempt id, generation), `attemptRecordsOf` (the attempt records a transition writes) | §6.7, §7 |
 | `memory-store.ts` | `InMemoryJobStore` | stage 2 |
 
 ## The transition function
@@ -152,6 +154,13 @@ against a mock disk.
 - `admitResult(id, offer)` is read-only (I3).
 - The in-memory store computes everything before it commits, so a throwing `lockExists` or an
   invalid transition leaves it unchanged (tested).
+- **Attempt records** (`attemptRecordsOf`). A transition writes the record of the job's attempt
+  when it changed, and also the record of an attempt that rule E ended in the same transition
+  when the event then started a new cycle (T23, T24, T27). Stage 2's store recorded only the
+  job's attempt after the event, so in that case the expired attempt's record kept
+  `outcome: null`, and whether it was ended depended on whether a sweep had run first, against
+  A33.3. Found in stage 3 when the property test began comparing attempt records; fixed in both
+  stores.
 
 ## Interpretations of the design
 
@@ -175,7 +184,10 @@ for owner approval in the PR.
 
 ## Tests
 
-`packages/jobs/test`, run by `npm test` (170 tests):
+`packages/jobs/test`, run by `npm test` (170 tests). `harness.ts` gives `store.test.ts` and
+`property.test.ts` their store (in memory by default) and lets `step()` and `admit()` in
+`helpers.ts` report each pure transition to a cross-check; `@lorehub/jobs-sqlite` runs these same
+files against SQLite ([jobs-sqlite.md](jobs-sqlite.md#tests)).
 
 | File | Covers |
 |---|---|
@@ -183,8 +195,8 @@ for owner approval in the PR.
 | `idempotency.test.ts` | A33.8 (every row of §9, for both admission and commit), I3 (admission is read-only) |
 | `recovery.test.ts` | A34.1 (every crash point of §10.3 and the F034 scenarios), A34.12, A34.14, F044 (plans, action order, the completion fence, reruns after partial actions) |
 | `basics.test.ts` | A38.1, identity, tokens (including a source check for `timingSafeEqual`), policy, A33.11, the dependency boundary |
-| `store.test.ts` | the in-memory store: idempotent enqueue, claim order and scope, T15, atomicity, rule E on reads and in the sweep, history, read-only admission, start-up. F044 against a mock disk (`recovery-driver.ts`): a crash at every step of a start, a second crash during the rerun, and a failed removal all converge to the state of an uninterrupted start; no file of another generation is ever removed |
-| `property.test.ts` | A33.2 (10,000 random sequences of 60 operations, restarts included, some crashing before R2 completes; invariants checked against facts taken from the answers; admission never writes; `interrupted` on a running job is refused), A33.3 (3,000 sequences with and without sweeps, plus 1,000 with sweeps at intermediate times), row coverage, the 14-claim bound reached exactly |
+| `store.test.ts` | the store contract: idempotent enqueue, claim order and scope, T15, atomicity, rule E on reads and in the sweep, history, read-only admission, start-up. F044 against a mock disk (`recovery-driver.ts`): a crash at every step of a start, a second crash during the rerun, and a failed removal all converge to the state of an uninterrupted start; no file of another generation is ever removed |
+| `property.test.ts` | A33.2 (10,000 random sequences of 60 operations, restarts included, some crashing before R2 completes; invariants checked against facts taken from the answers; admission never writes; `interrupted` on a running job is refused), A33.3 (3,000 sequences with and without sweeps, plus 1,000 with sweeps at intermediate times), row coverage, the 14-claim bound reached exactly. Each sequence's trace includes every job's attempt records |
 
 - `JOBS_PROPERTY_SEQUENCES` and `JOBS_DETERMINISM_SEQUENCES` change the sequence counts, and
   `JOBS_PROPERTY_SEED=<n>` replays one sequence. A failure message names its seed.

@@ -137,7 +137,7 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
 | Lore server (`loreserver`) | 0.14.0, local demo mode (self-signed certificate, no authentication); 0.14.0+2389 on a Linux LAN host, systemd service with a persistent store (self-signed certificate, no authentication) | Same release line as the SDK. No compatibility across minor versions is assumed. The SDK accepted the self-signed certificate on both without configuration. |
 | Lore C library | the prebuilt `lorelib` shipped in `@lore-vcs/sdk-<platform>` 0.14.0 | Prebuilt for Windows x64, Linux x64/arm64 and macOS arm64 only, per the SDK's optional dependencies. |
 | `koffi` (the SDK's FFI layer) | 2.16.2 | Installed with `--ignore-scripts`: its install script is not needed, and its bundled prebuilt binary loads. |
-| Node.js | 22.12 | 22.6 or newer, for `--experimental-strip-types`. |
+| Node.js | 22.12 | 22.13 or newer since stage 3 (`node:sqlite` in the job store, PD-2); `--experimental-strip-types` needs 22.6. The live tests here were run with 22.12. |
 
 ## Limitations
 

@@ -7,12 +7,14 @@
   "license": "AGPL-3.0-only",
   "bin": {
     "lorehub-diff": "src/lorehub-diff.ts",
-    "lorehub-lore": "src/lorehub-lore.ts"
+    "lorehub-lore": "src/lorehub-lore.ts",
+    "lorehub-jobs": "src/lorehub-jobs.ts"
   },
   "dependencies": {
     "@lorehub/core": "0.0.0",
     "@lorehub/uasset-diff": "0.0.0",
     "@lorehub/lore-client": "0.0.0",
-    "@lorehub/report-store": "0.0.0"
+    "@lorehub/report-store": "0.0.0",
+    "@lorehub/jobs-sqlite": "0.0.0"
   }
 }

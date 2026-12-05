@@ -28,6 +28,8 @@ export type {
 } from "./recovery.ts";
 export { classifyResultAnswer } from "./receipt.ts";
 export type { ResultReceipt, ResultAnswer } from "./receipt.ts";
+export { expireAll, newAttemptIdentity, claimLoop, attemptRecordsOf } from "./store-steps.ts";
+export type { AttemptIdentity, ClaimLoop } from "./store-steps.ts";
 export { UnknownJobError } from "./store.ts";
 export type { JobStore, StoreEvent, EnqueueResult, ClaimOptions, Claimed, StartupOutcome } from "./store.ts";
 export { InMemoryJobStore } from "./memory-store.ts";

@@ -1,0 +1,13 @@
+/**
+ * @lorehub/jobs-sqlite: the JobStore of @lorehub/jobs on SQLite (`node:sqlite`, stage 3 of
+ * docs/design/report-processing-pipeline.md; notes in docs/jobs-sqlite.md). Job metadata only:
+ * reports stay in the file report store.
+ */
+export { SqliteJobStore, ConcurrentUpdateError } from "./sqlite-store.ts";
+export type { SqliteJobStoreOptions } from "./sqlite-store.ts";
+export { backupJobStore, BackupError } from "./backup.ts";
+export type { BackupResult } from "./backup.ts";
+export { MIGRATIONS, SCHEMA_VERSION, APPLICATION_ID, SchemaError, schemaVersion } from "./schema.ts";
+export type { Migration } from "./schema.ts";
+export { CorruptRowError } from "./codec.ts";
+export { MINIMUM_NODE, MINIMUM_SQLITE, UnsupportedRuntimeError, checkNodeVersion, atLeast, isBusy } from "./driver.ts";
