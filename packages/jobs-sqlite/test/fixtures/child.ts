@@ -27,7 +27,7 @@ const waitForGo = () => {
   while (!existsSync(String(args.go))) Atomics.wait(sleep, 0, 0, 2);
 };
 /**
- * A pause of about 1 ms between calls, as a real runner or the API has between requests. SQLite's
+ * A pause of about 1 ms before each call, as a real runner or the API has between requests. SQLite's
  * locks are not fair: a process that loops on short write transactions re-takes the lock at once,
  * while a waiting process backs off (1, 2, 5, 10 ms …), so without a pause one claimer could do all
  * the work and the test would not exercise interleaving (seen on Linux).
@@ -117,15 +117,18 @@ switch (mode) {
       times.push(Date.now() - started);
       const id = c.job.id;
       const call = { runnerId: runner.id, token: c.token };
+      pause();
       const hb = store.apply(id, { kind: "heartbeat", ...call });
       if (hb.answer?.status === 410) { outcomes[id] = "cancelled_at_heartbeat"; continue; }
       const key = c.job.key;
+      pause();
       const commit = store.apply(id, {
         kind: "result_commit", ...call, digest: "d".repeat(64),
         verdict: { kind: "valid", computedDigest: "d".repeat(64), envelope: { key: { server: key.server, repositoryId: key.repositoryId, revision: key.revision, processorVersion: key.processorVersion }, generation: c.job.attempt!.generation, baseline: key.baseline } },
       });
       if (commit.answer?.status === 410) { outcomes[id] = "cancelled_at_commit"; continue; }
       if (commit.row !== "T6") throw new Error(`commit of ${id} gave ${commit.row}`);
+      pause();
       store.apply(id, { kind: "published", generation: c.job.attempt!.generation });
       outcomes[id] = "published";
     }

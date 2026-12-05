@@ -47,7 +47,9 @@ after(async () => {
  */
 const closedOf = new WeakMap<ChildProcess, Promise<void>>();
 function exited(child: ChildProcess): Promise<void> {
-  return closedOf.get(child)!;
+  const closed = closedOf.get(child);
+  if (!closed) throw new Error("a child process not started through start() or registered in closedOf");
+  return closed;
 }
 
 /** A child in `mode`, with stdout read as lines. */
@@ -104,7 +106,7 @@ describe("A33.9: two processes calling one database file in turn equal the in-me
     new SqliteJobStore({ path, clock: new FakeClock(T0) }).close();
     const SEED = 20261205;
     const procs = [0, 1].map(() => fork(CHILD, ["lockstep", JSON.stringify({ path, randomSeed: 7 })], { execArgv: EXEC_ARGV, serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"] }));
-    procs.forEach(p => children.add(p));
+    procs.forEach(p => { children.add(p); closedOf.set(p, new Promise(resolve => p.once("close", () => resolve()))); });
     const ask = (p: ChildProcess, msg: object) => new Promise<{ result: unknown; count: number }>((resolve, reject) => {
       p.once("message", m => resolve(m as { result: unknown; count: number }));
       p.once("exit", code => reject(new Error(`lockstep child exited ${code}`)));
@@ -236,7 +238,7 @@ describe("a process killed inside a transaction", () => {
 describe("processes killed at random points of a stream of calls", () => {
   test(`${KILLS} kills: the file holds the state after the last acknowledged call or the one in flight, never a partial one`, async () => {
     const COUNT = 5000;
-    const outcomes = { inFlightCommitted: 0, inFlightAbsent: 0, either: 0 };
+    const outcomes = { inFlightCommitted: 0, inFlightAbsent: 0, either: 0, restartPartial: 0 };
     for (let k = 0; k < KILLS; k++) {
       const path = dbPath();
       const seed = 1000 + k;
@@ -250,11 +252,18 @@ describe("processes killed at random points of a stream of calls", () => {
       assert.ok(last < COUNT - 1, `kill ${k}: the stream finished before the kill; lengthen it`);
       // Candidates: calls 0..last committed, and call last+1 either committed or not.
       const candidates = [last + 1, last + 2].map(n => reference(seed, n, k));
+      // A restart in flight is several transactions (R0, then one per R2 completion, F044): a kill
+      // between them leaves R0 and the first j completions committed, for each j.
+      const inFlight = candidates[1].calls.at(-1)!;
+      const restarted = candidates[1].results.at(-1) as { outcome?: { kind: string; recoveries?: unknown[] } };
+      const partials = inFlight.m === "restart" && restarted.outcome?.kind === "started"
+        ? restarted.outcome.recoveries!.map((_, j) => reference(seed, last + 1, k, j))
+        : [];
       const store = openChecked(path, candidates[1].clock.now());
       const got = snapshot(store);
       store.close();
       // Both candidates are read at the later time, so rule E projects alike.
-      const matches = candidates.map(c => {
+      const matches = [...candidates, ...partials].map(c => {
         try {
           assert.deepEqual(got, snapshotAt(c.store, candidates[1].clock.now()));
           return true;
@@ -273,9 +282,10 @@ describe("processes killed at random points of a stream of calls", () => {
           copy.close();
           if (same) near.push(n);
         }
-        assert.fail(`kill ${k} after ack ${last}: the file matches neither ${last + 1} nor ${last + 2} calls; nearby prefixes it matches: [${near}]`);
+        assert.fail(`kill ${k} after ack ${last}: the file matches neither ${last + 1} nor ${last + 2} calls (in flight: ${inFlight.m}, ${partials.length} partial states); nearby prefixes it matches: [${near}]`);
       }
-      if (matches[0] && matches[1]) outcomes.either += 1;
+      if (matches.slice(2).some(Boolean) && !matches[0] && !matches[1]) outcomes.restartPartial += 1;
+      else if (matches[0] && matches[1]) outcomes.either += 1;
       else if (matches[1]) outcomes.inFlightCommitted += 1;
       else outcomes.inFlightAbsent += 1;
     }

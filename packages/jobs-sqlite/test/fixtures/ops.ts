@@ -62,7 +62,12 @@ export function snapshot(store: JobStore) {
 const PUBLISHING_UNREAD: PublicationObservation = { report: { kind: "missing" }, lock: { kind: "missing" }, lockPath: "/l", temporaries: [] };
 
 /** Executes one call. Errors are results too (their class and message). */
-export function perform(store: JobStore, call: Call): unknown {
+/**
+ * Performs one call. A `restart` is several transactions (R0 in `beginStartup`, then one per R2
+ * completion); `completions` stops it after that many completions, to give the states a process
+ * killed in the middle of a restart can leave.
+ */
+export function perform(store: JobStore, call: Call, completions = Infinity): unknown {
   try {
     switch (call.m) {
       case "enqueue": return store.enqueue(call.key);
@@ -74,8 +79,8 @@ export function perform(store: JobStore, call: Call): unknown {
       case "restart": {
         const observations = new Map(store.list().filter(j => j.state === "publishing").map(j => [j.id, PUBLISHING_UNREAD]));
         const outcome = store.beginStartup(observations, { hostname: "h", pid: 1, isAlive: () => false });
-        const completions = outcome.kind === "started" ? outcome.recoveries.map(plan => store.completeRecovery(plan, plan.decision.actions)) : [];
-        return { outcome, completions };
+        const done = outcome.kind === "started" ? outcome.recoveries.slice(0, completions).map(plan => store.completeRecovery(plan, plan.decision.actions)) : [];
+        return { outcome, completions: done };
       }
     }
   } catch (error) {
@@ -181,17 +186,27 @@ export class Driver {
   }
 }
 
-/** A reference run: the first `count` calls of `seed` on an in-memory store. */
-export function reference(seed: number, count: number, randomSeed: number): { store: InMemoryJobStore; clock: Clock; results: unknown[] } {
+/**
+ * A reference run: the first `count` calls of `seed` on an in-memory store. With `partial`, call
+ * `count` is then performed too, stopped after `partial` R2 completions (a restart in the middle).
+ */
+export function reference(seed: number, count: number, randomSeed: number, partial?: number): { store: InMemoryJobStore; clock: Clock; results: unknown[]; calls: Call[] } {
   const driver = new Driver(seed);
   const random = new CountingRandom(randomSeed);
   const store = new InMemoryJobStore({ clock: driver.clock, random: random.next });
   const results: unknown[] = [];
+  const calls: Call[] = [];
   for (let i = 0; i < count; i++) {
     const call = driver.next();
     const result = perform(store, call);
     driver.observe(call, result);
     results.push(result);
+    calls.push(call);
   }
-  return { store, clock: driver.clock, results };
+  if (partial !== undefined) {
+    const call = driver.next();
+    results.push(perform(store, call, partial));
+    calls.push(call);
+  }
+  return { store, clock: driver.clock, results, calls };
 }
