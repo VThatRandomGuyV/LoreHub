@@ -5,7 +5,8 @@
  *   all (no table, view, index or trigger) and no application id or user version counts as new.
  *   Anything else must be a complete LoreHub job store: its application id, at least one
  *   migration record, and exactly the schema its recorded migrations create (compared with the
- *   same migrations replayed in memory). A foreign, incomplete or altered schema is refused
+ *   same migrations replayed in memory; only the statistics tables of `ANALYZE` are ignored, by
+ *   exact name). A foreign, incomplete or altered schema is refused
  *   before anything is written: the store never adopts a file it did not create.
  * - `schema_migrations` records each applied migration with a SHA-256 of its SQL. Migrations are
  *   never edited once released: a recorded checksum that differs from the code's is refused, and
@@ -159,12 +160,19 @@ function checkMigrationList(migrations: readonly Migration[]): void {
 interface Recorded { version: number; name: string; checksum: string }
 
 /**
- * The schema objects of a database, in a comparable form. `sqlite_stat*` tables (made by
- * `ANALYZE` or `PRAGMA optimize`) are left out: they hold statistics, not schema.
+ * The statistics tables `ANALYZE` (and `PRAGMA optimize`) may create: they hold statistics for the
+ * query planner, not schema, and are compared by exact name (F048: a `LIKE 'sqlite_stat%'` filter
+ * also matched names such as `sqliteXstat_payload`, because `_` is a LIKE wildcard). sqlite_stat2
+ * and sqlite_stat3 are from older SQLite releases.
  */
+export const STATISTICS_TABLES: readonly string[] = Object.freeze(["sqlite_stat1", "sqlite_stat2", "sqlite_stat3", "sqlite_stat4"]);
+
+/** The schema objects of a database, in a comparable form, without the statistics tables. */
 function schemaObjects(db: Database): string[] {
-  const rows = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_stat%' ORDER BY type, name").all() as { type: string; name: string; tbl_name: string; sql: string | null }[];
-  return rows.map(r => JSON.stringify([r.type, r.name, r.tbl_name, r.sql]));
+  const rows = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all() as { type: string; name: string; tbl_name: string; sql: string | null }[];
+  return rows
+    .filter(r => !(r.type === "table" && STATISTICS_TABLES.includes(r.name)))
+    .map(r => JSON.stringify([r.type, r.name, r.tbl_name, r.sql]));
 }
 
 /** The schema the first `version` migrations create, replayed once in memory and cached. */

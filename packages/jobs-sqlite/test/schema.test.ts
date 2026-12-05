@@ -149,6 +149,25 @@ describe("migrations are forward-only and refuse what they did not make", () => 
     }
   });
 
+  // F048 (second review): `_` is a LIKE wildcard, so a `LIKE 'sqlite_stat%'` filter also hid
+  // tables such as this one. Only the exact statistics table names are ignored now.
+  test("a foreign database whose only table is named like a statistics table (sqliteXstat_payload) is refused, unchanged", () => {
+    const path = file();
+    const db = raw(path);
+    db.exec("CREATE TABLE sqliteXstat_payload (x TEXT); INSERT INTO sqliteXstat_payload VALUES ('keep');");
+    db.close();
+    refusedUnchanged(path, /not a LoreHub job store \(no LoreHub application_id; 1 schema objects/);
+  });
+
+  test("a job store with an added table named like a statistics table (sqliteXstat_payload) is refused, unchanged", () => {
+    const path = file();
+    new SqliteJobStore({ path, clock: new FakeClock(T0) }).close();
+    const db = raw(path);
+    db.exec("CREATE TABLE sqliteXstat_payload (x TEXT)");
+    db.close();
+    refusedUnchanged(path, /extra or changed: table sqliteXstat_payload/);
+  });
+
   test("statistics from ANALYZE (sqlite_stat tables) are not schema: the store still opens", () => {
     const path = file();
     const store = new SqliteJobStore({ path, clock: new FakeClock(T0) });
