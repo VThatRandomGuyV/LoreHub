@@ -5,12 +5,12 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { FakeClock, systemClock } from "@lorehub/jobs";
 import { BackupError, SchemaError, SqliteJobStore, backupJobStore } from "@lorehub/jobs-sqlite";
-import { loadSqlite } from "@lorehub/jobs-sqlite/testing";
+import { loadSqlite, setBackupFault, type BackupStep } from "@lorehub/jobs-sqlite/testing";
 import { SERVER, T0, keyOf, snapshot } from "./fixtures/ops.ts";
 
 const HERE = dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
@@ -40,6 +40,10 @@ function populated(path: string, clock = new FakeClock(T0)) {
 }
 
 const leftovers = () => readdirSync(dir).filter(f => f.includes(".tmp-"));
+const POSIX = process.platform !== "win32";
+const mode = (path: string) => statSync(path).mode & 0o777;
+/** Every file whose name starts with the target's (the temporary file, any journal SQLite made beside it). */
+const besideTarget = (target: string) => readdirSync(dirname(target)).filter(f => f.startsWith(basename(target))).map(f => join(dirname(target), f));
 
 describe("backup", () => {
   test("a copy of the store: same jobs, attempts and history; integrity checked; opens as a store", () => {
@@ -171,4 +175,159 @@ describe("lorehub-jobs backup", () => {
   });
 });
 
+describe("F046: backups are owner-only from the first byte (POSIX)", { skip: !POSIX && "POSIX permission bits only" }, () => {
+  let saved: number;
+  before(() => { saved = process.umask(0o022); });
+  after(() => { process.umask(saved); setBackupFault(undefined); });
 
+  test("under umask 0022 the temporary file is 0600 and empty before VACUUM INTO writes, and stays 0600; the backup is 0600 (backupJobStore)", () => {
+    const source = file("src");
+    populated(source).close();
+    assert.equal(mode(source), 0o600);
+    const target = file("private");
+    const seen: string[] = [];
+    setBackupFault((step, { temporary }) => {
+      if (step === "vacuum") {
+        assert.equal(statSync(temporary).size, 0, "nothing written yet");
+        assert.equal(mode(temporary), 0o600, "private before the first byte");
+        seen.push(step);
+      }
+      if (step === "verify" || step === "link") {
+        for (const f of besideTarget(target)) assert.equal(mode(f), 0o600, `${step}: ${f}`);
+        assert.ok(statSync(temporary).size > 0);
+        seen.push(step);
+      }
+    });
+    try {
+      backupJobStore(source, target);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.deepEqual(seen, ["vacuum", "verify", "link"]);
+    assert.equal(mode(target), 0o600);
+  });
+
+  test("the store's own backup() and the lorehub-jobs command make 0600 backups too", () => {
+    const store = populated(file("src"));
+    const own = file("own");
+    store.backup(own);
+    store.close();
+    assert.equal(mode(own), 0o600);
+    const source = file("src");
+    populated(source).close();
+    const target = file("cli");
+    const run = spawnSync(process.execPath, [...EXEC_ARGV, CLI, "backup", "--db", source, "--out", target], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(mode(target), 0o600);
+  });
+});
+
+describe("F047: publication (the hard link) is the commit point", () => {
+  after(() => setBackupFault(undefined));
+  const failAt = (at: BackupStep, effect?: (paths: { temporary: string; target: string }) => void) =>
+    setBackupFault((step, paths) => {
+      if (step !== at) return;
+      effect?.(paths);
+      throw new Error(`injected failure before ${step}`);
+    });
+
+  for (const at of ["create", "vacuum", "sync", "verify", "link"] as const) {
+    test(`a failure before publication (at ${at}) throws; nothing at the target, no temporary file left`, () => {
+      const source = file("src");
+      populated(source).close();
+      const target = file("pre");
+      failAt(at);
+      try {
+        assert.throws(() => backupJobStore(source, target), new RegExp(`injected failure before ${at}`));
+      } finally {
+        setBackupFault(undefined);
+      }
+      assert.equal(existsSync(target), false);
+      assert.deepEqual(leftovers(), []);
+    });
+  }
+
+  test("another process's file appearing at the target name before the link: refused, and that file is left as it was", () => {
+    const source = file("src");
+    populated(source).close();
+    const target = file("raced");
+    setBackupFault((step, paths) => { if (step === "link") writeFileSync(paths.target, "theirs"); });
+    try {
+      assert.throws(() => backupJobStore(source, target), /appeared meanwhile \(left as it is\)/);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.equal(readFileSync(target, "utf8"), "theirs");
+    assert.deepEqual(leftovers(), []);
+  });
+
+  test("a temporary name that no longer names our file is never removed (before publication)", () => {
+    const source = file("src");
+    populated(source).close();
+    const target = file("swapped");
+    let temp = "";
+    // Replaced by rename, so the new file has another inode even where inodes are reused at once.
+    setBackupFault((step, paths) => {
+      if (step !== "verify") return;
+      temp = paths.temporary;
+      writeFileSync(`${temp}.other`, "someone else's");
+      renameSync(`${temp}.other`, temp);
+    });
+    try {
+      assert.throws(() => backupJobStore(source, target), /nothing was published, but .* is no longer the file this backup created; left as it is/);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.equal(readFileSync(temp, "utf8"), "someone else's");
+    assert.equal(existsSync(target), false);
+    rmSync(temp);
+  });
+
+  test("a failure after publication (removing the temporary name) does not throw: the backup is published and valid, the problem is reported", () => {
+    const store = populated(file("src"));
+    const target = file("post-unlink");
+    failAt("unlink-temporary");
+    let result;
+    try {
+      result = backupJobStore(store.path, target);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.equal(result.path, target);
+    assert.equal(result.durability, "synced");
+    assert.equal(result.problems.length, 1);
+    assert.match(result.problems[0], /temporary name .* \(a second name of the backup\) could not be removed: injected failure/);
+    assert.equal(leftovers().length, 1, "the second name is left, and reported");
+    const copy = new SqliteJobStore({ path: target, clock: new FakeClock(T0) });
+    assert.deepEqual(snapshot(copy), snapshot(store));
+    copy.close();
+    store.close();
+    for (const f of leftovers()) rmSync(join(dir, f));
+  });
+
+  test("a failed directory sync after publication: published, durability unconfirmed, reported (POSIX)", { skip: !POSIX && "no directory sync on Windows" }, () => {
+    const source = file("src");
+    populated(source).close();
+    const target = file("post-dirsync");
+    failAt("sync-directory");
+    let result;
+    try {
+      result = backupJobStore(source, target);
+    } finally {
+      setBackupFault(undefined);
+    }
+    assert.equal(result.durability, "unconfirmed");
+    assert.equal(result.problems.length, 1);
+    assert.match(result.problems[0], /could not be synced, so the backup's name may not survive a power loss/);
+    assert.ok(existsSync(target));
+    assert.deepEqual(leftovers(), []);
+    new SqliteJobStore({ path: target, clock: new FakeClock(T0) }).close();
+  });
+
+  test("a clean backup reports durability synced and no problems", () => {
+    const source = file("src");
+    populated(source).close();
+    const result = backupJobStore(source, file("clean"));
+    assert.deepEqual([result.durability, result.problems], ["synced", []]);
+  });
+});

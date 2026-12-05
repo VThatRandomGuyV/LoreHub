@@ -6,13 +6,13 @@
 import { attemptRecord, type Job } from "@lorehub/jobs";
 import { JOB_COLUMNS, attemptColumns, jobColumns } from "./codec.ts";
 import type { Database } from "./driver.ts";
-import { connections } from "./internal.ts";
+import { backupFaults, connections, type BackupStep } from "./internal.ts";
 import { migrate, type Migration } from "./schema.ts";
 import type { SqliteJobStore } from "./sqlite-store.ts";
 
 export { migrate, inspectSchema, checksum, rollback } from "./schema.ts";
 export { loadSqlite } from "./driver.ts";
-export type { Migration, Database };
+export type { Migration, Database, BackupStep };
 
 /** The store's connection (for schema, constraint and pragma tests). */
 export function connectionOf(store: SqliteJobStore): Database {
@@ -42,4 +42,9 @@ export function seedJob(store: SqliteJobStore, job: Job): void {
 /** Runs `migrate` with a custom migration list on a raw connection (migration tests). */
 export function migrateWith(db: Database, migrations: readonly Migration[], now = () => 0): number[] {
   return migrate(db, now, migrations);
+}
+
+/** Makes the next backups call `fault` before each step (a throw fails that step); `undefined` removes it. */
+export function setBackupFault(fault: ((step: BackupStep, paths: { temporary: string; target: string }) => void) | undefined): void {
+  backupFaults.before = fault;
 }
