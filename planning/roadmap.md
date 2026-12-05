@@ -85,3 +85,6 @@ PR #15 open at `6f2d833`, mergeable clean, main `2771a3b`. Final documentation c
 
 ## PR #15 merge reconciliation and PR #16 first-review gate (2026-12-04 local)
 PR #15 merged at main `332f4ae`; PR #16 reports owner acceptance of PD-1–18 and explicit authorization of Stage 1 only (not separately inspected). PR #16 is open, mergeable, head `fd0dfe9`, one commit ahead, no other open PR. Stage 1 scope appropriate; **changes requested** for F039/F040 (bounded output and exception-safe producer lifecycle); F041 small cleanup-contract correction. Do not advance to Stage P/2/4 or deployment on this review. A36.1 Windows exception requires owner acceptance; prior target-host, auth/TLS, real-data, scratch push and criterion 28 gates unchanged.
+
+## PR #16 second-review gate
+Main `332f4ae`, PR #16 only open/mergeable at `e06396f` (2 commits), planning `1b64591` at inspection. F040/F041 resolved for reviewed cases; F039 unbounded queue corrected but termination still depends on stderr pipe capacity. **Changes requested**, one narrow blocker. Do not advance Stage 1 or authorize Stage P/2/4 or deployment. Windows A36.1 exception and disclosed decisions require owner approval; prior gates unchanged.
