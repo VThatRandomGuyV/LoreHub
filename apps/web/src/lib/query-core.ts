@@ -7,7 +7,10 @@
  *   changes. Its queries never go stale and are shared between pages, under
  *   ["repo", server, repo, "rev", ...].
  * - **Mutable metadata** (branch heads, repository details such as the default branch,
- *   repository lists) can change on the server. Repository and branch queries are keyed
+ *   repository lists) can change on the server. A branch view's head comes from `/resolve`, a
+ *   single-branch lookup; the branch list only fills the branch selector, because a Lore 0.15
+ *   server may answer it from a read up to about a second old (F051). Repository, resolve and
+ *   branch-list queries are keyed
  *   by a *visit*: the router's location key, which is new for every navigation. Entering
  *   a branch view, through a link, the branch selector or "latest on <branch>", therefore
  *   resolves the current remote head. Within one visit the result is fixed (no refetch on
@@ -65,8 +68,13 @@ export function queries(api: Api) {
     repository: (server: string, repo: string, visit: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "detail", visit], queryFn: ({ signal }) => api.repository(server, repo, signal), ...perVisit }),
 
+    /** Branch enumeration, for the selector. Its heads are not used for navigation (F051). */
     branches: (server: string, repo: string, visit: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "branches", visit], queryFn: ({ signal }) => api.branches(server, repo, signal), ...perVisit }),
+
+    /** Branch resolution: the head a branch view is read at, from a single-branch lookup. */
+    resolve: (server: string, repo: string, branch: string, visit: string) =>
+      queryOptions({ queryKey: [...repoKey(server, repo), "live", "resolve", branch, visit], queryFn: ({ signal }) => api.resolve(server, repo, branch, signal), ...perVisit }),
 
     report: (server: string, repo: string, rev: string, entry: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "report", rev, entry], queryFn: ({ signal }) => api.report(server, repo, rev, signal), ...perVisit }),

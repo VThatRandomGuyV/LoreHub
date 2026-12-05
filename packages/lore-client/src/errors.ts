@@ -10,6 +10,7 @@ export type BrowseErrorCode =
   | "unknown_server"
   | "repository_not_found"
   | "branch_not_found"
+  | "branch_empty"
   | "revision_not_found"
   | "path_not_found"
   | "not_a_directory"

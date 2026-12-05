@@ -67,8 +67,8 @@ branch again.
   all read by hash. Its queries never go stale and are shared between pages.
 - **Mutable metadata** can change on the server: branch heads, repository
   details such as the default branch, and repository lists.
-  - Branch lists and repository details are keyed by a *visit*: the router's
-    location key, which is new for every navigation.
+  - Branch resolutions, branch lists and repository details are keyed by a
+    *visit*: the router's location key, which is new for every navigation.
   - Within a visit the result is fixed. Nothing refetches it on focus,
     reconnect or a timer, and there is no polling.
   - These queries are dropped as soon as no page uses them, so a later visit,
@@ -81,9 +81,16 @@ What this means for navigation:
 
 - **Entering a branch view** resolves the branch's current remote head:
   through a link, the repository title, "latest on <branch>" or the branch
-  selector. It reads the head from `/branches` (the server's branch list).
+  selector. It reads the head from `/resolve`, a single-branch lookup on the
+  server, one request for the branch on screen (F051).
+- **Branch enumeration is not branch resolution (F051).** `/branches` fills
+  the branch selector only. A Lore 0.15 server may answer that list from a
+  read up to about a second old, so its `latestRevision` values are never used
+  as a head, and a branch the list doesn't show yet still opens (the selector
+  then offers it beside the listed ones).
 - **An open view never changes by itself.** Its head stays fixed until the
-  user chooses "Check for newer revisions", the only explicit refresh.
+  user chooses "Check for newer revisions", the only explicit refresh. It
+  resolves the branch again (and refreshes the selector's list beside it).
 - **Every link the view renders carries the resolved hash:** folders, files,
   history, the revision, and the Files/History tabs. So navigation from a
   branch view stays revision-pinned.
@@ -151,13 +158,15 @@ Every page has loading, empty and error states.
   - "Open it as a file" for `not_a_directory`;
   - "Open it as a folder" for `not_a_file`;
   - "Open the containing folder" for `path_not_found` on a file;
-  - "Open the default branch" for an unknown branch.
+  - "Open the default branch" and "Check again" for an unknown branch (it may
+    have been created a moment ago);
+  - "Check again" for a branch with no revisions yet (`branch_empty`).
 - **Try again** is offered for transient failures (`busy`, `timeout`,
   `lore_unavailable`, `lore_error`, `network`). Only `busy` (503 with
   `Retry-After: 1`) is retried automatically, at most twice. A `timeout` may
   leave Lore work running, so it is not retried automatically.
-- **Empty states:** no servers configured, no repositories, no branches, an
-  empty folder, an empty file, and a revision without changed paths.
+- **Empty states:** no servers configured, no repositories, no branches, a
+  branch with no revisions yet, an empty folder, an empty file, and a revision without changed paths.
 
 ## Untrusted repository content
 
@@ -261,7 +270,9 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   - request options (same origin, no store, no redirects);
   - identity checks across every response type, including blob headers and
     the repository list, and forgetting a repository or a server;
-  - responses that answer a different question;
+  - responses that answer a different question, including a `/resolve`
+    answer for another branch (names compare regardless of case) or without a
+    revision hash, and `branch_not_found` / `branch_empty`;
   - malformed responses;
   - API error codes, non-LoreHub error bodies and network failures;
   - cancelled requests;
@@ -278,6 +289,8 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
     `QueryClientProvider` mounts it, so the events reach it (F017). A control
     query that does refetch on them proves they arrived;
   - the explicit refresh works, and unused branch queries are dropped;
+  - branch resolution and the branch list are separate queries: refreshing
+    the list doesn't move the head (F051);
   - revision data is fetched once, and repository lists on every showing;
   - a mismatch seen by the auxiliary branch query is recorded and announced,
     and refuses later responses, old-repository ones included;
@@ -302,7 +315,15 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
 
 ### Component tests (Vitest, `test/ui`)
 
-- **`branch-freshness.test.tsx`** (F011, F017):
+- **`branch-freshness.test.tsx`** (F011, F017, F051):
+  - with the fake's branch list frozen at an earlier state (a stale shared
+    read), entering, refreshing and navigating a branch view use `/resolve`'s
+    head, never the listed one;
+  - a branch missing from a stale list opens, and the selector offers it;
+  - names resolve regardless of case, links carry the server's spelling;
+  - a missing branch (with "Open the default branch"), a branch that appears
+    later ("Check again"), a branch without revisions;
+  - a `/resolve` answer from a recreated repository replaces the view;
   - an open branch view keeps its snapshot through focus and reconnect events
     (a control query proves they reach the mounted client);
   - only "Check for newer revisions" refetches;

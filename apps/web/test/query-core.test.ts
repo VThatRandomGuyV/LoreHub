@@ -22,6 +22,7 @@ function world() {
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   const answer = (url: string, id: string): Response => {
     if (url.startsWith(apiPaths.branches("s", "game"))) return json({ repositoryId: id, branches: [{ name: "main", id: "b", latestRevision: state.head, createdAt: null, isDefault: true }] });
+    if (url === apiPaths.resolve("s", "game", "main")) return json({ repositoryId: id, branch: "main", revision: state.head });
     if (url === apiPaths.repositories("s")) return json([{ server: "s", name: "game", id }]);
     const tree = /\/tree\/([0-9a-f]{64})/.exec(url);
     if (tree) return json({ repositoryId: id, revision: tree[1], path: "", entries: [] });
@@ -69,7 +70,7 @@ test("every navigation has a new location key, even to the same URL (the branch 
   router.dispose();
 });
 
-test("entering a branch view resolves the current remote head; within a visit the snapshot never changes by itself", async t => {
+test("entering a branch view resolves the current remote head (/resolve, F051); within a visit the snapshot never changes by itself", async t => {
   const w = world();
   const client = createQueryClient();
   // Mounted as QueryClientProvider mounts it in the app: only a mounted client hears focus and
@@ -77,8 +78,8 @@ test("entering a branch view resolves the current remote head; within a visit th
   client.mount();
   t.after(() => { client.unmount(); client.clear(); });
 
-  const visit1 = await mount(client, w.q.branches("s", "game", "visit-1"));
-  assert.equal(visit1.result().data?.branches[0]?.latestRevision, h(1));
+  const visit1 = await mount(client, w.q.resolve("s", "game", "main", "visit-1"));
+  assert.equal(visit1.result().data?.revision, h(1));
   // Control: a query that does refetch on focus and reconnect, to prove the events arrive.
   let controlFetches = 0;
   const control = await mount(client, {
@@ -92,24 +93,39 @@ test("entering a branch view resolves the current remote head; within a visit th
   onlineManager.setOnline(false); onlineManager.setOnline(true);
   await tick(20);
   assert.equal(controlFetches, 3, "the reconnect event reached the mounted client");
-  assert.equal(visit1.result().data?.branches[0]?.latestRevision, h(1), "no refetch on focus, reconnect or a timer");
-  assert.equal(w.count(apiPaths.branches("s", "game")), 1);
+  assert.equal(visit1.result().data?.revision, h(1), "no refetch on focus, reconnect or a timer");
+  assert.equal(w.count(apiPaths.resolve("s", "game", "main")), 1);
   control.unsubscribe();
 
-  const visit2 = await mount(client, w.q.branches("s", "game", "visit-2")); // a new navigation into the branch view
-  assert.equal(visit2.result().data?.branches[0]?.latestRevision, h(2), "the new visit sees the pushed head");
-  assert.equal(visit1.result().data?.branches[0]?.latestRevision, h(1), "the open view keeps its snapshot");
+  const visit2 = await mount(client, w.q.resolve("s", "game", "main", "visit-2")); // a new navigation into the branch view
+  assert.equal(visit2.result().data?.revision, h(2), "the new visit sees the pushed head");
+  assert.equal(visit1.result().data?.revision, h(1), "the open view keeps its snapshot");
 
   await visit1.observer.refetch(); // only the explicit "Check for newer revisions"
-  assert.equal(visit1.result().data?.branches[0]?.latestRevision, h(2));
+  assert.equal(visit1.result().data?.revision, h(2));
 
   visit2.unsubscribe();
   await tick(5);
-  assert.equal(client.getQueryCache().find({ queryKey: w.q.branches("s", "game", "visit-2").queryKey }), undefined, "dropped once unused (gcTime 0)");
+  assert.equal(client.getQueryCache().find({ queryKey: w.q.resolve("s", "game", "main", "visit-2").queryKey }), undefined, "dropped once unused (gcTime 0)");
   w.state.head = h(3);
-  const again = await mount(client, w.q.branches("s", "game", "visit-2")); // e.g. back to that history entry
-  assert.equal(again.result().data?.branches[0]?.latestRevision, h(3));
+  const again = await mount(client, w.q.resolve("s", "game", "main", "visit-2")); // e.g. back to that history entry
+  assert.equal(again.result().data?.revision, h(3));
   visit1.unsubscribe(); again.unsubscribe();
+});
+
+test("the branch list and branch resolution are separate per-visit queries; refreshing the list does not move the head", async t => {
+  const w = world();
+  const client = createQueryClient();
+  t.after(() => client.clear());
+  const head = await mount(client, w.q.resolve("s", "game", "main", "visit-1"));
+  const list = await mount(client, w.q.branches("s", "game", "visit-1"));
+  assert.notDeepEqual(w.q.resolve("s", "game", "main", "visit-1").queryKey, w.q.branches("s", "game", "visit-1").queryKey);
+  w.state.head = h(2);
+  await list.observer.refetch();
+  assert.equal(list.result().data?.branches[0]?.latestRevision, h(2));
+  assert.equal(head.result().data?.revision, h(1), "only resolving again changes the head");
+  assert.equal(w.count(apiPaths.resolve("s", "game", "main")), 1);
+  head.unsubscribe(); list.unsubscribe();
 });
 
 test("revision data stays cached across pages; repository lists are fetched each time they are shown", async t => {

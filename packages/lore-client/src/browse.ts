@@ -77,7 +77,7 @@ export interface BrowserOptions {
 
 /** The LoreSession calls browsing makes on a clone. */
 export type BrowseSession = Pick<LoreSession,
-  | "repository" | "branches" | "history" | "revisionWithMetadata" | "delta" | "diff" | "writeContent"
+  | "repository" | "branches" | "resolveRemoteBranch" | "history" | "revisionWithMetadata" | "delta" | "diff" | "writeContent"
   | "storageOpen" | "storageClose" | "treeLoad" | "treeClose" | "treeResolve" | "treeNodeInfo" | "treeChildren">;
 
 // ---------------------------------------------------------------- results
@@ -238,6 +238,7 @@ export function toBrowseError(e: unknown): BrowseError {
   if (e instanceof BrowseError) return e;
   if (e instanceof OperationAbandoned) return new BrowseError("timeout", "the operation timed out");
   if (e instanceof MirrorIdentityError) return new BrowseError("repository_not_found", "the repository was replaced by another one with the same name", { detail: e.message });
+  if (e instanceof BranchUnresolved) return new BrowseError("branch_not_found", "branch not found", { loreCode: e.lore.code, detail: e.lore.message });
   if (e instanceof LoreCallError) {
     const extra = { loreCode: e.code, detail: e.message };
     switch (e.code) {
@@ -254,9 +255,22 @@ export function toBrowseError(e: unknown): BrowseError {
   return new BrowseError("lore_error", "unexpected error while reading from Lore", { detail: e instanceof Error ? e.stack ?? e.message : String(e) });
 }
 
-/** Errors that mean the name no longer maps to the repository id LoreHub had for it. */
+/**
+ * A branch lookup answered BRANCH_NOT_FOUND, which Lore also answers for an unknown repository
+ * id: the branch is missing, unless the repository name now maps to another repository.
+ */
+class BranchUnresolved extends Error {
+  readonly lore: LoreCallError;
+  constructor(cause: LoreCallError) {
+    super(cause.message);
+    this.name = "BranchUnresolved";
+    this.lore = cause;
+  }
+}
+
+/** Errors that mean the name no longer maps to the repository id LoreHub had for it (or may). */
 function repositoryGone(e: unknown): boolean {
-  if (e instanceof MirrorIdentityError) return true;
+  if (e instanceof MirrorIdentityError || e instanceof BranchUnresolved) return true;
   if (!(e instanceof LoreCallError)) return false;
   return e.code === LoreErrorCodes.REPOSITORY_NOT_FOUND || (e.code === LoreErrorCodes.NOT_FOUND && e.operation === "repository clone");
 }
@@ -355,8 +369,12 @@ export class LoreBrowser {
   }
 
   /**
-   * `branchList`, server entries (location 1) only, archived excluded, default branch first;
-   * `repositoryInfo` on the clone gives the default branch's name.
+   * Branch enumeration, for choosing a branch: `branchList`, server entries (location 1) only,
+   * archived excluded, default branch first; `repositoryInfo` on the clone gives the default
+   * branch's name. A Lore 0.15 server may answer the list from a shared read up to its
+   * `branch_list_share_window_millis` old (default 1000 ms), so a just-pushed head or a
+   * just-created branch can be missing: the heads here are not authoritative. Navigation to a
+   * branch's head goes through resolveBranch.
    */
   async branches(serverId: string, name: string): Promise<BranchList> {
     return this.run("branch list", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
@@ -369,13 +387,37 @@ export class LoreBrowser {
     }));
   }
 
-  /** `branchList` location 1: the branch's latest revision on the server. */
+  /**
+   * Authoritative branch resolution: the branch's head on the server now, by a single-branch
+   * lookup (`revisionGraphBranchResolve` with `remote`, through a storage handle on the clone)
+   * that is independent of the branch list and its sharing window. The name compares
+   * regardless of case and the result carries the branch's own spelling. A missing or archived
+   * branch is `branch_not_found`; a branch without revisions is `branch_empty`.
+   *
+   * Lore reports an unknown repository id the same way as a missing branch, so on that answer
+   * the repository name is looked up again; if it now maps to another repository, the lookup
+   * runs once more against that one (withRepository), otherwise the branch is missing.
+   */
   async resolveBranch(serverId: string, name: string, branch: string): Promise<ResolvedBranch> {
     requireName(branch, "branch");
-    return this.run("branch resolve", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
-      const matches = (await session.branches()).filter(b => b.location === BranchLocation.REMOTE && b.name === branch);
-      const found = matches.find(b => !b.archived) ?? matches[0];
-      if (!found || !isRevisionHash(found.latest)) throw new BrowseError("branch_not_found", "branch not found");
+    return this.run("branch resolve", op => this.withRepository(op, serverId, name, async ({ session, mirror, repositoryId, serverUrl }) => {
+      const store = await session.storageOpen(serverUrl);
+      let found;
+      try {
+        found = await session.resolveRemoteBranch(store, repositoryId, branch);
+      } catch (e) {
+        if (e instanceof LoreCallError && e.code === LoreErrorCodes.BRANCH_NOT_FOUND) throw new BranchUnresolved(e);
+        throw e;
+      } finally {
+        try {
+          await session.storageClose(store);
+        } catch (e) {
+          mirror.markSuspect(`storage close: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (found.archived) throw new BrowseError("branch_not_found", "branch not found");
+      if (typeof found.latest === "string" && ZERO_HASH.test(found.latest)) throw new BrowseError("branch_empty", "the branch has no revisions yet");
+      if (!isRevisionHash(found.latest)) throw new BrowseError("lore_error", "Lore returned an invalid head for the branch", { detail: `latest: ${String(found.latest)}` });
       return { repositoryId, branch: found.name, revision: found.latest };
     }));
   }

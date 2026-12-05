@@ -196,7 +196,7 @@ test("browser errors map to the documented status codes, with no-store and clien
   const fake = fakeBrowser();
   const { get } = setup(t, fake);
   const expected: [BrowseErrorCode, number][] = [
-    ["bad_request", 400], ["unknown_server", 404], ["repository_not_found", 404], ["branch_not_found", 404],
+    ["bad_request", 400], ["unknown_server", 404], ["repository_not_found", 404], ["branch_not_found", 404], ["branch_empty", 404],
     ["revision_not_found", 404], ["path_not_found", 404], ["not_a_directory", 409], ["not_a_file", 409],
     ["too_large", 413], ["busy", 503], ["lore_unavailable", 502], ["lore_error", 502], ["timeout", 504],
   ];

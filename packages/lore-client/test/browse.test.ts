@@ -111,7 +111,10 @@ test("Lore failures map to client-safe codes; Lore's message stays in detail", (
 interface FakeRepo {
   id: string;
   name: string;
+  /** What the (possibly stale) branch list answers. */
   branches?: BranchData[];
+  /** The server's branches now, as a single-branch lookup sees them; defaults to the list's location-1 entries. */
+  remote?: BranchData[];
   history?: RevisionWithMetadata[];
   /** path → node; "" is the root (a directory). */
   nodes?: Record<string, { kind: number; size: number; children?: string[] }>;
@@ -121,6 +124,8 @@ interface FakeRepo {
 interface Fake {
   calls: string[];
   failClose?: boolean;
+  /** Makes the single-branch lookup fail with this Lore code. */
+  failResolve?: number;
   /** Makes the named call wait until released. */
   hold?: { call: string; until: Promise<void> };
 }
@@ -142,6 +147,18 @@ function fakeSession(repo: () => FakeRepo, fake: Fake): (path: string, guard: ()
         return { id: r.id, name: r.name, remoteUrl: "lore://h:1", defaultBranchName: "main", description: "", created: 1796095539958 };
       },
       async branches() { await step("branches"); return repo().branches ?? []; },
+      async resolveRemoteBranch(store, repositoryId, name) {
+        await step(`branch resolve ${name}`);
+        assert.equal(store, 1, "through the open storage handle");
+        if (fake.failResolve) throw new LoreCallError("branch resolve", fake.failResolve, "failed");
+        const r = repo();
+        // As Lore: an unknown repository id and a missing or archived branch are both 87.
+        if (repositoryId !== r.id) throw new LoreCallError("branch resolve", 87, `branch not found: ${name}`);
+        const all = r.remote ?? (r.branches ?? []).filter(b => b.location === 1);
+        const found = all.find(b => !b.archived && b.name.toLowerCase() === name.toLowerCase());
+        if (!found) throw new LoreCallError("branch resolve", 87, `branch not found: ${name}`);
+        return found;
+      },
       async history(revision, length) {
         await step(`history ${revision.slice(0, 4)} ${length}`);
         const all = repo().history ?? [];
@@ -248,13 +265,87 @@ function setup(t: { after(fn: () => void): void }, over: Partial<BrowserOptions>
 
 const rejectsWith = (p: Promise<unknown>, code: string) => assert.rejects(p, (e: unknown) => e instanceof BrowseError && e.code === code);
 
-test("branches come from the server's entries only, archived excluded, default first; resolve uses them too", async t => {
+test("branches come from the server's entries only, archived excluded, default first", async t => {
   const { browser } = setup(t);
   const { repositoryId, branches } = await browser.branches("local", "game");
   assert.equal(repositoryId, ID_A);
   assert.deepEqual(branches.map(b => [b.name, b.latestRevision, b.isDefault]), [["main", h(3), true], ["feature", h(9), false]]);
-  assert.deepEqual(await browser.resolveBranch("local", "game", "main"), { repositoryId: ID_A, branch: "main", revision: h(3) });
-  await rejectsWith(browser.resolveBranch("local", "game", "nope"), "branch_not_found");
+});
+
+// ---------------------------------------------------------------- branch resolution (F051)
+
+const branch = (name: string, latest: string, over: Partial<BranchData> = {}): BranchData =>
+  ({ location: 1, id: `id-${name}`, name, latest, created: 5, archived: false, ...over });
+
+/** A server whose branch list is behind: main moved to h(5) and `late` was created since the shared read. */
+const staleListRepo = (): FakeRepo => ({
+  id: ID_A, name: "game",
+  branches: [branch("main", h(3)), branch("feature", h(9))],
+  remote: [branch("main", h(5)), branch("feature", h(9)), branch("late", h(6)), branch("old", h(4), { archived: true }), branch("fresh", ZERO)],
+});
+
+test("resolution is a single-branch lookup, independent of a stale branch list", async t => {
+  const { browser, fake } = setup(t, { repo: staleListRepo });
+  assert.equal((await browser.branches("local", "game")).branches.find(b => b.name === "main")!.latestRevision, h(3), "the list is behind");
+  fake.calls.length = 0;
+  assert.deepEqual(await browser.resolveBranch("local", "game", "main"), { repositoryId: ID_A, branch: "main", revision: h(5) });
+  assert.deepEqual(fake.calls, ["storage open", "branch resolve main", "storage close"], "no branch list, the handle released");
+});
+
+test("a branch absent from a stale branch list still resolves", async t => {
+  const { browser } = setup(t, { repo: staleListRepo });
+  assert.ok(!(await browser.branches("local", "game")).branches.some(b => b.name === "late"));
+  assert.deepEqual(await browser.resolveBranch("local", "game", "late"), { repositoryId: ID_A, branch: "late", revision: h(6) });
+});
+
+test("the name compares regardless of case; the answer carries the branch's own spelling", async t => {
+  const { browser } = setup(t, { repo: staleListRepo });
+  assert.deepEqual(await browser.resolveBranch("local", "game", "MAIN"), { repositoryId: ID_A, branch: "main", revision: h(5) });
+});
+
+test("a missing or archived branch is branch_not_found after one name check, with no retry; the handle is released", async t => {
+  let lists = 0;
+  const { browser, fake } = setup(t, { repo: staleListRepo, lister: async () => { lists++; return [{ id: ID_A, name: "game" }]; }, limits: { repositoryMapTtlMs: 60_000 } });
+  await browser.repositories("local");
+  for (const name of ["nope", "old"]) {
+    lists = 0;
+    fake.calls.length = 0;
+    await rejectsWith(browser.resolveBranch("local", "game", name), "branch_not_found");
+    assert.equal(lists, 1, "the repository name is looked up again once");
+    assert.deepEqual(fake.calls, ["storage open", `branch resolve ${name}`, "storage close"], "the lookup ran once");
+  }
+});
+
+test("a branch without revisions is branch_empty", async t => {
+  const { browser } = setup(t, { repo: staleListRepo });
+  await rejectsWith(browser.resolveBranch("local", "game", "fresh"), "branch_empty");
+});
+
+test("other lookup failures keep their code and still release the handle", async t => {
+  const fake: Fake = { calls: [], failResolve: 28 };
+  const { browser } = setup(t, { repo: staleListRepo, fake });
+  await rejectsWith(browser.resolveBranch("local", "game", "main"), "lore_unavailable");
+  assert.deepEqual(fake.calls.slice(-2), ["branch resolve main", "storage close"]);
+});
+
+test("a name recreated as another repository: the lookup's not-found re-checks the name and resolves in the new repository", async t => {
+  let current: FakeRepo = { ...staleListRepo(), id: ID_A };
+  let listedId = ID_A;
+  const listed: string[] = [];
+  const { browser, fake } = setup(t, {
+    repo: () => current,
+    lister: async () => { listed.push(listedId); return [{ id: listedId, name: "game" }]; },
+    cloner: async (_url, path) => { mkdirSync(path, { recursive: true }); return { repositoryId: current.id }; },
+    limits: { repositoryMapTtlMs: 60_000 },
+  });
+  assert.equal((await browser.resolveBranch("local", "game", "main")).revision, h(5)); // clone of ID_A, map game → ID_A
+  // The server now has another repository under the name; the existing clone is still ID_A's.
+  current = { id: ID_B, name: "game", remote: [branch("main", h(7))] };
+  listedId = ID_B;
+  fake.calls.length = 0;
+  assert.deepEqual(await browser.resolveBranch("local", "game", "main"), { repositoryId: ID_B, branch: "main", revision: h(7) });
+  assert.deepEqual(listed, [ID_A, ID_B]);
+  assert.deepEqual(fake.calls.filter(c => c.startsWith("storage")), ["storage open", "storage close", "storage open", "storage close"]);
 });
 
 test("history is read by hash with limit + 1 entries and pages by cursor", async t => {

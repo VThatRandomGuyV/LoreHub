@@ -10,7 +10,7 @@
     "./server-url": "./src/server-url.ts"
   },
   "dependencies": {
-    "@lore-vcs/sdk": "0.14.0",
+    "@lore-vcs/sdk": "0.15.0",
     "@lorehub/core": "0.0.0"
   }
 }

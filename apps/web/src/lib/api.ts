@@ -14,7 +14,7 @@
  */
 import type {
   BranchList, BranchSummary, ChangedPath, ErrorCode, HistoryPage, InvalidReason, ProcessingCode, ProcessingStatus, ReportCoverage, ReportFile,
-  ReportLookup, RepositoryDetail, RepositoryIdHeader, RepositorySummary, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
+  ReportLookup, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
@@ -41,7 +41,7 @@ export const REVISION_HASH = /^[0-9a-f]{64}$/;
 export const isRevisionHash = (value: string): boolean => REVISION_HASH.test(value);
 
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
-  "bad_request", "forbidden_host", "not_found", "unknown_server", "repository_not_found", "branch_not_found",
+  "bad_request", "forbidden_host", "not_found", "unknown_server", "repository_not_found", "branch_not_found", "branch_empty",
   "revision_not_found", "path_not_found", "not_a_directory", "not_a_file", "too_large",
   "busy", "lore_unavailable", "lore_error", "timeout", "internal_error",
 ]);
@@ -65,6 +65,7 @@ export const apiPaths = {
   repositories: (server: string) => `/api/servers/${seg(server)}/repositories`,
   repository: (server: string, repo: string) => `/api/repos/${seg(server)}/${seg(repo)}`,
   branches: (server: string, repo: string) => `${apiPaths.repository(server, repo)}/branches`,
+  resolve: (server: string, repo: string, branch: string) => withQuery(`${apiPaths.repository(server, repo)}/resolve`, { branch }),
   history: (server: string, repo: string, rev: string, cursor: string | null, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
   revision: (server: string, repo: string, rev: string) => `${apiPaths.repository(server, repo)}/revisions/${seg(rev)}`,
@@ -74,6 +75,9 @@ export const apiPaths = {
   blob: (server: string, repo: string, rev: string, path: string) =>
     withQuery(`${apiPaths.repository(server, repo)}/blob/${seg(rev)}`, { path }),
 };
+
+/** Lore compares branch names regardless of case; so does the check of a resolve answer. */
+export const sameBranchName = (a: string, b: string): boolean => a === b || a.toLowerCase() === b.toLowerCase() || a.toUpperCase() === b.toUpperCase();
 
 // ---------------------------------------------------------------- shape checks
 
@@ -329,6 +333,22 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       });
       identities.check(server, repo, b.repositoryId, ticket);
       return b;
+    },
+
+    /**
+     * A branch's head on the server now: the authoritative answer for branch navigation (the
+     * branch list's heads may be about a second old, F051). The server compares the name
+     * regardless of case and answers with the branch's own spelling.
+     */
+    resolve: async (server: string, repo: string, branch: string, signal?: AbortSignal): Promise<ResolvedBranch> => {
+      const ticket = identities.ticket(server);
+      const r = await json(apiPaths.resolve(server, repo, branch), signal, v => {
+        const o = obj(v, "resolved branch");
+        return { repositoryId: repoId(o.repositoryId, "repository id"), branch: str(o.branch, "branch name"), revision: hash(o.revision, "revision") };
+      });
+      if (!sameBranchName(r.branch, branch)) throw mismatch("branch");
+      identities.check(server, repo, r.repositoryId, ticket);
+      return r;
     },
 
     history: async (server: string, repo: string, rev: string, cursor: string | null, limit: number, signal?: AbortSignal): Promise<HistoryPage> => {

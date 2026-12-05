@@ -4,7 +4,7 @@
  *
  * Routes (docs/design/repository-browser.md, section 6):
  *   /                                    servers and repositories
- *   /:server/:repo?branch=&path=         files of a branch, resolved to its current head on every visit
+ *   /:server/:repo?branch=&path=         files of a branch, resolved (/resolve) to its current head on every visit
  *   /:server/:repo/tree/:rev?path=       files pinned to a revision (added in step 4 so folder links stay pinned)
  *   /:server/:repo/blob/:rev?path=       one file
  *   /:server/:repo/history/:rev?cursor=  history from a revision
