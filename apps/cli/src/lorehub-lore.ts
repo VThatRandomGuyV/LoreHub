@@ -33,7 +33,8 @@ export async function loreReport(target: LoreTarget, handlers = HANDLERS): Promi
   const { openRevision } = await import("@lorehub/lore-client");
   let open;
   try {
-    open = await openRevision(target);
+    // Diagnostics (such as a temporary clone that could not be removed) go to stderr; stdout is the report.
+    open = await openRevision(target, { log: line => console.error(line) });
   } catch (e) {
     return errorReport({ system: "lore", ...(target.url && { server: target.url }) }, target.revision ?? "(current)", e);
   }

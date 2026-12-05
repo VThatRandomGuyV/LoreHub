@@ -8,6 +8,11 @@
  *   buildCommitReport with the file and size budgets (sizes from the revision tree, before
  *                 any content is downloaded)
  *   report.json in the work directory
+ *
+ * Removing the clone at the end is best effort (openRevision's close never throws): on
+ * Windows it races Lore's index write, and the parent removes the whole work directory after
+ * this process has exited. The worker's environment is an allow-list and its stdout and
+ * stderr are pipes the parent drains (produce.ts).
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

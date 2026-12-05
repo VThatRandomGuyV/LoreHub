@@ -1,6 +1,7 @@
 /**
- * Preloaded (NODE_OPTIONS=--import) into the real CLI and the worker it forks, to model a
- * worker that survives termination without changing either program:
+ * Preloaded (NODE_OPTIONS=--import) into the real CLI, to model a worker that survives
+ * termination without changing either program. The worker's environment is an allow-list
+ * without NODE_OPTIONS, so this preload adds itself to the worker's execArgv instead:
  *
  * - in the worker: blocks the thread before anything loads, so the worker never reads its
  *   job and can't process the IPC disconnect (no SDK, no network);
@@ -20,8 +21,8 @@ if (process.send) {
   process.exit(9);
 }
 const fork = childProcess.fork;
-childProcess.fork = (...args) => {
-  const child = fork(...args);
+childProcess.fork = (script, args, options = {}) => {
+  const child = fork(script, args, { ...options, execArgv: [...(options.execArgv ?? process.execArgv), `--import=${import.meta.url}`] });
   process.on("exit", () => writeSync(2, `worker at exit: ${child.exitCode === null && child.signalCode === null && isAlive(child.pid) ? "alive" : "gone"}\n`));
   return child;
 };

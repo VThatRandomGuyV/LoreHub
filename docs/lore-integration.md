@@ -41,7 +41,7 @@ carrying Lore's error code and message (`packages/lore-client/src/sdk.ts`).
 
 | SDK call (C function) | Arguments used | Events read | Purpose |
 |---|---|---|---|
-| `repositoryClone` (`lore_repository_clone`) | `repositoryUrl`, `bare: true` | `COMPLETE` | With `--url`: a temporary bare instance in the OS temp folder, removed after the run. A bare clone fetches no file content. |
+| `repositoryClone` (`lore_repository_clone`) | `repositoryUrl`, `bare: true` | `COMPLETE` | With `--url`: a temporary bare instance in the OS temp folder, removed after the run (best effort: on Windows the removal can race Lore's index write; a folder that is left is named on stderr). A bare clone fetches no file content. |
 | `repositoryInfo` (`lore_repository_info`) | none | `REPOSITORY_DATA` | Repository id, name, server URL, default branch. |
 | `revisionInfo` (`lore_revision_info`) | `revision`, `delta: false` | `REVISION_INFO` | Resolve the revision specifier to a hash, number and parents. |
 | `revisionInfo` | `revision`, `delta: true` | `REVISION_INFO_DELTA` | First revision only: its entries (path, action, file flag). |

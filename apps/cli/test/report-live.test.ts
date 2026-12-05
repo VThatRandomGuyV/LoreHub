@@ -94,6 +94,19 @@ test("live, criterion 2: revision 2 is stored as a partial report at its key pat
   t.diagnostic(`generation ${run.ms} ms (worker ${envelope.durationMs} ms), stored ${text.length} bytes`);
 });
 
+test("live, stage 1: with the CLI's stderr on the null device, the report is still published", live, async t => {
+  // On Windows a process that loaded the Lore SDK exits 127 when its stderr is the null
+  // device (docs/design/report-processing-measurements.md, 8.2); the worker gets a pipe instead.
+  const id = await revision2();
+  const store = join(tempDir(t), "reports");
+  const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", CLI, "report", "--url", URL_!, "--repository-id", id.repositoryId,
+    "--revision", id.revision, "--store", store], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 300_000 });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /^published .*\(generation [0-9a-f]{32}, status partial, 9 files/);
+  assert.ok(existsSync(join(store, ...keyDirSegments(keyFor(id)), `${PROCESSOR_VERSION}.json`)));
+  assertClean(store);
+});
+
 test("live, criterion 3: a wrong --repository-id stops the worker before any listing or content read", live, async t => {
   const id = await revision2();
   const wrong = id.repositoryId.replace(/^./, c => (c === "0" ? "1" : "0"));

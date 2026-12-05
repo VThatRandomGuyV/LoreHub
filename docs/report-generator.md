@@ -45,10 +45,25 @@ after the report became visible.
 | `packages/core` | Additive (SD-11): `buildCommitReport(input, handlers, { maxHandledFiles, maxFileBytes })`, `FileVersion.size()`, `read({ maxBytes })`, `ContentTooLargeError`, and `processing.code` on every outcome except `diffed`. Without options, core behaves as before. |
 | `packages/lore-client` | `openRevision(target, { workDir, expectedRepositoryId, log })`, `size()` from the revision tree, the post-write size check, `RevisionOpenError`. `@lorehub/lore-client/server-url` is SDK-free (server key, URL parsing). |
 | `packages/report-store` | New. The stored-report contract shared with the API: key layout, trust checks, bounded read, lock, publication, fixed messages, validation (section 7.3). Node filesystem only. |
-| `apps/cli` | `report/generate.ts` (parent), `report/worker.ts` (worker), `report/protocol.ts`, `report/worker-runtime.ts`, `report/sanitize.ts`. |
+| `apps/cli` | `report/generate.ts` (parent: store, lock, publication, cleanup), `report/produce.ts` (parent: the worker process and the envelope), `report/worker-environment.ts` (the worker's environment allow-list), `report/worker.ts` (worker), `report/protocol.ts`, `report/worker-runtime.ts`, `report/sanitize.ts`. |
 
 The parent process never loads the Lore SDK and never parses asset bytes.
 Only the worker does.
+
+The parent is two halves (stage 1 of
+[design/report-processing-pipeline.md](design/report-processing-pipeline.md)):
+
+- **Produce** (`produceEnvelope`, `report/produce.ts`): one worker in a work
+  directory the caller owns, its result read boundedly, validated, sanitized
+  and checked for forbidden strings, wrapped in the envelope with the caller's
+  generation. It never touches a store or a lock and never removes the work
+  directory. It returns only once the worker has exited, or with
+  `worker.state` `survived` (and the pid) when the worker did not exit after
+  the kill; it doesn't throw once it has started a worker. A later runner
+  calls this half and sends the bytes to the API.
+- **Publish** (`generateReport`, `report/generate.ts`): the CLI composes the
+  store checks, the key lock, the producer, publication under the lock and the
+  cleanup, and behaves as before.
 
 ## Store layout
 
@@ -90,8 +105,9 @@ limits: handler behaviour, classification, report shape or outcome codes.
    generation id. A held lock is refused with exit 3. A stale lock (its process
    is gone) is reported as stale but never removed.
 6. An existing report without `--replace`: exit 3.
-7. Create `.work/<generation>/` and fork the worker with IPC and
-   `--max-old-space-size`. Start the wall-clock timer.
+7. Create `.work/<generation>/` and fork the worker with IPC,
+   `--max-old-space-size`, an allow-listed environment and its stdout and
+   stderr on pipes (see "Worker process"). Start the wall-clock timer.
 
 **Worker**
 
@@ -100,11 +116,12 @@ limits: handler behaviour, classification, report shape or outcome codes.
 9. `repositoryInfo`: the id must be `--repository-id`, else
    `identity_mismatch`. Then `revisionInfo`: the hash must resolve to itself,
    else `revision_not_found`. Nothing is listed or read before both checks.
-10. List the changes; `buildCommitReport` with the budgets; write
-    `report.json`. A failure writes `failure.json` with a code and exits 1.
-    Details go to stderr only.
+10. List the changes; `buildCommitReport` with the budgets; try to remove the
+    clone (best effort, below); write `report.json`. A failure writes
+    `failure.json` with a code and exits 1. Details go to stderr only.
 
-**Parent**
+**Parent** (steps 11–13 are the producer; it also stops the worker and waits
+for its exit, step 15)
 
 11. Read `report.json` with the bounded read (at most 16 MiB).
 12. Validate it as the API will (section 7.3): schema, key, base equal to
@@ -129,6 +146,107 @@ limits: handler behaviour, classification, report shape or outcome codes.
     can't sync a directory, so that step is skipped.
 15. Always: stop the worker if it is alive, wait for its exit, remove the work
     directory, then release the lock if it still holds this generation.
+
+SIGINT and SIGTERM are handled from the lock's acquisition to its release:
+while a worker runs they stop it ("Termination"); before the worker starts
+they end the run without one; during publication and cleanup they are
+ignored, so the lock is never left behind by a Ctrl-C.
+
+## Worker process
+
+- **Environment: an allow-list.** The worker gets only `PATH`, `SystemRoot`,
+  `TEMP`, `TMP`, `TMPDIR`, `HOME`, `USERPROFILE` and `LANG` from the
+  parent's environment (matched case-insensitively on Windows, keeping the
+  parent's spelling), never `NODE_OPTIONS` (which could preload code) or
+  anything else, such as tokens, Lore credentials or the API's
+  configuration. Callers may add variables explicitly (`workerEnv`: the
+  tests' fake-worker controls, the measurement probe's output file), never
+  `NODE_OPTIONS`. **Windows exception:** libuv, under Node's
+  `child_process`, adds `HOMEDRIVE`, `HOMEPATH`, `LOGONSERVER`,
+  `SYSTEMDRIVE`, `USERDOMAIN`, `USERNAME` and `WINDIR` from the parent to
+  every child it starts when they are missing, and Node has no option to stop
+  it (`WINDOWS_SPAWN_ADDS`). They are names and system folders, not
+  credentials.
+- **stdout and stderr: pipes.** The parent always drains both (see below for
+  what it passes on). The worker
+  never gets the parent's stderr: on Windows, a process that loaded the Lore
+  SDK exits 127 when its stderr is the null device
+  ([measurements, 8.2](design/report-processing-measurements.md)), which
+  made `report --store … 2>NUL` (or a service manager that discards stderr)
+  fail every generation. After the worker's exit the parent waits up to 2 s
+  for the rest of its output, so the worker's last lines come before the
+  `published` line.
+- **Worker output goes only where a write can't wait on a reader (F039).**
+  The parent always reads both pipes, so the worker never blocks on them. By
+  default it passes the output on to its own stderr **only when that is a
+  terminal or a regular file**, judged once per run from `isatty(2)` and the
+  file type of fd 2, at most 32 KiB per run, and only while nothing it wrote
+  earlier is still waiting (write errors ignored). When stderr is a pipe, a
+  socket, the null device or anything else, **none of it is passed on**. The
+  rest is dropped and counted in one line of the operator log:
+  `N bytes of worker output were not shown (stderr is a pipe; worker output is
+  passed on only to a terminal or a file)`, or, past the 32 KiB, `(more than
+  32768 bytes in this run, or the output was not taken)`. A cut line is ended
+  with a newline. Why: a pipe or socket may be full or never read, and its
+  capacity is not known: the reviewer's 4 KiB pipe (`F_SETPIPE_SZ`) held the
+  parent with 32 KiB. Measured with Node 22.12, a Windows process writing to a
+  stdio pipe nobody reads **blocks its whole event loop** (writes there are
+  synchronous; `write()` returns true and nothing is ever pending), and a
+  Linux one keeps queuing and **can't exit** until the queue drains. A
+  terminal can be paused by its operator, as for any program. Worker
+  diagnostics no longer reach a supervisor or CI log that captures stderr
+  through a pipe; the count does, and the worker's failure codes reach the
+  log as before, through `failure.json`. The classification never touches
+  `process.stderr`: on Windows, creating that stream queries the pipe, and the
+  query waits while another process sharing the pipe is blocked writing to it.
+- **The operator log is a separate, existing limitation.** The parent's own
+  lines (`worker pid …`, `generation failed: …`, the leftover paths, the
+  loss count) go to `log`, by default `console.error`, and `published …`
+  goes to stdout. These are a few hundred bytes per run, independent of the
+  worker. Like any program's output, they wait on a stdout or stderr that is
+  full and never read. That was so before Stage 1 and is not changed here;
+  the CLI does not add a forced exit after a bounded drain.
+  On Windows, such a stderr pipe has a further effect when another process
+  sharing it is blocked writing to it. A Node process then stalls on its
+  first `console` use, which sets up the stderr stream, and once it starts a
+  child with stdio pipes, as the generator does for its worker. Both were
+  measured with probes. That is the platform, before any worker output.
+- **Output callbacks can't break the lifecycle (F040).** Both callbacks are
+  trusted code of the caller's, and both are synchronous where it matters:
+  - `workerOutput` is called from the pipes' data listener. The producer
+    limits how much it is given, not how long a call takes, so it must not
+    block (a synchronous write to a pipe nobody reads would hold up the
+    wall clock with everything else), and it must copy a chunk it keeps.
+  - A sink that throws is not called again, and the throw never escapes the
+    listener. Before the run's outcome is settled, it ends the run as a
+    failure (`the worker's output could not be passed on (…); killing the
+    worker`). After that, for example on the worker's last output during the
+    2 s wait after its exit, the result stands and one line is logged:
+    `the worker's output could not be passed on after the run had ended (…);
+    the rest was dropped`. The outcome is first-come: a later event never
+    changes it.
+  - The sink is never called after the producer returns, even while a
+    surviving worker still writes (its output is read and dropped).
+  - `onWorkerStart` runs beside the worker: the wall clock, the abort signal
+    and the worker's exit take effect whether or not its promise has settled.
+    A throw or rejection before the outcome fails the run; a later one is
+    handled (never unhandled) and changes nothing.
+  - `onWorkerStart` must not block the event loop. After the producer
+    returns it must not use the pid, which can be reused once the worker
+    has exited, the work directory, which its owner removes then, or
+    anything else of the run, nor keep handles open for it.
+- **Clone removal: best effort.** `openRevision`'s `close()` never throws. On
+  Windows, removing the clone right after the last Lore call races Lore's
+  write to the clone's index, and keeps failing while the process lives
+  ([measurements, 7](design/report-processing-measurements.md)). With a
+  caller-owned work directory the worker tries once, prints
+  `the temporary clone could not be removed yet (EBUSY); the work directory's
+  owner removes it`, and goes on; the parent removes the whole work directory
+  after the worker's exit, which works. Before this, 3 of 20 (sandbox) and
+  11 of 20 (synthetic, larger clone) generations of a text-only revision
+  failed with `internal_error` on Windows. Without a work directory (print
+  mode), the temporary directory in the OS temp folder may be left behind; its
+  path is printed on stderr.
 
 ## Limits: what is enforced, and how
 
@@ -163,9 +281,10 @@ storage open and tree load, 18–23 ms per side. 500 files would add about
   cover the kill command too, so one that fails or never returns changes
   nothing. Delete the lock and the work directory once the process is gone. The
   next run for that key is refused while the lock stays. Two limits:
-  - The surviving worker still has the parent's stderr open, so in a pipeline
-    such as `… 2>&1 | tee log` the pipe ends only when the worker does. The
-    generator process itself has exited.
+  - The surviving worker's stdout and stderr are pipes to the parent, which
+    stop being drained when the parent exits; the operator's own stderr is
+    never the worker's, so a pipeline such as `… 2>&1 | tee log` ends with
+    the generator process.
   - On Windows, the OS tries to kill the worker again when the parent exits
     (below). The kept lock and work directory don't depend on that working.
 - **Cleanup.** After the worker's exit, the parent removes the work directory
@@ -243,9 +362,11 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 |---|---|
 | `packages/core/test/budgets.test.ts` | Criterion 4: file budget and pre-read size before any `read()`; `size_unknown` for missing, failing or invalid sizes; codes match statuses. |
 | `packages/lore-client/test/revision-read.test.ts` | Criterion 5: a written file over the limit is deleted and never read into memory. |
+| `packages/lore-client/test/revision-close.test.ts` | Stage 1 (a): a clone that can't be removed is logged, not thrown, and `openRevision`'s own error is not hidden, even by a log that throws (F041). |
 | `packages/report-store/test/store.test.ts` | Criteria 9, 10 and 13 at the store level: lock, publication, trust checks, bounded read; invalid keys, generations and directories (F027); directory sync failure (F029). |
 | `packages/report-store/test/validate.test.ts` | Criterion 12 and the 7.3 rules the generator applies, including metadata and nested status (F028). |
 | `apps/cli/test/report-args.test.ts` | Criterion 1; forbidden-string matching; path rule parity with the browser. |
 | `apps/cli/test/report-generate.test.ts` | Criteria 6–13 with a fake worker (`test/fixtures/fake-worker.ts`): tree kill, fail-closed lock on a surviving worker, failing or hanging kill command, cleanup retries and leftovers, parent kill, locks, replacement, errors before and after the rename, diagnostics, key checks, store links. |
+| `apps/cli/test/report-produce.test.ts` | Stage 1 (b)–(d): the environment allow-list (A36.1, with a `NODE_OPTIONS` preload that would mark the worker), stdout and stderr as drained pipes, a parent whose stderr is the null device, and the producer alone (envelope for the key and generation, no store or lock touched, abort, surviving worker, no throw); F039: a worker writing megabytes, or without end, with the parent's stderr (a pipe) unread or read slowly, or (POSIX) filled until it takes nothing more before the run (separate parent process): published or killed at the wall clock, the parent exits by itself, no worker byte in its stderr and the loss counted; a stderr that is a regular file gets at most 32 KiB; F040: a throwing output sink, before and after the outcome, a start hook that never settles or rejects late, no sink calls after the producer returns. Every test that starts processes kills them and waits for them to be gone before it removes their directories, also when it fails. |
 | `apps/cli/test/report-exit.test.ts` | F026, with a real parent process and a blocked worker that survives the kill: the process exits 4 by itself and keeps the lock and work directory. One case runs the unmodified CLI with its 30 s wait. |
-| `apps/cli/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): criteria 2 and 3, budgets preventing downloads (counted with `observeLoreCalls`), kills mid-run. |
+| `apps/cli/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): criteria 2 and 3, budgets preventing downloads (counted with `observeLoreCalls`), kills mid-run, the real CLI with its stderr on the null device. |

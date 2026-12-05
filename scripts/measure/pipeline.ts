@@ -159,7 +159,6 @@ async function generate() {
   const limits = { ...DEFAULT_REPORT_LIMITS, timeoutMs: num("--timeout-s", DEFAULT_REPORT_LIMITS.timeoutMs / 1000) * 1000 };
   const store = mkdtempSync(join(tmpdir(), "lorehub-measure-store-"));
   const out = join(mkdtempSync(join(tmpdir(), "lorehub-measure-probe-")), "probe.jsonl");
-  process.env.LOREHUB_MEASURE_OUT = out;
   const results = [];
   /** Why the store must be kept: the generator may have left a live worker's lock and work directory. */
   let keepStore: string | null = null;
@@ -178,6 +177,8 @@ async function generate() {
           { url, repositoryId, revision, store, replace: true, limits },
           {
             workerScript: probe,
+            // The worker's environment is an allow-list: the probe's settings are passed explicitly.
+            workerEnv: { LOREHUB_MEASURE_OUT: out, ...(process.env.LOREHUB_MEASURE_INSTANCE && { LOREHUB_MEASURE_INSTANCE: process.env.LOREHUB_MEASURE_INSTANCE }) },
             log: line => lines.push(line),
             out: line => { published = line; },
             onWorkerStart: () => { workerStartedAt = Date.now(); },
