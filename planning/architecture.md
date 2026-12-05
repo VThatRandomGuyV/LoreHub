@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-05 local · Merged baseline: `8ee84de` (PR #18). PR #19 open at inspection.
+Last reviewed: 2026-12-05 local · Merged baseline: `b4bfefe` (PR #19). PR #20 open at inspection.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -118,3 +118,6 @@ PR #19 revised head `5d40ca1`; main remains `8ee84de`. Scope and synchronous sha
 
 ## PR #19 — Third review (2026-12-05)
 PR #19 revised head `d094d0c`; main still `8ee84de`. Recommend merge Stage 3, all F046–F050 resolved at source/test level within explicit trust boundary. Exact statistics-table allowlist, exclusive private staging 0700/file 0600, held file descriptor, pre/post-link inode checks, no-overwrite and published-with-problems semantics retained. Backup destination and ancestor path resolution must be trusted; local stable-inode hard-link filesystem, Windows ACL inherited. Trusted principal can still swap during path-based link; detected, exit 1, leave names for operator. No hostile filesystem sandbox. No API/runner integration yet; actual recovery, reconciliation, admission, publisher and listeners remain Stage 4.
+
+## PR #19 merge reconciliation and PR #20 — Stage 3.5 review (2026-12-05)
+Stage 3 SQLite adapter merged (`b4bfefe`); prior trust/durability and Stage 4 requirements unchanged. Stage 3.5 PR #20 changes only pinned official SDK, remote branch-list flag, tests and docs. F051: `browse.ts` uses branchList for list and resolve; `Files.tsx` consumes `/branches` latestRevision directly, not resolve endpoint. Default 0.15 server window makes both potentially stale. Preserve current visit-scoped hash pinning; recommend owner-approved `[feature] branch_list_share_window_millis = 0` support boundary for 0.15, not changing only resolveBranch or claiming all default servers meet freshness. Zero still shares in-flight reads; sequential test is not proof of linearizable concurrent pushes. Instance-free graph/tree/content reads reported on 0.14/0.15 servers, but history/parents, diff/moves, and repository info still require instances in tested paths. Keep mirrors, per-job clone, process ownership, tree reuse, SQLite and report keys; no architecture rewrite. Native fragment budgets/noBlock/server cancellation are not hard process limits or cancellation. Keep process-exit-based worker cleanup. Future optimization separately justified and approved; no Stage 4 authorization.

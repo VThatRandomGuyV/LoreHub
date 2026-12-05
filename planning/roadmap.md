@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-05 local · Merged baseline: `8ee84de` (PR #18). PR #19 open at inspection.
+Last reviewed: 2026-12-05 local · Merged baseline: `b4bfefe` (PR #19). PR #20 open at inspection.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -18,7 +18,7 @@ Make a game commit as readable as a web-app commit. LoreHub is an unofficial, op
 - [x] Standalone TypeScript Blueprint/Blackboard semantic differ; properties, graphs, nodes, pins and links; typed events and separate text rendering.
 - [x] Identity validation, partial/unsupported/error outcomes, regression tests.
 - [x] npm workspace monorepo; independent differ, core, Lore client, CLI.
-- [x] Official Lore SDK integration (0.14.0); revision changes and lazy content reads; versioned JSON commit reports.
+- [x] Official Lore SDK integration (0.14.0; 0.15.0 upgrade under PR #20 review); revision changes and lazy content reads; versioned JSON commit reports.
 - [x] Both spikes merged into main (PRs #1 and #2).
 - [x] Fresh-session and review-response rules persisted in CLAUDE.md (PR #10, merged `08bab8b`).
 - [x] Persistent test Lore server available; owner/implementation session reports live tests against it and a Lore-staged move (PR #3).
@@ -109,3 +109,6 @@ PR #19 revised `5d40ca1`, main `8ee84de`. F046/F049 resolved; F047 normal paths 
 
 ## PR #19 — Third review (2026-12-05)
 PR #19 `d094d0c` sole open PR, main `8ee84de`. All F046–F050 resolved at source/test level; recommend owner merge and accept disclosed decisions. After observed merge and separate owner authorization, Stage 4 local protocol, actual filesystem recovery/reconciliation, bounded upload/spool and fenced publication according to approved design §18; settle I10/429 before protocol. Stage 5+ and target deployment remain separate. No real data, scratch push, external exposure or criterion 28 authorization.
+
+## PR #19 merge reconciliation and PR #20 — Stage 3.5 review (2026-12-05)
+PR #19 merged at `b4bfefe`; F046–F050 resolved at source/test level in merged Stage 3, D1–D10/N1–N5 merged behavior (owner acceptance not separately inspected). Owner explicitly assigned Stage 3.5 before Stage 4. PR #20 is sole open PR at `811cb05`, mergeable clean, nine files; SDK 0.15 pin and remote flag appropriate. **Changes requested F051:** default 0.15 shared branch-list results break existing immediate post-push freshness; choose and document supported configuration (recommend window 0), or preserve freshness end-to-end including Files page, or explicitly approve a weaker contract. Keep strict test until decision. Report build evidence and clarify version support. No mirror redesign, SQLite changes, Stage 4 or deployment. After owner decision, revision/re-review and merge, Stage 4 separately authorized; I10/429, real recovery/reconciliation, bounded spool and fenced publication remain gates. No persistent-server upgrade, real data, external exposure or criterion 28 authorization.
