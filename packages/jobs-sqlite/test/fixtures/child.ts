@@ -180,6 +180,20 @@ switch (mode) {
     break;
   }
 
+  /** Holds the file exclusively (no other connection can even read it) for `ms`, then closes. */
+  case "exclusive": {
+    const { DatabaseSync } = loadSqlite();
+    const db = new DatabaseSync(String(args.path));
+    db.exec("PRAGMA locking_mode = EXCLUSIVE");
+    db.exec("BEGIN EXCLUSIVE");
+    db.prepare("SELECT count(*) AS n FROM jobs").get();
+    db.exec("COMMIT");
+    say("locked");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(args.ms));
+    db.close();
+    break;
+  }
+
   default:
     throw new Error(`unknown mode ${mode}`);
 }

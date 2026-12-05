@@ -21,7 +21,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, linkSync, lstatSync, openSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { checkSqliteVersion, loadSqlite, type Database } from "./driver.ts";
+import { checkSqliteVersion, loadSqlite, setBusyTimeout, type Database } from "./driver.ts";
 import { inspectSchema, SchemaError } from "./schema.ts";
 
 export interface BackupResult {
@@ -132,8 +132,8 @@ export function backupJobStore(source: string, target: string, options: { busyTi
   const { DatabaseSync } = loadSqlite();
   const db = new DatabaseSync(src, { enableForeignKeyConstraints: true });
   try {
+    setBusyTimeout(db, options.busyTimeoutMs ?? 5000);
     checkSqliteVersion((db.prepare("SELECT sqlite_version() AS v").get() as { v: string }).v);
-    db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs ?? 5000}`);
     return vacuumInto(db, target);
   } finally {
     db.close();

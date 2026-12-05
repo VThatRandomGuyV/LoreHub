@@ -83,3 +83,9 @@ export function isBusy(error: unknown): boolean {
   const code = sqliteErrorCode(error);
   return code !== null && (code & 0xff) === 5;
 }
+
+/** Sets `PRAGMA busy_timeout` (it does not touch the file, so it can't itself be busy). */
+export function setBusyTimeout(db: Database, ms: number): void {
+  if (!Number.isSafeInteger(ms) || ms < 0) throw new RangeError("busyTimeoutMs must be a non-negative integer");
+  db.exec(`PRAGMA busy_timeout = ${ms}`);
+}

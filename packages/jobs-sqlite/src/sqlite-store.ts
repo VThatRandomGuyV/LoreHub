@@ -29,7 +29,7 @@ import {
   type RunnerInfo, type StartupOutcome, type StoreEvent, type TransitionResult,
 } from "@lorehub/jobs";
 import { ATTEMPT_SELECT, JOB_COLUMNS, JOB_SELECT, attemptColumns, decodeAttempt, decodeEvent, decodeJob, deepFreeze, eventColumns, jobColumns, type Loaded } from "./codec.ts";
-import { checkSqliteVersion, loadSqlite, type Database, type StatementSync } from "./driver.ts";
+import { checkSqliteVersion, loadSqlite, setBusyTimeout, type Database, type StatementSync } from "./driver.ts";
 import { connections } from "./internal.ts";
 import { inspectSchema, migrate, rollback } from "./schema.ts";
 import { vacuumInto, type BackupResult } from "./backup.ts";
@@ -354,9 +354,11 @@ function jobRowId(id: string): number | null {
  */
 function configure(db: Database, options: { memory: boolean; busyTimeoutMs: number }): void {
   const one = <T>(sql: string) => db.prepare(sql).get() as T;
+  // The busy timeout first: preparing any statement reads the schema, which waits for a shared
+  // lock, and without a timeout a connection opened while another process briefly holds the file
+  // (opening, or checkpointing as it closes) fails at once with "database is locked".
+  setBusyTimeout(db, options.busyTimeoutMs);
   checkSqliteVersion(one<{ v: string }>("SELECT sqlite_version() AS v").v);
-  if (!Number.isSafeInteger(options.busyTimeoutMs) || options.busyTimeoutMs < 0) throw new RangeError("busyTimeoutMs must be a non-negative integer");
-  db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs}`);
   db.exec("PRAGMA foreign_keys = ON");
   db.exec("PRAGMA trusted_schema = OFF");
   // Refuse a file this store did not make before anything below writes to it (WAL changes the header).

@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock, InMemoryJobStore, systemClock } from "@lorehub/jobs";
-import { SqliteJobStore } from "@lorehub/jobs-sqlite";
+import { SqliteJobStore, backupJobStore } from "@lorehub/jobs-sqlite";
 import { connectionOf, inspectSchema, loadSqlite } from "@lorehub/jobs-sqlite/testing";
 import { CountingRandom, Driver, SERVER, T0, keyOf, perform, reference, snapshot, type Call } from "./fixtures/ops.ts";
 
@@ -188,6 +188,40 @@ describe("concurrent claims from independent processes", () => {
       if (job.state === "cancelled") assert.ok(toCancel.includes(id), `job ${id} cancelled without a request`);
     }
     store.close();
+  });
+});
+
+describe("opening while another process holds the file", () => {
+  // Seen on Linux: a store opened while other processes were opening the same file failed at once
+  // with "database is locked", because the first statement ran before the busy timeout was set.
+  test("a store and a backup wait for the lock (the busy timeout applies from the first statement)", async () => {
+    const path = dbPath();
+    const setup = new SqliteJobStore({ path, clock: new FakeClock(T0) });
+    setup.enqueue(keyOf(1));
+    setup.close();
+    for (const open of [
+      () => { const s = new SqliteJobStore({ path, clock: new FakeClock(T0), busyTimeoutMs: 20_000 }); const n = s.list().length; s.close(); return n; },
+      () => backupJobStore(path, join(dir, `held-${++fileN}.db`), { busyTimeoutMs: 20_000 }).jobs,
+    ]) {
+      const holder = start("exclusive", { path, ms: 400 });
+      await holder.waitFor(l => l === "locked");
+      const started = Date.now();
+      assert.equal(open(), 1);
+      assert.ok(Date.now() - started >= 200, "it waited for the holder");
+      await holder.finished();
+    }
+  });
+
+  test("past the busy timeout, opening fails with the busy error, and nothing is changed", async () => {
+    const path = dbPath();
+    new SqliteJobStore({ path, clock: new FakeClock(T0) }).close();
+    const holder = start("exclusive", { path, ms: 1500 });
+    await holder.waitFor(l => l === "locked");
+    const started = Date.now();
+    assert.throws(() => new SqliteJobStore({ path, clock: new FakeClock(T0), busyTimeoutMs: 300 }), /database is locked/);
+    assert.ok(Date.now() - started >= 250, "it waited for the busy timeout before failing");
+    await holder.finished();
+    openChecked(path, T0).close();
   });
 });
 
