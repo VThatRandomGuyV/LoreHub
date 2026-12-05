@@ -2,11 +2,14 @@
  * Folder browsing.
  *
  * - `/:server/:repo?branch=&path=`: a branch (the default branch when none is given) is
- *   resolved to the server's current head through `/branches` on every visit: each
- *   navigation into this view (a link, "latest on <branch>", the branch selector, back or
- *   forward) asks the server again (F011). Within the visit the head is fixed: nothing
- *   refetches it except "Check for newer revisions". The listing is read by that hash, and
- *   every link on the page is pinned to it.
+ *   resolved to the server's current head through `/resolve`, a single-branch lookup, on
+ *   every visit: each navigation into this view (a link, "latest on <branch>", the branch
+ *   selector, back or forward) asks the server again (F011). Within the visit the head is
+ *   fixed: nothing refetches it except "Check for newer revisions", which resolves it again.
+ *   The listing is read by that hash, and every link on the page is pinned to it.
+ *   `/branches` only fills the branch selector: a Lore 0.15 server may answer the list from
+ *   a read up to about a second old, so its heads are never used for navigation, and a
+ *   branch it doesn't list yet still opens (F051).
  * - `/:server/:repo/tree/:rev?path=&branch=`: the same view pinned to a revision hash;
  *   `branch` is context only.
  *
@@ -23,7 +26,7 @@ import { IdentityMismatchError } from "../lib/identity.ts";
 import { formatSize } from "../lib/format.ts";
 import { isValidPath, routes } from "../lib/routes.ts";
 import { decodeText, visibleName } from "../lib/text.ts";
-import { useBlob, useBranches, useRepository, useTree, useVisit } from "../queries.ts";
+import { useBlob, useBranches, useRepository, useResolvedBranch, useTree, useVisit } from "../queries.ts";
 
 /** A README larger than this is linked rather than shown inline. */
 const README_INLINE_MAX = 512 * 1024;
@@ -38,32 +41,54 @@ export function FilesAtBranch() {
   const path = search.get("path") ?? "";
   const visit = useVisit();
   const detail = useRepository(server, repo, visit);
+  const name = branchParam ?? detail.data?.defaultBranch;
+  // The head: one lookup of this branch, per visit. Never one lookup per listed branch.
+  const resolved = useResolvedBranch(server, repo, name ?? "", visit, name !== undefined);
+  // Only for the branch selector (F051).
   const branches = useBranches(server, repo, visit);
 
   const header = <RepoHeader server={server} repo={repo} active="files" branch={branchParam} repositoryId={detail.data?.id} />;
   if (!isValidPath(path, true)) return <>{header}<ErrorView error={invalidAddress(`"${visibleName(path)}" is not a valid folder path.`)} /></>;
-  if (detail.isError) return <>{header}<ErrorView error={detail.error} onRetry={() => detail.refetch()} /></>;
-  if (branches.isError) return <>{header}<ErrorView error={branches.error} onRetry={() => branches.refetch()} /></>;
-  if (detail.isPending || branches.isPending) return <>{header}<Loading label="Resolving the branch…" /></>;
-
-  const list = branches.data.branches;
-  const name = branchParam ?? detail.data.defaultBranch;
-  const branch = list.find(b => b.name === name);
-  if (list.length === 0) return <>{header}<Empty>This repository has no branches.</Empty></>;
-  if (!branch) {
-    return (
-      <>
-        {header}
-        <ErrorView error={new ApiFailure("branch_not_found", `The server lists no branch named "${visibleName(name)}".`, null)}>
-          <p className="mt-1"><Link to={routes.files(server, repo)} className="underline">Open the default branch</Link></p>
-        </ErrorView>
-      </>
+  if (detail.isError && name === undefined) return <>{header}<ErrorView error={detail.error} onRetry={() => detail.refetch()} /></>;
+  // As in FilesAtRevision: a changed identity seen by the auxiliary list replaces the view too.
+  if (branches.error instanceof IdentityMismatchError) return <>{header}<ErrorView error={branches.error} /></>;
+  if (resolved.isError) {
+    const code = resolved.error instanceof ApiFailure ? resolved.error.code : null;
+    const shown = visibleName(name!);
+    // A branch can be created or receive its first revision at any moment: let the user ask again.
+    const again = (
+      <button type="button" onClick={() => resolved.refetch()} disabled={resolved.isFetching} className="mt-2 text-xs text-blue-700 hover:underline disabled:text-neutral-400">
+        {resolved.isFetching ? "Checking…" : "Check again"}
+      </button>
     );
+    if (code === "branch_empty") return <>{header}<Empty>The branch "{shown}" has no revisions yet. {again}</Empty></>;
+    if (code === "branch_not_found") {
+      const none = branches.data?.branches.length === 0;
+      return (
+        <>
+          {header}
+          {none ? <Empty>This repository has no branches.</Empty> : (
+            <ErrorView error={new ApiFailure("branch_not_found", `The server has no branch named "${shown}".`, null)}>
+              {branchParam !== null && <p className="mt-1"><Link to={routes.files(server, repo)} className="underline">Open the default branch</Link></p>}
+              {again}
+            </ErrorView>
+          )}
+        </>
+      );
+    }
+    return <>{header}<ErrorView error={resolved.error} onRetry={() => resolved.refetch()} /></>;
   }
+  if (detail.isError) return <>{header}<ErrorView error={detail.error} onRetry={() => detail.refetch()} /></>;
+  if (detail.isPending || resolved.isPending) return <>{header}<Loading label="Resolving the branch…" /></>;
+
   return (
     <FilesView
-      server={server} repo={repo} rev={branch.latestRevision} path={path} branch={branch.name} branches={list}
-      latest refreshing={branches.isFetching} onRefresh={() => branches.refetch()} description={detail.data.description}
+      server={server} repo={repo} rev={resolved.data.revision} path={path} branch={resolved.data.branch}
+      branches={branches.data?.branches ?? []} currentExists
+      branchesError={branches.error} onRetryBranches={() => branches.refetch()}
+      latest refreshing={resolved.isFetching}
+      onRefresh={() => { void resolved.refetch(); void branches.refetch(); }}
+      description={detail.data.description}
     />
   );
 }
@@ -98,8 +123,10 @@ export function FilesAtRevision() {
   );
 }
 
-function FilesView({ server, repo, rev, path, branch, branches, branchesError, onRetryBranches, latest, refreshing, onRefresh, description }: {
+function FilesView({ server, repo, rev, path, branch, branches, currentExists, branchesError, onRetryBranches, latest, refreshing, onRefresh, description }: {
   server: string; repo: string; rev: string; path: string; branch: string | null; branches?: BranchSummary[];
+  /** `branch` was resolved on the server: offer it even if the (possibly stale) list lacks it. */
+  currentExists?: boolean;
   branchesError?: unknown; onRetryBranches?: () => void;
   latest?: boolean; refreshing?: boolean; onRefresh?: () => void; description?: string;
 }) {
@@ -111,7 +138,7 @@ function FilesView({ server, repo, rev, path, branch, branches, branchesError, o
       <RepoHeader server={server} repo={repo} active="files" rev={rev} branch={branch} repositoryId={tree.data?.repositoryId} />
       {description && <p className="mb-3 text-sm text-neutral-700 break-words">{visibleName(description)}</p>}
       <div className="mb-2 flex flex-wrap items-center gap-3">
-        {branches && <BranchSelect server={server} repo={repo} branches={branches} current={branch} />}
+        {branches && <BranchSelect server={server} repo={repo} branches={branches} current={branch} currentExists={currentExists} />}
         {branchesError != null && (
           <span role="alert" className="text-xs text-red-800">
             Branches could not be listed{branchesError instanceof ApiFailure ? ` (${branchesError.message})` : ""}.{" "}
@@ -147,9 +174,12 @@ function FilesView({ server, repo, rev, path, branch, branches, branchesError, o
   );
 }
 
-function BranchSelect({ server, repo, branches, current }: { server: string; repo: string; branches: BranchSummary[]; current: string | null }) {
+function BranchSelect({ server, repo, branches, current, currentExists }: {
+  server: string; repo: string; branches: BranchSummary[]; current: string | null; currentExists?: boolean;
+}) {
   const navigate = useNavigate();
-  const known = current !== null && branches.some(b => b.name === current);
+  const listed = current !== null && branches.some(b => b.name === current);
+  const known = listed || (current !== null && currentExists === true);
   return (
     <label className="flex items-center gap-2 text-sm">
       <span className="text-neutral-600">Branch</span>
@@ -160,6 +190,7 @@ function BranchSelect({ server, repo, branches, current }: { server: string; rep
       >
         {!known && <option value="" disabled>Choose a branch</option>}
         {branches.map(b => <option key={b.id} value={b.name}>{visibleName(b.name)}{b.isDefault ? " (default)" : ""}</option>)}
+        {known && !listed && <option value={current!}>{visibleName(current!)}</option>}
       </select>
     </label>
   );

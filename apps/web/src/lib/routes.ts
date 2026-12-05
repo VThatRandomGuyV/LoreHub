@@ -11,7 +11,7 @@ const opt = (v: string | null | undefined) => (v ? v : undefined);
 
 export const routes = {
   home: () => "/",
-  /** Files of a branch (the default branch when null): resolved to a hash once per page load. */
+  /** Files of a branch (the default branch when null): resolved to a hash (`/resolve`) once per visit. */
   files: (server: string, repo: string, branch?: string | null, path?: string) =>
     withQuery(base(server, repo), { branch: opt(branch), path: opt(path) }),
   tree: (server: string, repo: string, rev: string, path: string, branch?: string | null) =>

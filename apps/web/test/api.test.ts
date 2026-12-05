@@ -2,7 +2,7 @@
 // mapping. A fake fetch stands in for the API; no server, no DOM.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ApiFailure, apiPaths, createApi } from "../src/lib/api.ts";
+import { ApiFailure, apiPaths, createApi, sameBranchName } from "../src/lib/api.ts";
 import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "../src/lib/identity.ts";
 
 const ID = "01a22fa2fca773059f7dec58cbf7d177";
@@ -105,6 +105,29 @@ test("a response must answer the request: revision, folder, anchor and start of 
     api.history("local", "g", h(1), h(2), 30), api.repository("local", "g")]) {
     await assert.rejects(p, (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response");
   }
+});
+
+test("F051: /resolve is checked: its branch must be the one asked for (regardless of case), its head a revision hash, its id the repository's", async () => {
+  assert.equal(apiPaths.resolve("local", "my game", "feature/a b"), "/api/repos/local/my%20game/resolve?branch=feature%2Fa+b");
+  let id = ID;
+  const resolved = (branch: string, revision = h(2)) => () => ({ body: { repositoryId: id, branch, revision } });
+  const { api } = fakeApi({
+    [apiPaths.resolve("local", "game", "main")]: resolved("main"),
+    [apiPaths.resolve("local", "game", "MAIN")]: resolved("main"),
+    [apiPaths.resolve("local", "game", "other")]: resolved("main"),
+    [apiPaths.resolve("local", "game", "zero")]: resolved("zero", "abc"),
+    [apiPaths.resolve("local", "game", "gone")]: { status: 404, body: { error: { code: "branch_not_found", message: "branch not found" } } },
+    [apiPaths.resolve("local", "game", "fresh")]: { status: 404, body: { error: { code: "branch_empty", message: "the branch has no revisions yet" } } },
+  });
+  assert.deepEqual(await api.resolve("local", "game", "main"), { repositoryId: ID, branch: "main", revision: h(2) });
+  assert.equal((await api.resolve("local", "game", "MAIN")).branch, "main", "the server's spelling");
+  await assert.rejects(api.resolve("local", "game", "other"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response");
+  await assert.rejects(api.resolve("local", "game", "zero"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response");
+  await assert.rejects(api.resolve("local", "game", "gone"), (e: unknown) => e instanceof ApiFailure && e.code === "branch_not_found" && e.status === 404);
+  await assert.rejects(api.resolve("local", "game", "fresh"), (e: unknown) => e instanceof ApiFailure && e.code === "branch_empty");
+  id = OTHER; // the repository was replaced under the same name
+  await assert.rejects(api.resolve("local", "game", "main"), (e: unknown) => e instanceof IdentityMismatchError && e.expected === ID && e.actual === OTHER);
+  assert.ok(sameBranchName("Feature", "feature") && !sameBranchName("feature", "feature2"));
 });
 
 test("malformed responses become invalid_response, never a crash later", async () => {

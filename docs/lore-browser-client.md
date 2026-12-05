@@ -9,7 +9,7 @@ The SDK facts this code relies on are in `docs/lore-sdk-browsing.md`.
 
 | File | Role |
 |---|---|
-| `src/sdk.ts` | The only module that calls the SDK. Read calls for browsing were added: repository list, branch list, history with metadata, revision info with metadata, storage and revision-tree handles. |
+| `src/sdk.ts` | The only module that calls the SDK. Read calls for browsing were added: repository list, branch list, single-branch resolve (`revisionGraphBranchResolve`, stage 3.5), history with metadata, revision info with metadata, storage and revision-tree handles. |
 | `src/limiter.ts` | Bounds running and queued Lore work and applies the per-request deadline. |
 | `src/tree.ts` | `withRevisionTree`: the storage handle and tree lifecycle for one operation (browsing). `revisionTrees`: one storage handle and tree per revision kept for one opened revision, for `openRevision`'s `size()` lookups, released by its `close()` (stage P). |
 | `src/mirrors.ts` | The data directory lock and the server-owned bare clones. |
@@ -35,8 +35,8 @@ problem.
 |---|---|
 | `repositories(server)` | `repositoryList` (no clone) |
 | `repository(server, name)` | `repositoryInfo` on the clone |
-| `branches(server, name)` → `{ repositoryId, branches }` | `repositoryInfo` (default branch name, local) and `branchList` with the global `remote` flag, keeping server entries (location 1) only, archived excluded |
-| `resolveBranch(server, name, branch)` | `branchList` with `remote`, location 1 |
+| `branches(server, name)` → `{ repositoryId, branches }` | Enumeration: `repositoryInfo` (default branch name, local) and `branchList` with the global `remote` flag, keeping server entries (location 1) only, archived excluded. Heads not authoritative (a 0.15 server may answer from a read up to about 1 s old) |
+| `resolveBranch(server, name, branch)` → `{ repositoryId, branch, revision }` | Resolution: storage handle on the clone (with the server as remote), `revisionGraphBranchResolve` with `remote` (one branch, current, read-only), storage close. Name compared regardless of case; the answer has the branch's own spelling. 87 → the repository name is looked up again, and the lookup retried once if it now maps to another id, else `branch_not_found`; archived → `branch_not_found`; zero head → `branch_empty` |
 | `history(server, name, anchor, { cursor, limit })` | `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })` |
 | `revision(server, name, hash)` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (`revisionInfo` with delta for a first revision). No content. |
 | `tree(server, name, hash, path)` | storage handle (with the server as remote), tree load, `revisionTreeResolvePath`, `revisionTreeNodeInfo` (not for the root), `revisionTreeListChildren` |
@@ -200,7 +200,8 @@ logs and never put in `message`.
 | Lore code 28 (server unreachable) | `lore_unavailable` |
 | Code 89, code 79 when cloning, a name missing after a fresh lookup, a replaced repository | `repository_not_found` |
 | Code 79 for a revision (history, revision info, tree load) | `revision_not_found` |
-| Code 87, or a branch missing from the server's list | `branch_not_found` |
+| Code 87 from the branch lookup (after the name re-check), or an archived branch | `branch_not_found` |
+| A branch whose head is the zero hash (no revisions yet) | `branch_empty` |
 | Path does not resolve (Lore code 3 from resolve) | `path_not_found` |
 | Wrong node kind | `not_a_directory` / `not_a_file` |
 | Limits, or shutting down | `too_large`, `busy`, `timeout` |

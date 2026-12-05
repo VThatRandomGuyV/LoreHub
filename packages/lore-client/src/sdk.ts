@@ -298,6 +298,28 @@ export class LoreSession {
     await call("storage close", () => lore.storageClose(this.globals, { handle: { handleId } }));
   }
 
+  /**
+   * `lore_revision_graph_branch_resolve` with the global `remote` flag, through `store`: one
+   * branch of `repositoryId` as the server holds it now (location REMOTE). The name compares
+   * regardless of case; the record carries the branch's own spelling.
+   *
+   * Unlike `branches()`, this is not answered from the server's shared branch-list reads
+   * (Lore 0.15 `branch_list_share_window_millis`), so it sees a push made a moment ago, and it
+   * writes nothing into the instance (branchInfo with `remote` records the branch in the
+   * clone). A missing or archived branch, or an unknown repository id, fails with
+   * BRANCH_NOT_FOUND (87). Seen live with Lore 0.14.0 and 0.15.0; see docs/lore-0.15.md.
+   */
+  async resolveRemoteBranch(store: number, repositoryId: string, name: string): Promise<BranchData> {
+    const id = this.nextId++;
+    const events = await this.call("branch resolve", () => lore.revisionGraphBranchResolve({ ...this.globals, remote: true }, {
+      id, store: { handleId: store }, repository: repositoryId, name,
+    }));
+    const [e] = ofTag(events, LoreEventTag.REVISION_GRAPH_BRANCH).filter(({ data: d }) => d.location === BranchLocation.REMOTE);
+    if (!e) throw new LoreCallError("branch resolve", LoreErrorCodes.BRANCH_NOT_FOUND, "no remote branch record");
+    const d = e.data;
+    return { location: d.location, id: String(d.branch), name: d.name, latest: d.latest, created: d.created, archived: Boolean(d.archived) };
+  }
+
   /** `lore_revision_tree_load`: a tree handle for `revision` of `repositoryId`. Release it with treeClose. */
   async treeLoad(store: number, repositoryId: string, revision: string): Promise<number> {
     const [e] = ofTag(await this.call("revision tree load", () => lore.revisionTreeLoad(this.globals, { store: { handleId: store }, repository: repositoryId, revisionHash: revision })), LoreEventTag.REVISION_TREE_LOADED);

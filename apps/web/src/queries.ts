@@ -62,6 +62,8 @@ export const useServers = () => useQuery(useServices().q.servers());
 export const useRepositories = (server: string) => useQuery(useServices().q.repositories(server));
 export const useRepository = (server: string, repo: string, visit: string) => useQuery(useServices().q.repository(server, repo, visit));
 export const useBranches = (server: string, repo: string, visit: string) => useQuery(useServices().q.branches(server, repo, visit));
+export const useResolvedBranch = (server: string, repo: string, branch: string, visit: string, enabled = true) =>
+  useQuery({ ...useServices().q.resolve(server, repo, branch, visit), enabled });
 export const useTree = (server: string, repo: string, rev: string, path: string, enabled = true) => useQuery({ ...useServices().q.tree(server, repo, rev, path), enabled });
 export const useBlob = (server: string, repo: string, rev: string, path: string, enabled = true) => useQuery({ ...useServices().q.blob(server, repo, rev, path), enabled });
 export const useHistory = (server: string, repo: string, rev: string, cursor: string | null, enabled = true) => useQuery({ ...useServices().q.history(server, repo, rev, cursor), enabled });

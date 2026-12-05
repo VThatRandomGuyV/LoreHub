@@ -2,8 +2,11 @@
 
 Stage 3.5. LoreHub moves from `@lore-vcs/sdk` 0.14.0 to 0.15.0. This document
 covers what changed upstream, what LoreHub had to change, how both were
-checked, and which new upstream capabilities were investigated (not adopted).
-Investigation results are findings, not approved architecture.
+checked, and which new upstream capabilities were investigated. One was
+adopted after review (F051, section 2.6): branch resolution is a single-branch
+lookup through the revision graph API. Lore 0.15.0 is the development baseline;
+0.14 servers stay supported where that is practical. Other investigation
+results are findings, not approved architecture.
 
 Labels used below:
 **implemented** (in this branch's code), **verified** (observed in a run
@@ -58,12 +61,13 @@ Single-branch lookups named the new head on the first read in every round:
 `branchInfo` with `remote` (field `latestRemote`, either SDK, 6 of 6) and
 `revisionGraphBranchResolve` (0.15 SDK, 6 of 6).
 
-LoreHub's behaviour does not change on a 0.14 server. On a 0.15 server with the
-default window, the branch list and branch resolve can name a head up to about
-a second old. Revision reads by hash are unaffected, so a stale head is always
-a real, readable revision. The existing live freshness test is kept strict; it
-passes against 0.14 and against 0.15 with the window at 0, and fails against
-0.15 with the default window. See section 8 for the owner decision.
+On a 0.15 server with the default window, the branch list can name a head up
+to about a second old, and a branch created a moment ago can be missing from
+it. Revision reads by hash are unaffected, so a listed head is always a real,
+readable revision. As first submitted, `resolveBranch` read the list too, and
+the strict live freshness test failed against a default-configured 0.15
+server (review finding F051). The owner chose to follow Lore's default rather
+than require the window to be set to 0 (decision D1, option B): section 2.6.
 
 ### 2.3 No effect on LoreHub
 
@@ -104,7 +108,80 @@ identical except `source.client`. For the same revision, reports from the
 classification (added, removed, modified, moved), statuses, warnings,
 `contentChanged`, baselines and diff results did not change.
 
-## 3. Instance-free revision graph API (investigation only)
+### 2.6 Branch enumeration and resolution (F051, implemented)
+
+LoreHub now separates the two:
+
+- **Enumeration** (`LoreBrowser.branches()`, `GET …/branches`, the Files
+  page's branch selector): `branchList` with `remote`, as in 2.1. Its heads are
+  documented as not authoritative and are not used for navigation.
+- **Resolution** (`LoreBrowser.resolveBranch()`, `GET …/resolve`, every entry
+  into a branch view and its "Check for newer revisions"): one
+  `revisionGraphBranchResolve` call with the global `remote` flag, through a
+  storage handle opened on the existing mirror clone with the server as
+  remote, closed in `finally`. Nothing else in the mirror design changes.
+  Each view resolves only the branch it shows; nothing resolves every listed
+  branch.
+
+**Choice of API.** Both single-branch lookups were probed on the
+default-window 0.15 server against an existing bare clone, after pushing a new
+`main` head and creating a branch the clone had never seen (SDK 0.15):
+
+| | `branchInfo` with `remote` | `revisionGraphBranchResolve` with `remote` |
+|---|---|---|
+| Head after a push, first read | current (`latestRemote`; `latest` is the zero hash on a bare clone) | current (`latest` of the location-1 record) |
+| Branch created after the clone | found | found |
+| Missing or archived branch | 79, generic "Not found" (also used for unknown revisions) | 87, `branch not found: <name>` |
+| Name case | compared regardless of case | compared regardless of case; the record has the branch's own spelling |
+| Unknown repository id | not applicable (instance-bound) | 87 |
+| Writes into the clone | **yes**: 6 files under `.lore` for a branch the clone didn't know | none (snapshot of `.lore` unchanged) |
+| Time | 5–18 ms | 1–2 ms, plus storage open 4 ms and close 1 ms |
+| 0.14 servers | works | works (existing RPCs; live suite against the persistent 0.14 server, below) |
+
+`revisionGraphBranchResolve` was chosen: it is read-only, so the browser keeps
+its rule that a mirror is never written after creation; its not-found code is
+specific; and it answers the canonical name. It needs a storage handle and the
+repository id, both of which the browser already has (tree reads use the same
+handle setup).
+
+**Semantics LoreHub relies on, and how they are handled:**
+
+- *Unknown repository id → 87, the same code as a missing branch.* If a
+  repository is deleted and recreated under the same name while the name map
+  still has the old id, the lookup answers 87. `resolveBranch` then looks the
+  name up again (as for other identity failures, `withRepository`); if it now
+  maps to another id, the lookup is retried once against that repository,
+  otherwise the answer is `branch_not_found`.
+- *Archived branch → 87.* Kept as `branch_not_found` (archived branches were
+  already excluded from the list); a defensive check also refuses an archived
+  record.
+- *A branch with no revisions* (an empty repository's `main`) resolves with
+  code 0 and the zero hash. It is now reported as a new error code,
+  `branch_empty` (HTTP 404), which the Files page shows as an empty state with
+  "Check again". Previously such a head reached the tree read and failed as
+  `revision_not_found`.
+- *Case-insensitive names.* `?branch=MAIN` opens `main`; the response and every
+  link use `main`. The web client checks that the answered name equals the
+  requested one regardless of case.
+
+**Web client.** `FilesAtBranch` reads the head from `/resolve`, keyed per visit
+as before (F011). The branch list is fetched beside it for the selector only:
+a branch the list doesn't show yet still opens and is offered in the
+selector; a changed repository identity seen by either request replaces the
+view (F012). "Check for newer revisions" resolves again (and refreshes the
+selector's list). A missing branch shows "Open the default branch" and "Check
+again".
+
+**Verified** (Windows, Node 22.23.5, SDK 0.15; section 6): the strict live
+freshness test, unchanged in what it asserts (resolve immediately after a
+push, no sleep or retry), passes against a default-configured 0.15 server in
+8 of 8 runs, and fails in 4 of 4 runs with the list-based `resolveBranch`
+from the first submission put back. It also passes against 0.14. New offline
+tests cover a stale list against a fresh lookup, a branch absent from the
+list, case, missing, archived and empty branches, handle release on success
+and failure, identity replacement, the API status, and the web flows.
+
+## 3. Instance-free revision graph API (investigation; one verb adopted in 2.6)
 
 Lore 0.15 adds `lore_revision_graph_*`: branch and revision verbs that take a
 storage handle and a repository id, with no repository instance. Combined with
@@ -130,10 +207,11 @@ server (read only; the probe calls no write verb).
 
 Works against 0.14 servers because the verbs use existing RPCs.
 
-**What it could simplify (proposal, not implemented).**
-`resolveBranch` and the branch list could use the graph verbs, which would also
-avoid the 0.15 shared-list staleness for resolves (2.2). Tree browsing and
-content could use an in-memory handle. The report path and the History and
+**What it could simplify.** `resolveBranch` now uses
+`revisionGraphBranchResolve` (implemented for F051, section 2.6), on the mirror
+clone's storage handle rather than an in-memory one. The rest is a proposal,
+not implemented: the branch list could use `revisionGraphBranchList`, and tree
+browsing and content could use an in-memory handle. The report path and the History and
 Revision pages still need parents and diffs, so `mirrors.ts`, `revision.ts`
 and the runner's per-job clone stay necessary for now. The mirror architecture
 is unchanged in this stage.
@@ -186,7 +264,8 @@ Effect on technical debt (assessment, not a status change):
 **Servers.** Disposable `loreserver` processes started for this stage on the
 test machine, bound to 127.0.0.1 only, with fresh stores and synthetic
 repositories: 0.15.0 with `branch_list_share_window_millis = 0` (two
-servers), 0.15.0 with the default window (one), and 0.14.0+2389 (one). The
+servers), 0.15.0 with the default window (two; the F051 revision ran its
+live suite on the second, seeded like the others), and 0.14.0+2389 (one). The
 persistent 0.14.0+2389 server on the LAN was used read-only (clones, lists,
 reads, report generation; no push) and was not upgraded or reconfigured.
 Release binaries from the official v0.15.0 release; Node from nodejs.org,
@@ -209,6 +288,10 @@ checksums verified.
 | Full, live (main, unchanged) | Windows, Node 22.23.5, SDK 0.14 | 0.15, window 0 | 822: 787 pass, 0 fail, 35 skipped (26 need local sample assets absent from that copy) |
 | Freshness test only | Windows, SDK 0.15 | 0.15 default window / 0.14 / 0.15 window 0 | fail / pass / pass |
 | New branch-list test with the fix reverted | Windows, SDK 0.15 | 0.15 | fails, as intended |
+| F051 revision: full, live (test, move and scratch repositories) | Windows, Node 22.23.5, SDK 0.15 | 0.15, **default window** | 833 tests: 824 pass, 0 fail, 9 skipped |
+| F051 revision: freshness test only, 8 runs; the same with the first submission's `resolveBranch` | Windows, SDK 0.15 | 0.15, default window | 8 of 8 pass; 4 of 4 fail |
+| F051 revision: full, live (test and move; read-only) | Windows, Node 22.23.5, SDK 0.15 | persistent 0.14 | 832: 823 pass, 0 fail, 9 skipped |
+| F051 revision: typecheck; web tests; production web build | Windows, Node 22.23.5 | — | pass; 81/81; built |
 
 Windows skips are platform skips (POSIX permission bits, directory sync,
 pipe and symlink cases) and, without a scratch repository, the push test.
@@ -317,16 +400,11 @@ store's branch-list latency.
 
 ## 8. Open decisions and proposals
 
-Proposals only; none is implemented in this stage.
+Item 1 is decided and implemented; the others are proposals, not implemented.
 
-1. **Branch freshness on 0.15 servers (decision needed before the persistent
-   server is upgraded).** Options: (a) run 0.15 servers with
-   `branch_list_share_window_millis = 0` (a server setting; this keeps today's
-   behaviour); (b) resolve a single branch with `branchInfo` and `remote`
-   (`latestRemote`), or later with `revisionGraphBranchResolve`, which were
-   current on the first read, keeping the list for the branch list only;
-   (c) accept a list and resolve up to about 1 s old on 0.15 servers and relax
-   the freshness test for them. The test stays strict until the owner decides.
+1. **Branch freshness on 0.15 servers: decided (D1, option B) and
+   implemented** in section 2.6. Lore's default sharing window is kept; no
+   server setting is required.
 2. **Upgrading the persistent 0.14 server** is not done and needs explicit
    authorization. A 0.15 server served a copy of a 0.14 store correctly in a
    disposable test; SDK 0.15 works against the 0.14 server (section 6).

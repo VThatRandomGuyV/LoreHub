@@ -94,8 +94,8 @@ parameter may be given once.
 | `GET /servers` | `ServerSummary[]` |
 | `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name |
 | `GET /repos/{server}/{repo}` | `RepositoryDetail` |
-| `GET /repos/{server}/{repo}/branches` | `BranchList`: `{ repositoryId, branches }`, default branch first |
-| `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch` |
+| `GET /repos/{server}/{repo}/branches` | `BranchList`: `{ repositoryId, branches }`, default branch first. Enumeration: heads may be about a second old (below) |
+| `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch`: the branch's head now (authoritative); name compared regardless of case, answered in the branch's own spelling |
 | `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) |
 | `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` |
 | `GET /repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup`: the stored semantic report, if any ([report-api.md](report-api.md)) |
@@ -113,6 +113,15 @@ elsewhere; an HTTP cache keyed on the URL would then serve the old
 repository's content. Responses keep the repository's identity (below) so a
 client can check what it got. Revisit caching once URLs carry a key that is
 stable across both kinds of change.
+
+**Branch enumeration and resolution (F051):** `/branches` lists the server's
+branches for choosing one. A Lore 0.15 server may answer that list from a
+shared read up to `branch_list_share_window_millis` old (default 1000 ms), so
+a just-pushed head or a just-created branch can be missing from it for about a
+second. `/resolve` is a separate single-branch lookup that sees the server's
+current head. Clients navigate to a branch's head through `/resolve` only and
+use `BranchList.latestRevision` for display at most. A missing or archived
+branch is `branch_not_found`; a branch with no revisions yet is `branch_empty`.
 
 **History paging:** a page starts at `cursor`, or at `rev`, and includes it.
 Follow `nextCursor` for older pages. Pages depend only on their start hash, so
@@ -138,7 +147,7 @@ repository.
 |---|---|
 | 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request |
 | 403 | `forbidden_host` |
-| 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `revision_not_found`, `path_not_found` |
+| 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found` |
 | 409 | `not_a_directory`, `not_a_file` |
 | 413 | `too_large` (folder entries or file size over the limits) |
 | 500 | `internal_error`: a bug, logged with details |

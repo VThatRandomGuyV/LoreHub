@@ -6,10 +6,13 @@
  * can be published, replaced and removed. As in the real API, a report lookup resolves the
  * repository's name afresh (`listedId`), while other responses may still come from the old one.
  *
+ * The branch list can be frozen to an earlier state, as a Lore 0.15 server answers it from a
+ * shared read up to about a second old; `/resolve` always answers the current head (F051).
+ *
  * Only the subset of the API the pages use; responses have the shapes in @lorehub/api-types.
  */
 import type {
-  BranchList, ChangedPath, HistoryPage, InvalidReason, ReportLookup, RepositoryDetail, RepositorySummary, RevisionDetail, RevisionReport,
+  BranchList, ChangedPath, HistoryPage, InvalidReason, ReportLookup, RepositoryDetail, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport,
   RevisionSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
 
@@ -25,7 +28,10 @@ interface Repository {
   listedId: string | null;
   name: string;
   defaultBranch: string;
+  /** Name → head; "" for a branch without revisions. */
   branches: Map<string, string>;
+  /** What `/branches` answers while frozen: an earlier copy of `branches`. */
+  listed: Map<string, string> | null;
   revisions: Map<string, Revision>;
   /** By revision; none is "missing". */
   reports: Map<string, RevisionReport | { invalid: InvalidReason } | { otherProcessorVersions: string[] } | { error: [number, string] }>;
@@ -48,7 +54,7 @@ export class FakeLoreHub {
   readonly #holds: Hold[] = [];
 
   addRepository(name: string, id = OLD_ID): void {
-    this.repos.set(name, { id, listedId: null, name, defaultBranch: "main", branches: new Map(), revisions: new Map(), reports: new Map(), details: new Map() });
+    this.repos.set(name, { id, listedId: null, name, defaultBranch: "main", branches: new Map(), listed: null, revisions: new Map(), reports: new Map(), details: new Map() });
   }
 
   /** Commits `files` (the whole tree) on `branch`, on top of its head or of `from`; returns the new hash. */
@@ -60,6 +66,21 @@ export class FakeLoreHub {
     r.revisions.set(hash, { hash, number, parents: parent ? [parent] : [], message, files: new Map(Object.entries(files).map(([p, c]) => [p, encode(c)])) });
     r.branches.set(branch, hash);
     return hash;
+  }
+
+  /** Creates a branch with no revisions. */
+  createEmptyBranch(repo: string, branch: string): void {
+    this.#repo(repo).branches.set(branch, "");
+  }
+
+  /** From now on `/branches` answers the current state as it is now, until thawed: a stale shared read. */
+  freezeBranchList(repo: string): void {
+    const r = this.#repo(repo);
+    r.listed = new Map(r.branches);
+  }
+
+  thawBranchList(repo: string): void {
+    this.#repo(repo).listed = null;
   }
 
   /** The repository is deleted and recreated under the same name: same content, new Lore repository id. */
@@ -140,8 +161,16 @@ export class FakeLoreHub {
       const d: RepositoryDetail = { server: SERVER, name: r.name, id: r.id, description: "", defaultBranch: r.defaultBranch, createdAt: null };
       return json(d);
     }
+    if (what === "/resolve") {
+      const asked = url.searchParams.get("branch") ?? "";
+      const found = [...r.branches].find(([name]) => name.toLowerCase() === asked.toLowerCase());
+      if (!found) return error(404, "branch_not_found", "branch not found");
+      if (found[1] === "") return error(404, "branch_empty", "the branch has no revisions yet");
+      const resolved: ResolvedBranch = { repositoryId: r.id, branch: found[0], revision: found[1] };
+      return json(resolved);
+    }
     if (what === "/branches") {
-      const branches = [...r.branches].map(([name, head]) => ({ name, id: `branch-${name}`, latestRevision: head, createdAt: null, isDefault: name === r.defaultBranch }))
+      const branches = [...(r.listed ?? r.branches)].filter(([, head]) => head !== "").map(([name, head]) => ({ name, id: `branch-${name}`, latestRevision: head, createdAt: null, isDefault: name === r.defaultBranch }))
         .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.name < b.name ? -1 : 1));
       const list: BranchList = { repositoryId: r.id, branches };
       return json(list);
