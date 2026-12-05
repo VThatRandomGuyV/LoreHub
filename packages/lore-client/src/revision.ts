@@ -30,15 +30,19 @@ export interface LoreTarget {
   revision?: string;
 }
 
-/** RevisionChanges plus `close`, which removes the temporary files. Call it after the report is built. */
+/**
+ * RevisionChanges plus `close`, which removes the temporary files. Call it after the report
+ * is built. It never throws: a removal that fails is logged (`OpenRevisionOptions.log`).
+ */
 export interface OpenRevision extends RevisionChanges { close(): void }
 
 export interface OpenRevisionOptions {
   /**
    * A directory the caller owns (it exists, and the caller removes it). The bare clone and
    * content files are made inside it, the clone keeps its data there rather than in a
-   * machine-wide shared store, and `close()` removes only what was made inside. Without it,
-   * a temporary directory is made in the OS temp folder and removed by `close()`.
+   * machine-wide shared store, and `close()` tries to remove only what was made inside (the
+   * caller removes the directory, best after this process has exited). Without it, a
+   * temporary directory is made in the OS temp folder and `close()` tries to remove it.
    */
   workDir?: string;
   /**
@@ -47,7 +51,7 @@ export interface OpenRevisionOptions {
    * otherwise `RevisionOpenError` with code `identity_mismatch`.
    */
   expectedRepositoryId?: string;
-  /** Operator diagnostics (for example a revision tree that failed to close). Default: none. */
+  /** Operator diagnostics (for example a revision tree that failed to close, or a clone that could not be removed). Default: none. */
   log?: (line: string) => void;
 }
 
@@ -159,10 +163,24 @@ export async function openRevision(target: LoreTarget, options: OpenRevisionOpti
   const log = options.log ?? (() => {});
   const dir = options.workDir ?? mkdtempSync(join(tmpdir(), "lorehub-lore-"));
   const instancePath = join(dir, "instance");
-  // With a caller-owned work directory, remove only what was made inside it.
+  // Best effort: Lore writes to the clone's index shortly after calls return, and on Windows
+  // a removal that races that write fails and keeps failing while this process lives
+  // (docs/design/report-processing-measurements.md, section 7). A failed removal is logged,
+  // never thrown, so it can't turn a finished report into a failure or hide the error that
+  // made `openRevision` give up. With a caller-owned work directory, only what was made
+  // inside it is removed, in one attempt (retries don't help while the process lives): the
+  // owner removes the directory after this process's exit, which works. Without one, the
+  // temporary directory may be left behind; its path is logged.
+  const remove = (path: string, owner: string) => {
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch (e) {
+      log(`the temporary clone could not be removed yet (${(e as NodeJS.ErrnoException).code ?? "error"}); ${owner}: ${path}`);
+    }
+  };
   const close = options.workDir
-    ? () => rmSync(instancePath, { recursive: true, force: true, maxRetries: 5 })
-    : () => rmSync(dir, { recursive: true, force: true });
+    ? () => remove(instancePath, "the work directory's owner removes it")
+    : () => remove(dir, "delete it by hand");
   try {
     const session = target.instance
       ? new LoreSession(target.instance)

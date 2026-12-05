@@ -7,7 +7,9 @@
  * OS kill to model one that fails: "none" does nothing, "throws" rejects, "hangs" never settles.
  * With `kill`, the worker is also started detached: Windows kills a non-detached child when its
  * parent exits, and these tests model a worker that outlives it. (POSIX workers always are.)
- * The worker's behaviour comes from LOREHUB_FAKE_WORKER. Parent messages go to stderr.
+ * The worker's behaviour comes from LOREHUB_FAKE_WORKER (and LOREHUB_FAKE_PIDS), which this
+ * harness passes on explicitly: the worker's environment is an allow-list. Parent messages go
+ * to stderr.
  */
 import childProcess, { type ForkOptions } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -36,6 +38,7 @@ process.exitCode = await generateReport({
 }, {
   workerScript: fileURLToPath(new URL("./fake-worker.ts", import.meta.url)),
   minFreeBytes: 0,
+  workerEnv: Object.fromEntries(["LOREHUB_FAKE_WORKER", "LOREHUB_FAKE_PIDS"].flatMap(n => (process.env[n] === undefined ? [] : [[n, process.env[n]!]]))),
   ...(options.killWaitMs !== undefined && { killWaitMs: options.killWaitMs }),
   ...(options.kill && { killTree: kills[options.kill] }),
 });

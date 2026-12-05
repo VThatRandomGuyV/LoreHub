@@ -47,6 +47,8 @@ async function generate(t: { after(fn: () => void | Promise<void>): void }, mode
     ...request,
   }, {
     workerScript: FAKE, minFreeBytes: 0, killWaitMs: 15_000,
+    // The worker's environment is an allow-list: the fake worker's controls are passed explicitly.
+    workerEnv: { LOREHUB_FAKE_WORKER: mode, LOREHUB_FAKE_PIDS: pidFile },
     log: line => logs.push(line), out: line => outs.push(line),
     ...options,
     onWorkerStart: async info => {

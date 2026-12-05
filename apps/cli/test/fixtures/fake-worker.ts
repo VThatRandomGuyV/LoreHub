@@ -18,11 +18,14 @@
  *   crash        exits with code 3
  *   fail         fails with code identity_mismatch
  *   big          a report.json larger than the job's maxStoredBytes allows the parent to read
+ *   inherit      valid, after writing what it inherited to <LOREHUB_FAKE_PIDS>.inherit.json
+ *                (its environment's names, whether NODE_OPTIONS ran its preload, and what its
+ *                stdout and stderr are) and a marker line to its stdout and its stderr
  *
  * LOREHUB_FAKE_PIDS: a file to append this worker's pid (and its child's) to.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, fstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCommitReport, type CommitReport, type FileChange, type FileHandler } from "@lorehub/core";
@@ -96,6 +99,18 @@ async function run(job: WorkerJob): Promise<void> {
     case "crash": process.exit(3);
     case "fail": throw new WorkerFailure("identity_mismatch", "fake mismatch");
     case "big": return write({ padding: "x".repeat(job.maxStoredBytes + 1) });
+    case "inherit": {
+      // By the mode's type bits: on Windows isFIFO() is false even for a pipe (no S_IFIFO constant there).
+      const kind = (fd: number) => ({ 0o010000: "pipe", 0o020000: "character device", 0o100000: "file", 0o140000: "socket" } as Record<number, string>)[fstatSync(fd).mode & 0o170000] ?? "other";
+      writeFileSync(`${pids}.inherit.json`, JSON.stringify({
+        names: Object.keys(process.env),
+        preloaded: (globalThis as { LOREHUB_PRELOADED?: boolean }).LOREHUB_PRELOADED === true,
+        stdout: kind(1), stderr: kind(2),
+      }));
+      process.stdout.write("fake worker: stdout marker\n");
+      process.stderr.write("fake worker: stderr marker\n");
+      break;
+    }
   }
   const report = await fakeReport(job, mode === "plain");
   if (mode === "wrong-repo") report.repository.id = "d".repeat(32);
