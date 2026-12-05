@@ -25,6 +25,8 @@
  *   noisy        writes 4 MiB to stderr and 1 MiB to stdout (waiting for each pipe to drain),
  *                then valid
  *   noisy-hang   writes to stderr and stdout without end, never finishes
+ *   late-output  valid; first starts a detached child that, from 0.7 s on, writes 20 lines
+ *                to the worker's stderr, after the worker has exited
  *   noisy-stuck  takes its job, then writes a line to stderr every 20 ms with a blocked
  *                thread: it can't process the IPC disconnect and goes on after a kill that
  *                doesn't work (capped at 120 s)
@@ -54,6 +56,13 @@ function block(): never {
   process.exit(9);
 }
 if (mode === "stuck-early" && process.send) block();
+
+/** The late-output child: it holds the worker's stderr and writes to it after the worker's exit. */
+const LATE = `const nl = String.fromCharCode(10);
+setTimeout(() => {
+  let n = 0;
+  const i = setInterval(() => { process.stderr.write("fake worker: late output" + nl); if (++n === 20) clearInterval(i); }, 50);
+}, 700);`;
 
 /** Writes `bytes` to `stream` in 64 KiB chunks, waiting whenever the pipe is full. */
 async function spew(stream: NodeJS.WriteStream, bytes: number): Promise<void> {
@@ -133,6 +142,12 @@ async function run(job: WorkerJob): Promise<void> {
         Atomics.wait(sleep, 0, 0, 20);
       }
       process.exit(9);
+    }
+    case "late-output": {
+      const late = spawn(process.execPath, ["-e", LATE], { stdio: ["ignore", "ignore", "inherit"], detached: true });
+      if (pids) appendFileSync(pids, `late ${late.pid}${String.fromCharCode(10)}`);
+      late.unref();
+      break;
     }
     case "inherit": {
       // By the mode's type bits: on Windows isFIFO() is false even for a pipe (no S_IFIFO constant there).

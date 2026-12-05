@@ -12,7 +12,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,9 +33,13 @@ const LIMITS = { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 30_000, hea
 const FAKE_CONTROLS = ["LOREHUB_FAKE_WORKER", "LOREHUB_FAKE_PIDS"];
 const WINDOWS = process.platform === "win32";
 
-function tempDir(t: Ctx): string {
+/** A directory removed after the test, once `beforeRemove` (stopping what may use it) has finished; if that throws, it stays. */
+function tempDir(t: Ctx, beforeRemove?: () => Promise<void>): string {
   const dir = mkdtempSync(join(tmpdir(), "lorehub-produce-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
+  t.after(async () => {
+    await beforeRemove?.();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  });
   return dir;
 }
 function isAlive(pid: number): boolean {
@@ -44,6 +48,33 @@ function isAlive(pid: number): boolean {
     return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+/** The pids a fake worker, its child or the harness's filler appended to a pids file. */
+function pidsIn(file: string): number[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split(/\s+/).filter(w => /^\d+$/.test(w)).map(Number);
+}
+/**
+ * Kills these processes (on POSIX their process groups too) and waits until they are gone, so
+ * a failed test never removes a work directory a worker may still use. Throws if one survives.
+ */
+async function reap(pids: number[]): Promise<void> {
+  for (const pid of pids) {
+    // Its process tree (Windows) or its process group (POSIX), then the process itself.
+    if (WINDOWS) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 10_000 });
+    for (const target of WINDOWS ? [pid] : [-pid, pid]) {
+      try {
+        process.kill(target, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+  const deadline = performance.now() + 15_000;
+  while (pids.some(isAlive)) {
+    if (performance.now() > deadline) throw new Error(`still running after the kill: ${pids.filter(isAlive).join(", ")}; their directories are left`);
+    await new Promise(r => setTimeout(r, 50));
   }
 }
 /** Sets variables in this process's environment for one test. */
@@ -148,7 +179,7 @@ test("with the parent's stderr on the null device, the worker still gets a pipe 
   assert.ok(existsSync(join(store, ...keyDirSegments({ ...KEY, server: serverKey("lore://127.0.0.1:1") }), "1.json")));
 });
 
-// ---------------------------------------------------------------- F039: bounded output forwarding
+// ---------------------------------------------------------------- F039: worker output and the parent's stderr
 
 const HARNESS_KEY = { ...KEY, server: serverKey("lore://127.0.0.1:1") };
 const MAX_SHOWN = 32 * 1024;
@@ -157,19 +188,21 @@ interface HarnessRun { code: number | null; timedOut: boolean; ms: number; stdou
 
 /**
  * Runs the parent harness as its own process with a noisy fake worker, its stderr on a pipe
- * this test reads slowly, or not at all until the parent has exited ("blocked").
+ * this test reads slowly, or not at all until the parent has exited ("blocked"). However the
+ * test ends, the parent, the worker and the harness's filler are killed and gone before the
+ * test's directory (the store and its work directories) is removed.
  */
 async function runNoisy(t: Ctx, mode: string, reader: "blocked" | "slow", harnessOptions: object, limitMs: number): Promise<HarnessRun> {
-  const dir = tempDir(t);
+  let parent: ReturnType<typeof spawn> | undefined;
+  const dir = tempDir(t, async () => {
+    parent?.stdout!.destroy();
+    parent?.stderr!.destroy();
+    await reap([...(parent?.pid ? [parent.pid] : []), ...pidsIn(join(dir, "pids"))]);
+  });
   const store = join(dir, "reports");
   const started = performance.now();
-  const parent = spawn(process.execPath, [...NODE_FLAGS, HARNESS, store, JSON.stringify(harnessOptions)], {
+  parent = spawn(process.execPath, [...NODE_FLAGS, HARNESS, store, JSON.stringify(harnessOptions)], {
     env: { ...process.env, LOREHUB_FAKE_WORKER: mode, LOREHUB_FAKE_PIDS: join(dir, "pids") }, stdio: ["ignore", "pipe", "pipe"],
-  });
-  t.after(() => {
-    parent.kill("SIGKILL");
-    parent.stdout!.destroy();
-    parent.stderr!.destroy();
   });
   let stdout = "", stderr = "";
   parent.stdout!.on("data", d => { stdout += d; });
@@ -192,16 +225,18 @@ async function runNoisy(t: Ctx, mode: string, reader: "blocked" | "slow", harnes
   ]);
   clearTimeout(timer);
   const ms = Math.round(performance.now() - started);
-  // What the parent wrote is still in the pipe: read all of it now.
+  // What the parent wrote is still in the pipe: read all of it now (bounded: a process left
+  // holding the pipe must not hang the test).
   err.resume();
-  if (exited) await new Promise(r => (err.readableEnded ? r(null) : err.once("end", r)));
+  if (exited) await Promise.race([new Promise(r => (err.readableEnded ? r(null) : err.once("end", r))), new Promise(r => setTimeout(r, 10_000))]);
   return { code: exited?.code ?? null, timedOut: exited === null, ms, stdout, stderr, store };
 }
 
-function assertBoundedOutput(run: HarnessRun): void {
-  const noise = (run.stderr.match(/noise /g) ?? []).length * "noise ".length;
-  assert.ok(noise <= MAX_SHOWN, `at most ${MAX_SHOWN} bytes of worker output are passed on, not ${noise}`);
-  assert.match(run.stderr, /^\d+ bytes of worker output were not shown \(more than 32768 bytes in this run, or stderr was not keeping up\)$/m,
+/** The parent's stderr (a pipe or socket here) got none of the worker's output; the loss is counted in the operator log. */
+function assertNoWorkerOutput(run: HarnessRun, operatorLog: string): void {
+  const noise = (run.stderr.match(/noise /g) ?? []).length;
+  assert.equal(noise, 0, "no worker output is passed on to a stderr that is a pipe or socket");
+  assert.match(operatorLog, /^\d+ bytes of worker output were not shown \(stderr is a (pipe|socket); worker output is passed on only to a terminal or a file\)$/m,
     "the loss is counted");
   assert.deepEqual(readdirSync(join(run.store, ".locks")), [], "the lock is released");
   assert.deepEqual(readdirSync(join(run.store, ".work")), [], "the work directory is removed");
@@ -215,7 +250,8 @@ for (const reader of ["blocked", "slow"] as const) {
     assert.equal(run.code, EXIT.published, run.stderr.slice(-2000));
     assert.match(run.stdout, /^published /m);
     assert.ok(existsSync(join(run.store, ...keyDirSegments(HARNESS_KEY), "1.json")));
-    assertBoundedOutput(run);
+    assertNoWorkerOutput(run, run.stderr);
+    assert.match(run.stderr, new RegExp(`^${5 << 20} bytes of worker output were not shown`, "m"));
   });
 
   test(`F039: a worker writing without end, with the parent's stderr ${sink}: still killed at the wall clock`, async t => {
@@ -224,9 +260,51 @@ for (const reader of ["blocked", "slow"] as const) {
     assert.equal(run.code, EXIT.failed, run.stderr.slice(-2000));
     assert.match(run.stderr, /generation failed: the wall-clock limit of 2 s was reached; killing the worker/);
     assert.ok(run.ms < 20_000, `the parent took ${run.ms} ms`);
-    assertBoundedOutput(run);
+    assertNoWorkerOutput(run, run.stderr);
   });
 }
+
+// The reviewer's case: a stderr that takes little or nothing more. Before the run, the
+// harness fills its stderr until it takes nothing more. Its own lines go to stdout, because an
+// operator log on a full stderr waits, as any program's does; that is a separate, existing
+// limitation. Before this policy the parent passed up to 32 KiB of worker output on to that
+// stderr and then could not exit. POSIX only: see parent-harness.ts. On Windows the
+// unread-pipe tests above show that no worker byte reaches a pipe at all.
+const prefill = { skip: WINDOWS && "a full pipe with no blocked writer can't be made on Windows (parent-harness.ts)" };
+for (const [mode, options] of [["noisy", {}], ["noisy-hang", { timeoutMs: 2000 }]] as const) {
+  test(`F039: with the parent's stderr full and unread, a ${mode} worker adds nothing to it, and the parent exits by itself`, prefill, async t => {
+    const run = await runNoisy(t, mode, "blocked", { ...options, prefill: true }, 60_000);
+    assert.equal(run.timedOut, false, `the parent did not exit within ${run.ms} ms: ${run.stdout.slice(-2000)}`);
+    assert.equal(run.code, mode === "noisy" ? EXIT.published : EXIT.failed, run.stdout.slice(-2000));
+    assert.ok(run.stderr.length > 0, "the filler filled the parent's stderr");
+    assert.equal(run.stderr.replaceAll("f", ""), "", "nothing but the filler's bytes is in the parent's stderr");
+    if (mode === "noisy") assert.match(run.stdout, /^published /m);
+    else assert.match(run.stdout, /generation failed: the wall-clock limit of 2 s was reached; killing the worker/);
+    assertNoWorkerOutput(run, run.stdout);
+  });
+}
+
+test("F039: with the parent's stderr a regular file, at most 32 KiB of worker output are passed on to it", async t => {
+  const dir = tempDir(t);
+  const store = join(dir, "reports");
+  const file = join(dir, "stderr.log");
+  const fd = openSync(file, "w");
+  let parent: ReturnType<typeof spawn>;
+  try {
+    parent = spawn(process.execPath, [...NODE_FLAGS, HARNESS, store], {
+      env: { ...process.env, LOREHUB_FAKE_WORKER: "noisy", LOREHUB_FAKE_PIDS: join(dir, "pids") }, stdio: ["ignore", "ignore", fd],
+    });
+  } finally {
+    closeSync(fd);
+  }
+  t.after(() => reap([parent.pid!, ...pidsIn(join(dir, "pids"))]));
+  const code = await new Promise<number | null>(r => parent.once("exit", c => r(c)));
+  const text = readFileSync(file, "utf8");
+  assert.equal(code, EXIT.published, text.slice(-2000));
+  const noise = (text.match(/noise /g) ?? []).length * "noise ".length;
+  assert.ok(noise > MAX_SHOWN - 1024 && noise <= MAX_SHOWN, `about ${MAX_SHOWN} bytes of worker output are passed on, not ${noise}`);
+  assert.match(text, new RegExp(`^${(5 << 20) - MAX_SHOWN} bytes of worker output were not shown \\(more than 32768 bytes in this run, or the output was not taken\\)$`, "m"));
+});
 
 // ---------------------------------------------------------------- (d) the producer on its own
 
@@ -289,7 +367,7 @@ test("aborting the producer kills the worker and waits for its exit", async t =>
 
 test("a worker that does not exit after the kill is reported as surviving, with its pid", async t => {
   let pid = 0;
-  t.after(() => { if (pid) try { process.kill(pid); } catch { /* gone */ } });
+  t.after(async () => { if (pid) await reap([pid]); }); // before request(t) removes its work directory
   const opts = options("stuck", { killTree: async () => {}, killWaitMs: 500, onWorkerStart: p => { pid = p; } });
   const production = await produceEnvelope(request(t, { limits: { ...LIMITS, timeoutMs: 2000 } }), opts);
   assert.equal(production.ok, false);
@@ -327,11 +405,11 @@ test("F039: at most maxWorkerOutputBytes reach the sink; the rest, and what the 
   assert.equal(received[1000], 0x0a);
   const dropped = (5 << 20) - 1000;
   assert.deepEqual(opts.logs.filter(l => /worker output/.test(l)),
-    [`${dropped} bytes of worker output were not shown (more than 1000 bytes in this run, or stderr was not keeping up)`]);
+    [`${dropped} bytes of worker output were not shown (more than 1000 bytes in this run, or the output was not taken)`]);
 
   const refusing = options("noisy", { workerOutput: () => false });
   assert.ok((await produceEnvelope(request(t), refusing)).ok);
-  assert.ok(refusing.logs.includes(`${5 << 20} bytes of worker output were not shown (more than 32768 bytes in this run, or stderr was not keeping up)`),
+  assert.ok(refusing.logs.includes(`${5 << 20} bytes of worker output were not shown (more than 32768 bytes in this run, or the output was not taken)`),
     refusing.logs.join(" | "));
 });
 
@@ -369,7 +447,7 @@ test("F040: a start hook that never settles doesn't hold up the wall clock, the 
 
 test("F040: once the producer has returned, its output sink is never called again, even by a surviving worker", async t => {
   let pid = 0;
-  t.after(() => { if (pid) try { process.kill(pid); } catch { /* gone */ } });
+  t.after(async () => { if (pid) await reap([pid]); }); // before request(t) removes its work directory
   let calls = 0;
   const opts = options("noisy-stuck", {
     killTree: async () => {}, killWaitMs: 500, onWorkerStart: p => { pid = p; }, workerOutput: () => { calls++; },
@@ -381,4 +459,22 @@ test("F040: once the producer has returned, its output sink is never called agai
   await new Promise(r => setTimeout(r, 1000));
   assert.equal(isAlive(pid), true, "the worker is still writing");
   assert.equal(calls, atReturn, "the sink is not called after the producer returned");
+});
+
+test("F040: a sink that fails after the run's outcome is settled is reported, and the result stands", async t => {
+  const pids = join(tempDir(t, () => reap(pidsIn(pids))), "pids");
+  let failed = 0;
+  const opts = options("late-output", {
+    workerEnv: { LOREHUB_FAKE_WORKER: "late-output", LOREHUB_FAKE_PIDS: pids },
+    workerOutput: chunk => {
+      if (!chunk.includes("late output")) return;
+      failed++;
+      throw new Error("sink gone");
+    },
+  });
+  const production = await produceEnvelope(request(t), opts);
+  assert.ok(production.ok, opts.logs.join(" | "));
+  assert.deepEqual(production.worker, { state: "exited" });
+  assert.equal(failed, 1, "the sink is not called again after it threw");
+  assert.ok(opts.logs.includes("the worker's output could not be passed on after the run had ended (sink gone); the rest was dropped"), opts.logs.join(" | "));
 });

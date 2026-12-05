@@ -167,8 +167,8 @@ ignored, so the lock is never left behind by a Ctrl-C.
   every child it starts when they are missing, and Node has no option to stop
   it (`WINDOWS_SPAWN_ADDS`). They are names and system folders, not
   credentials.
-- **stdout and stderr: pipes.** The parent drains both into its own stderr
-  (write errors ignored, so a closed stderr doesn't end the run). The worker
+- **stdout and stderr: pipes.** The parent always drains both (see below for
+  what it passes on). The worker
   never gets the parent's stderr: on Windows, a process that loaded the Lore
   SDK exits 127 when its stderr is the null device
   ([measurements, 8.2](design/report-processing-measurements.md)), which
@@ -176,30 +176,65 @@ ignored, so the lock is never left behind by a Ctrl-C.
   fail every generation. After the worker's exit the parent waits up to 2 s
   for the rest of its output, so the worker's last lines come before the
   `published` line.
-- **Worker output is bounded (F039).** The parent always reads both pipes, so
-  the worker never blocks on them, but passes on **at most 32 KiB per run**,
-  and on an asynchronous stderr (POSIX sockets) only while nothing it wrote
-  earlier is still waiting. The rest is dropped and counted in one line:
-  `N bytes of worker output were not shown (more than 32768 bytes in this run,
-  or stderr was not keeping up)`. A cut line is ended with a newline. Why:
-  measured with Node 22.12, a Windows process writing to a stdio pipe nobody
-  reads **blocks its whole event loop** (writes there are synchronous;
-  `write()` returns true and nothing is ever pending) after about 80 KiB, and
-  a Linux one keeps queuing (887 KiB pending after 1 MiB) and **can't exit**
-  until the queue drains. Forwarding everything would let a noisy worker
-  freeze the parent's wall clock, kill and cleanup on Windows, or keep it
-  alive on Linux. Bounded, the parent's whole stderr output (its own lines
-  plus 32 KiB) stays inside what a pipe takes unread. What remains: a stderr
-  that takes less than that without being read (a pipe with a small buffer)
-  can still block or hold the parent with its own lines, as for any program.
-- **Output callbacks can't break the lifecycle (F040).** A `workerOutput`
-  sink that throws ends the run as a failure (`the worker's output could not
-  be passed on (…); killing the worker`) and is not called again; the throw
-  never escapes the stream listener. The sink is never called after the
-  producer returns, even while a surviving worker still writes (its output is
-  read and dropped). `onWorkerStart` runs beside the worker: the wall clock,
-  the abort signal and the worker's exit take effect whether or not its promise
-  has settled, and a late rejection is handled, not left unhandled.
+- **Worker output goes only where a write can't wait on a reader (F039).**
+  The parent always reads both pipes, so the worker never blocks on them. By
+  default it passes the output on to its own stderr **only when that is a
+  terminal or a regular file**, judged once per run from `isatty(2)` and the
+  file type of fd 2, at most 32 KiB per run, and only while nothing it wrote
+  earlier is still waiting (write errors ignored). When stderr is a pipe, a
+  socket, the null device or anything else, **none of it is passed on**. The
+  rest is dropped and counted in one line of the operator log:
+  `N bytes of worker output were not shown (stderr is a pipe; worker output is
+  passed on only to a terminal or a file)`, or, past the 32 KiB, `(more than
+  32768 bytes in this run, or the output was not taken)`. A cut line is ended
+  with a newline. Why: a pipe or socket may be full or never read, and its
+  capacity is not known: the reviewer's 4 KiB pipe (`F_SETPIPE_SZ`) held the
+  parent with 32 KiB. Measured with Node 22.12, a Windows process writing to a
+  stdio pipe nobody reads **blocks its whole event loop** (writes there are
+  synchronous; `write()` returns true and nothing is ever pending), and a
+  Linux one keeps queuing and **can't exit** until the queue drains. A
+  terminal can be paused by its operator, as for any program. Worker
+  diagnostics no longer reach a supervisor or CI log that captures stderr
+  through a pipe; the count does, and the worker's failure codes reach the
+  log as before, through `failure.json`. The classification never touches
+  `process.stderr`: on Windows, creating that stream queries the pipe, and the
+  query waits while another process sharing the pipe is blocked writing to it.
+- **The operator log is a separate, existing limitation.** The parent's own
+  lines (`worker pid …`, `generation failed: …`, the leftover paths, the
+  loss count) go to `log`, by default `console.error`, and `published …`
+  goes to stdout. These are a few hundred bytes per run, independent of the
+  worker. Like any program's output, they wait on a stdout or stderr that is
+  full and never read. That was so before Stage 1 and is not changed here;
+  the CLI does not add a forced exit after a bounded drain.
+  On Windows, such a stderr pipe has a further effect when another process
+  sharing it is blocked writing to it. A Node process then stalls on its
+  first `console` use, which sets up the stderr stream, and once it starts a
+  child with stdio pipes, as the generator does for its worker. Both were
+  measured with probes. That is the platform, before any worker output.
+- **Output callbacks can't break the lifecycle (F040).** Both callbacks are
+  trusted code of the caller's, and both are synchronous where it matters:
+  - `workerOutput` is called from the pipes' data listener. The producer
+    limits how much it is given, not how long a call takes, so it must not
+    block (a synchronous write to a pipe nobody reads would hold up the
+    wall clock with everything else), and it must copy a chunk it keeps.
+  - A sink that throws is not called again, and the throw never escapes the
+    listener. Before the run's outcome is settled, it ends the run as a
+    failure (`the worker's output could not be passed on (…); killing the
+    worker`). After that, for example on the worker's last output during the
+    2 s wait after its exit, the result stands and one line is logged:
+    `the worker's output could not be passed on after the run had ended (…);
+    the rest was dropped`. The outcome is first-come: a later event never
+    changes it.
+  - The sink is never called after the producer returns, even while a
+    surviving worker still writes (its output is read and dropped).
+  - `onWorkerStart` runs beside the worker: the wall clock, the abort signal
+    and the worker's exit take effect whether or not its promise has settled.
+    A throw or rejection before the outcome fails the run; a later one is
+    handled (never unhandled) and changes nothing.
+  - `onWorkerStart` must not block the event loop. After the producer
+    returns it must not use the pid, which can be reused once the worker
+    has exited, the work directory, which its owner removes then, or
+    anything else of the run, nor keep handles open for it.
 - **Clone removal: best effort.** `openRevision`'s `close()` never throws. On
   Windows, removing the clone right after the last Lore call races Lore's
   write to the clone's index, and keeps failing while the process lives
@@ -332,6 +367,6 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 | `packages/report-store/test/validate.test.ts` | Criterion 12 and the 7.3 rules the generator applies, including metadata and nested status (F028). |
 | `apps/cli/test/report-args.test.ts` | Criterion 1; forbidden-string matching; path rule parity with the browser. |
 | `apps/cli/test/report-generate.test.ts` | Criteria 6–13 with a fake worker (`test/fixtures/fake-worker.ts`): tree kill, fail-closed lock on a surviving worker, failing or hanging kill command, cleanup retries and leftovers, parent kill, locks, replacement, errors before and after the rename, diagnostics, key checks, store links. |
-| `apps/cli/test/report-produce.test.ts` | Stage 1 (b)–(d): the environment allow-list (A36.1, with a `NODE_OPTIONS` preload that would mark the worker), stdout and stderr as drained pipes, a parent whose stderr is the null device, and the producer alone (envelope for the key and generation, no store or lock touched, abort, surviving worker, no throw); F039: a worker writing megabytes, or without end, with the parent's stderr unread or read slowly (separate parent process): published or killed at the wall clock, the parent exits by itself, at most 32 KiB passed on and the loss counted; F040: a throwing output sink, a start hook that never settles or rejects late, no sink calls after the producer returns. |
+| `apps/cli/test/report-produce.test.ts` | Stage 1 (b)–(d): the environment allow-list (A36.1, with a `NODE_OPTIONS` preload that would mark the worker), stdout and stderr as drained pipes, a parent whose stderr is the null device, and the producer alone (envelope for the key and generation, no store or lock touched, abort, surviving worker, no throw); F039: a worker writing megabytes, or without end, with the parent's stderr (a pipe) unread or read slowly, or (POSIX) filled until it takes nothing more before the run (separate parent process): published or killed at the wall clock, the parent exits by itself, no worker byte in its stderr and the loss counted; a stderr that is a regular file gets at most 32 KiB; F040: a throwing output sink, before and after the outcome, a start hook that never settles or rejects late, no sink calls after the producer returns. Every test that starts processes kills them and waits for them to be gone before it removes their directories, also when it fails. |
 | `apps/cli/test/report-exit.test.ts` | F026, with a real parent process and a blocked worker that survives the kill: the process exits 4 by itself and keeps the lock and work directory. One case runs the unmodified CLI with its 30 s wait. |
 | `apps/cli/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): criteria 2 and 3, budgets preventing downloads (counted with `observeLoreCalls`), kills mid-run, the real CLI with its stderr on the null device. |
