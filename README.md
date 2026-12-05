@@ -80,7 +80,7 @@ $ npm run lore -- report --url lore://127.0.0.1:41337/lorehub-test --revision ma
 ```
 
 It talks to Lore only through Epic's official SDK (`@lore-vcs/sdk`, pinned to
-0.14.0). The Lore APIs used, the version assumptions and the limitations are
+0.15.0). The Lore APIs used, the version assumptions and the limitations are
 in [docs/lore-integration.md](docs/lore-integration.md).
 
 With `--store <directory> --repository-id <id> --revision <full hash>`, the

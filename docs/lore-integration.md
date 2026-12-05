@@ -35,7 +35,7 @@ The differ does not depend on Lore: `lorehub-diff`, `diffFiles` and
 
 All calls go through [`@lore-vcs/sdk`](https://github.com/EpicGames/lore-js),
 Epic's JavaScript binding of the Lore C API (`lore-capi/lore.h`), pinned to
-exactly **0.14.0**. Each call is collected with `collectAsync()` and checked
+exactly **0.15.0** (0.14.0 until stage 3.5; see [lore-0.15.md](lore-0.15.md)). Each call is collected with `collectAsync()` and checked
 against its `LORE_EVENT_COMPLETE` status. A failure becomes a `LoreCallError`
 carrying Lore's error code and message (`packages/lore-client/src/sdk.ts`).
 
@@ -133,9 +133,9 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
 
 | Component | Version tested | Assumption |
 |---|---|---|
-| `@lore-vcs/sdk` | 0.14.0 (pinned exactly) | The arguments and event fields above. Lore is pre-1.0: "APIs and protocols may still evolve before we reach a 1.0 stable release" ([FAQ](https://github.com/EpicGames/lore/blob/main/docs/faq.md)). Upgrade the SDK together with the server and re-run the live tests. |
-| Lore server (`loreserver`) | 0.14.0, local demo mode (self-signed certificate, no authentication); 0.14.0+2389 on a Linux LAN host, systemd service with a persistent store (self-signed certificate, no authentication) | Same release line as the SDK. No compatibility across minor versions is assumed. The SDK accepted the self-signed certificate on both without configuration. |
-| Lore C library | the prebuilt `lorelib` shipped in `@lore-vcs/sdk-<platform>` 0.14.0 | Prebuilt for Windows x64, Linux x64/arm64 and macOS arm64 only, per the SDK's optional dependencies. |
+| `@lore-vcs/sdk` | 0.15.0 (pinned exactly); 0.14.0 before stage 3.5 | The arguments and event fields above. Lore is pre-1.0: "APIs and protocols may still evolve before we reach a 1.0 stable release" ([FAQ](https://github.com/EpicGames/lore/blob/main/docs/faq.md)). Upgrade the SDK together with the server and re-run the live tests. |
+| Lore server (`loreserver`) | 0.14.0, local demo mode (self-signed certificate, no authentication); 0.14.0+2389 on a Linux LAN host, systemd service with a persistent store (self-signed certificate, no authentication). Stage 3.5: SDK 0.15.0 also tested against local disposable 0.15.0 servers and the 0.14.0 servers above (read-only on the persistent one) | Tested combinations only: SDK 0.15 with 0.14 and 0.15 servers; SDK 0.14 with both in probes ([lore-0.15.md](lore-0.15.md)). The SDK accepted the self-signed certificate on all of them without configuration. |
+| Lore C library | the prebuilt `lorelib` shipped in `@lore-vcs/sdk-<platform>` 0.15.0 | Prebuilt for Windows x64, Linux x64/arm64 and macOS arm64 only, per the SDK's optional dependencies. |
 | `koffi` (the SDK's FFI layer) | 2.16.2 | Installed with `--ignore-scripts`: its install script is not needed, and its bundled prebuilt binary loads. |
 | Node.js | 22.12 | 22.13 or newer since stage 3 (`node:sqlite` in the job store, PD-2); `--experimental-strip-types` needs 22.6. The live tests here were run with 22.12. |
 

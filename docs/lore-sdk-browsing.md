@@ -98,6 +98,10 @@ revision.
 - After a sync, `branchLatestList` listed two entries for the clone (old and
   new head). It reflects local state and isn't reliable for "latest"; use
   `branchList` location 1.
+- **Lore 0.15** (stage 3.5, [lore-0.15.md](lore-0.15.md)): `branchList` lists
+  only location 0 unless the call's globals set `remote`, which lists only
+  location 1. LoreHub sets it. A 0.15 server can also answer the list from a
+  shared read up to `branch_list_share_window_millis` old (default 1000 ms).
 
 ## Reading trees from a bare clone
 

@@ -35,8 +35,8 @@ problem.
 |---|---|
 | `repositories(server)` | `repositoryList` (no clone) |
 | `repository(server, name)` | `repositoryInfo` on the clone |
-| `branches(server, name)` → `{ repositoryId, branches }` | `repositoryInfo` (default branch name, local) and `branchList`, keeping server entries (location 1) only, archived excluded |
-| `resolveBranch(server, name, branch)` | `branchList`, location 1 |
+| `branches(server, name)` → `{ repositoryId, branches }` | `repositoryInfo` (default branch name, local) and `branchList` with the global `remote` flag, keeping server entries (location 1) only, archived excluded |
+| `resolveBranch(server, name, branch)` | `branchList` with `remote`, location 1 |
 | `history(server, name, anchor, { cursor, limit })` | `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })` |
 | `revision(server, name, hash)` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (`revisionInfo` with delta for a first revision). No content. |
 | `tree(server, name, hash, path)` | storage handle (with the server as remote), tree load, `revisionTreeResolvePath`, `revisionTreeNodeInfo` (not for the root), `revisionTreeListChildren` |
