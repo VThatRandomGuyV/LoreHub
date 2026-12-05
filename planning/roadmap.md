@@ -79,3 +79,6 @@ Head `3f57013`, design and measurement scope only. Request narrow revision of F0
 
 ## PR #15 third review gate
 Open PR `53bb766`: conditional merge recommendation for design/measurements only after narrow documentation corrections (no further full review required if only these change). Stage 1 generator fixes and producer split remains first, following owner merge and explicit approval; stage 2/4 must test startup cancellation/expiry ordering, retryable 409 and spool admission/ownership. No remote exposure, real data, scratch push or criterion 28 authorization.
+
+## PR #15 final review gate
+PR #15 open at `6f2d833`, mergeable clean, main `2771a3b`. Final documentation corrections verified; recommend owner merge and accept design decisions. Stage 1 generator cleanup/stdio/environment allow-list and producer/publication split is next only after explicit authorization; no SQLite, scheduler, runner or API endpoint implementation in stage 1. Subsequent stages and their acceptance gates remain separate. No scratch push, real data, external deployment or criterion 28 authorization.
