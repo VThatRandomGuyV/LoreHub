@@ -1,0 +1,14 @@
+{
+  "name": "@lorehub/jobs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Durable report job lifecycle rules: identity, states, counters, rule E, the transition table, start-up and publication recovery decisions, the JobStore interface and an in-memory store. Pure: no SDK, HTTP, database or filesystem.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@lorehub/report-store": "0.0.0"
+  }
+}
