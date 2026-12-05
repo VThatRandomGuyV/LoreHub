@@ -22,10 +22,17 @@
  *                (its environment's names, whether NODE_OPTIONS ran its preload, and what its
  *                stdout and stderr are) and a marker line to its stdout and its stderr
  *
+ *   noisy        writes 4 MiB to stderr and 1 MiB to stdout (waiting for each pipe to drain),
+ *                then valid
+ *   noisy-hang   writes to stderr and stdout without end, never finishes
+ *   noisy-stuck  takes its job, then writes a line to stderr every 20 ms with a blocked
+ *                thread: it can't process the IPC disconnect and goes on after a kill that
+ *                doesn't work (capped at 120 s)
+ *
  * LOREHUB_FAKE_PIDS: a file to append this worker's pid (and its child's) to.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, fstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, fstatSync, mkdirSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCommitReport, type CommitReport, type FileChange, type FileHandler } from "@lorehub/core";
@@ -47,6 +54,14 @@ function block(): never {
   process.exit(9);
 }
 if (mode === "stuck-early" && process.send) block();
+
+/** Writes `bytes` to `stream` in 64 KiB chunks, waiting whenever the pipe is full. */
+async function spew(stream: NodeJS.WriteStream, bytes: number): Promise<void> {
+  const chunk = Buffer.alloc(64 * 1024, "noise ");
+  for (let written = 0; written < bytes; written += chunk.length) {
+    if (!stream.write(chunk)) await new Promise(r => stream.once("drain", r));
+  }
+}
 
 /** A report like the real worker's, before the parent's diagnostic rules. */
 export async function fakeReport(job: WorkerJob, plain = false): Promise<CommitReport> {
@@ -99,6 +114,26 @@ async function run(job: WorkerJob): Promise<void> {
     case "crash": process.exit(3);
     case "fail": throw new WorkerFailure("identity_mismatch", "fake mismatch");
     case "big": return write({ padding: "x".repeat(job.maxStoredBytes + 1) });
+    case "noisy":
+      await Promise.all([spew(process.stderr, 4 << 20), spew(process.stdout, 1 << 20)]);
+      break;
+    case "noisy-hang":
+      for (;;) await Promise.all([spew(process.stderr, 1 << 20), spew(process.stdout, 1 << 20)]);
+    case "noisy-stuck": {
+      if (pids) appendFileSync(pids, `blocked ${process.pid}
+`);
+      const sleep = new Int32Array(new SharedArrayBuffer(4));
+      for (const end = Date.now() + 120_000; Date.now() < end;) {
+        try {
+          writeSync(2, `fake worker: still writing ${Date.now()}
+`);
+        } catch {
+          // A full non-blocking pipe (POSIX): try again later.
+        }
+        Atomics.wait(sleep, 0, 0, 20);
+      }
+      process.exit(9);
+    }
     case "inherit": {
       // By the mode's type bits: on Windows isFIFO() is false even for a pipe (no S_IFIFO constant there).
       const kind = (fd: number) => ({ 0o010000: "pipe", 0o020000: "character device", 0o100000: "file", 0o140000: "socket" } as Record<number, string>)[fstatSync(fd).mode & 0o170000] ?? "other";

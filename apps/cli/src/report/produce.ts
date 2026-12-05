@@ -11,9 +11,12 @@
  *
  * Worker process (docs/design/semantic-diff-integration.md, 5.3):
  * - Environment: an allow-list only (worker-environment.ts).
- * - stdout and stderr: pipes, which the producer drains (by default to its own stderr). The
- *   worker never gets the parent's stderr: on Windows a process that loaded the Lore SDK
- *   exits 127 when its stderr is the null device (measurements, M§8.2).
+ * - stdout and stderr: pipes, which the producer always drains. The worker never gets the
+ *   parent's stderr: on Windows a process that loaded the Lore SDK exits 127 when its stderr
+ *   is the null device (measurements, M§8.2). At most 32 KiB of that output is passed on per
+ *   run (by default to this process's stderr, and only while earlier output isn't still
+ *   waiting); the rest is dropped and counted in one line, so a noisy worker can't make the
+ *   parent block on, or queue for, a slow or unread stderr (F039).
  * - Termination: on the wall-clock limit, the caller's abort signal, or a message from the
  *   worker, its whole process tree is killed (Windows: taskkill /T /F; POSIX: the worker
  *   leads its own process group and the group gets SIGKILL), then the producer waits for its
@@ -62,8 +65,15 @@ export interface ProduceOptions {
   workerScript?: string;
   /** Operator messages. Default: stderr. */
   log?: (line: string) => void;
-  /** Receives the worker's stdout and stderr as they arrive. Default: this process's stderr (write errors ignored). */
-  workerOutput?: (chunk: Buffer) => void;
+  /**
+   * Receives the worker's stdout and stderr as they arrive, at most `maxWorkerOutputBytes` in
+   * all; returning false means the chunk was not taken (counted as not shown). It is called
+   * only until the producer returns. A throw ends the run as a failure. Default: this
+   * process's stderr, skipped while earlier output is still waiting to be written.
+   */
+  workerOutput?: (chunk: Buffer) => boolean | void;
+  /** The most worker output passed to `workerOutput` in one run; the rest is read and dropped. Default 32 KiB. */
+  maxWorkerOutputBytes?: number;
   /** Variables set in the worker's environment besides the allow-list (never NODE_OPTIONS). Default: none. */
   workerEnv?: Readonly<Record<string, string>>;
   /** How long to wait for the worker to exit after killing it. Default 30 s. */
@@ -72,7 +82,11 @@ export interface ProduceOptions {
   killTree?: (pid: number) => Promise<void>;
   /** Aborting it ends the run like the wall-clock limit; its reason (a string, such as "SIGINT") is printed. */
   signal?: AbortSignal;
-  /** Called once the worker runs. A throw ends the run as a failure. */
+  /**
+   * Called once the worker runs. A throw or rejection ends the run as a failure. Its promise
+   * is not waited for past the end of the run: the wall clock, the abort signal and the
+   * worker's exit take effect whether or not it has settled.
+   */
   onWorkerStart?: (pid: number) => void | Promise<void>;
 }
 
@@ -91,14 +105,27 @@ export type Production = (
 ) & { worker: WorkerState };
 
 export const DEFAULT_KILL_WAIT_MS = 30_000;
+/**
+ * The most worker output forwarded in one run (F039). Writing to a pipe nobody reads blocks a
+ * Windows process (its stdio pipe writes are synchronous) and keeps a POSIX one from exiting
+ * (queued writes), so the parent's own stderr output must stay small whatever the worker
+ * prints: 32 KiB plus the parent's lines stays well inside the 64 KiB a pipe takes unread.
+ */
+export const DEFAULT_MAX_WORKER_OUTPUT_BYTES = 32 * 1024;
 /** How long to wait, after the worker's exit, for the rest of its output (a process it started may hold the pipes). */
 const OUTPUT_WAIT_MS = 2000;
 
 const POSIX = process.platform !== "win32";
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Writes to this process's stderr and ignores write errors (a closed stderr must not end the run), as Console does. */
-function toStderr(chunk: Buffer): void {
+/**
+ * Writes to this process's stderr and ignores write errors (a closed stderr must not end the
+ * run), as Console does. Backpressure: while earlier output is still waiting to be written
+ * (an asynchronous stream whose reader is slow), the chunk is not written (false), so
+ * nothing piles up in this process.
+ */
+function toStderr(chunk: Buffer): boolean {
+  if (process.stderr.writableLength > 0) return false;
   try {
     process.stderr.write(chunk, e => {
       if (e && process.stderr.listenerCount("error") === 0) process.stderr.once("error", () => {});
@@ -106,11 +133,13 @@ function toStderr(chunk: Buffer): void {
   } catch {
     // The stream is gone.
   }
+  return true;
 }
 
 type Outcome =
   | { kind: "exited"; code: number | null; signal: NodeJS.Signals | null }
-  | { kind: "timeout" } | { kind: "interrupted"; reason: string } | { kind: "protocol" } | { kind: "spawn_failed"; error: string };
+  | { kind: "timeout" } | { kind: "interrupted"; reason: string } | { kind: "protocol" } | { kind: "spawn_failed"; error: string }
+  | { kind: "output_failed"; error: string };
 
 interface Worker {
   pid: number | undefined;
@@ -121,11 +150,19 @@ interface Worker {
   /** Resolves when the worker has exited and its stdout and stderr have ended. */
   closed: Promise<void>;
   hasExited(): boolean;
-  /** Stops listening and drops every reference that would keep this process alive, whether or not the worker has exited. */
+  /** Worker output bytes passed on and not passed on so far. */
+  output(): { shown: number; dropped: number };
+  /**
+   * Stops listening and drops every reference that would keep this process alive, whether or
+   * not the worker has exited. The output sink is never called again; anything the worker
+   * still writes is read and dropped.
+   */
   dispose(): void;
 }
 
-function startWorker(script: string, job: WorkerJob, limits: ReportLimits, env: Record<string, string>, output: (chunk: Buffer) => void, signal: AbortSignal | undefined): Worker {
+interface OutputSink { write: (chunk: Buffer) => boolean | void; maxBytes: number }
+
+function startWorker(script: string, job: WorkerJob, limits: ReportLimits, env: Record<string, string>, sink: OutputSink, signal: AbortSignal | undefined): Worker {
   const child: ChildProcess = fork(script, [], {
     execArgv: ["--experimental-strip-types", "--no-warnings", `--max-old-space-size=${limits.heapMiB}`],
     env,
@@ -136,11 +173,43 @@ function startWorker(script: string, job: WorkerJob, limits: ReportLimits, env: 
     detached: POSIX,
     windowsHide: true,
   });
-  child.stdout?.on("data", output);
-  child.stderr?.on("data", output);
   let exited = false;
   let settle!: (o: Outcome) => void;
   const outcome = new Promise<Outcome>(r => { settle = r; });
+  // Worker output (F039, F040): the pipes are always read, so the worker never blocks on them;
+  // at most sink.maxBytes are passed on, only while the sink keeps up and only until dispose.
+  // A sink that throws ends the run (it never escapes this listener) and is not called again.
+  let shown = 0, dropped = 0, forwarding = true;
+  /** Whether what the sink has taken ends a line (so the caller's next line starts on its own). */
+  let endsLine = true;
+  const onOutput = (chunk: Buffer) => {
+    if (!forwarding) {
+      dropped += chunk.length;
+      return;
+    }
+    const room = sink.maxBytes - shown;
+    const part = room <= 0 ? null : chunk.length > room ? chunk.subarray(0, room) : chunk;
+    if (part === null) {
+      dropped += chunk.length;
+      return;
+    }
+    let taken: boolean;
+    try {
+      taken = sink.write(part) !== false;
+    } catch (e) {
+      forwarding = false;
+      dropped += chunk.length;
+      settle({ kind: "output_failed", error: errorText(e) });
+      return;
+    }
+    if (taken) {
+      shown += part.length;
+      endsLine = part[part.length - 1] === 0x0a;
+    }
+    dropped += chunk.length - (taken ? part.length : 0);
+  };
+  child.stdout?.on("data", onOutput);
+  child.stderr?.on("data", onOutput);
   const exit = new Promise<void>(r => {
     child.once("exit", (code, sig) => {
       exited = true;
@@ -166,7 +235,16 @@ function startWorker(script: string, job: WorkerJob, limits: ReportLimits, env: 
     exit: child.pid === undefined ? Promise.resolve() : exit,
     closed: child.pid === undefined ? Promise.resolve() : closed,
     hasExited: () => exited,
+    output: () => ({ shown, dropped }),
     dispose() {
+      if (forwarding && !endsLine) {
+        try {
+          sink.write(Buffer.from([0x0a]));
+        } catch {
+          // Only cosmetic.
+        }
+      }
+      forwarding = false;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (child.connected) child.disconnect();
@@ -215,6 +293,7 @@ function describeOutcome(o: Outcome, limits: ReportLimits): string {
     case "interrupted": return `interrupted (${o.reason}); killing the worker`;
     case "protocol": return "the worker broke the protocol (it sent a message); killing it";
     case "spawn_failed": return `the worker could not be started: ${o.error}`;
+    case "output_failed": return `the worker's output could not be passed on (${o.error}); killing the worker`;
     case "exited": return o.signal
       ? `the worker was killed by ${o.signal}`
       : `the worker exited with code ${o.code} (a crash: for example the ${limits.heapMiB} MiB heap limit)`;
@@ -249,10 +328,18 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
         maxHandledFiles: limits.maxHandledFiles, maxFileBytes: limits.maxFileBytes, maxStoredBytes,
       };
       const started = performance.now();
-      worker = startWorker(options.workerScript ?? fileURLToPath(new URL("./worker.ts", import.meta.url)), job, limits, env,
-        options.workerOutput ?? toStderr, options.signal);
+      const sink: OutputSink = { write: options.workerOutput ?? toStderr, maxBytes: options.maxWorkerOutputBytes ?? DEFAULT_MAX_WORKER_OUTPUT_BYTES };
+      worker = startWorker(options.workerScript ?? fileURLToPath(new URL("./worker.ts", import.meta.url)), job, limits, env, sink, options.signal);
       log(`worker pid ${worker.pid ?? "(none)"}; work directory ${workDir}`);
-      if (worker.pid !== undefined) await options.onWorkerStart?.(worker.pid);
+      const onWorkerStart = options.onWorkerStart;
+      if (worker.pid !== undefined && onWorkerStart) {
+        // The hook runs beside the worker; the run's end doesn't wait for it (F040). A failure
+        // before the run has ended fails it; a later one is ignored, never left unhandled.
+        const pid = worker.pid;
+        const hook = (async () => { await onWorkerStart(pid); })().then(() => null, (e: unknown) => ({ error: e }));
+        const first = await Promise.race([worker.outcome.then(() => null), hook]);
+        if (first !== null) return fail(errorText(first.error));
+      }
       const outcome = await worker.outcome;
       const durationMs = Math.round(performance.now() - started);
 
@@ -325,5 +412,9 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
   // The worker's last output before anything the caller prints next.
   if (state.state === "exited") await settlesWithin(w.closed, OUTPUT_WAIT_MS);
   w.dispose();
+  const { dropped } = w.output();
+  if (dropped > 0) {
+    log(`${dropped} bytes of worker output were not shown (more than ${options.maxWorkerOutputBytes ?? DEFAULT_MAX_WORKER_OUTPUT_BYTES} bytes in this run, or stderr was not keeping up)`);
+  }
   return { ...result, worker: state };
 }

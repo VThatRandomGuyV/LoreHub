@@ -176,6 +176,30 @@ ignored, so the lock is never left behind by a Ctrl-C.
   fail every generation. After the worker's exit the parent waits up to 2 s
   for the rest of its output, so the worker's last lines come before the
   `published` line.
+- **Worker output is bounded (F039).** The parent always reads both pipes, so
+  the worker never blocks on them, but passes on **at most 32 KiB per run**,
+  and on an asynchronous stderr (POSIX sockets) only while nothing it wrote
+  earlier is still waiting. The rest is dropped and counted in one line:
+  `N bytes of worker output were not shown (more than 32768 bytes in this run,
+  or stderr was not keeping up)`. A cut line is ended with a newline. Why:
+  measured with Node 22.12, a Windows process writing to a stdio pipe nobody
+  reads **blocks its whole event loop** (writes there are synchronous;
+  `write()` returns true and nothing is ever pending) after about 80 KiB, and
+  a Linux one keeps queuing (887 KiB pending after 1 MiB) and **can't exit**
+  until the queue drains. Forwarding everything would let a noisy worker
+  freeze the parent's wall clock, kill and cleanup on Windows, or keep it
+  alive on Linux. Bounded, the parent's whole stderr output (its own lines
+  plus 32 KiB) stays inside what a pipe takes unread. What remains: a stderr
+  that takes less than that without being read (a pipe with a small buffer)
+  can still block or hold the parent with its own lines, as for any program.
+- **Output callbacks can't break the lifecycle (F040).** A `workerOutput`
+  sink that throws ends the run as a failure (`the worker's output could not
+  be passed on (…); killing the worker`) and is not called again; the throw
+  never escapes the stream listener. The sink is never called after the
+  producer returns, even while a surviving worker still writes (its output is
+  read and dropped). `onWorkerStart` runs beside the worker: the wall clock,
+  the abort signal and the worker's exit take effect whether or not its promise
+  has settled, and a late rejection is handled, not left unhandled.
 - **Clone removal: best effort.** `openRevision`'s `close()` never throws. On
   Windows, removing the clone right after the last Lore call races Lore's
   write to the clone's index, and keeps failing while the process lives
@@ -303,11 +327,11 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 |---|---|
 | `packages/core/test/budgets.test.ts` | Criterion 4: file budget and pre-read size before any `read()`; `size_unknown` for missing, failing or invalid sizes; codes match statuses. |
 | `packages/lore-client/test/revision-read.test.ts` | Criterion 5: a written file over the limit is deleted and never read into memory. |
-| `packages/lore-client/test/revision-close.test.ts` | Stage 1 (a): a clone that can't be removed is logged, not thrown, and `openRevision`'s own error is not hidden. |
+| `packages/lore-client/test/revision-close.test.ts` | Stage 1 (a): a clone that can't be removed is logged, not thrown, and `openRevision`'s own error is not hidden, even by a log that throws (F041). |
 | `packages/report-store/test/store.test.ts` | Criteria 9, 10 and 13 at the store level: lock, publication, trust checks, bounded read; invalid keys, generations and directories (F027); directory sync failure (F029). |
 | `packages/report-store/test/validate.test.ts` | Criterion 12 and the 7.3 rules the generator applies, including metadata and nested status (F028). |
 | `apps/cli/test/report-args.test.ts` | Criterion 1; forbidden-string matching; path rule parity with the browser. |
 | `apps/cli/test/report-generate.test.ts` | Criteria 6–13 with a fake worker (`test/fixtures/fake-worker.ts`): tree kill, fail-closed lock on a surviving worker, failing or hanging kill command, cleanup retries and leftovers, parent kill, locks, replacement, errors before and after the rename, diagnostics, key checks, store links. |
-| `apps/cli/test/report-produce.test.ts` | Stage 1 (b)–(d): the environment allow-list (A36.1, with a `NODE_OPTIONS` preload that would mark the worker), stdout and stderr as drained pipes, a parent whose stderr is the null device, and the producer alone (envelope for the key and generation, no store or lock touched, abort, surviving worker, no throw). |
+| `apps/cli/test/report-produce.test.ts` | Stage 1 (b)–(d): the environment allow-list (A36.1, with a `NODE_OPTIONS` preload that would mark the worker), stdout and stderr as drained pipes, a parent whose stderr is the null device, and the producer alone (envelope for the key and generation, no store or lock touched, abort, surviving worker, no throw); F039: a worker writing megabytes, or without end, with the parent's stderr unread or read slowly (separate parent process): published or killed at the wall clock, the parent exits by itself, at most 32 KiB passed on and the loss counted; F040: a throwing output sink, a start hook that never settles or rejects late, no sink calls after the producer returns. |
 | `apps/cli/test/report-exit.test.ts` | F026, with a real parent process and a blocked worker that survives the kill: the process exits 4 by itself and keeps the lock and work directory. One case runs the unmodified CLI with its 30 s wait. |
 | `apps/cli/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): criteria 2 and 3, budgets preventing downloads (counted with `observeLoreCalls`), kills mid-run, the real CLI with its stderr on the null device. |

@@ -160,7 +160,15 @@ export function sdkVersion(): string {
  */
 export async function openRevision(target: LoreTarget, options: OpenRevisionOptions = {}): Promise<OpenRevision> {
   if (!target.url === !target.instance) throw new Error("give exactly one of a repository URL or a local instance path");
-  const log = options.log ?? (() => {});
+  // Diagnostics never throw (F041): a failing log must not make best-effort cleanup throw or
+  // replace the error that made openRevision give up.
+  const log = (line: string) => {
+    try {
+      options.log?.(line);
+    } catch {
+      // Nothing better to do with the message.
+    }
+  };
   const dir = options.workDir ?? mkdtempSync(join(tmpdir(), "lorehub-lore-"));
   const instancePath = join(dir, "instance");
   // Best effort: Lore writes to the clone's index shortly after calls return, and on Windows

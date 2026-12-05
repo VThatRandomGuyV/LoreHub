@@ -119,7 +119,7 @@ test("the worker's stdout and stderr are pipes, drained by the parent", async t 
   const output: Buffer[] = [];
   const code = await generateReport({ url: URL_, repositoryId: KEY.repositoryId, revision: KEY.revision, store: join(dir, "reports"), replace: false, limits: LIMITS }, {
     workerScript: FAKE, minFreeBytes: 0, workerEnv: { LOREHUB_FAKE_WORKER: "inherit", LOREHUB_FAKE_PIDS: pids },
-    workerOutput: chunk => output.push(chunk), log: () => {}, out: () => {},
+    workerOutput: chunk => { output.push(chunk); }, log: () => {}, out: () => {},
   });
   assert.equal(code, EXIT.published);
   const inherited = JSON.parse(readFileSync(`${pids}.inherit.json`, "utf8")) as Inherited;
@@ -147,6 +147,86 @@ test("with the parent's stderr on the null device, the worker still gets a pipe 
   assert.ok(inherited.stderr === "pipe" || inherited.stderr === "socket", `the worker's stderr is a pipe, not the parent's null device (${inherited.stderr})`);
   assert.ok(existsSync(join(store, ...keyDirSegments({ ...KEY, server: serverKey("lore://127.0.0.1:1") }), "1.json")));
 });
+
+// ---------------------------------------------------------------- F039: bounded output forwarding
+
+const HARNESS_KEY = { ...KEY, server: serverKey("lore://127.0.0.1:1") };
+const MAX_SHOWN = 32 * 1024;
+
+interface HarnessRun { code: number | null; timedOut: boolean; ms: number; stdout: string; stderr: string; store: string }
+
+/**
+ * Runs the parent harness as its own process with a noisy fake worker, its stderr on a pipe
+ * this test reads slowly, or not at all until the parent has exited ("blocked").
+ */
+async function runNoisy(t: Ctx, mode: string, reader: "blocked" | "slow", harnessOptions: object, limitMs: number): Promise<HarnessRun> {
+  const dir = tempDir(t);
+  const store = join(dir, "reports");
+  const started = performance.now();
+  const parent = spawn(process.execPath, [...NODE_FLAGS, HARNESS, store, JSON.stringify(harnessOptions)], {
+    env: { ...process.env, LOREHUB_FAKE_WORKER: mode, LOREHUB_FAKE_PIDS: join(dir, "pids") }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => {
+    parent.kill("SIGKILL");
+    parent.stdout!.destroy();
+    parent.stderr!.destroy();
+  });
+  let stdout = "", stderr = "";
+  parent.stdout!.on("data", d => { stdout += d; });
+  const err = parent.stderr!;
+  // A listener from the start: Node discards a child's unread stdio at its exit when nothing listens.
+  err.on("data", d => {
+    stderr += d;
+    if (reader === "slow") {
+      // One chunk every 100 ms.
+      err.pause();
+      setTimeout(() => err.resume(), 100);
+    }
+  });
+  // Blocked: nothing is read until the parent has exited (beyond what the stream buffers itself).
+  if (reader === "blocked") err.pause();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exited = await Promise.race([
+    new Promise<{ code: number | null }>(r => parent.once("exit", code => r({ code }))),
+    new Promise<null>(r => { timer = setTimeout(() => r(null), limitMs); }),
+  ]);
+  clearTimeout(timer);
+  const ms = Math.round(performance.now() - started);
+  // What the parent wrote is still in the pipe: read all of it now.
+  err.resume();
+  if (exited) await new Promise(r => (err.readableEnded ? r(null) : err.once("end", r)));
+  return { code: exited?.code ?? null, timedOut: exited === null, ms, stdout, stderr, store };
+}
+
+function assertBoundedOutput(run: HarnessRun): void {
+  const noise = (run.stderr.match(/noise /g) ?? []).length * "noise ".length;
+  assert.ok(noise <= MAX_SHOWN, `at most ${MAX_SHOWN} bytes of worker output are passed on, not ${noise}`);
+  assert.match(run.stderr, /^\d+ bytes of worker output were not shown \(more than 32768 bytes in this run, or stderr was not keeping up\)$/m,
+    "the loss is counted");
+  assert.deepEqual(readdirSync(join(run.store, ".locks")), [], "the lock is released");
+  assert.deepEqual(readdirSync(join(run.store, ".work")), [], "the work directory is removed");
+}
+
+for (const reader of ["blocked", "slow"] as const) {
+  const sink = reader === "blocked" ? "unread" : "read slowly";
+  test(`F039: a worker writing megabytes, with the parent's stderr ${sink}: published, and the parent exits by itself`, async t => {
+    const run = await runNoisy(t, "noisy", reader, {}, 60_000);
+    assert.equal(run.timedOut, false, `the parent did not exit within ${run.ms} ms`);
+    assert.equal(run.code, EXIT.published, run.stderr.slice(-2000));
+    assert.match(run.stdout, /^published /m);
+    assert.ok(existsSync(join(run.store, ...keyDirSegments(HARNESS_KEY), "1.json")));
+    assertBoundedOutput(run);
+  });
+
+  test(`F039: a worker writing without end, with the parent's stderr ${sink}: still killed at the wall clock`, async t => {
+    const run = await runNoisy(t, "noisy-hang", reader, { timeoutMs: 2000 }, 30_000);
+    assert.equal(run.timedOut, false, `the parent did not exit within ${run.ms} ms`);
+    assert.equal(run.code, EXIT.failed, run.stderr.slice(-2000));
+    assert.match(run.stderr, /generation failed: the wall-clock limit of 2 s was reached; killing the worker/);
+    assert.ok(run.ms < 20_000, `the parent took ${run.ms} ms`);
+    assertBoundedOutput(run);
+  });
+}
 
 // ---------------------------------------------------------------- (d) the producer on its own
 
@@ -232,4 +312,73 @@ test("the producer does not throw: a failing callback, log or kill is a result, 
   const refused = await produceEnvelope(request(t), options("valid", { workerEnv: { NODE_OPTIONS: "--inspect" } }));
   assert.equal(!refused.ok && refused.message, "NODE_OPTIONS is never passed to a worker");
   assert.deepEqual(refused.worker, { state: "none" });
+});
+
+// ---------------------------------------------------------------- F039/F040: the output sink and the start hook
+
+test("F039: at most maxWorkerOutputBytes reach the sink; the rest, and what the sink doesn't take, is counted once", async t => {
+  const chunks: Buffer[] = [];
+  const opts = options("noisy", { maxWorkerOutputBytes: 1000, workerOutput: chunk => { chunks.push(chunk); } });
+  const production = await produceEnvelope(request(t), opts);
+  assert.ok(production.ok, opts.logs.join(" | "));
+  const received = Buffer.concat(chunks);
+  assert.equal(received.length, 1001, "1000 bytes, then a newline that ends the cut line");
+  assert.equal(received.subarray(0, 1000).toString().replace(/noise /g, "").length, 1000 % 6);
+  assert.equal(received[1000], 0x0a);
+  const dropped = (5 << 20) - 1000;
+  assert.deepEqual(opts.logs.filter(l => /worker output/.test(l)),
+    [`${dropped} bytes of worker output were not shown (more than 1000 bytes in this run, or stderr was not keeping up)`]);
+
+  const refusing = options("noisy", { workerOutput: () => false });
+  assert.ok((await produceEnvelope(request(t), refusing)).ok);
+  assert.ok(refusing.logs.includes(`${5 << 20} bytes of worker output were not shown (more than 32768 bytes in this run, or stderr was not keeping up)`),
+    refusing.logs.join(" | "));
+});
+
+test("F040: an output sink that throws ends the run as a failure; the worker is still stopped", async t => {
+  let calls = 0;
+  const opts = options("noisy-hang", { workerOutput: () => { calls++; throw new Error("sink failed"); } });
+  const production = await produceEnvelope(request(t), opts);
+  assert.equal(!production.ok && production.message, "the worker's output could not be passed on (sink failed); killing the worker");
+  assert.deepEqual(production.worker, { state: "exited" });
+  assert.equal(calls, 1, "a sink that threw is not called again");
+});
+
+test("F040: a start hook that never settles doesn't hold up the wall clock, the abort signal or a finished worker", async t => {
+  const never = () => new Promise<void>(() => {});
+  const timedOut = await produceEnvelope(request(t, { limits: { ...LIMITS, timeoutMs: 1500 } }), options("hang", { onWorkerStart: never }));
+  assert.equal(!timedOut.ok && timedOut.message, "the wall-clock limit of 1.5 s was reached; killing the worker");
+  assert.deepEqual(timedOut.worker, { state: "exited" });
+
+  const controller = new AbortController();
+  setTimeout(() => controller.abort("SIGTERM"), 1000);
+  const aborted = await produceEnvelope(request(t), options("hang", { onWorkerStart: never, signal: controller.signal }));
+  assert.equal(!aborted.ok && aborted.message, "interrupted (SIGTERM); killing the worker");
+  assert.deepEqual(aborted.worker, { state: "exited" });
+
+  const finished = await produceEnvelope(request(t), options("valid", { onWorkerStart: never }));
+  assert.ok(finished.ok);
+
+  // A hook that fails after the run has ended is not an unhandled rejection.
+  const late = await produceEnvelope(request(t), options("valid", {
+    onWorkerStart: () => new Promise<void>((_, reject) => setTimeout(() => reject(new Error("too late")), 3000)),
+  }));
+  assert.ok(late.ok);
+  await new Promise(r => setTimeout(r, 3500));
+});
+
+test("F040: once the producer has returned, its output sink is never called again, even by a surviving worker", async t => {
+  let pid = 0;
+  t.after(() => { if (pid) try { process.kill(pid); } catch { /* gone */ } });
+  let calls = 0;
+  const opts = options("noisy-stuck", {
+    killTree: async () => {}, killWaitMs: 500, onWorkerStart: p => { pid = p; }, workerOutput: () => { calls++; },
+  });
+  const production = await produceEnvelope(request(t, { limits: { ...LIMITS, timeoutMs: 1500 } }), opts);
+  assert.equal(production.worker.state, "survived");
+  assert.ok(calls > 0, "the worker's output reached the sink during the run");
+  const atReturn = calls;
+  await new Promise(r => setTimeout(r, 1000));
+  assert.equal(isAlive(pid), true, "the worker is still writing");
+  assert.equal(calls, atReturn, "the sink is not called after the producer returned");
 });
