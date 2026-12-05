@@ -14,6 +14,10 @@ output directory on exit 4, deciding the keep before parsing anything;
 `publish-load.ts` waits for each thread's exit. Both re-verified (sections
 8.3 and 9).
 
+Stage P (2026-12-05) adds section 10: synthetic r2 before and after
+`openRevision`'s size lookups reuse one revision tree per side. Earlier
+sections are unchanged.
+
 ## 1. Setup and how to reproduce
 
 | Label | What it is |
@@ -377,3 +381,69 @@ Notes:
   found the worker with `ps` (today's generator writes no owner record in
   its work directory; that record is part of the proposed runner, design
   section 11) and waited for it to exit before removing anything.
+
+## 10. Stage P: one revision tree per side (Synthetic)
+
+`openRevision`'s `size()` used to open a storage handle and load a revision
+tree for every file side, then close both (finding 1 of section 4). Since
+stage P it keeps one storage handle and tree per revision (`revisionTrees`
+in `packages/lore-client/src/tree.ts`), opened by the first lookup and
+released by `close()`.
+
+**Conditions.** Synthetic r2 (894 files; 204 `.uasset` compared, 408 size
+lookups), `pipeline.ts generate --runs 5` with the real worker wrapped by
+`worker-probe.ts`, default limits. Same machine, same local `loreserver`,
+same day. "Before" is main `7b6ad78` (identical tree to `83a088b`, where it
+was measured); "after" is the stage P commit. Linux ran in WSL2 as uid 65534
+against the same server on the Windows host. **Size pre-check** is the sum
+of the worker's storage open/close, tree load/close, resolve-path and
+node-info call durations (`lore` in the probe's output). On this day the
+Windows baseline was slower than in section 4 (size pre-check 14.4 s against
+8.9 s; worker 24.3 s against 15.3–18.6 s); the comparison below uses only
+runs made on the same day.
+
+| Median of 5 (range) | Windows before | Windows after | Linux before | Linux after |
+|---|---|---|---|---|
+| Total (`generateReport`) | 24.9 s (24.6–25.3) | 6.6 s (6.4–6.6) | 10.4 s (10.1–10.5) | 4.5 s (4.5–4.6) |
+| Worker | 24.3 s (24.0–24.7) | 6.0 s (5.8–6.1) | 10.0 s (9.7–10.0) | 4.1 s (4.0–4.1)¹ |
+| **Size pre-check** | **14.4 s** (14.2–14.6) | **1.30 s** (1.26–1.34) | **5.8 s** (5.7–5.9) | **0.92 s** (0.88–0.96) |
+| Storage opens / tree loads | 408 / 408 | 2 / 2 | 408 / 408 | 2 / 2 |
+| Content writes (408) | 8.7 s | 3.3 s | 3.4 s | 2.4 s |
+| Worker CPU user / system | 8.5 / 19.1 s | 3.3 / 3.0 s | 6.1 / 7.7 s | 3.0 / 2.3 s |
+| Peak RSS (worker, incl. native) | 200 MiB (194–206) | 166 MiB (165–173) | 415 MiB (400–424) | 348 MiB (334–357) |
+| Peak JS heap / external | 19.5 / 56–72 MiB | 16–17 / 48–80 MiB | 19.4 / 56–64 MiB | 16.8 / 56 MiB |
+| Downloaded | 89 MiB | 89 MiB | 89 MiB | 89 MiB |
+
+¹ Runs 1–4. Run 5's probe reported 2.3 s with an unchanged 4.5 s total; the
+probe times the worker with `Date`, but its Lore calls alone (timed with
+`performance.now`) add up to 3.7 s, so the wall clock stepped. Not used.
+
+Per-operation medians after (Windows / Linux): 408 resolves 639 / 465 ms,
+408 node infos 621 / 429 ms, the two storage opens 21 / 11 ms, tree loads
+10 / 6 ms, tree and storage closes 3 + 3 / 2 + 2 ms. Content writes also
+became faster on both platforms; the stage did not change them, and the
+cause (possibly the removed handle churn) was not investigated.
+
+**Why Windows stays above 1 s.** What remains is 816 native calls (resolve
+and node info per side, per file), which `size()`'s per-file contract needs.
+A scratch benchmark on the r2 trees, held open (3 runs, not committed):
+
+| Windows | ms |
+|---|---|
+| resolve + node info for the 204 paths, both sides (warm trees) | 993–1,032 |
+| 408 × node info of one node | 499–527 (1.2–1.3 ms per call) |
+| 408 × resolve of one path | 495–519 |
+| 408 × node info issued concurrently | 139–149 |
+| resolve + list children of the 5 parent directories, both sides | 65–69 |
+
+Each native call costs about 1.2 ms on Windows even for the same node, so
+816 sequential calls cost about 1 s before any other work. Reaching under
+1 s on Windows needs fewer or concurrent calls: listing each parent directory
+once per side, or core asking for sizes concurrently. Both change more than
+stage P's scope and are not implemented (see the stage P pull request).
+
+**Same reports.** Stored reports generated before and after are identical
+except `generation`, `generatedAt` and `durationMs` (key, processor, limits
+and the whole report compared): synthetic r1, r2, r3, r2 with
+`--max-file-mib 1` (4 × `size_limit`), and the sandbox repository's
+revisions 1 and 2 (2 diffed).

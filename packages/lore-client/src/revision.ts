@@ -10,6 +10,10 @@
  *   revisionInfo with delta → a first revision's entries (it has no parent to diff against)
  *   fileWrite       → a file's content, by content address (or by path and revision for a
  *                     first revision), when a handler reads it
+ *   storageOpen, revisionTreeLoad, revisionTreeResolvePath, revisionTreeNodeInfo
+ *                   → a file's size from the revision tree, without its content; one storage
+ *                     handle and tree per revision, reused by every size lookup and released
+ *                     by close() (revisionTrees in tree.ts)
  */
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -18,7 +22,7 @@ import { dirname, join } from "node:path";
 import { ContentTooLargeError, type FileChange, type FileVersion, type ReadOptions, type RevisionChanges } from "@lorehub/core";
 import { LoreCallError, LoreErrorCodes, LoreSession } from "./sdk.ts";
 import { classify, classifyRootDelta, type ClassifiedFile } from "./classify.ts";
-import { withRevisionTree } from "./tree.ts";
+import { revisionTrees, type RevisionTrees } from "./tree.ts";
 import { canonicalServerUrl } from "./server-url.ts";
 
 export interface LoreTarget {
@@ -31,10 +35,13 @@ export interface LoreTarget {
 }
 
 /**
- * RevisionChanges plus `close`, which removes the temporary files. Call it after the report
- * is built. It never throws: a removal that fails is logged (`OpenRevisionOptions.log`).
+ * RevisionChanges plus `close`, which releases the revision trees that `size()` opened, then
+ * removes the temporary files. Call it after the report is built, and await it. It never
+ * rejects: a release or removal that fails is logged (`OpenRevisionOptions.log`). It waits
+ * for size lookups still in progress; later `size()` calls fail. Calling it again returns
+ * the same promise.
  */
-export interface OpenRevision extends RevisionChanges { close(): void }
+export interface OpenRevision extends RevisionChanges { close(): Promise<void> }
 
 export interface OpenRevisionOptions {
   /**
@@ -139,6 +146,18 @@ export async function listChanges(session: Pick<LoreSession, "delta" | "diff">, 
   return { changes, warnings, incomplete };
 }
 
+/**
+ * The size of `path` in `revision`'s tree; with `hash`, the tree's content hash must equal it.
+ * Fails if the path isn't a file there. Exported for tests.
+ */
+export async function treeSize(trees: Pick<RevisionTrees, "node">, revision: string, path: string, hash?: string): Promise<number> {
+  const node = await trees.node(revision, path);
+  if (node === null) throw new Error("the path is not in the revision tree");
+  if (node.kind !== 1) throw new Error("the path is not a file in the revision tree");
+  if (hash !== undefined && node.address.hash !== hash) throw new Error("the revision tree's content hash differs from the change's");
+  return node.size;
+}
+
 export function sdkVersion(): string {
   try {
     const entry = createRequire(import.meta.url).resolve("@lore-vcs/sdk");
@@ -186,9 +205,23 @@ export async function openRevision(target: LoreTarget, options: OpenRevisionOpti
       log(`the temporary clone could not be removed yet (${(e as NodeJS.ErrnoException).code ?? "error"}); ${owner}: ${path}`);
     }
   };
-  const close = options.workDir
+  const removeClone = options.workDir
     ? () => remove(instancePath, "the work directory's owner removes it")
     : () => remove(dir, "delete it by hand");
+  // The size lookups' trees (set once the repository is known). Released before the clone is
+  // removed: an open storage handle holds the clone's files.
+  let trees: RevisionTrees | null = null;
+  let closing: Promise<void> | null = null;
+  const close = () => {
+    closing ??= (async () => {
+      try {
+        await trees?.close();
+      } finally {
+        removeClone();
+      }
+    })();
+    return closing;
+  };
   try {
     const session = target.instance
       ? new LoreSession(target.instance)
@@ -224,17 +257,11 @@ export async function openRevision(target: LoreTarget, options: OpenRevisionOpti
     } catch {
       // A local instance without a server: trees read the local store only.
     }
-    /** The size of `path` in `revision`'s tree; with `hash`, the tree's content hash must equal it. */
-    const sizeAt = (revision: string, path: string, hash?: string) => async (): Promise<number> => {
-      const node = await withRevisionTree(session, { serverUrl: remote, repositoryId: repo.id, revision }, async tree => {
-        const id = await session.treeResolve(tree, path);
-        if (id === null) throw new Error("the path is not in the revision tree");
-        return session.treeNodeInfo(tree, id);
-      }, detail => log(`revision tree release failed (${revision}): ${detail}`));
-      if (node.kind !== 1) throw new Error("the path is not a file in the revision tree");
-      if (hash !== undefined && node.address.hash !== hash) throw new Error("the revision tree's content hash differs from the change's");
-      return node.size;
-    };
+    // One storage handle and tree per revision (both sides), opened by the first size lookup,
+    // released by close() (stage P: before, each lookup opened and closed its own).
+    const sizeTrees = revisionTrees(session, { serverUrl: remote, repositoryId: repo.id }, (revision, detail) => log(`revision tree release failed (${revision}): ${detail}`));
+    trees = sizeTrees;
+    const sizeAt = (revision: string, path: string, hash?: string) => () => treeSize(sizeTrees, revision, path, hash);
     const version = (path: string, address: string, revision: string | null): FileVersion => ({
       path,
       contentId: address,
@@ -285,7 +312,7 @@ export async function openRevision(target: LoreTarget, options: OpenRevisionOpti
       close,
     };
   } catch (e) {
-    close();
+    await close(); // never rejects: the error that made openRevision give up is the one thrown
     throw e;
   }
 }

@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { observeLoreCalls, RevisionOpenError, type LoreCallEvent } from "@lorehub/lore-client";
+import { observeLoreCalls, openRevision, RevisionOpenError, type LoreCallEvent } from "@lorehub/lore-client";
 import { parseRepositoryUrl, serverKey } from "@lorehub/lore-client/server-url";
 import {
   LOCKS_DIR, PROCESSOR_VERSION, WORK_DIR, keyDirSegments, validateStoredReport, type ReportKey, type StoredReport,
@@ -168,6 +168,60 @@ test("live: the size and file budgets stop downloads before they happen", live, 
   assert.deepEqual([one.codes["BB_Exp.uasset"], one.codes["BP_Exp.uasset"], one.codes["Broken.uasset"], one.codes["M_Exp.uasset"]],
     ["diffed", "file_limit", "file_limit", "file_limit"]);
   assert.equal(one.writes, 2, "only the first compared file was downloaded");
+});
+
+test("live, stage P: size() opens one storage handle and tree per side; close releases each once", live, async t => {
+  const id = await revision2();
+  const workDir = join(tempDir(t), "work");
+  mkdirSync(workDir);
+  const counts = new Map<string, { started: number; ok: number; failed: number }>();
+  const previous = observeLoreCalls(e => {
+    const c = counts.get(e.operation) ?? { started: 0, ok: 0, failed: 0 };
+    counts.set(e.operation, c);
+    if (e.phase === "started") c.started++;
+    else if (e.code === 0) c.ok++;
+    else c.failed++;
+  });
+  let report;
+  try {
+    report = await buildJobReport({ url: URL_!, repositoryId: id.repositoryId, revision: id.revision, workDir, maxStoredBytes: 1 << 24, maxHandledFiles: 500, maxFileBytes: 1 << 26 }, () => {});
+  } finally {
+    observeLoreCalls(previous);
+  }
+  const n = (operation: string) => counts.get(operation) ?? { started: 0, ok: 0, failed: 0 };
+  // Four modified .uasset files reach the size check, both sides: eight lookups on two trees.
+  assert.equal(n("revision tree resolve path").ok, 8);
+  assert.equal(n("revision tree node info").ok, 8);
+  assert.deepEqual([n("storage open").ok, n("revision tree load").ok], [2, 2], "one storage handle and tree per side");
+  assert.deepEqual([n("revision tree close").ok, n("storage close").ok], [2, 2], "each released once, by close");
+  for (const op of ["storage open", "revision tree load", "revision tree resolve path", "revision tree node info", "revision tree close", "storage close"]) {
+    assert.equal(n(op).failed, 0, op);
+  }
+  assert.deepEqual(report.files.map(f => f.processing.code ?? f.processing.status),
+    ["removed", "diffed", "removed", "added", "diffed", "added", "handler_error", "handler_unsupported", "no_handler"]);
+});
+
+test("live, stage P: openRevision's close is shared by repeated calls, and size() after it fails without opening anything", live, async t => {
+  const id = await revision2();
+  const workDir = join(tempDir(t), "work");
+  mkdirSync(workDir);
+  const ops: string[] = [];
+  const previous = observeLoreCalls(e => { if (e.phase === "finished" && e.code === 0) ops.push(e.operation); });
+  try {
+    const open = await openRevision({ url: URL_!, revision: id.revision }, { workDir, expectedRepositoryId: id.repositoryId });
+    const change = open.changes.find(c => c.path === "Content/Blueprints/BP_Exp.uasset")!;
+    const sizes = [await change.before!.size!(), await change.after!.size!(), await change.before!.size!()];
+    assert.ok(sizes.every(s => Number.isSafeInteger(s) && s > 40_000), String(sizes)); // BP_Exp is about 49 KB
+    const first = open.close();
+    assert.equal(open.close(), first, "a second call returns the same close");
+    await Promise.all([first, open.close()]);
+    await assert.rejects(change.after!.size!(), /closed/);
+  } finally {
+    observeLoreCalls(previous);
+  }
+  const count = (op: string) => ops.filter(o => o === op).length;
+  assert.deepEqual(["storage open", "revision tree load", "revision tree close", "storage close"].map(count), [2, 2, 2, 2]);
+  assert.equal(count("revision tree resolve path"), 3);
 });
 
 test("live: a worker killed at the wall-clock limit, mid-run, leaves a clean store", live, async t => {

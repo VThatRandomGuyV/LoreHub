@@ -11,7 +11,7 @@ The SDK facts this code relies on are in `docs/lore-sdk-browsing.md`.
 |---|---|
 | `src/sdk.ts` | The only module that calls the SDK. Read calls for browsing were added: repository list, branch list, history with metadata, revision info with metadata, storage and revision-tree handles. |
 | `src/limiter.ts` | Bounds running and queued Lore work and applies the per-request deadline. |
-| `src/tree.ts` | `withRevisionTree`: the storage handle and tree lifecycle for one operation. |
+| `src/tree.ts` | `withRevisionTree`: the storage handle and tree lifecycle for one operation (browsing). `revisionTrees`: one storage handle and tree per revision kept for one opened revision, for `openRevision`'s `size()` lookups, released by its `close()` (stage P). |
 | `src/mirrors.ts` | The data directory lock and the server-owned bare clones. |
 | `src/browse.ts` | `LoreBrowser`: the operations, input validation, the repository name to id map, and error mapping. |
 | `src/errors.ts` | `BrowseError` with a stable `code`, and `OperationAbandoned`. |

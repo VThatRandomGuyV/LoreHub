@@ -9,8 +9,9 @@
  *                 any content is downloaded)
  *   report.json in the work directory
  *
- * Removing the clone at the end is best effort (openRevision's close never throws): on
- * Windows it races Lore's index write, and the parent removes the whole work directory after
+ * Releasing the size lookups' revision trees and removing the clone at the end are best
+ * effort (openRevision's close never rejects): on Windows, removing the clone races Lore's
+ * index write, and the parent removes the whole work directory after
  * this process has exited. The worker's environment is an allow-list and its stdout and
  * stderr are pipes the parent drains (produce.ts).
  */
@@ -37,7 +38,7 @@ export async function buildJobReport(job: WorkerJob, log: (line: string) => void
     }
     return report;
   } finally {
-    open.close();
+    await open.close();
   }
 }
 
