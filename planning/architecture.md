@@ -112,3 +112,6 @@ Head `122f2d8`: direct interrupted event restricted to publishing; R0 alone inte
 
 ## PR #19 — Stage 3 review (2026-12-05)
 Stage 2 is merged at main `8ee84de`. PR #19 `f6cd4b2` is Stage 3 only: separate synchronous SQLite adapter, BEGIN IMMEDIATE, shared lifecycle and claim logic, CAS, STRICT schema, WAL/FULL, migrations and backup CLI. Keep architecture; resolve F046–F049. No API/runner/web integration or Stage 4 authorization.
+
+## PR #19 — Second review (2026-12-05)
+PR #19 revised head `5d40ca1`; main remains `8ee84de`. Scope and synchronous shared lifecycle boundary unchanged. Backup now exclusively creates private 0600 temporary file, uses hard-link commit point, reports post-publication problems and durability; F046 and normal F047 paths resolved. F050: publish must bind to verified file in a trusted directory/private staging boundary. F048 preflight exact schema comparison still has SQL LIKE wildcard bypass. F049 controlled paired races accepted. No Stage 4 authorization.

@@ -90,3 +90,6 @@ F043–F045 resolved at source level, I3 corrected to approved read-only admissi
 
 ## PR #19 — Stage 3 review (2026-12-05)
 PR #19 reports owner acceptance of I1–I12 (I3 read-only, I10 HTTP 429 deferred to Stage 4) and Stage 3 authorization, not separately inspected. Recommend D1–D6, D8–D10 subject to F046–F048, supported patched Node and one production writer. D7 requires targeted competing-call tests or explicit owner acceptance of narrower A33.9. No new owner approval inferred.
+
+## PR #19 — Second review (2026-12-05)
+Recommend N1 (explicit published-with-problems result/exit 4) subject to F050, N2 (strict schema equality and known statistics tolerance) subject to literal filter correction F048, N3 (14 paired races, forced orders and default 20 rounds) accepted as reviewer recommendation; timing-dependent overlap/winner coverage is an acknowledged test portability risk. D7 acceptance gap resolved at source level; prior D1–D6/D8–D10 recommendations stand subject to owner approval. Require explicit trusted backup directory assumptions, no hostile filesystem sandbox. No owner approval inferred.

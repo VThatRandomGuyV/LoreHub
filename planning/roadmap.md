@@ -103,3 +103,6 @@ Main `b15de55`, PR #18 sole open PR at `122f2d8`, 2 commits, 23 files, REST merg
 
 ## PR #19 — Stage 3 review (2026-12-05)
 PR #18 merged `8ee84de`; PR #19 sole open PR at `f6cd4b2`, Stage 3 scope passes. Changes requested F046–F048; F049 concurrent acceptance gap. Re-review after corrections, owner merge and separately authorized Stage 4 only. Actual filesystem recovery, spool/HTTP, publisher, status, remote runner, discovery, retention, target host, auth/TLS, real data and criterion 28 remain separate gates.
+
+## PR #19 — Second review (2026-12-05)
+PR #19 revised `5d40ca1`, main `8ee84de`. F046/F049 resolved; F047 normal paths resolved. Changes requested for narrow F048 schema filter and F050 verified backup publication. No additional scheduler feature or Stage 4 work requested. Owner merge and separate authorization only after review; previous deployment and recovery gates unchanged.
