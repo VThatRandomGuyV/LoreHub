@@ -26,8 +26,10 @@
  * Cleanup (ownership.ts, review finding F037): generator processes are always stopped and
  * awaited before anything is removed. A report store is kept, never deleted, when a
  * generator exited 4 (it kept a lock or work directory because its worker may still run),
- * ended by a signal or an exception, or left anything in `.locks` or `.work`. Kept paths are
- * printed and listed under "kept", and the script exits 4.
+ * ended by a signal or an exception, or left anything in `.locks` or `.work`; `generate`
+ * then also keeps the probe's output directory, which that worker may still write to. The
+ * keep is decided as soon as the generator returns, before its output is parsed. Kept paths
+ * are printed and listed under "kept", and the script exits 4.
  *
  * Fault injection, only to check that cleanup: LOREHUB_MEASURE_FAULT=loaded makes
  * `concurrent` throw one second into its loaded phase, while generators run.
@@ -186,6 +188,11 @@ async function generate() {
         throw e;
       }
       const endedAt = Date.now();
+      // Ownership first, before anything below can throw: on exit 4 the worker (the probe) may
+      // still run and still write to the store and to the probe's output file.
+      if (code === EXIT.cleanupIncomplete) {
+        keepStore = `run ${i + 1} exited 4: the generator kept its lock or work directory (its worker may still run)`;
+      }
       const records = existsSync(out) ? readFileSync(out, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
       const w = records[records.length - 1];
       const path = /^published (.+?) \(generation/.exec(published)?.[1];
@@ -199,15 +206,15 @@ async function generate() {
         worker: w ?? null,
         log: code === 0 ? undefined : lines.slice(-8),
       });
-      rmSync(out, { force: true });
-      if (code === EXIT.cleanupIncomplete) {
-        keepStore = `run ${i + 1} exited 4: the generator kept its lock or work directory (its worker may still run)`;
+      if (keepStore) {
         progress("a run exited 4; no further runs");
         break;
       }
+      rmSync(out, { force: true }); // the worker has exited: nothing writes to it any more
     }
   } finally {
-    kept = releaseOwned([{ path: store, keep: keepStore, reportStore: true }, { path: dirname(out) }]);
+    // The probe directory follows the store: a worker that may still run may still write there.
+    kept = releaseOwned([{ path: store, keep: keepStore, reportStore: true }, { path: dirname(out), keep: keepStore }]);
   }
   return { command: "generate", environment: environment(), limits, runs: results, kept };
 }

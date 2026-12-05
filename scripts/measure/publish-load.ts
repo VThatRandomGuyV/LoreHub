@@ -13,7 +13,7 @@
  * release. Modes:
  *
  *   inline   all of it on the main thread (what a naive result route would do)
- *   thread   all of it in a worker_threads Worker; the main thread only awaits a message
+ *   thread   all of it in a worker_threads Worker; the main thread awaits its result and its exit
  *
  * Meanwhile the main thread runs a 1 ms timer and records how late each tick fires: the
  * longest pause a browser request on the same event loop would see. Timer resolution is
@@ -144,9 +144,17 @@ try {
       const work = mode === "inline"
         ? () => publishOne(job)
         : () => new Promise<Done>((resolve, reject) => {
+          // Settles only on the thread's exit: a message alone does not mean the thread is done,
+          // and a thread that exits without one (or with an error) is a failure, not a hang.
           const w = new Worker(new URL(import.meta.url), { workerData: job });
-          w.once("message", resolve);
-          w.once("error", reject);
+          let done: Done | null = null;
+          let error: unknown = null;
+          w.once("message", (m: Done) => { done = m; });
+          w.once("error", e => { error = e; });
+          w.once("exit", code => {
+            if (done && !error && code === 0) resolve(done);
+            else reject(error ?? new Error(`publisher thread exited ${code} without a result`));
+          });
         });
       results.push({ run, mode, ...(await measured(work)) });
     }

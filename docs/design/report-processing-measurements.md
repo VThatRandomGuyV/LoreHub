@@ -9,6 +9,11 @@ the event loop, Synthetic) and section 9 (measurement scripts no longer delete
 what a surviving process may own); "What was not measured" moves to 8.4 and
 gains items. Sections 2–8.2 are unchanged from the first revision.
 
+Revision 3 (second review): `pipeline.ts generate` also keeps the probe's
+output directory on exit 4, deciding the keep before parsing anything;
+`publish-load.ts` waits for each thread's exit. Both re-verified (sections
+8.3 and 9).
+
 ## 1. Setup and how to reproduce
 
 | Label | What it is |
@@ -280,6 +285,11 @@ Findings:
    and module loading) and its heap to the API process. A long-lived
    publisher thread would avoid the start-up; not measured.
 
+Revision 3 changed the thread mode to settle only on the thread's `exit`
+(rejecting an exit without a result) and reran 3 runs at 15 MiB: Windows
+inline median 183 ms pause (max 203), thread 15–16 ms (timer resolution);
+Linux inline median 171 ms (max 232), thread 1–3 ms. Same picture.
+
 Not measured here: concurrent browsing during publication, the upload itself
 (streaming to the spool file and hashing), the forbidden-string scan, a
 long-lived publisher thread, and real report shapes (the events are invented;
@@ -323,7 +333,11 @@ Corrections (all in `scripts/measure/`; production code unchanged):
   kept; a caller's keep honoured; a plain directory removed).
 - `pipeline.ts generate`: an exit 4 or an exception keeps the store and stops
   further runs; a failing `browse-once` keeps its data directory. New
-  `--timeout-s` (the generator's wall clock) for testing.
+  `--timeout-s` (the generator's wall clock) for testing. Revision 3: the
+  probe's output directory, which the worker (`worker-probe.ts`) writes, is
+  kept with the store, and the keep is decided as soon as `generateReport`
+  returns, before its output is read or parsed. Revision 2 removed that
+  directory even after an exit 4.
 - `pipeline.ts concurrent`: on any error, it first stops starting
   generations, then **waits for every generator process to exit**, then
   closes the browser, then applies the rule above. A generator that exits 4
@@ -345,6 +359,8 @@ worker ignores the kill for 120 s):
 | `concurrent`, injected fault, workers survive (`--timeout-s 2`) | waited 33 s for both generators (each exit 4); both stores kept with lock and work directory; exit 1 | not run |
 | Happy paths: `generate`, `concurrent`, `browse`, `claim-sqlite`, `cleanup-race` | all exit 0, `kept` empty | all exit 0, `kept` empty |
 | Left in the temp directory afterwards | only the kept stores (removed by hand after the workers had gone) | only the kept store |
+| Revision 3: `generate --runs 3 --timeout-s 2`, worker survives | exit 4, 1 run; store (lock and work directory) **and probe directory** kept; no node process left (Windows ends the worker with its parent); removed by hand | exit 4; store and probe directory kept; the worker (found by `ps`) still alive at the script's exit; both removed only after it exited |
+| Revision 3: happy paths | `generate` exit 0, `kept` empty; `publish-load` exit 0; nothing left | `generate` and `publish-load` exit 0; nothing left |
 
 Notes:
 
@@ -352,9 +368,12 @@ Notes:
   error is rethrown after cleanup; kept stores are still listed on stderr and
   set the exit code only when nothing else failed. Check stderr for
   `[measure] kept`.
-- The verification harness for the Linux run (a shell script outside the
-  repository) failed to read the surviving worker's pid, which the generator
+- The revision 2 verification harness for the Linux run (a shell script
+  outside the repository) failed to read the surviving worker's pid, which the generator
   logs into the JSON, not stderr. It therefore deleted the kept store while
   that worker was still alive (blocked in a wait, writing nothing), and the
   worker exited on its own afterwards. That was the harness's mistake, not the
-  script's; the script kept the store as designed.
+  script's; the script kept the store as designed. The revision 3 harness
+  found the worker with `ps` (today's generator writes no owner record in
+  its work directory; that record is part of the proposed runner, design
+  section 11) and waited for it to exit before removing anything.
