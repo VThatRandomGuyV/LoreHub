@@ -95,11 +95,20 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
 
 ## Migrations
 
-- `PRAGMA application_id` marks the file (0x4C484A42). A store refuses, **before writing
-  anything** (switching to WAL changes the header): a database with other tables and no LoreHub
-  id, another application id, a LoreHub file without its migration record, a version this code
-  does not know (a newer LoreHub: there is no downgrade), and a recorded migration whose SQL
-  checksum differs from the code's (released migrations are never edited).
+- `PRAGMA application_id` marks the file (0x4C484A42). Only a file with **no schema object of
+  any kind** (table, view, index or trigger), no application id and no `user_version` counts as
+  new. Anything else must be a complete LoreHub job store, or the store refuses it **before
+  writing anything** (switching to WAL changes the header) (F048):
+  - no LoreHub id: any schema object (a view-only database included) or a `user_version`;
+  - another application id;
+  - a LoreHub file without its migration record, or with an empty one;
+  - a version this code does not know (a newer LoreHub: there is no downgrade);
+  - a recorded migration whose SQL checksum differs from the code's (released migrations are
+    never edited);
+  - a schema that differs from the one its recorded migrations create: the migrations are
+    replayed once in an in-memory database and the two `sqlite_schema` listings compared, so an
+    added, dropped or changed table, view, index or trigger is refused. `sqlite_stat*` tables
+    (statistics from `ANALYZE`) are ignored.
 - Each pending migration runs in its own `BEGIN IMMEDIATE` transaction together with its
   record, after re-reading the version under the lock (so two processes opening a new file don't
   both migrate). A failing or interrupted migration leaves the previous version intact (tested
@@ -128,17 +137,37 @@ online, consistent copy with `VACUUM INTO` (§14.2). It is safe while the API ru
 reads one snapshot and WAL readers do not block the writer.
 
 1. The target must not exist; an existing file, even an empty one, is refused and left alone.
-2. The copy is written to `<target>.tmp-<random>` in the target's directory, fsynced, then opened
-   and checked: `integrity_check`, `foreign_key_check`, the LoreHub application id, and the same
-   schema version as the source.
-3. It is hard-linked to the target name (atomic, and refused if the name appeared meanwhile), the
-   temporary name is removed, and on POSIX the directory is synced. On any failure nothing is
-   left at the target. File systems without hard links (FAT, some network shares) are refused
-   rather than renamed over.
+2. `<target>.tmp-<random>` is created in the target's directory, exclusively and empty, with mode
+   0600 on POSIX (set with `fchmod`, so the umask can't widen it), **before** `VACUUM INTO` writes
+   to it. The backup holds the same job metadata as the 0600 store; without this, `VACUUM INTO`
+   creates its file with the umask's mode (0644 under umask 0022) (F046).
+3. `VACUUM INTO` fills it. It is fsynced, then opened and checked: `integrity_check`,
+   `foreign_key_check`, the complete LoreHub schema (as in Migrations) and the same schema
+   version as the source.
+4. **Publication, the commit point** (F047): the file is hard-linked to the target name. The link
+   is atomic and never replaces an existing name (a name that appeared meanwhile is refused and
+   left alone). File systems without hard links (FAT, some network shares) are refused rather
+   than renamed over.
+5. The temporary name is removed, and on POSIX the directory is fsynced.
+
+What a failure means depends on which side of the commit point it happens (F047):
+
+- **Before publication** the backup throws, nothing is at the target, and the temporary file is
+  removed — only while it is still the file this backup created (same inode); a name that now
+  points to another file is left alone, and the error says so.
+- **After publication** the backup exists under its name and is never removed again: nothing
+  after the link deletes a target, so another process's file is never touched. A later failure
+  does not throw. It is returned in `problems`: the temporary name could not be removed (it is a
+  second name of the same backup), or the directory sync failed, which sets `durability` to
+  `"unconfirmed"` (the file's contents were synced before the link, but its name might not
+  survive a power loss). Windows has no directory sync; there the name relies on NTFS's metadata
+  journal and `durability` is `"synced"` once the file was synced and linked.
 
 The source is not migrated, and a missing source is refused (not created). The command prints
-one JSON line: path, bytes, schema version and row counts. Exit codes: 0 backed up, 1 failed,
-2 usage.
+one JSON line exactly when the backup was published: path, bytes, schema version, row counts,
+`durability` and `problems`. Exit codes, as the report generator's: 0 published and synced,
+1 failed (nothing published), 2 usage, 4 published with problems (printed as warnings; the
+backup is valid).
 
 **Restore**, with the API stopped: move the database file and its `-wal` and `-shm` files
 away, copy the backup to the database's path, start the API. The report store is not in the job
@@ -157,9 +186,10 @@ assertions; they get their store from `packages/jobs/test/harness.ts` (default: 
 | `stage2-pure.sqlite.test.ts` | A33.9 for A33.1, A33.4–A33.8, A34.1, A34.12, A34.14: imports `transitions`, `idempotency` and `recovery.test.ts` with the SQLite harness. Every transition and admission those tests compute through `step()` and `admit()` is also run through a fresh SQLite store seeded with the test's job, and must give the same result (job, row, answer, history, or the same error) and the same stored job, history and attempt records. The few inputs a store can't receive (an invalid time, a malformed generation or token hash the store draws itself, test ids that are not row ids, R0 on a publishing job without disk observations) are skipped by name, and a test checks that only those are. |
 | `stage2-store.sqlite.test.ts` | The JobStore contract tests (`store.test.ts`) on SQLite: enqueue, claim order and scope, T15, atomicity, rule E on reads and in the sweep, history, read-only admission, start-up and the F044 recovery protocol against the mock disk. |
 | `stage2-property.sqlite.test.ts` | A33.2 (10,000 random sequences) and A33.3 (3,000 + 1,000) on SQLite; each A33.2 sequence is also run on the in-memory store and the two traces (every answer; each job's final state, history and attempt records) must be equal. Takes about 5 minutes on the Windows test machine; `JOBS_PROPERTY_SEQUENCES` and `JOBS_DETERMINISM_SEQUENCES` change the counts. |
+| `races.test.ts` | A33.9 under competing transactions (F049): for 14 scenarios, two processes make conflicting calls on one file at the same instant, and the answers and the whole final state must equal the in-memory reference in one of the two serial orders. Scenarios: cancel vs result commit, the same result twice, two digests for one attempt, heartbeat vs cancel, claim vs cancel, two claims of one job, the same key and two keys enqueued, the old runner's result vs the reclaim, stale vs current token after a reclaim, heartbeat vs sweep at `leaseExpiresAt`, heartbeat vs a claim 1 ms before it, result vs a claim at it, admission vs cancel. Each runs 20 rounds (`JOBS_SQLITE_RACE_ROUNDS`) with the racers' start staggered by up to ±0.5 ms and their roles swapped, plus once in each forced order; the file checks that calls overlapped and that each order won some rounds. |
 | `multiprocess.test.ts` | On a database file, with child processes: opening a store and taking a backup while another process holds the file exclusively (they wait; past the timeout they fail and change nothing); A33.9's "two processes": 600 calls alternated between two processes, every answer and the state every 25 calls equal to the in-memory reference; concurrent claims (4 claimers and a canceller on 240 jobs: no job claimed twice, every job ends once, histories are chains); a process killed inside the claim transaction after rule E wrote (nothing remains, and a process waiting for the lock goes on); a process killed inside a migration; and `JOBS_SQLITE_KILLS` (default 12) processes killed at random points of a 5,000-call stream, where the file must equal the reference state after the last acknowledged call or after the call in flight (or, for a restart in flight, after R0 and any number of its R2 completions, each its own transaction). |
-| `schema.test.ts` | Pragmas, the application id, migration records and checksums, refusals (another database, another id, not a database, a newer version, an edited migration; another database and a non-database file are checked to be byte-for-byte unchanged), rollback of a failing migration, constraints and triggers, indexes used by the claim and the sweep (query plans), the compare-and-set, re-entrancy, a throwing clock, corrupt rows, ids, the busy timeout, the Node floor and the package boundary. |
-| `backup.test.ts` | A copy equal to the source and usable as a store; `store.backup()`; refusals (existing target, missing or foreign source, missing directory) leaving nothing behind; a consistent copy taken while another process writes; R0 on a restored copy; the CLI's output and exit codes. |
+| `schema.test.ts` | Pragmas, the application id, migration records and checksums, refusals (another database, a view-only database, a `user_version`-only file, another id, not a database, a marked file with an empty or deleted migration record, a newer version, an edited migration, a schema with an object added, dropped or changed; all but the other-id, newer-version and edited-migration cases are checked byte-for-byte unchanged, and the F048 cases also check that no WAL was created), statistics tables tolerated, rollback of a failing migration, constraints and triggers, indexes used by the claim and the sweep (query plans), the compare-and-set, re-entrancy, a throwing clock, corrupt rows, ids, the busy timeout, the Node floor and the package boundary. |
+| `backup.test.ts` | A copy equal to the source and usable as a store; `store.backup()`; refusals (existing target, missing or foreign source, missing directory) leaving nothing behind; a consistent copy taken while another process writes; R0 on a restored copy; the CLI's output and exit codes. F046 (POSIX, umask 0022): the temporary file is empty and 0600 before `VACUUM INTO`, and backups by all three entry points are 0600. F047, with a test-only fault hook (`setBackupFault`): a failure at each step before the link throws and leaves nothing; another process's file appearing at the target or replacing the temporary name is left untouched; failures after the link return a valid published backup with its problems. `apps/cli/test/jobs-backup.test.ts`: exit 4 and the JSON line for a backup published with problems. |
 
 Kills are `SIGKILL` on POSIX and `TerminateProcess` on Windows; no cleanup runs in the child.
 
