@@ -131,7 +131,11 @@ test("the conservative lease: heartbeats answered 503 never renew it; at its end
 });
 
 test("resends stop when the next one would fall after the lease; the attempt is discarded", async t => {
-  const { api, r } = await setup(t, { result: [{ status: 503, body: { code: "busy" }, headers: { "retry-after": "2" } }], heartbeat: [{ status: 503 }] }, { leaseMs: 1800 });
+  // Heartbeats renew until the result is sent (however long the worker takes), never afterwards.
+  const { api, r } = await setup(t, {
+    result: [{ status: 503, body: { code: "busy" }, headers: { "retry-after": "2" } }],
+    heartbeat: [() => (api.callsOf("result").length ? { status: 503 } : OK_HEARTBEAT)],
+  }, { leaseMs: 1800 });
   const ended = await r.event("ended");
   assert.equal(ended.outcome, "discarded");
   assert.match(ended.reason, /lease/);

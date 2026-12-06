@@ -4,12 +4,12 @@
 // token file, and on Linux the real runner child's /proc view (A36.1, A36.2).
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hashToken, systemClock } from "@lorehub/jobs";
 import { WINDOWS_SPAWN_ADDS, WORKER_ENVIRONMENT } from "../../../cli/src/report/worker-environment.ts";
-import { RUNNER_ENVIRONMENT, SUPERVISED_TOKEN_FILE, runnerEnvironment } from "../../src/processing/supervisor.ts";
+import { BoundedLines, MAX_LINE, RUNNER_ENVIRONMENT, RunnerSupervisor, SUPERVISED_TOKEN_FILE, descendants, parseProcStat, runnerEnvironment, type SupervisorOptions } from "../../src/processing/supervisor.ts";
 import { SERVERS } from "../report-fixtures.ts";
 import { POSIX, call, harness, until, REV } from "./harness.ts";
 
@@ -30,7 +30,7 @@ const starts = (config: string) => {
   return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).length : 0;
 };
 
-async function supervised(t: Parameters<typeof harness>[0], fixture: object, over: { parentEnv?: NodeJS.ProcessEnv; restartBackoffMs?: number[]; stopWaitMs?: number; script?: string } = {}) {
+async function supervised(t: Parameters<typeof harness>[0], fixture: object, over: { parentEnv?: NodeJS.ProcessEnv; restartBackoffMs?: number[]; stopWaitMs?: number; script?: string } & Pick<SupervisorOptions, "killWaitMs" | "signal" | "treeKill"> = {}) {
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const outer = mkdtempSync(join(tmpdir(), "lorehub-supervised-"));
@@ -39,7 +39,13 @@ async function supervised(t: Parameters<typeof harness>[0], fixture: object, ove
   const config = runnerFiles(outer, fixture);
   const h = await harness(t, {
     supervise: { config },
-    processing: { claimWaitMs: 500, supervisor: { script: over.script ?? FIXTURE, restartBackoffMs: over.restartBackoffMs ?? [100], stopWaitMs: over.stopWaitMs ?? 30_000, ...(over.parentEnv && { parentEnv: over.parentEnv }) } },
+    processing: {
+      claimWaitMs: 500,
+      supervisor: {
+        script: over.script ?? FIXTURE, restartBackoffMs: over.restartBackoffMs ?? [100], stopWaitMs: over.stopWaitMs ?? 30_000, ...(over.parentEnv && { parentEnv: over.parentEnv }),
+        ...(over.killWaitMs !== undefined && { killWaitMs: over.killWaitMs }), ...(over.signal && { signal: over.signal }), ...(over.treeKill && { treeKill: over.treeKill }),
+      },
+    },
   });
   return { h, config };
 }
@@ -170,4 +176,163 @@ test("Linux: the real runner child's /proc cmdline and environ hold neither the 
   assert.ok(!cmdline.includes(token) && !environ.includes(token));
   assert.ok(!environ.split("\0").some(v => v.startsWith("NODE_OPTIONS=")));
   assert.ok(cmdline.includes("--supervised"));
+});
+
+// ---------------------------------------------------------------- F060: a forced stop, verified
+
+/** Linux: the process's stat from /proc (null: gone). */
+function procStat(pid: number) {
+  try {
+    return parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return null;
+  }
+}
+/** Whether a process has exited: on Linux gone from /proc or a zombie, elsewhere signal 0 says ESRCH. */
+function hasExited(pid: number): boolean {
+  if (process.platform === "linux") {
+    const stat = procStat(pid);
+    return stat === null || stat.state === "Z" || stat.state === "X";
+  }
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+/** Kills what a test left (best effort). */
+function killLeft(pids: number[]): void {
+  for (const pid of pids) {
+    if (POSIX) for (const target of [-pid, pid]) try { process.kill(target, "SIGKILL"); } catch { /* gone */ }
+    else try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+  }
+}
+
+/** A supervised real runner whose fake worker blocks (it never sees the IPC disconnect) and that blocks itself when stdin ends. */
+async function stuckRunner(t: Parameters<typeof harness>[0], over: Parameters<typeof supervised>[2] = {}) {
+  const { h, config } = await supervised(t, { mode: "real", worker: "stuck", pids: true, blockOnStop: true }, { stopWaitMs: 1000, killWaitMs: 5000, ...over });
+  const runnerDir = join(config, "..");
+  const job = await h.admin.enqueue();
+  await until(() => existsSync(join(runnerDir, "pids.log")) && readFileSync(join(runnerDir, "pids.log"), "utf8").includes("blocked"), "the worker to block", 30_000);
+  const worker = Number(/worker ([0-9]+)/.exec(readFileSync(join(runnerDir, "pids.log"), "utf8"))![1]);
+  const runner = h.api.supervisor!.stats().pid!;
+  t.after(() => killLeft([worker, runner]));
+  assert.equal((await h.admin.job(job.id)).job.state, "running");
+  return { h, runnerDir, worker, runner };
+}
+
+test("F060: an unresponsive runner whose real worker leads its own process group and ignores the IPC disconnect: the forced stop kills both and verifies it; the lock and work directory stay", async t => {
+  const { h, runnerDir, worker, runner } = await stuckRunner(t);
+  if (POSIX) {
+    const stat = procStat(worker);
+    if (stat) assert.deepEqual([stat.pgrp, stat.ppid], [worker, runner], "the worker leads its own group, so SIGKILL to the runner's group alone would miss it");
+  }
+  const started = Date.now();
+  await h.api.stop();
+  const stats = h.api.supervisor!.stats();
+  assert.equal(existsSync(join(runnerDir, "blocked.log")), true, "the runner was unresponsive (blocked when stdin ended)");
+  assert.equal(stats.held, null, "the kill was verified");
+  assert.equal(stats.state, "stopped");
+  assert.ok(Date.now() - started < 15_000);
+  await until(() => hasExited(worker) && hasExited(runner), "both to be gone", 5000);
+  // A kill outright: the runner could not release its work root or remove the attempt's directory.
+  const work = join(runnerDir, "work");
+  const left = readdirSync(work);
+  assert.ok(left.includes("runner.lock"), "the lock stays until an operator removes it");
+  assert.equal(left.filter(n => n.endsWith(".owner.json")).length, 1, "the owner record stays");
+  assert.equal(left.filter(n => /^[0-9a-f]{32}$/.test(n)).length, 1, "the work directory stays");
+});
+
+test("F060 (Linux): a worker group that survives the forced stop fails closed: held, with its pid, never restarted", { skip: process.platform !== "linux" }, async t => {
+  let runnerPid = 0;
+  // Every SIGKILL to a group but the runner's is lost: the worker's group survives (frozen).
+  const signal = (target: number, sig: NodeJS.Signals) => {
+    if (sig === "SIGKILL" && target < 0 && target !== -runnerPid) return;
+    process.kill(target, sig);
+  };
+  const { h, worker, runner } = await stuckRunner(t, { signal, killWaitMs: 1000 });
+  runnerPid = runner;
+  await h.api.stop();
+  const stats = h.api.supervisor!.stats();
+  assert.match(stats.held ?? "", new RegExp(`worker process pid ${worker} \\(group ${worker}\\) still runs`));
+  assert.equal(hasExited(worker), false, "the survivor is reported, not hidden");
+  assert.equal(stats.state, "stopped");
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(h.api.supervisor!.stats().starts, 1, "not restarted");
+});
+
+test("F060: a runner that survives the forced stop fails closed: held, never restarted", async t => {
+  const { h, config } = await supervised(t, { mode: "deaf" }, { stopWaitMs: 300, killWaitMs: 500, signal: () => {}, treeKill: async () => {} });
+  await until(() => h.api.supervisor!.stats().state === "running" && starts(config) === 1, "the runner to run (the fixture loaded)");
+  const runner = h.api.supervisor!.stats().pid!;
+  t.after(() => killLeft([runner]));
+  await h.api.stop();
+  const stats = h.api.supervisor!.stats();
+  assert.match(stats.held ?? "", new RegExp(`the runner \\(pid ${runner}\\) has not exited`));
+  assert.equal(hasExited(runner), false);
+  assert.equal(starts(config), 1);
+});
+
+test("F060 (unit): descendants by parent pid, zombies left out; /proc stat with spaces and parentheses in the command", () => {
+  assert.deepEqual(parseProcStat("42 (node (x) y) S 7 42 42 0"), { pid: 42, state: "S", ppid: 7, pgrp: 42 });
+  const table = [
+    { pid: 10, state: "S", ppid: 1, pgrp: 10 },  // the runner
+    { pid: 11, state: "S", ppid: 10, pgrp: 11 }, // its worker, its own group
+    { pid: 12, state: "S", ppid: 11, pgrp: 11 }, // the worker's child
+    { pid: 13, state: "Z", ppid: 10, pgrp: 13 }, // an exited worker
+    { pid: 20, state: "S", ppid: 1, pgrp: 20 },  // unrelated
+    { pid: 21, state: "S", ppid: 20, pgrp: 10 }, // unrelated, though in the runner's group by number
+  ];
+  assert.deepEqual(descendants(table, 10).map(p => p.pid), [11, 12]);
+});
+
+// ---------------------------------------------------------------- F061: spawn failures, bounded lines
+
+describe("F061: a runner child that can't be started", () => {
+  const cases: Array<[string, string]> = [
+    ["the spawn's error is emitted (no such executable): no exit event follows", join(process.cwd(), `no-such-node-${process.pid}`)],
+    ["the spawn throws (a path with a NUL byte)", "no\0node"],
+  ];
+  for (const [what, execPath] of cases) {
+    test(`${what}: settled once per start, restarted with the backoff, and a stop is immediate`, async () => {
+      const lines: Array<{ level: string; message: string }> = [];
+      const supervisor = new RunnerSupervisor({
+        name: "s", config: "runner.config.json", api: "http://127.0.0.1:9", token: "0".repeat(64), execPath, restartBackoffMs: [100], stopWaitMs: 30_000,
+        log: (level, _fields, message) => { lines.push({ level, message }); },
+      });
+      supervisor.start();
+      await until(() => supervisor.stats().starts >= 3, "two starts again", 5000);
+      const stats = supervisor.stats();
+      assert.equal(stats.held, null);
+      assert.equal(stats.pid, null);
+      assert.ok(stats.lastExit?.error, "the spawn error is recorded");
+      const started = Date.now();
+      await supervisor.stop();
+      assert.ok(Date.now() - started < 1000, "nothing to wait for");
+      await new Promise(r => setTimeout(r, 400));
+      const after = supervisor.stats();
+      assert.equal(after.state, "stopped");
+      const failed = lines.filter(l => l.message === "the supervised runner could not be started").length;
+      const restarts = lines.filter(l => l.message === "starting the supervised runner again").length;
+      assert.equal(failed, after.starts, "exactly one settlement per start");
+      assert.ok(restarts === failed || restarts === failed - 1, `one restart per failure (${restarts}/${failed})`);
+      assert.equal(lines.filter(l => l.message.includes("exited; restarting")).length, 0);
+      await new Promise(r => setTimeout(r, 300));
+      assert.equal(supervisor.stats().starts, after.starts, "no start after the stop");
+    });
+  }
+});
+
+test("F061 (unit): the runner's output is split into lines without holding more than the limit", () => {
+  const got: string[] = [];
+  const lines = new BoundedLines(10, line => got.push(line));
+  lines.push("abc");
+  lines.push("defghijklmnop");
+  lines.push("qrs\nxyz\r\n0123456789\n");
+  lines.push("x".repeat(5_000_000));
+  lines.push("tail\nlast");
+  lines.end();
+  assert.deepEqual(got, ["abcdefghij…", "xyz", "0123456789", "xxxxxxxxxx…", "last"]);
+  assert.equal(MAX_LINE, 2048);
 });

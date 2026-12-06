@@ -9,16 +9,22 @@
  *   `<generation>.owner.json` (this runner's pid, then the worker's once it runs). The record is
  *   written before the directory is made and before the worker is started, and removed after the
  *   directory: so a directory without a record was not made by this code.
- * - **Leftovers at start.** A work directory whose worker is gone is removed. One whose worker
- *   still runs (or might: an unknown pid, an unreadable record, another host, no record) is kept
- *   and reported, and the runner refuses to claim (fail closed). Only the runner removes a work
+ * - **Leftovers at start (F062).** A work directory is removed only when its owner record is
+ *   complete and valid (every field of the right type; pids positive safe integers), names this
+ *   host, and its worker is known to be gone (signal 0 answered ESRCH), or no worker was ever
+ *   started (no pid recorded and no directory, which is made before the worker starts). Anything
+ *   else is kept and reported, and the runner refuses to claim (fail closed): a record that is
+ *   unreadable, not JSON, `null`, incomplete or of the wrong types; a pid that is not a positive
+ *   safe integer; another host; a directory without a record; a link or a file where a directory
+ *   or record belongs; a worker that still runs; and a liveness check that fails in any other way
+ *   (EPERM counts as alive, any other error as unknown). Only the runner removes a work
  *   directory, and only after its worker has exited (section 11, M§7).
  *
- * A pid is "alive" when signal 0 reaches it or is refused (EPERM). A reused pid therefore keeps a
- * leftover (fail closed), never the other way round.
+ * The pid is the process identity: a reused pid looks alive and keeps a leftover (fail closed),
+ * never the other way round. Entries whose names are not a runner's are never touched.
  */
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -36,24 +42,33 @@ export class WorkRootRefusedError extends Error {
   }
 }
 
+/** Whether a process exists: `gone` only when the OS says so (ESRCH); `unknown` when it can't tell. */
+export type Liveness = "alive" | "gone" | "unknown";
+
 export interface ProcessEnvironment {
   pid: number;
   hostname: string;
-  isAlive(pid: number): boolean;
+  liveness(pid: number): Liveness;
 }
 
-export const defaultEnvironment: ProcessEnvironment = {
-  pid: process.pid,
-  hostname: hostname(),
-  isAlive(pid: number) {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code === "EPERM";
-    }
-  },
-};
+/** Signal 0: delivered or refused (EPERM) → alive; ESRCH → gone; anything else → unknown. */
+export function processLiveness(pid: number): Liveness {
+  if (!isPid(pid)) return "unknown";
+  try {
+    process.kill(pid, 0);
+    return "alive";
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "ESRCH" ? "gone" : code === "EPERM" ? "alive" : "unknown";
+  }
+}
+
+export const defaultEnvironment: ProcessEnvironment = { pid: process.pid, hostname: hostname(), liveness: processLiveness };
+
+/** A pid as a record may hold it: a positive safe integer (never 0 or negative, which signal groups). */
+export function isPid(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+}
 
 interface LockRecord { pid: number; hostname: string; startedAt: string; token: string }
 
@@ -63,10 +78,37 @@ export interface OwnerRecord { runnerPid: number; hostname: string; startedAt: s
 /** A work directory kept at start, and why. */
 export interface Leftover { generation: string; path: string; reason: string }
 
-export interface WorkDirectory { generation: string; dir: string; ownerPath: string }
+export interface WorkDirectory { generation: string; dir: string; ownerPath: string; owner: OwnerRecord }
 
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"));
+}
+
+const JOB_ID = /^[1-9][0-9]{0,15}$/;
+const OWNER_KEYS = ["runnerPid", "hostname", "startedAt", "workerPid", "jobId"].sort().join();
+
+/** Parses an owner record strictly. A string: why it is not a valid record (the directory is then kept). */
+export function parseOwnerRecord(value: unknown): OwnerRecord | string {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "it is not a JSON object";
+  const o = value as Record<string, unknown>;
+  if (Object.keys(o).sort().join() !== OWNER_KEYS) return "its fields are not those of an owner record";
+  if (!isPid(o.runnerPid)) return "its runnerPid is not a positive integer";
+  if (typeof o.hostname !== "string" || o.hostname.length === 0) return "its hostname is not a name";
+  if (typeof o.startedAt !== "string" || Number.isNaN(Date.parse(o.startedAt))) return "its startedAt is not a time";
+  if (o.workerPid !== null && !isPid(o.workerPid)) return "its workerPid is neither null nor a positive integer";
+  if (typeof o.jobId !== "string" || !JOB_ID.test(o.jobId)) return "its jobId is not a job id";
+  return { runnerPid: o.runnerPid, hostname: o.hostname, startedAt: o.startedAt, workerPid: o.workerPid as number | null, jobId: o.jobId };
+}
+
+/** What is at `path`, without following a link. */
+function kind(path: string): "none" | "directory" | "file" | "other" {
+  try {
+    const st = lstatSync(path);
+    return st.isDirectory() ? "directory" : st.isFile() ? "file" : "other";
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "none";
+    return "other";
+  }
 }
 
 export class WorkRoot {
@@ -132,20 +174,22 @@ export class WorkRoot {
   /** Writes the owner record, then makes the (empty) work directory for this attempt. */
   prepare(generation: string, jobId: string): WorkDirectory {
     if (!GENERATION.test(generation)) throw new Error("not a generation");
+    if (!JOB_ID.test(jobId)) throw new Error("not a job id");
     const ownerPath = join(this.root, generation + OWNER_SUFFIX);
     const dir = join(this.root, generation);
     const owner: OwnerRecord = { runnerPid: this.#env.pid, hostname: this.#env.hostname, startedAt: new Date().toISOString(), workerPid: null, jobId };
     writeFileSync(ownerPath, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
     mkdirSync(dir, { mode: 0o700 });
-    return { generation, dir, ownerPath };
+    return { generation, dir, ownerPath, owner };
   }
 
   /** Records the worker's pid in the owner record (replaced whole, so it is never half written). */
   recordWorker(work: WorkDirectory, workerPid: number): void {
-    const owner = readJson(work.ownerPath) as OwnerRecord;
+    if (!isPid(workerPid)) throw new Error(`not a pid: ${workerPid}`);
     const temporary = `${work.ownerPath}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ ...owner, workerPid }), { mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify({ ...work.owner, workerPid }), { mode: 0o600 });
     renameSync(temporary, work.ownerPath);
+    work.owner = { ...work.owner, workerPid };
   }
 
   /** Removes the work directory, then its owner record. Only after the worker's exit. False: something is left (logged by the caller). */
@@ -180,7 +224,7 @@ function lockHeld(path: string, env: ProcessEnvironment): WorkRootRefusedError {
     const lock = readJson(path) as Partial<LockRecord>;
     if (typeof lock.pid === "number" && typeof lock.hostname === "string") {
       who = `process ${lock.pid} on ${lock.hostname}, since ${lock.startedAt}`;
-      hint = lock.hostname === env.hostname && lock.pid !== env.pid && !env.isAlive(lock.pid)
+      hint = lock.hostname === env.hostname && lock.pid !== env.pid && env.liveness(lock.pid) === "gone"
         ? "That process no longer seems to run on this host. If no runner uses this work root, delete the lock file and start again."
         : "Stop that runner first. Delete the lock file only if you are sure no runner uses this work root.";
     }
@@ -201,38 +245,61 @@ async function scanLeftovers(root: string, env: ProcessEnvironment): Promise<{ k
   for (const generation of [...generations].sort()) {
     const dir = join(root, generation);
     const ownerPath = join(root, generation + OWNER_SUFFIX);
-    const hasDir = existsSync(dir), hasOwner = existsSync(ownerPath);
+    const dirKind = kind(dir), ownerKind = kind(ownerPath);
     const keep = (reason: string) => kept.push({ generation, path: dir, reason });
-    if (!hasOwner) {
+    if (dirKind !== "none" && dirKind !== "directory") {
+      keep(`${dir} is not a directory (a link or another file): not a runner's work directory`);
+      continue;
+    }
+    const hasDir = dirKind === "directory";
+    if (ownerKind === "none") {
       if (hasDir) {
         keep("it has no owner record, so it was not made by a runner or its owner is unknown");
         continue;
       }
-      rmSync(`${ownerPath}.tmp`, { force: true });
+      // Only a half-written replacement of a record that is gone, and no directory: nothing a worker uses.
+      if (kind(`${ownerPath}.tmp`) === "file") rmSync(`${ownerPath}.tmp`, { force: true });
       continue;
     }
-    let owner: Partial<OwnerRecord>;
+    if (ownerKind !== "file") {
+      keep(`its owner record is not a regular file (a link or another file): ${ownerPath}`);
+      continue;
+    }
+    let parsed: OwnerRecord | string;
     try {
-      owner = readJson(ownerPath) as Partial<OwnerRecord>;
+      parsed = parseOwnerRecord(readJson(ownerPath));
     } catch {
-      keep(`its owner record is unreadable: ${ownerPath}`);
+      parsed = "it is unreadable or not JSON";
+    }
+    if (typeof parsed === "string") {
+      keep(`its owner record is not valid (${parsed}), so whether its worker runs is unknown: ${ownerPath}`);
       continue;
     }
+    const owner = parsed;
     if (owner.hostname !== env.hostname) {
-      keep(`its owner record names another host (${String(owner.hostname)})`);
+      keep(`its owner record names another host (${owner.hostname})`);
       continue;
     }
-    if (hasDir && (owner.workerPid === null || owner.workerPid === undefined)) {
-      keep("its worker may have started, but its pid was not recorded");
-      continue;
+    if (owner.workerPid === null) {
+      if (hasDir) {
+        keep("its worker may have started, but its pid was not recorded");
+        continue;
+      }
+      // The record without its directory: the worker starts only after the directory is made.
+    } else {
+      const state = env.liveness(owner.workerPid);
+      if (state === "alive") {
+        keep(`its worker (pid ${owner.workerPid}) still runs${hasDir ? "" : " (its directory is gone)"}`);
+        continue;
+      }
+      if (state !== "gone") {
+        keep(`whether its worker (pid ${owner.workerPid}) still runs could not be checked`);
+        continue;
+      }
     }
-    if (hasDir && typeof owner.workerPid === "number" && env.isAlive(owner.workerPid)) {
-      keep(`its worker (pid ${owner.workerPid}) still runs`);
-      continue;
-    }
-    // The worker is gone (or none was started and there is no directory): remove what is left.
+    // The worker is known to be gone, or none was started: remove what is left.
     try {
-      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      if (hasDir) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       rmSync(`${ownerPath}.tmp`, { force: true });
       rmSync(ownerPath, { force: true });
       if (hasDir) removed.push(dir);

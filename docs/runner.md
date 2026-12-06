@@ -104,11 +104,22 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 
 **The lease is kept conservatively** (§7, §8.3). The runner's lease ends `leaseMs` (60 s) after it *sent* the last call that renewed it: the claim, or a heartbeat answered 200. It is measured on the runner's own monotonic clock; the API's `leaseExpiresAt` is never compared with it. Only a 200 heartbeat renews it, never a 429, a 503 or a resend. When it ends, the runner kills its worker and discards the attempt. The API has ended the attempt by then (rule E), or will. No further call is made for that attempt.
 
-**Heartbeats.** Every 15 s while the attempt is the runner's: while the worker runs, while the result is sent and resent, and while a failure is reported. Answers (`classifyHeartbeatAnswer`):
+**A late 200 never revives a lease (F058).** The renewal is checked against the clock when the answer arrives, not only by the watchdog's timer, which can fire late. A 200 that arrives after the runner's lease ended ends the attempt, as the watchdog would have, even when the heartbeat's own renewal (its send time plus 60 s) still lies ahead.
+
+**The attempt's wall clock is a hard deadline (§7, F059).** It is the claim's send time plus the job's `wallClockMs` (10 min by default), on the runner's monotonic clock, and it spans the whole attempt, not only the worker. At the deadline:
+- a worker that still runs is killed (its tree, as for a cancel), and its failure is reported as `timeout`;
+- a result upload in flight is aborted, which the API treats as an incomplete upload (§10.4);
+- from then on the runner sends no heartbeat, renews nothing and sends no result.
+
+The one call still allowed after the deadline is the attempt's failure report, with its retries. It is sent only while the lease, which is no longer renewed, still holds: at most 60 s past the deadline. If a result was already sent, no failure follows it, because the API may still be receiving it. The attempt is then discarded and its lease expires (`lost`, retried). A result that is ready only after the deadline, before any upload, is reported as `timeout`. A narrower clock that covers only the worker was not used: it would need the owner's approval (§7).
+
+**Every call and wait belongs to its attempt (F058).** A heartbeat answered 410 or 409, the end of the lease, and a stop all end the attempt. At once, its worker is killed, its HTTP requests in flight (heartbeat, result or failure) are aborted, and its retry waits end. Nothing more is sent for it, so the next claim is not held back by a `Retry-After` that no longer matters. `publishing` (a heartbeat's answer) ends result uploads and waits as accepted, and failure reports as moot.
+
+**Heartbeats.** Every 15 s while the attempt is the runner's and its wall clock has not ended: while the worker runs, while the result is sent and resent, and while a failure is reported. Answers (`classifyHeartbeatAnswer`):
 
 | Answer | Does |
 |---|---|
-| 200 `{ leaseExpiresAt }` | Renews the lease |
+| 200 `{ leaseExpiresAt }` | Renews the lease, if it arrives while the lease holds and before the wall clock ends |
 | 200 `{ state: "publishing" }` | The API owns the job; heartbeats stop |
 | 429, 503, none | Tried again sooner: after `Retry-After`, or 1, 2, 4, 8 s (capped at the interval) |
 | 410 | Cancelled. The worker's tree is killed, the result discarded, the work directory removed (A34.16) |
@@ -120,11 +131,11 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 |---|---|
 | 202, 200 | Done. |
 | 422 | Done: the API recorded the refusal and failed the job. |
-| 409 `result_in_progress`, 429, 503, none | Resend after `Retry-After` or the backoff, only while the lease is valid. |
+| 409 `result_in_progress`, 429, 503, none | Resend after `Retry-After` or the backoff, only while the lease is valid and before the wall clock ends. |
 | 409 `stale`, `digest_conflict` or any other 409; 410 | Discard. |
 | 400, 411, 413 | A runner bug: reported as `internal_error`. |
 
-**Failures.** These go through the `failure` call while the lease holds; transient answers are retried. The API decides what each code means (§8.1): `identity_mismatch` is final, `worker_crashed` is retried, and so on. The producer's codes are:
+**Failures.** These go through the `failure` call while the attempt is current and its lease holds; transient answers are retried (past the wall clock, only within the remaining lease). The API decides what each code means (§8.1): `identity_mismatch` is final, `worker_crashed` is retried, and so on. The producer's codes are:
 - the worker's own codes;
 - `timeout` (the attempt's wall clock);
 - `worker_crashed`;
@@ -140,16 +151,44 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 - **Cancel** (admin): the next heartbeat gets 410, the worker's tree is killed and the work directory removed. If the API restarted in between, its R0 ends the attempt `cancelled`, the next heartbeat gets 410, and the outcome is the same. The job is not claimed again until an operator retries it.
 - **An API restart without a cancel:** R0 ends the attempt `interrupted`. The next heartbeat gets 409, the worker is killed, and the requeued job is claimed again.
 - **Stopping the runner** (a signal, or the end of stdin when supervised): no new claim. A running attempt ends at once: its worker is killed and its work directory removed. **Nothing is reported for it [4b]**: its lease expires and the API retries the job, or the API's next start ends it (R0). The work root's lock is released.
-- **A worker that survives its kill:** the runner reports nothing more, keeps the work directory (the worker may still use it), releases its lock and exits 4 (`operator_required`). Its next start refuses to claim while that worker still runs.
+- **A worker that survives its kill:** the runner reports `operator_required` if the attempt is still current and its lease holds, keeps the work directory (the worker may still use it), releases its lock and exits 4. Its next start refuses to claim while that worker still runs.
+
+### Stopping a supervised runner
+
+The API ends the runner's stdin and waits up to 60 s for it to stop by itself. A runner that stops by itself kills its worker, removes its work directory and releases its work root. A runner that hasn't stopped by then, because it is unresponsive or blocked, is killed together with its workers, and the kill is verified (F060):
+
+- **Linux.**
+  1. The runner's process group is frozen (SIGSTOP), so it can't start anything more.
+  2. Its descendants are read from `/proc` by parent pid. Each one that leads its own process group is frozen with that group. That includes the worker, which the producer starts detached, so a SIGKILL to the runner's group alone would miss it.
+  3. Every such group, every other descendant (by pid) and the runner's group get SIGKILL. Nothing else is signalled: only the runner's own descendants, read before the kill, and the groups they lead.
+  4. `/proc` is read until the runner and every descendant have exited, for up to 10 s. A zombie counts as exited.
+- **Windows.** `taskkill /T /F` on the runner, then its exit is awaited. The worker is in the runner's kill-on-close job object (libuv puts every child it starts that is not detached in one), so the OS ends the worker when the runner ends.
+- **Other POSIX systems** (no `/proc`): the runner's group is killed, but its workers can't be found, so the kill counts as not verified.
+
+**Fail closed.** A process that is still running, or a kill that can't be verified, is logged as an error with the pids. The supervisor holds the runner (`stats().held`; it is not restarted) and touches nothing of the runner's own.
+
+After any forced stop, verified or not, the runner's work root lock and the attempt's work directory and owner record stay where they are. The next runner therefore refuses to start (exit 3) or to claim (exit 4) until an operator has made sure that no process of it runs and has removed them.
+
+The worker's exit on IPC disconnect is a convenience, not a guarantee: a blocked worker never sees the disconnect. Only the kill above is relied on.
+
+Under systemd (profile B) the service's cgroup gives a stronger bound: on stop, `KillMode=control-group` (the default) kills every process in the unit, detached worker groups included.
 
 ## The work root and leftovers
 
 - **`runner.lock`** is created with O_EXCL, one runner per work root. Like the API's data-directory lock (D016), it is never taken over automatically. A runner killed outright leaves it; an operator who has checked deletes it.
 - **Owner records.** Each attempt has `<generation>.owner.json` (this runner's pid and host, then its worker's pid) beside `<generation>/` **[4b]**. The record is written before the directory is made and before the worker starts. It is removed after the directory, so a directory without a record was not made by this code.
-- **At start:**
-  - a leftover whose worker is gone is removed;
-  - a leftover whose worker still runs or might is kept and reported, and the runner refuses to claim (exit 4). "Might" covers an unknown pid **[4b]**, an unreadable record, another host, or no record;
-  - a pid is alive when signal 0 reaches it or is refused (EPERM). A reused pid keeps a leftover (fail closed), never the other way round.
+- **At start (F062),** a leftover is removed only when:
+  - its owner record is a regular file holding a complete, valid record: exactly its five fields, of the right types; pids positive safe integers; a time; a job id;
+  - the record names this host;
+  - and its worker is known to be gone (signal 0 answered `ESRCH`), or no worker was ever started (no pid recorded and no directory: the directory is made before the worker starts).
+- **Everything else is kept** and reported, and the runner refuses to claim (exit 4):
+  - a record that is unreadable, not JSON, `null`, an array, incomplete, has extra fields or has a wrong type, such as a pid that is a string, an object, negative, zero or fractional;
+  - another host;
+  - a directory without a record;
+  - a link or a file where a work directory or a record belongs;
+  - a worker that still runs (signal 0 delivered, or refused with `EPERM`), even when its directory is gone;
+  - a liveness check that fails in any other way.
+- **Never touched:** entries whose names are not a runner's. A reused pid keeps a leftover (fail closed), never the other way round.
 - **On POSIX** the work root must be the runner user's own and not group- or world-writable.
 
 ## Exit codes
@@ -206,6 +245,7 @@ WantedBy=multi-user.target
 
 Notes on the unit:
 - **`MemoryMax`** is the worker's memory bound on Linux (§11: cgroup v2, 1 GiB proposed). It covers the runner and its workers.
+- **Stopping:** systemd sends SIGTERM, waits `TimeoutStopSec`, then kills every process left in the unit's cgroup (`KillMode=control-group`, the default), the worker's own process group included.
 - **`RestartPreventExitStatus`** matches the supervisor's rule: exits 2, 3 and 4 need an operator.
 - **Paths** are examples. The unit itself is documentation only; the test below starts the runner as another user directly.
 
@@ -222,9 +262,10 @@ The runner as that user still claims, produces and publishes, and stops with exi
 | File | Covers |
 |---|---|
 | `e2e.test.ts` | The real runner against the real API: enqueue → claim → produce → publish → `succeeded` → lookup |
+| `attempt.test.ts` | F058 and F059 against a scripted fake API: a heartbeat answered 410 or 409 during a failure's `Retry-After` wait ends the wait at once (no more failure calls; the next claim follows promptly); a failure call in flight is aborted at the lease's end; a late 200 doesn't revive the lease (a unit test with a manual clock, and the real runner with a clock moved while a heartbeat is in flight); the wall clock kills a hanging worker and reports `timeout` once; persistent result 503s stop at the deadline; an upload in flight is aborted at the deadline; persistent failure 503s end within the lease past the deadline; no heartbeat after the deadline in each |
 | `receipt.test.ts` | A35.14 against a scripted fake API: I10 resends (same bytes, same digest), `result_in_progress`, `stale`, `digest_conflict`, 410, 422, 400/411/413; the conservative lease (no resend after it ends, 503/429 don't renew it); heartbeat answers; claim answers (204, 429, 401, 426, malformed) |
 | `lifecycle.test.ts` | Cancel → 410 → worker tree killed; A34.16 across an API restart; R0 `interrupted` → 409 → claimed again; failure codes as the API classifies them; graceful stop; a worker that survives its kill (exit 4, refusal to claim, removal once it is gone) |
-| `units.test.ts` | Work root (lock, owner records, leftovers), configuration, token file, handshake, claim parser, the parent never loads the SDK |
+| `units.test.ts` | Work root (lock, owner records, leftovers; F062: 16 malformed or invalid records, a record without its directory whose worker runs, a liveness that can't be checked, a file or a directory where the other belongs, and the liveness values), configuration, token file, handshake, claim parser, the parent never loads the SDK |
 | `isolation.test.ts` | A36.1: with `NODE_OPTIONS` (a preload) and a secret in the runner's environment, its worker inherits neither. A36.2: nothing the supervisor logs, the runner's forwarded output included, holds the token |
 | `profile-b.test.ts` | A36.6 (root on Linux only) |
 | `live.test.ts` | Live, read only (`LOREHUB_LORE_URL`): the real API (real LoreBrowser) supervises the real runner, which forks the **actual worker** against the Lore server; the head of main is enqueued, published and found by the lookup |
@@ -235,6 +276,8 @@ The runner as that user still claims, produces and publishes, and stops with exi
 - the allow-list equal to the worker's;
 - restarts, and exits 2, 3 and 4 held;
 - a runner that ignores the end of stdin is killed;
+- F060: an unresponsive real runner whose real worker leads its own process group and is blocked (so it ignores the IPC disconnect) is killed with that worker, and the kill is verified. The lock, owner record and work directory stay. On Linux the test first checks that the worker's process group is its own and its parent is the runner. Also on Linux, a worker group that survives (SIGKILL dropped by a test seam) is held with its pid. A runner that survives (on every platform) is held;
+- F061: a child that can't be started (the spawn's error emitted, or thrown) settles once per start, is restarted with the backoff, and a stop is immediate; the output's line splitter never holds more than 2 KiB;
 - the supervised record and token file;
 - on Linux, the real child's `/proc` cmdline and environ.
 
@@ -257,5 +300,6 @@ The runner as that user still claims, produces and publishes, and stops with exi
 - **No download budget per job** (PD-10, 2 GiB). The file count and file size pre-checks apply.
 - **A stopped attempt is not reported.** Its job waits for the lease (60 s) or the API's next start.
 - **A runner killed outright** (SIGKILL, TerminateProcess, power loss) leaves `runner.lock`. Its next start is refused (exit 3) until an operator deletes it. Its leftovers are then judged as above.
-- **A held supervised runner** (exit 2, 3 or 4) is visible only in the API's log until the API is restarted.
+- **A held supervised runner** (exit 2, 3 or 4, or a forced stop that left a process or couldn't be verified) is visible only in the API's log and `stats()` until the API is restarted.
+- **The forced stop finds workers by their parent pid**, read while the runner is frozen. A process that a worker started and that left the worker's tree before the freeze (a double fork, reparented to init) is not found. On Windows the kill relies on `taskkill /T` and libuv's job object; workers are not enumerated. POSIX systems without `/proc` can't verify the kill (held, fail closed).
 - **Profile B is tested on WSL2 (Linux), not on target hardware or under systemd.** A Windows service account is not tested.

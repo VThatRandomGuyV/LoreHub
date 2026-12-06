@@ -83,7 +83,7 @@ export interface StartOptions {
     /** The runner and admin listeners' timeouts (default PROCESSING_TIMEOUTS). */
     timeouts?: ListenerTimeouts;
     /** The supervised runner's process (tests: another script, the environment it inherits, shorter waits). */
-    supervisor?: Pick<SupervisorOptions, "script" | "execArgv" | "parentEnv" | "restartBackoffMs" | "stopWaitMs">;
+    supervisor?: Pick<SupervisorOptions, "script" | "execArgv" | "parentEnv" | "restartBackoffMs" | "stopWaitMs" | "killWaitMs" | "execPath" | "signal" | "treeKill">;
   };
 }
 

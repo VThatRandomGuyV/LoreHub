@@ -11,9 +11,26 @@
  * **The lease, conservatively (sections 7, 8.3).** The runner's lease ends `leaseMs` after it
  * *sent* the last call that renewed it (the claim, or a heartbeat answered 200), on its own
  * monotonic clock; the API's `leaseExpiresAt` is never compared with it. Only a 200 heartbeat
- * renews it, never a 429, a 503 or a resend. When it ends, the runner kills its worker and
- * discards the attempt (the API has ended it by rule E by then, or will), and no call for that
- * attempt is made any more.
+ * renews it, never a 429, a 503 or a resend, and only one that arrives while the runner's lease
+ * still holds: a 200 that arrives after it ended (a slow answer, a timer that fired late) never
+ * revives it (F058). When it ends, the runner kills its worker and discards the attempt (the API
+ * has ended it by rule E by then, or will), and no call for that attempt is made any more.
+ *
+ * **The attempt's wall clock (section 7, F059)** is a hard deadline on the runner's monotonic
+ * clock: the claim's send time plus the job's `wallClockMs` (10 min by default). It spans the
+ * whole attempt, not only the worker. At the deadline the runner kills a worker that still runs
+ * and aborts a result upload in flight; from then on it sends no heartbeat, renews nothing and
+ * sends no result. The one call it may still make is the attempt's failure report (`timeout` when
+ * the deadline ended the work, or the worker's own code), once and with retries, only while the
+ * lease that it no longer renews still holds: at most `leaseMs` after the deadline. A result that
+ * was already sent is not followed by a failure (its receipt may be pending at the API): the
+ * attempt is discarded and the lease expires.
+ *
+ * **Every call and wait belongs to its attempt (F058).** A heartbeat answered 410 or 409, the
+ * lease's end and a stop abort the attempt: its worker, its HTTP requests in flight (heartbeat,
+ * result, failure) and its retry waits end at once, and no call for it is made afterwards. The
+ * job's `publishing` (a heartbeat's answer) ends result uploads and waits as accepted, and failure
+ * reports as moot.
  *
  * **Heartbeats** come from the runner parent every `heartbeatMs` while the attempt is the
  * runner's: while the worker runs, while the result is sent and resent, while a failure is
@@ -160,56 +177,115 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 /** Why an attempt was ended before its result was decided. */
 type AbortReason = "cancelled" | "stale" | "lease" | "stopping";
 
-/** One attempt: its lease, its heartbeats, its abort signal. */
-class Attempt {
+/** The reason a worker or an upload is given when the attempt's wall clock ends it. */
+const DEADLINE_REASON = "the attempt's wall clock";
+
+/**
+ * One attempt: its lease, its wall clock, its heartbeats and the signals its calls and waits use.
+ *
+ * - `signal`: the attempt has ended (cancelled, stale, lease, stopping). Nothing more is sent.
+ * - `workSignal`: `signal`, or the wall clock. The worker is killed on it.
+ * - `resultSignal`: `workSignal`, or `publishing`. Result uploads and their waits end on it.
+ * - `failureSignal`: `signal`, or `publishing`. Failure reports and their waits end on it (the
+ *   wall clock does not end them: their bound past the deadline is the lease, no longer renewed).
+ *
+ * Exported for its unit tests only.
+ */
+export class Attempt {
   readonly job: ClaimedJob;
   readonly controller = new AbortController();
   /** The runner's own end of the lease (monotonic ms). */
   leaseValidUntil: number;
+  /** The hard end of the attempt (monotonic ms): the claim's send time plus `wallClockMs` (F059). */
+  readonly deadline: number;
   /** The API answered a heartbeat with `publishing`: the result was accepted (T6). */
   publishing = false;
-  #now: () => number;
+  readonly workSignal: AbortSignal;
+  readonly resultSignal: AbortSignal;
+  readonly failureSignal: AbortSignal;
+  readonly #now: () => number;
   #watchdog: ReturnType<typeof setTimeout> | null = null;
+  #deadlineTimer: ReturnType<typeof setTimeout>;
   #heartbeats: Promise<void> | null = null;
   readonly #ended = new AbortController();
+  readonly #pastDeadline = new AbortController();
+  readonly #published = new AbortController();
 
   constructor(job: ClaimedJob, claimSentAt: number, leaseMs: number, now: () => number) {
     this.job = job;
     this.#now = now;
     this.leaseValidUntil = claimSentAt + leaseMs;
+    this.deadline = claimSentAt + job.wallClockMs;
+    this.workSignal = AbortSignal.any([this.controller.signal, this.#pastDeadline.signal]);
+    this.resultSignal = AbortSignal.any([this.workSignal, this.#published.signal]);
+    this.failureSignal = AbortSignal.any([this.controller.signal, this.#published.signal]);
+    this.#deadlineTimer = setTimeout(() => this.#checkDeadline(), Math.max(0, this.deadline - now()));
     this.#arm();
   }
 
   get signal(): AbortSignal { return this.controller.signal; }
   get reason(): AbortReason | null { return this.signal.aborted ? this.signal.reason as AbortReason : null; }
-  leaseValid(): boolean { return this.#now() < this.leaseValidUntil; }
+  /** The runner's lease still holds (its own clock, read now: never only the watchdog's timer). */
+  leaseValid(): boolean { return !this.signal.aborted && this.#now() < this.leaseValidUntil; }
+  /** The attempt's wall clock has ended (read now, and the work signal aborted if it hadn't been). */
+  pastDeadline(): boolean {
+    if (this.#now() >= this.deadline) this.#pastDeadline.abort(DEADLINE_REASON);
+    return this.#pastDeadline.signal.aborted;
+  }
 
   abort(reason: AbortReason): void {
     if (!this.signal.aborted) this.controller.abort(reason);
   }
 
-  /** A 200 heartbeat renewed the lease: it now ends `leaseMs` after that heartbeat was sent. */
-  renew(sentAt: number, leaseMs: number): void {
-    if (this.signal.aborted) return;
+  markPublishing(): void {
+    this.publishing = true;
+    this.#published.abort("publishing");
+    if (this.#watchdog) clearTimeout(this.#watchdog);
+  }
+
+  /**
+   * A 200 heartbeat: the lease now ends `leaseMs` after that heartbeat was sent. Refused (F058,
+   * F059) when it arrives after the runner's lease ended (the attempt is then ended for the
+   * lease, as the watchdog would), at or after the wall clock, or for an attempt already ended.
+   */
+  renew(sentAt: number, leaseMs: number): boolean {
+    if (this.signal.aborted || this.publishing) return false;
+    if (this.#now() >= this.leaseValidUntil) {
+      this.abort("lease");
+      return false;
+    }
+    if (this.pastDeadline()) return false;
     this.leaseValidUntil = Math.max(this.leaseValidUntil, sentAt + leaseMs);
     this.#arm();
+    return true;
   }
 
   #arm(): void {
     if (this.#watchdog) clearTimeout(this.#watchdog);
     this.#watchdog = setTimeout(() => {
-      if (!this.publishing) this.abort("lease");
+      // A timer can fire late, never early: the clock decides.
+      if (this.publishing || this.signal.aborted) return;
+      if (this.#now() >= this.leaseValidUntil) this.abort("lease");
+      else this.#arm();
     }, Math.max(0, this.leaseValidUntil - this.#now()));
   }
 
-  startHeartbeats(loop: (ended: AbortSignal) => Promise<void>): void {
-    this.#heartbeats = loop(this.#ended.signal);
+  #checkDeadline(): void {
+    if (!this.pastDeadline()) {
+      // Early by the timer's rounding: look again when it is due.
+      this.#deadlineTimer = setTimeout(() => this.#checkDeadline(), Math.max(1, this.deadline - this.#now()));
+    }
   }
 
-  /** Stops the heartbeats and the watchdog, and waits for a heartbeat in flight to finish. */
+  startHeartbeats(loop: (ended: AbortSignal) => Promise<void>): void {
+    this.#heartbeats = loop(AbortSignal.any([this.#ended.signal, this.workSignal]));
+  }
+
+  /** Stops the heartbeats, the watchdog and the wall clock's timer, and waits for a heartbeat in flight to end. */
   async end(): Promise<void> {
     this.#ended.abort();
     if (this.#watchdog) clearTimeout(this.#watchdog);
+    clearTimeout(this.#deadlineTimer);
     await this.#heartbeats;
   }
 }
@@ -394,13 +470,14 @@ export class Runner {
       url: `${server.url}/${job.repositoryName}`, key: job.key, generation: job.generation, workDir: work.dir,
       limits: {
         maxHandledFiles: this.#config.limits.maxHandledFiles, maxFileBytes: this.#config.limits.maxFileBytes,
-        timeoutMs: job.wallClockMs, heapMiB: this.#config.limits.heapMiB,
+        // The rest of the attempt's wall clock (F059); the work signal ends it at the deadline too.
+        timeoutMs: Math.max(1, Math.ceil(attempt.deadline - this.#now())), heapMiB: this.#config.limits.heapMiB,
       },
       maxStoredBytes: job.maxReportBytes,
       privateDirectories: [this.#work.root, this.#config.dir],
     }, {
       log: line => this.#log(`runner: job ${job.jobId}: ${line}`),
-      signal: attempt.signal,
+      signal: attempt.workSignal,
       workerOutput: chunk => { ring.push(chunk); },
       maxWorkerOutputBytes: Number.MAX_SAFE_INTEGER,
       ...(this.#options.workerScript && { workerScript: this.#options.workerScript }),
@@ -419,8 +496,9 @@ export class Runner {
     });
 
     if (production.worker.state === "survived") {
-      // Fail closed: keep the work directory (the worker may still use it); stop claiming.
-      if (!attempt.signal.aborted) await this.#reportFailure(attempt, "operator_required");
+      // Fail closed: keep the work directory (the worker may still use it); stop claiming. The
+      // report is made only while the attempt is current and its lease holds (#reportFailure).
+      await this.#reportFailure(attempt, "operator_required");
       return { outcome: "operator_required", reason: `the worker (pid ${production.worker.pid}) did not exit within ${production.worker.killWaitMs / 1000} s of being killed` };
     }
     // The worker has exited: its directory can go now (the envelope's bytes are in memory).
@@ -431,9 +509,10 @@ export class Runner {
     if (!production.ok) {
       const tail = ring.tail(WORKER_OUTPUT_LOGGED_BYTES);
       if (tail) this.#log(`runner: job ${job.jobId}: the worker's last output:\n${tail}`);
-      if (production.code === "interrupted") return { outcome: "discarded", reason: this.#abortText(attempt) };
-      const reported = await this.#reportFailure(attempt, production.code);
-      return { outcome: reported ? "failed" : "discarded", reason: production.code };
+      // The work signal ended the worker: only the wall clock can have (the attempt is not aborted).
+      const code = production.code === "interrupted" ? "timeout" : production.code;
+      const reported = await this.#reportFailure(attempt, code);
+      return { outcome: reported ? "failed" : "discarded", reason: code === "timeout" ? `timeout: ${this.#deadlineText(attempt)}` : code };
     }
     return this.#sendResult(attempt, production.bytes);
   }
@@ -448,15 +527,33 @@ export class Runner {
     }
   }
 
-  /** Sends the result and resends it by the receipt rules (section 10.4, I10) while the lease holds. */
+  #deadlineText(attempt: Attempt): string {
+    return `the attempt's wall clock of ${attempt.job.wallClockMs / 1000} s ended`;
+  }
+
+  /**
+   * Sends the result and resends it by the receipt rules (section 10.4, I10) while the lease holds
+   * and before the attempt's wall clock ends (F059). Uploads and waits end at once when the
+   * attempt ends, at the wall clock, or when a heartbeat sees `publishing` (F058).
+   */
   async #sendResult(attempt: Attempt, bytes: Buffer): Promise<{ outcome: AttemptOutcome; reason: string }> {
     const job = attempt.job;
     const digest = sha256(bytes);
+    const accepted = { outcome: "done" as const, reason: "accepted (the job is publishing)" };
+    let sent = false;
     for (let resend = 0; ; resend++) {
       if (attempt.signal.aborted) return { outcome: "discarded", reason: this.#abortText(attempt) };
+      if (attempt.publishing) return accepted;
+      if (attempt.pastDeadline()) {
+        if (sent) return { outcome: "discarded", reason: `${this.#deadlineText(attempt)} before the result was accepted; nothing more is sent for it` };
+        const reported = await this.#reportFailure(attempt, "timeout");
+        return { outcome: reported ? "failed" : "discarded", reason: `timeout: ${this.#deadlineText(attempt)} before the result was sent` };
+      }
       if (!attempt.leaseValid()) return { outcome: "discarded", reason: "the lease ended before the result was accepted" };
-      const answer = await this.#client.result(job.jobId, job.leaseToken, bytes, digest, { timeoutMs: this.#options.resultTimeoutMs ?? 5 * 60_000, signal: attempt.signal });
-      const receipt = classifyResultAnswer(answer, attempt.leaseValid());
+      sent = true;
+      const answer = await this.#client.result(job.jobId, job.leaseToken, bytes, digest, { timeoutMs: this.#options.resultTimeoutMs ?? 5 * 60_000, signal: attempt.resultSignal });
+      // A resend only while both the lease and the wall clock allow one.
+      const receipt = classifyResultAnswer(answer, attempt.leaseValid() && !attempt.pastDeadline());
       this.#event({ kind: "result", jobId: job.jobId, status: status(answer), code: answer.kind === "answer" ? answer.code ?? null : null, receipt });
       switch (receipt) {
         case "done":
@@ -465,36 +562,43 @@ export class Runner {
             : { outcome: "done", reason: `${describe(answer)}, ${bytes.length} bytes` };
         case "discard":
           if (attempt.signal.aborted) return { outcome: "discarded", reason: this.#abortText(attempt) };
+          if (attempt.publishing) return accepted;
+          if (attempt.pastDeadline()) return { outcome: "discarded", reason: `${this.#deadlineText(attempt)} before the result was accepted (${describe(answer)}); nothing more is sent for it` };
           return { outcome: "discarded", reason: `the result was not accepted (${describe(answer)})` };
         case "report_internal_error": {
           const reported = await this.#reportFailure(attempt, "internal_error");
           return { outcome: reported ? "failed" : "discarded", reason: `the API refused the request as malformed (${describe(answer)})` };
         }
         case "resend": {
-          if (attempt.publishing) return { outcome: "done", reason: "accepted (the job is publishing)" };
-          const delay = resendDelayMs({ attempt: resend + 1, retryAfterSeconds: answer.kind === "answer" ? answer.retryAfterSeconds ?? null : null, now: this.#now(), leaseValidUntil: attempt.leaseValidUntil });
-          if (delay === null) return { outcome: "discarded", reason: `no resend before the lease ends (${describe(answer)})` };
-          await sleep(delay, attempt.signal);
-          // A heartbeat answered `publishing` while we waited: the API has the result.
-          if (attempt.publishing && !attempt.signal.aborted) return { outcome: "done", reason: "accepted (the job is publishing)" };
+          if (attempt.publishing) return accepted;
+          // Never past the lease, nor past the wall clock.
+          const delay = resendDelayMs({ attempt: resend + 1, retryAfterSeconds: answer.kind === "answer" ? answer.retryAfterSeconds ?? null : null, now: this.#now(), leaseValidUntil: Math.min(attempt.leaseValidUntil, attempt.deadline) });
+          if (delay === null) {
+            return { outcome: "discarded", reason: `no resend before the ${attempt.deadline <= attempt.leaseValidUntil ? "wall clock" : "lease"} ends (${describe(answer)})` };
+          }
+          // Wakes at once when the attempt ends, at the wall clock, or on `publishing` (the loop decides).
+          await sleep(delay, attempt.resultSignal);
         }
       }
     }
   }
 
   /**
-   * Reports a failure code while the lease holds; transient answers are retried (I10 timing). True:
-   * the API recorded it. The API decides what the code means (section 8.1).
+   * Reports a failure code while the attempt is current and its lease holds; transient answers are
+   * retried (I10 timing). True: the API recorded it. The API decides what the code means (section
+   * 8.1). Each call and each wait ends at once when the attempt ends or the job is publishing
+   * (F058). Past the wall clock nothing renews the lease, so this ends at most a lease later (F059).
    */
   async #reportFailure(attempt: Attempt, code: string): Promise<boolean> {
     const job = attempt.job;
     for (let n = 0; ; n++) {
+      if (attempt.signal.aborted || attempt.publishing) return false;
       if (!attempt.leaseValid()) {
         this.#log(`runner: job ${job.jobId}: the lease ended before the failure ${code} could be reported; the API ends the attempt itself`);
         return false;
       }
-      if (this.stopping) return false;
-      const answer = await this.#client.failure(job.jobId, job.leaseToken, code, { timeoutMs: this.#options.callTimeoutMs ?? 10_000, signal: this.#stop.signal });
+      const answer = await this.#client.failure(job.jobId, job.leaseToken, code, { timeoutMs: this.#options.callTimeoutMs ?? 10_000, signal: attempt.failureSignal });
+      if (answer.kind === "no_answer" && attempt.failureSignal.aborted) return false; // ended while in flight
       const receipt = classifyFailureAnswer(answer);
       this.#event({ kind: "failure", jobId: job.jobId, code, status: status(answer), receipt });
       if (receipt === "recorded") return true;
@@ -504,34 +608,39 @@ export class Runner {
       }
       const delay = resendDelayMs({ attempt: n + 1, retryAfterSeconds: answer.kind === "answer" ? answer.retryAfterSeconds ?? null : null, now: this.#now(), leaseValidUntil: attempt.leaseValidUntil });
       if (delay === null) return false;
-      await sleep(delay, this.#stop.signal);
+      await sleep(delay, attempt.failureSignal);
     }
   }
 
-  /** The attempt's heartbeats, from the runner parent, until the attempt ends (section 7). */
-  async #heartbeats(attempt: Attempt, ended: AbortSignal): Promise<void> {
+  /**
+   * The attempt's heartbeats, from the runner parent, until the attempt ends, the job is publishing
+   * or the attempt's wall clock ends (section 7). `signal` ends with the attempt or the wall clock:
+   * a heartbeat in flight is then aborted, and its answer, if one still came, is not acted on.
+   */
+  async #heartbeats(attempt: Attempt, signal: AbortSignal): Promise<void> {
     const job = attempt.job;
     const heartbeatMs = this.#options.heartbeatMs ?? HEARTBEAT_MS;
     const leaseMs = this.#options.leaseMs ?? LOCAL_LEASE_MS;
     let delay = heartbeatMs;
     let transient = 0;
     for (;;) {
-      await sleep(delay, ended);
-      if (ended.aborted || attempt.signal.aborted || attempt.publishing) return;
+      await sleep(delay, signal);
+      if (signal.aborted || attempt.publishing || attempt.pastDeadline()) return;
       if (!attempt.leaseValid()) return; // the watchdog ends the attempt
       const sentAt = this.#now();
-      const answer = await this.#client.heartbeat(job.jobId, job.leaseToken, { timeoutMs: this.#options.callTimeoutMs ?? 10_000, signal: ended });
-      if (ended.aborted) return;
+      const answer = await this.#client.heartbeat(job.jobId, job.leaseToken, { timeoutMs: this.#options.callTimeoutMs ?? 10_000, signal });
+      if (signal.aborted) return;
       const receipt = classifyHeartbeatAnswer(answer);
       this.#event({ kind: "heartbeat", jobId: job.jobId, status: status(answer), receipt });
       switch (receipt) {
         case "renewed":
-          attempt.renew(sentAt, leaseMs);
+          // Refused when it arrived after the lease ended (the attempt is then ended) or past the wall clock.
+          if (!attempt.renew(sentAt, leaseMs)) return;
           transient = 0;
           delay = heartbeatMs;
           break;
         case "publishing":
-          attempt.publishing = true;
+          attempt.markPublishing();
           return;
         case "retry": {
           // Not renewed. Sooner than usual, while the lease can still be valid (section 8.3).

@@ -8,6 +8,9 @@
 //       "workerEnv": {...}                  ... more variables for the fake worker (LOREHUB_FAKE_MIB)
 //       "heartbeatMs": null                 ... the runner's default heartbeat (otherwise 200 ms)
 //       "events": true                      ... each runner event as a line `EVENT <json>` on stdout
+//       "pids": true                        ... the fake worker appends its pid to pids.log (LOREHUB_FAKE_PIDS)
+//       "blockOnStop": true                 ... when stdin ends, this process's thread blocks (120 s):
+//                                               an unresponsive runner, whose worker is not killed by it
 //   { "mode": "service" }                   the same, unsupervised (its own api and tokenFile: profile B)
 //   { "mode": "inspect" }                   writes inspect.json (argv, environment, the handshake), then waits for stdin's end
 //   { "mode": "exit", "code": 3 }           reads the handshake, exits with that code
@@ -19,7 +22,7 @@ import { main } from "../../src/main.ts";
 
 const configPath = process.env.LOREHUB_RUNNER_CONFIG!;
 const dir = dirname(configPath);
-const fixture = JSON.parse(readFileSync(join(dir, "fixture.json"), "utf8")) as { mode: string; code?: number; worker?: string; workerEnv?: Record<string, string>; heartbeatMs?: number | null; events?: boolean };
+const fixture = JSON.parse(readFileSync(join(dir, "fixture.json"), "utf8")) as { mode: string; code?: number; worker?: string; workerEnv?: Record<string, string>; heartbeatMs?: number | null; events?: boolean; pids?: boolean; blockOnStop?: boolean };
 appendFileSync(join(dir, "starts.log"), `${process.pid}\n`);
 
 function firstLine(): Promise<string> {
@@ -40,8 +43,17 @@ function firstLine(): Promise<string> {
 switch (fixture.mode) {
   case "real": {
     const worker = fileURLToPath(new URL("../../../cli/test/fixtures/fake-worker.ts", import.meta.url));
+    if (fixture.blockOnStop) {
+      // Registered before the runner's own listener, so it runs first and the runner never reacts.
+      process.stdin.once("end", () => {
+        appendFileSync(join(dir, "blocked.log"), `${process.pid}
+`);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120_000);
+        process.exit(9);
+      });
+    }
     process.exitCode = await main(["--supervised"], process.env, {
-      ...(fixture.worker !== "actual" && { workerScript: worker, workerEnv: { LOREHUB_FAKE_WORKER: fixture.worker ?? "valid", ...fixture.workerEnv } }),
+      ...(fixture.worker !== "actual" && { workerScript: worker, workerEnv: { LOREHUB_FAKE_WORKER: fixture.worker ?? "valid", ...(fixture.pids && { LOREHUB_FAKE_PIDS: join(dir, "pids.log") }), ...fixture.workerEnv } }),
       ...(fixture.heartbeatMs !== null && { heartbeatMs: fixture.heartbeatMs ?? 200 }),
       ...(fixture.events && { onEvent: event => process.stdout.write(`EVENT ${JSON.stringify(event)}
 `) }),

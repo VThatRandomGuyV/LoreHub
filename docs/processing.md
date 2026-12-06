@@ -490,7 +490,7 @@ Stage 4b adds `--actual` (actual runner processes in place of the scripted runne
 | `listeners.test.ts` | A36.3, A36.4, A35.5, runner tokens, timeouts, A36.1 API side, processing off |
 | `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence. F053 at process level: `release:eperm` and `release-sync:eio` end `succeeded` by T11 with no lock left. The F053 barrier through the real observe → plan → perform → complete sequence: in process (T11; T16 after P3), each with repeated `recovery-sync` failures (job stays publishing) and then success; at start-up (T11, T16), each with refused starts until the sync succeeds; another generation's files left. F054: R1 refusal and R2 removal with 10,001 decoys in each directory. The reconciliation fence: a publication between the read and the commit. |
 | `crash.test.ts` | Process kill and restart at every crash point (A34.2), five kill/restart scenarios |
-| `supervisor.test.ts` | 4b, profile A: the supervised runner's start, use and stop; its environment, argv and stdin (A36.1, A36.2); restarts and held exits; its record and token file |
+| `supervisor.test.ts` | 4b, profile A: the supervised runner's start, use and stop; its environment, argv and stdin (A36.1, A36.2); restarts and held exits; its record and token file; F060, the forced stop of an unresponsive runner and its worker's own process group, verified, with survivors held; F061, spawn failures settled once and bounded output lines |
 
 Other test files:
 - `packages/report-store/test/lock.test.ts`: PD-15 and the publisher registration.

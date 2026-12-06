@@ -11,13 +11,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkApiUrl, parseRunnerConfig, RunnerConfigError } from "../src/config.ts";
 import { readHandshake, readTokenFile, TokenError } from "../src/main.ts";
 import { parseClaim } from "../src/runner.ts";
-import { LOCK_FILE, WorkRoot, WorkRootRefusedError, type ProcessEnvironment } from "../src/work-root.ts";
+import { LOCK_FILE, WorkRoot, WorkRootRefusedError, isPid, parseOwnerRecord, processLiveness, type ProcessEnvironment } from "../src/work-root.ts";
 import { POSIX, fakeClaim, tempDir } from "./helpers.ts";
 
 const G1 = "1".repeat(32), G2 = "2".repeat(32), G3 = "3".repeat(32), G4 = "4".repeat(32), G5 = "5".repeat(32), G6 = "6".repeat(32);
 
-function env(alive: number[] = [], host = "this-host"): ProcessEnvironment {
-  return { pid: 4242, hostname: host, isAlive: pid => alive.includes(pid) };
+function env(alive: number[] = [], host = "this-host", unknown: number[] = []): ProcessEnvironment {
+  return { pid: 4242, hostname: host, liveness: pid => (alive.includes(pid) ? "alive" : unknown.includes(pid) ? "unknown" : "gone") };
 }
 const owner = (workerPid: number | null, hostname = "this-host") => JSON.stringify({ runnerPid: 1, hostname, startedAt: "2026-12-06T00:00:00Z", workerPid, jobId: "1" });
 
@@ -68,6 +68,75 @@ describe("work root", () => {
     assert.match(work.kept[3]!.reason, /another host/);
     assert.deepEqual(work.unknown, ["notes.txt"]);
     assert.deepEqual(readdirSync(root).sort(), [G2, `${G2}.owner.json`, G3, `${G3}.owner.json`, G4, G5, `${G5}.owner.json`, LOCK_FILE, "notes.txt"].sort());
+  });
+
+  test("F062: an owner record that is not complete and valid, or a liveness that can't be checked, keeps its directory; a valid record of a gone worker is removed", async t => {
+    const root = join(tempDir(t), "work");
+    mkdirSync(root, { mode: 0o700 });
+    const valid = { runnerPid: 1, hostname: "this-host", startedAt: "2026-12-06T00:00:00Z", workerPid: 101, jobId: "1" };
+    const cases: Array<[string, string]> = [
+      ["null", "not a JSON object"],
+      ["[]", "not a JSON object"],
+      ['"x"', "not a JSON object"],
+      ["{}", "fields are not those"],
+      [JSON.stringify({ ...valid, extra: 1 }), "fields are not those"],
+      [JSON.stringify({ ...valid, workerPid: "101" }), "workerPid is neither null nor a positive integer"],
+      [JSON.stringify({ ...valid, workerPid: { pid: 101 } }), "workerPid is neither"],
+      [JSON.stringify({ ...valid, workerPid: -101 }), "workerPid is neither"],
+      [JSON.stringify({ ...valid, workerPid: 0 }), "workerPid is neither"],
+      [JSON.stringify({ ...valid, workerPid: 1.5 }), "workerPid is neither"],
+      [JSON.stringify({ ...valid, workerPid: 2 ** 53 }), "workerPid is neither"],
+      [JSON.stringify({ ...valid, runnerPid: "1" }), "runnerPid is not"],
+      [JSON.stringify({ ...valid, hostname: 7 }), "hostname is not"],
+      [JSON.stringify({ ...valid, startedAt: "soon" }), "startedAt is not"],
+      [JSON.stringify({ ...valid, jobId: 1 }), "jobId is not"],
+      ["{", "unreadable or not JSON"],
+    ];
+    const generation = (i: number) => (i + 16).toString(16).padStart(32, "a");
+    cases.forEach(([record], i) => {
+      mkdirSync(join(root, generation(i)));
+      writeFileSync(join(root, `${generation(i)}.owner.json`), record);
+    });
+    // Valid records: the worker gone (removed, with or without its directory), alive without its
+    // directory, and one whose liveness can't be checked (kept).
+    const G_GONE = "b".repeat(32), G_GONE_NODIR = "c".repeat(32), G_ALIVE_NODIR = "d".repeat(32), G_UNKNOWN = "e".repeat(32), G_FILE = "f".repeat(32), G_RECORD_DIR = "9".repeat(32);
+    mkdirSync(join(root, G_GONE));
+    writeFileSync(join(root, `${G_GONE}.owner.json`), JSON.stringify(valid));
+    writeFileSync(join(root, `${G_GONE_NODIR}.owner.json`), JSON.stringify({ ...valid, workerPid: 102 }));
+    writeFileSync(join(root, `${G_ALIVE_NODIR}.owner.json`), JSON.stringify({ ...valid, workerPid: 202 }));
+    mkdirSync(join(root, G_UNKNOWN));
+    writeFileSync(join(root, `${G_UNKNOWN}.owner.json`), JSON.stringify({ ...valid, workerPid: 303 }));
+    writeFileSync(join(root, G_FILE), "a file where a work directory belongs");
+    writeFileSync(join(root, `${G_FILE}.owner.json`), JSON.stringify(valid));
+    mkdirSync(join(root, G_RECORD_DIR));
+    mkdirSync(join(root, `${G_RECORD_DIR}.owner.json`));
+
+    const work = await WorkRoot.open(root, env([202], "this-host", [303]));
+    t.after(() => work.release());
+    const reasons = new Map(work.kept.map(k => [k.generation, k.reason]));
+    cases.forEach(([record, why], i) => {
+      assert.ok(reasons.get(generation(i))?.includes(why), `${record}: kept because ${why}; got ${reasons.get(generation(i))}`);
+      assert.ok(existsSync(join(root, generation(i))), `${record}: the directory is kept`);
+    });
+    assert.match(reasons.get(G_ALIVE_NODIR)!, /pid 202\) still runs \(its directory is gone\)/);
+    assert.match(reasons.get(G_UNKNOWN)!, /could not be checked/);
+    assert.match(reasons.get(G_FILE)!, /is not a directory/);
+    assert.match(reasons.get(G_RECORD_DIR)!, /not a regular file/);
+    assert.deepEqual(work.removed, [join(root, G_GONE)]);
+    assert.equal(existsSync(join(root, `${G_GONE}.owner.json`)), false);
+    assert.equal(existsSync(join(root, `${G_GONE_NODIR}.owner.json`)), false);
+    assert.ok(existsSync(join(root, `${G_ALIVE_NODIR}.owner.json`)) && existsSync(join(root, G_UNKNOWN)) && existsSync(join(root, G_FILE)));
+    assert.equal(work.kept.length, cases.length + 4);
+  });
+
+  test("F062: liveness is gone only on ESRCH; EPERM is alive; a value that is not a pid is unknown", () => {
+    assert.equal(processLiveness(process.pid), "alive");
+    for (const pid of [0, -1, 1.5, Number.NaN, 2 ** 53]) assert.equal(processLiveness(pid), "unknown", String(pid));
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid!;
+    assert.equal(processLiveness(exited), "gone");
+    if (POSIX && typeof process.getuid === "function" && process.getuid() !== 0) assert.equal(processLiveness(1), "alive", "EPERM (pid 1 belongs to root) counts as alive");
+    assert.equal(isPid(12), true);
+    assert.equal(parseOwnerRecord(null), "it is not a JSON object");
   });
 
   test("prepare writes the owner record before the directory; recordWorker replaces it whole; remove takes both", async t => {
