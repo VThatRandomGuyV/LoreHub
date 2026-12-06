@@ -44,6 +44,30 @@ export interface SqliteJobStoreOptions {
   busyTimeoutMs?: number;
 }
 
+/** A runner record (migration 2, section 12). The token is kept only as its SHA-256. */
+export interface RunnerRecord {
+  /** 32 hex, random. */
+  id: string;
+  name: string;
+  tokenHash: string;
+  /** Server keys whose jobs this runner gets (its scope, section 13.6). */
+  servers: string[];
+  /** Optional: only these repository ids; null for every repository of those servers. */
+  repositories: string[] | null;
+  createdAt: number;
+  revokedAt: number | null;
+}
+
+/** A runner with this name already exists (names are unique; revoked runners keep theirs). */
+export class RunnerExistsError extends Error {
+  constructor(name: string) {
+    super(`a runner named ${name} already exists`);
+    this.name = "RunnerExistsError";
+  }
+}
+
+export const RUNNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
 /** A concurrent writer changed a row this transaction had loaded (should not happen under BEGIN IMMEDIATE). */
 export class ConcurrentUpdateError extends Error {
   constructor(jobId: string) {
@@ -100,20 +124,80 @@ export class SqliteJobStore implements JobStore {
 
   // ----- writes -----
 
-  enqueue(key: JobKey): EnqueueResult {
+  /**
+   * T1 or T2. `hint.repositoryName`: the repository name the job was enqueued with (a hint for
+   * cloning, never identity), written in the same transaction; a later enqueue updates it.
+   */
+  enqueue(key: JobKey, hint: { repositoryName?: string } = {}): EnqueueResult {
     checkJobKey(key);
+    const name = hint.repositoryName;
+    if (name !== undefined && (typeof name !== "string" || name.length < 1 || name.length > 255)) throw new TypeError("repositoryName must be 1 to 255 characters");
     return this.#write(now => {
       const existing = this.#loadByKey(key);
+      let out: EnqueueResult;
       if (existing) {
         const result = transition(existing.job, { kind: "enqueue" }, now);
         this.#save(existing, result);
-        return { job: result.job, created: false, answer: result.answer! };
+        out = { job: result.job, created: false, answer: result.answer! };
+      } else {
+        const seq = this.#sql("SELECT seq FROM sqlite_sequence WHERE name = 'jobs'").get() as { seq: number } | undefined;
+        const result = createJob(String((seq?.seq ?? 0) + 1), key, now);
+        this.#save(null, result);
+        out = { job: result.job, created: true, answer: result.answer! };
       }
-      const seq = this.#sql("SELECT seq FROM sqlite_sequence WHERE name = 'jobs'").get() as { seq: number } | undefined;
-      const result = createJob(String((seq?.seq ?? 0) + 1), key, now);
-      this.#save(null, result);
-      return { job: result.job, created: true, answer: result.answer! };
+      if (name !== undefined) {
+        this.#sql("INSERT INTO job_hints (job_id, repository_name) VALUES (?, ?) ON CONFLICT (job_id) DO UPDATE SET repository_name = excluded.repository_name")
+          .run(jobRowId(out.job.id)!, name);
+      }
+      return out;
     });
+  }
+
+  /** The repository name hint of a job (null: none recorded). */
+  repositoryNameOf(id: string): string | null {
+    return this.#read(() => {
+      const rowId = jobRowId(id);
+      if (rowId === null) return null;
+      const row = this.#sql("SELECT repository_name FROM job_hints WHERE job_id = ?").get(rowId) as { repository_name: string } | undefined;
+      return row?.repository_name ?? null;
+    });
+  }
+
+  // ----- runners (migration 2) -----
+
+  /** Adds a runner record. The caller makes the token and passes its hash; the id is random. */
+  addRunner(input: { name: string; tokenHash: string; servers: readonly string[]; repositories?: readonly string[] | null }): RunnerRecord {
+    if (typeof input.name !== "string" || !RUNNER_NAME.test(input.name)) throw new TypeError("a runner name is 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit");
+    if (!/^[0-9a-f]{64}$/.test(input.tokenHash)) throw new TypeError("tokenHash must be 64 hex");
+    if (!Array.isArray(input.servers) || input.servers.length === 0 || !input.servers.every(k => /^[0-9a-f]{16}$/.test(k))) throw new TypeError("servers must be a non-empty list of server keys");
+    const repositories = input.repositories ?? null;
+    if (repositories !== null && (!Array.isArray(repositories) || repositories.length === 0 || !repositories.every(r => /^[0-9a-f]{32}$/.test(r)))) {
+      throw new TypeError("repositories must be null or a non-empty list of repository ids");
+    }
+    return this.#write(now => {
+      if (this.#sql("SELECT 1 FROM runners WHERE name = ?").get(input.name)) throw new RunnerExistsError(input.name);
+      const id = Buffer.from(this.#random(16)).toString("hex");
+      const servers = [...new Set(input.servers)].sort();
+      const repos = repositories === null ? null : [...new Set(repositories)].sort();
+      this.#sql("INSERT INTO runners (id, name, token_hash, servers, repositories, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)")
+        .run(id, input.name, input.tokenHash, JSON.stringify(servers), repos === null ? null : JSON.stringify(repos), now);
+      return deepFreeze({ id, name: input.name, tokenHash: input.tokenHash, servers, repositories: repos, createdAt: now, revokedAt: null });
+    });
+  }
+
+  /** Revokes a runner by name (once; a second revocation changes nothing). Null: no such runner. */
+  revokeRunner(name: string): RunnerRecord | null {
+    return this.#write(now => {
+      const row = this.#sql("SELECT * FROM runners WHERE name = ?").get(name);
+      if (!row) return null;
+      if ((row as { revoked_at: number | null }).revoked_at === null) this.#sql("UPDATE runners SET revoked_at = ? WHERE name = ?").run(now, name);
+      return decodeRunner(this.#sql("SELECT * FROM runners WHERE name = ?").get(name)!);
+    });
+  }
+
+  /** Every runner record, revoked ones included, by name. */
+  listRunners(): RunnerRecord[] {
+    return this.#read(() => this.#sql("SELECT * FROM runners ORDER BY name").all().map(decodeRunner));
   }
 
   claim(runner: RunnerInfo, options: ClaimOptions): Claimed | null {
@@ -338,6 +422,15 @@ export class SqliteJobStore implements JobStore {
     deepFreeze(result);
     return { job, version };
   }
+}
+
+function decodeRunner(row: Record<string, unknown>): RunnerRecord {
+  return deepFreeze({
+    id: row.id as string, name: row.name as string, tokenHash: row.token_hash as string,
+    servers: JSON.parse(row.servers as string) as string[],
+    repositories: row.repositories === null ? null : JSON.parse(row.repositories as string) as string[],
+    createdAt: row.created_at as number, revokedAt: row.revoked_at as number | null,
+  });
 }
 
 /** A job id is the decimal row id; anything else names no job. */

@@ -13,8 +13,12 @@ export {
 export type { ReportKey } from "./key.ts";
 export { ReportStore, StoreError, ReportExistsError, MAX_VERSION_ENTRIES, MAX_OTHER_VERSIONS, readBounded, publishReport } from "./store.ts";
 export type { StoreProblem, BoundedRead, BoundedReadFailure, BoundedReadOptions, ConditionalRead, FileIdentity, PublishOptions, PublishResult } from "./store.ts";
-export { KeyLock, LockHeldError, readLock, defaultLockEnvironment } from "./lock.ts";
-export type { LockRecord, LockEnvironment } from "./lock.ts";
+export {
+  KeyLock, LockHeldError, LockUnsupportedError, readLock, defaultLockEnvironment, lockStagingName, lockStagingGeneration,
+  PUBLISHER_FILE, PUBLISHER_SCHEMA, PublisherConflictError, checkPublisher, readPublisher, registerPublisher,
+} from "./lock.ts";
+export type { LockRecord, LockEnvironment, LockHooks, PublisherRecord } from "./lock.ts";
+export { forbiddenStrings, findForbidden } from "./forbidden.ts";
 export {
   PROCESSING_MESSAGES, handlerErrorSummary, MAX_PATH_BYTES, MAX_GRAPH_ID,
   isRepositoryPath, validateStoredReport, validateCommitReport,

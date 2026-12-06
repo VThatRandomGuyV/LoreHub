@@ -44,6 +44,21 @@ export interface PublicationObservation {
   lockPath: string;
   /** Generations of the key's temporary files (`<version>.json.tmp-<generation>`) present. */
   temporaries: readonly string[];
+  /**
+   * The key's lock staging files (`<key>.lock.tmp-<generation>`, PD-15) present: the generation
+   * in the name, the path, and the record inside. Optional: absent means none (stores whose locks
+   * predate PD-15).
+   */
+  lockStaging?: readonly LockStagingObservation[];
+}
+
+/** A lock staging file (PD-15): written and synced before it is linked to the lock's name. */
+export interface LockStagingObservation {
+  /** The generation its name carries. */
+  generation: string;
+  path: string;
+  /** Its content: a record, or unreadable (a crash while it was written). */
+  lock: LockObservation;
 }
 
 export interface HostIdentity {
@@ -60,6 +75,8 @@ export interface HostIdentity {
  */
 export type RecoveryAction =
   | { kind: "remove_temporary"; generation: string }
+  /** PD-15: the staging file of G's lock. Removed when its name carries G, unless its record names another generation. */
+  | { kind: "remove_lock_staging"; generation: string; path: string }
   | { kind: "remove_lock"; generation: string; lockPath: string };
 
 export interface RecoveryDecision {
@@ -69,7 +86,7 @@ export interface RecoveryDecision {
     | "report_invalid" | "lock_unreadable" | "interrupted";
   /** The event the job gets once the actions are done (T11, T18 `recovery_blocked`, or T16/T17). */
   event: Extract<LifecycleEvent, { kind: "published" | "publication_refused" | "interrupted" }>;
-  /** In order: the temporary file G first, then the lock G (the key stays locked until G's other files are gone). */
+  /** In order: the temporary file G, then G's lock staging file, then the lock G (the key stays locked until G's other files are gone). */
   actions: readonly RecoveryAction[];
   /** Set when an unreadable lock is left beside a published report G. */
   lockLeft: string | null;
@@ -95,6 +112,11 @@ export function decidePublicationRecovery(job: Job, seen: PublicationObservation
   const g = generationOf(job);
   const { report, lock } = seen;
   const removeLock: RecoveryAction = { kind: "remove_lock", generation: g, lockPath: seen.lockPath };
+  // PD-15 staging files of G: ours by name (the generation is random and recorded before use), unless
+  // the record inside names another generation (then not ours: left). A partial one is ours.
+  const staging: RecoveryAction[] = (seen.lockStaging ?? [])
+    .filter(s => s.generation === g && !(s.lock.kind === "record" && s.lock.generation !== g))
+    .map(s => ({ kind: "remove_lock_staging", generation: g, path: s.path }));
   const published = (c: RecoveryDecision["case"], actions: RecoveryAction[], lockLeft: string | null): RecoveryDecision =>
     ({ case: c, event: { kind: "published", generation: g, lockLeft }, actions, lockLeft });
   const blocked = (c: RecoveryDecision["case"]): RecoveryDecision =>
@@ -102,10 +124,10 @@ export function decidePublicationRecovery(job: Job, seen: PublicationObservation
 
   // Step 1: the published report decides first.
   if (report.kind === "valid" && report.generation === g) {
-    if (lock.kind === "record" && lock.generation === g) return published("published_lock_removed", [removeLock], null);
-    if (lock.kind === "missing") return published("published_lock_missing", [], null);
-    if (lock.kind === "record") return published("published_lock_other", [], null);
-    return published("published_lock_unreadable", [], seen.lockPath);
+    if (lock.kind === "record" && lock.generation === g) return published("published_lock_removed", [...staging, removeLock], null);
+    if (lock.kind === "missing") return published("published_lock_missing", [...staging], null);
+    if (lock.kind === "record") return published("published_lock_other", [...staging], null);
+    return published("published_lock_unreadable", [...staging], seen.lockPath);
   }
   // Unreadable or invalid: left untouched, and so are the lock and the temporary files.
   if (report.kind === "invalid") return blocked("report_invalid");
@@ -116,6 +138,7 @@ export function decidePublicationRecovery(job: Job, seen: PublicationObservation
   // Step 3: only G's files are ours. Step 4: an interruption.
   const actions: RecoveryAction[] = [];
   if (seen.temporaries.includes(g)) actions.push({ kind: "remove_temporary", generation: g });
+  actions.push(...staging);
   if (lock.kind === "record" && lock.generation === g) actions.push(removeLock);
   return { case: "interrupted", event: { kind: "interrupted" }, actions, lockLeft: null };
 }
@@ -128,7 +151,9 @@ export function planPublicationRecovery(job: Job, seen: PublicationObservation):
 
 function sameAction(a: RecoveryAction, b: RecoveryAction): boolean {
   if (a.kind !== b.kind || a.generation !== b.generation) return false;
-  return a.kind !== "remove_lock" || a.lockPath === (b as typeof a).lockPath;
+  if (a.kind === "remove_lock") return a.lockPath === (b as typeof a).lockPath;
+  if (a.kind === "remove_lock_staging") return a.path === (b as typeof a).path;
+  return true;
 }
 
 export type RecoveryCompletion =
@@ -168,11 +193,16 @@ export function findLiveOwners(jobs: readonly Job[], observations: ReadonlyMap<s
     if (job.state !== "publishing") continue;
     const seen = observations.get(job.id);
     if (!seen) throw new TypeError(`no observation for publishing job ${job.id}`);
-    const { lock } = seen;
-    if (lock.kind === "record" && lock.generation === generationOf(job) && lock.hostname === host.hostname
-      && lock.pid !== host.pid && host.isAlive(lock.pid)) {
-      found.push({ jobId: job.id, lockPath: seen.lockPath, pid: lock.pid });
+    const g = generationOf(job);
+    const live = (lock: LockObservation) => lock.kind === "record" && lock.generation === g && lock.hostname === host.hostname
+      && lock.pid !== host.pid && host.isAlive(lock.pid);
+    if (live(seen.lock)) {
+      found.push({ jobId: job.id, lockPath: seen.lockPath, pid: (seen.lock as { pid: number }).pid });
+      continue;
     }
+    // PD-15: an old publisher between writing its staging file and linking it holds no lock yet.
+    const staged = (seen.lockStaging ?? []).find(s => s.generation === g && live(s.lock));
+    if (staged) found.push({ jobId: job.id, lockPath: staged.path, pid: (staged.lock as { pid: number }).pid });
   }
   return found;
 }
@@ -206,4 +236,32 @@ export function planStartup(jobs: readonly Job[], observations: ReadonlyMap<stri
     if (job.state === "publishing") recoveries.push(planPublicationRecovery(job, observations.get(job.id)!));
   }
   return { kind: "proceed", r0, recoveries };
+}
+
+/**
+ * What reconciliation of the two stores does for one job (section 10.3, "Reconciliation of
+ * the two stores"), from the key's report as read now. Pure. Reconciliation never deletes or
+ * rewrites a report: it only changes job rows, through fenced events.
+ *
+ * - `succeeded`, report missing: a new cycle (`report_missing`), e.g. after a power loss undid
+ *   the rename, or a restored job store whose report was removed by hand.
+ * - `succeeded`, a valid report of another generation: recorded `external` (`report_replaced`).
+ * - `succeeded`, report invalid or unreadable: untouched; listed (`invalid`).
+ * - any other state: nothing (a `queued` job whose report exists ends `external` at its next
+ *   publication, T12; active jobs are owned by the lifecycle).
+ *
+ * A report with no job is ignored: recording it needs discovery (stage 7).
+ */
+export type ReconcileDecision =
+  | { kind: "none" }
+  | { kind: "invalid" }
+  | { kind: "event"; event: Extract<LifecycleEvent, { kind: "report_missing" | "report_replaced" }> };
+
+export function decideReconciliation(job: Job, report: ReportObservation): ReconcileDecision {
+  if (job.state !== "succeeded") return { kind: "none" };
+  const expectGeneration = job.publishedGeneration;
+  if (report.kind === "missing") return { kind: "event", event: { kind: "report_missing", expectGeneration } };
+  if (report.kind === "invalid") return { kind: "invalid" };
+  if (report.generation === expectGeneration) return { kind: "none" };
+  return { kind: "event", event: { kind: "report_replaced", expectGeneration, generation: report.generation } };
 }

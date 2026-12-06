@@ -176,7 +176,7 @@ switch (mode) {
       say("inside");
       return blockForever();
     });
-    migrateWith(db, [...MIGRATIONS, { version: 2, name: "blocks", sql: "CREATE TABLE extra (x INTEGER) STRICT; INSERT INTO extra VALUES (1); SELECT lorehub_test_block();" }]);
+    migrateWith(db, [...MIGRATIONS, { version: MIGRATIONS.length + 1, name: "blocks", sql: "CREATE TABLE extra (x INTEGER) STRICT; INSERT INTO extra VALUES (1); SELECT lorehub_test_block();" }]);
     break;
   }
 

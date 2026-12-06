@@ -77,6 +77,18 @@ export type LifecycleEvent =
   | { kind: "interrupted" }
   /** R0 for one job, at API start (section 10.3): no lease survives a start. */
   | { kind: "restart" }
+  /**
+   * Reconciliation (section 10.3, stage 4): a `succeeded` job's report is missing: a new cycle,
+   * requeued. Fenced: applies only while the job is `succeeded` with `expectGeneration`, the
+   * generation the reconciliation saw it with; otherwise nothing changes (row `RC.stale`).
+   */
+  | { kind: "report_missing"; expectGeneration: string | null }
+  /**
+   * Reconciliation: the key holds a valid report of another generation than the `succeeded` job
+   * names (published by someone else): `publishedGeneration` updated, `external` true. Fenced as
+   * `report_missing`.
+   */
+  | { kind: "report_replaced"; expectGeneration: string | null; generation: string }
   /** Rule E only (the sweep, a read). */
   | { kind: "expire" };
 
@@ -98,7 +110,7 @@ export interface Answer {
 
 export interface TransitionResult {
   job: Job;
-  /** The row that applied: "T1"–"T28", "T10b", "S9.*" (section 9), "S12.heartbeat_publishing", "R0.*", "none". */
+  /** The row that applied: "T1"–"T28", "T10b", "S9.*" (section 9), "S12.heartbeat_publishing", "R0.*", "RC.*" (reconciliation), "none". */
   row: string;
   /** Rule E's row if it fired first in this call ("T8" or "T9"). */
   expired: "T8" | "T9" | null;
@@ -378,6 +390,18 @@ function applyEvent(job: Job, event: LifecycleEvent, now: number): Applied {
       // Only from publishing (F043): a running attempt is interrupted only by R0 (`restart`).
       publishingAttempt(job, event.kind);
       return changedTo(job, interruptionOutcome(job, now), now, null);
+    case "report_missing":
+      // Reconciliation (section 10.3): fenced on what the reconciliation saw; a race is not an error.
+      if (job.state !== "succeeded" || job.publishedGeneration !== event.expectGeneration) return unchanged(job, "RC.stale", null);
+      return changedTo(job, { job: newCycle(job, now, false, null), row: "RC.report_missing", code: null }, now, null);
+    case "report_replaced": {
+      if (!isGenerationId(event.generation)) throw new TypeError("report_replaced needs a generation id");
+      if (job.state !== "succeeded" || job.publishedGeneration !== event.expectGeneration || job.publishedGeneration === event.generation) {
+        return unchanged(job, "RC.stale", null);
+      }
+      const after: Job = { ...job, publishedGeneration: event.generation, external: true, updatedAt: now };
+      return changedTo(job, { job: after, row: "RC.external", code: null }, now, null);
+    }
     case "restart":
       // R0 (section 10.3), after rule E: a committed cancel ends `cancelled` whatever the
       // lease; an expired lease was already `lost` (rule E); a valid lease is interrupted.

@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock, InMemoryJobStore, systemClock } from "@lorehub/jobs";
-import { SqliteJobStore, backupJobStore } from "@lorehub/jobs-sqlite";
+import { MIGRATIONS, SqliteJobStore, backupJobStore } from "@lorehub/jobs-sqlite";
 import { connectionOf, inspectSchema, loadSqlite } from "@lorehub/jobs-sqlite/testing";
 import { CountingRandom, Driver, SERVER, T0, keyOf, perform, reference, snapshot, type Call } from "./fixtures/ops.ts";
 
@@ -261,7 +261,7 @@ describe("a process killed inside a transaction", () => {
     await kill(child.child);
     const { DatabaseSync } = loadSqlite();
     const db = new DatabaseSync(path);
-    assert.equal(inspectSchema(db)!.length, 1);
+    assert.equal(inspectSchema(db)!.length, MIGRATIONS.length);
     assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'extra'").get()!.n, 0);
     assert.deepEqual(db.prepare("PRAGMA integrity_check").all().map(r => (r as { integrity_check: string }).integrity_check), ["ok"]);
     db.close();

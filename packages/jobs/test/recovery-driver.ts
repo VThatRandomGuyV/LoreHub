@@ -37,6 +37,8 @@ export class MockDisk {
       }
       return;
     }
+    // This model has no PD-15 staging files (observe() reports none), so no plan names one.
+    if (action.kind === "remove_lock_staging") throw new DiskError(`no staging file in this model: ${action.path}`);
     if (this.lock.kind === "missing") return;
     if (this.lock.kind !== "record" || this.lock.generation !== action.generation || action.lockPath !== this.lockPath) {
       throw new DiskError(`lock at ${action.lockPath} does not name ${action.generation}`);

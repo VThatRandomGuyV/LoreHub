@@ -33,7 +33,7 @@ function raw(path: string) {
 const one = (db: ReturnType<typeof raw>, sql: string) => db.prepare(sql).get() as Record<string, unknown>;
 
 describe("a new database file", () => {
-  test("WAL, synchronous=FULL, foreign keys on; the application id; migration 1 recorded with its checksum", () => {
+  test("WAL, synchronous=FULL, foreign keys on; the application id; every migration recorded with its checksum", () => {
     const path = file();
     const store = new SqliteJobStore({ path, clock: new FakeClock(T0) });
     const db = connectionOf(store);
@@ -42,8 +42,9 @@ describe("a new database file", () => {
     assert.equal(one(db, "PRAGMA foreign_keys").foreign_keys, 1);
     assert.equal(one(db, "PRAGMA application_id").application_id, APPLICATION_ID);
     assert.deepEqual(db.prepare("SELECT version, name, checksum, applied_at FROM schema_migrations").all().map(r => ({ ...r })),
-      [{ version: 1, name: MIGRATIONS[0].name, checksum: checksum(MIGRATIONS[0].sql), applied_at: T0 }]);
-    assert.equal(SCHEMA_VERSION, 1);
+      MIGRATIONS.map(m => ({ version: m.version, name: m.name, checksum: checksum(m.sql), applied_at: T0 })));
+    assert.equal(SCHEMA_VERSION, 2, "migration 2 (stage 4a): runners and job hints");
+    assert.equal(SCHEMA_VERSION, MIGRATIONS.length);
     store.enqueue(keyOf(0));
     assert.ok(existsSync(`${path}-wal`), "commits go to the WAL");
     store.close();
@@ -60,7 +61,7 @@ describe("a new database file", () => {
     assert.equal(b.get(id)!.state, "running");
     assert.equal(b.get(id)!.attempt!.tokenHash, claimed.job.attempt!.tokenHash);
     assert.deepEqual(b.history(id).map(h => h.row), ["T1", "T3"]);
-    assert.equal(connectionOf(b).prepare("SELECT count(*) AS n FROM schema_migrations").get()!.n, 1);
+    assert.equal(connectionOf(b).prepare("SELECT count(*) AS n FROM schema_migrations").get()!.n, MIGRATIONS.length);
     b.close();
   });
 
@@ -196,7 +197,7 @@ describe("migrations are forward-only and refuse what they did not make", () => 
   test("a database from a newer LoreHub (a version this code does not know) is refused; there is no downgrade", () => {
     const path = file();
     const db = raw(path);
-    migrateWith(db, [...MIGRATIONS, { version: 2, name: "later", sql: "CREATE TABLE later (x INTEGER) STRICT;" }]);
+    migrateWith(db, [...MIGRATIONS, { version: MIGRATIONS.length + 1, name: "later", sql: "CREATE TABLE later (x INTEGER) STRICT;" }]);
     db.close();
     assert.throws(() => new SqliteJobStore({ path, clock: systemClock }), /newer than this LoreHub knows/);
   });
@@ -214,9 +215,9 @@ describe("migrations are forward-only and refuse what they did not make", () => 
     const path = file();
     const db = raw(path);
     migrateWith(db, MIGRATIONS);
-    const failing = { version: 2, name: "fails", sql: "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO half VALUES ('not an integer');" };
+    const failing = { version: MIGRATIONS.length + 1, name: "fails", sql: "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO half VALUES ('not an integer');" };
     assert.throws(() => migrateWith(db, [...MIGRATIONS, failing]), /cannot store TEXT value in INTEGER column/);
-    assert.equal(inspectSchema(db)!.length, 1);
+    assert.equal(inspectSchema(db)!.length, MIGRATIONS.length);
     assert.equal(one(db, "SELECT count(*) AS n FROM sqlite_schema WHERE name = 'half'").n, 0);
     db.close();
   });
@@ -224,10 +225,10 @@ describe("migrations are forward-only and refuse what they did not make", () => 
   test("a later migration applies on top, in its own transaction, and is recorded", () => {
     const path = file();
     const db = raw(path);
-    const list = [...MIGRATIONS, { version: 2, name: "add", sql: "CREATE TABLE extra (x INTEGER) STRICT;" }];
-    assert.deepEqual(migrateWith(db, list), [1, 2]);
+    const list = [...MIGRATIONS, { version: MIGRATIONS.length + 1, name: "add", sql: "CREATE TABLE extra (x INTEGER) STRICT;" }];
+    assert.deepEqual(migrateWith(db, list), list.map(m => m.version));
     assert.deepEqual(migrateWith(db, list), []);
-    assert.equal(inspectSchema(db, list)!.length, 2);
+    assert.equal(inspectSchema(db, list)!.length, list.length);
     db.close();
   });
 

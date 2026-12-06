@@ -7,6 +7,12 @@
  * LoreBrowser (validates the browser configuration, then locks the data
  * directory), listen, and check that the bound address is loopback.
  *
+ * With a `processing` section (stage 4a, docs/processing.md), before any listener opens: the
+ * job store, the report store's publisher registration, start-up recovery (R1, R0, R2) and
+ * reconciliation, the spool cleanup and the admin token, then the publisher thread; then the
+ * browser, runner and admin listeners, each on its own loopback port with only its own routes.
+ * A refused or failed recovery stops the start before anything listens.
+ *
  * Shutdown on SIGINT or SIGTERM: stop accepting connections and finish
  * in-flight HTTP requests, then close the LoreBrowser, which waits for every
  * running Lore operation (including timed-out ones whose native calls still run)
@@ -17,10 +23,18 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { LoreBrowser, observeLoreCalls } from "@lorehub/lore-client";
+import { LoreBrowser, observeLoreCalls, serverKey } from "@lorehub/lore-client";
+import type { Clock, HostIdentity } from "@lorehub/jobs";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
+import { buildAdminListener } from "./processing/admin-routes.ts";
+import type { CapacityLimits } from "./processing/capacity.ts";
+import type { ListenerTimeouts } from "./http-server.ts";
+import type { ProcessingHooks } from "./processing/processing.ts";
+import { FAULT_ENV, parseFault, type Fault } from "./processing/faults.ts";
+import { Processing } from "./processing/processing.ts";
+import { buildRunnerListener } from "./processing/runner-routes.ts";
 import { ReportService } from "./reports.ts";
-import { buildServer, isLoopbackAddress } from "./server.ts";
+import { buildServer, isLoopbackAddress, type RepositoryBrowser } from "./server.ts";
 import { loadWebApp, type WebApp } from "./web.ts";
 
 /** Where `npm run web:build` puts the web app; served when it exists and no webDir is configured. */
@@ -35,6 +49,11 @@ export const SLOW_LORE_CALL_MS = 5000;
 export interface RunningApi {
   /** The bound address, e.g. http://127.0.0.1:4300. */
   url: string;
+  /** The runner and admin listeners' addresses, when processing is configured. */
+  runnerUrl: string | null;
+  adminUrl: string | null;
+  /** Durable processing, when configured. */
+  processing: Processing | null;
   /** Whether the web app is served (false: API only, the build was not found). */
   servesWebApp: boolean;
   browser: LoreBrowser;
@@ -46,13 +65,39 @@ export interface RunningApi {
   stop(): Promise<void>;
 }
 
+/** Test seams; production passes none. */
+export interface StartOptions {
+  /** Wraps the opened LoreBrowser (which keeps the data directory lock): tests answer browsing calls with a fake. */
+  browser?: (opened: LoreBrowser) => RepositoryBrowser;
+  processing?: {
+    fault?: Fault | null;
+    publisherTimeoutMs?: number;
+    capacity?: Partial<CapacityLimits>;
+    host?: HostIdentity;
+    clock?: Clock;
+    claimWaitMs?: number;
+    hooks?: ProcessingHooks;
+    /** The runner and admin listeners' timeouts (default PROCESSING_TIMEOUTS). */
+    timeouts?: ListenerTimeouts;
+  };
+}
+
+async function listenLoopback(app: FastifyInstance, host: string, port: number): Promise<string> {
+  await app.listen({ host, port });
+  const address = app.server.address();
+  if (typeof address !== "object" || !address || !isLoopbackAddress(address.address)) {
+    throw new Error(`bound to a non-loopback address (${JSON.stringify(address)})`);
+  }
+  return `http://${address.family === "IPv6" ? `[${address.address}]` : address.address}:${address.port}`;
+}
+
 /**
  * Opens the LoreBrowser and listens. Throws if the data directory is in use, the
  * server can't be built, the port is taken, or the bound address is not loopback.
  * From the moment the LoreBrowser holds the data directory lock, every failure
  * closes it again, so a later start can take the directory.
  */
-export async function startApi(config: ApiConfig, logLevel = "info"): Promise<RunningApi> {
+export async function startApi(config: ApiConfig, logLevel = "info", startOptions: StartOptions = {}): Promise<RunningApi> {
   // The web app first, before the data directory is locked: a configured webDir must load;
   // the default build is optional (API only when it hasn't been built).
   const webDir = config.webDir ?? DEFAULT_WEB_DIR;
@@ -61,20 +106,28 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
   // LoreBrowser diagnostics go to the server's log once it exists.
   let log = (message: string) => console.warn(message);
   let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(message, fields); };
-  const browser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
+  const loreBrowser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
+  const browser: RepositoryBrowser = startOptions.browser ? startOptions.browser(loreBrowser) : loreBrowser;
 
   let server: FastifyInstance | undefined;
+  let runnerApp: FastifyInstance | undefined;
+  let adminApp: FastifyInstance | undefined;
+  let processing: Processing | null = null;
   let stopping: Promise<void> | null = null;
   let restoreObserver: (() => void) | null = null;
   const stop = () => {
     stopping ??= (async () => {
       try {
-        await server?.close();
+        await Promise.all([server?.close(), runnerApp?.close(), adminApp?.close()]);
       } finally {
         try {
-          await browser.close(); // waits for every Lore call, so the last ones are still logged
+          await processing?.close(); // lets publications finish, stops the thread, closes the job store
         } finally {
-          restoreObserver?.();
+          try {
+            await loreBrowser.close(); // waits for every Lore call, so the last ones are still logged
+          } finally {
+            restoreObserver?.();
+          }
         }
       }
     })();
@@ -98,13 +151,28 @@ export async function startApi(config: ApiConfig, logLevel = "info"): Promise<Ru
       else built.log.debug(fields, "Lore call");
     });
     restoreObserver = () => { observeLoreCalls(previous); };
-    await built.listen({ host: config.listen.host, port: config.listen.port });
-    const address = built.server.address();
-    if (typeof address !== "object" || !address || !isLoopbackAddress(address.address)) {
-      throw new Error(`bound to a non-loopback address (${JSON.stringify(address)})`);
+
+    // Processing: the whole start-up recovery runs before the thread starts and before anything listens.
+    const p = config.processing;
+    if (p) {
+      const knobs = startOptions.processing ?? {};
+      processing = Processing.open({
+        dataDir: config.dataDir, reportsDir: config.reportsDir, servers: config.servers,
+        serverKeys: new Map(config.servers.map(s => [s.id, serverKey(s.url)])),
+        log: (level, fields, message) => built.log[level](fields, message),
+        fault: knobs.fault ?? null, publisherTimeoutMs: knobs.publisherTimeoutMs, capacity: knobs.capacity, host: knobs.host, clock: knobs.clock,
+        hooks: knobs.hooks,
+      });
+      if (processing.startup.adminTokenCreated) built.log.info({ path: processing.adminTokenPath }, "created the admin token file");
+      await processing.start();
+      runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger: { level: logLevel }, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
+      adminApp = buildAdminListener(processing, { port: p.admin.port, browser, logger: { level: logLevel }, timeouts: knobs.timeouts });
     }
-    const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
-    return { url: `http://${host}:${address.port}`, servesWebApp: web !== null, browser, stop };
+
+    const url = await listenLoopback(built, config.listen.host, config.listen.port);
+    const runnerUrl = p && runnerApp ? await listenLoopback(runnerApp, p.runner.host, p.runner.port) : null;
+    const adminUrl = p && adminApp ? await listenLoopback(adminApp, p.admin.host, p.admin.port) : null;
+    return { url, runnerUrl, adminUrl, processing, servesWebApp: web !== null, browser: loreBrowser, stop };
   } catch (e) {
     await stop();
     throw e;
@@ -127,12 +195,13 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
 
   let api: RunningApi;
   try {
-    api = await startApi(config, env.LOREHUB_LOG_LEVEL ?? "info");
+    api = await startApi(config, env.LOREHUB_LOG_LEVEL ?? "info", { processing: { fault: parseFault(env[FAULT_ENV]) } });
   } catch (e) {
     console.error(`cannot start: ${(e as Error).message}`);
     return 1;
   }
   console.log(`LoreHub API listening on ${api.url}`);
+  if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
   console.log(api.servesWebApp ? `LoreHub web app at ${api.url}/` : "web app not built (npm run web:build): serving the API only");
 
   return new Promise<number>(resolve => {

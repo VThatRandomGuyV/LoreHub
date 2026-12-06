@@ -4,7 +4,9 @@ Step 3 of the repository browser milestone (`docs/design/repository-browser.md`,
 section 9): a read-only JSON API over lore-client's `LoreBrowser`
 (`docs/lore-browser-client.md`), and its contract in `packages/api-types`.
 The web app (step 4) is described in `docs/web-app.md`; the API serves its
-build. There is no database, runner or authentication.
+build. The browser listener has no authentication. With a `processing` section
+(stage 4a) the same process also opens a job store and two more loopback
+listeners, for runners and for the admin CLI: see [processing.md](processing.md).
 
 ## Running
 
@@ -27,9 +29,10 @@ find which call is slow (T002) rather than to raise timeouts.
 | `listen.host` | `127.0.0.1` | Only `127.0.0.1`, `::1` or `localhost`: there is no authentication. |
 | `listen.port` | `4300` | 1 to 65535. |
 | `dataDir` | `.lorehub-data` | Relative to the configuration file's directory. Only one process may use it. |
-| `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`; not `api` or `assets`, which the web app's URLs use). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
+| `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`; not `api`, `assets`, `runner` or `admin`, which the web app's and the other listeners' URLs use). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
 | `webDir` | `apps/web/dist`, if built | The built web app to serve, relative to the configuration file's directory. When it is set, it must load or startup fails; the default is served only if `npm run web:build` produced it. |
 | `reportsDir`, `reportLimits` | `.lorehub-reports`, the approved limits | The semantic report store and its limits ([report-api.md](report-api.md)). |
+| `processing` | absent: browse only | Durable report processing (stage 4a): `{ "runner": { "host"?, "port"? }, "admin": { "host"?, "port"? } }`, ports 4301 and 4302 by default, loopback hosts only, three different ports ([processing.md](processing.md#turning-it-on)). |
 | `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.
@@ -81,6 +84,12 @@ graceful path (`startApi().stop()`) is covered by tests.
   contain local paths, is logged and never sent.
 - No request body is accepted (1 KiB body limit), and only GET (and the HEAD
   Fastify adds for it) is routed.
+- **Timeouts** (PD-16, stage 4a): headers within 10 s, a whole request within
+  120 s, keep-alive 72 s. Fastify applies none to a server made by
+  `serverFactory`, so `apps/api/src/http-server.ts` sets them on the Node
+  server. A client sending its headers over more than 10 s is refused.
+- `/runner/*` and `/admin/*` answer 404 here (never the web app), whether or not
+  processing is on; those routes exist only on their own listeners.
 
 ## Endpoints
 

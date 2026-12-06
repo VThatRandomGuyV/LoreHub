@@ -1,0 +1,441 @@
+/**
+ * The file side of durable processing (docs/design/report-processing-pipeline.md, sections
+ * 10.1–10.3; notes in docs/processing.md): what the API reads and changes in the report store.
+ *
+ * Shared by the publisher thread (validation, publication, in-process recovery, the periodic
+ * reconciliation's reads) and by start-up recovery, which runs on the main thread before any
+ * listener opens. Every function is about one key; none touches the job store.
+ *
+ * Ownership. The API changes only files that name a generation of a job its job store has in
+ * `publishing` (section 10.3): its own temporary file, lock staging file and lock. Each removal
+ * checks again, right before it, that the file still names that generation; anything else has an
+ * unknown owner and is never touched.
+ *
+ * Directory durability. After each removal the directory is synced on POSIX; a failed sync
+ * fails the action, so its completion is not committed (fail closed: the next start plans again
+ * from disk). Windows has no directory sync through Node: a removal may be undone by a power
+ * loss. A removed file that comes back then names a generation whose job is no longer
+ * `publishing`, so it has an unknown owner from then on: a lock blocks the key (`store_locked`),
+ * nothing removes it automatically, and `admin status` lists it (fail closed, documented).
+ */
+import { createHash } from "node:crypto";
+import { closeSync, constants, fsyncSync, lstatSync, openSync, opendirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { reportKeyOf, type JobKey, type LockObservation, type LockStagingObservation, type PublicationObservation, type RecoveryAction, type ReportObservation, type ResultVerdict, type ValidationCode } from "@lorehub/jobs";
+import {
+  KeyLock, LOCKS_DIR, LockHeldError, LockUnsupportedError, MAX_STORED_BYTES, PUBLISHER_FILE, ReportExistsError, ReportStore, StoreError, WORK_DIR,
+  findForbidden, isReportKey, keyDirSegments, lockFileName, lockStagingGeneration, lockStagingName, publishReport, readBounded, readLock,
+  reportFileName, validateStoredReport, type LockEnvironment, type LockHooks, type ReportKey, type StoredReport,
+} from "@lorehub/report-store";
+
+const POSIX = process.platform !== "win32";
+const errno = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
+
+/** The store could not be reached or trusted as a whole: the caller stops (start-up) or retries later. */
+export class StoreUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StoreUnavailableError";
+  }
+}
+
+/** Makes a removal or rename in `dir` durable: fsync of the directory on POSIX; nothing on Windows (see above). Throws on failure. */
+export function syncDirectory(dir: string): void {
+  if (!POSIX) return;
+  const fd = openSync(dir, constants.O_RDONLY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Opens the report store, creating it (0700) if missing. */
+export function openReportStore(reportsDir: string): ReportStore {
+  return ReportStore.open(reportsDir, { create: true });
+}
+
+function rootOrThrow(store: ReportStore): void {
+  let ok: boolean;
+  try {
+    ok = store.checkRoot();
+  } catch (e) {
+    throw new StoreUnavailableError(`the report store is not trusted: ${(e as Error).message}`);
+  }
+  if (!ok) throw new StoreUnavailableError(`the report store's directory is gone: ${store.root}`);
+}
+
+// ---------------------------------------------------------------- reading
+
+/** The key's report: missing, valid with its generation, or invalid (unreadable included). Read-only, bounded. */
+export function observeReport(store: ReportStore, key: ReportKey): ReportObservation {
+  rootOrThrow(store);
+  try {
+    const dirs = keyDirSegments(key);
+    if (store.checkExisting(dirs) !== join(store.root, ...dirs)) return { kind: "missing" };
+    const read = readBounded(store.reportPath(key), MAX_STORED_BYTES);
+    if (read.kind === "missing") return { kind: "missing" };
+    if (read.kind !== "ok") return { kind: "invalid" };
+    let value: unknown;
+    try {
+      value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(read.bytes));
+    } catch {
+      return { kind: "invalid" };
+    }
+    // The reader's mode: a report the page shows as available is valid here too.
+    if (!validateStoredReport(value, key, { malformedOutput: "list" }).ok) return { kind: "invalid" };
+    return { kind: "valid", generation: (value as StoredReport).generation };
+  } catch (e) {
+    if (e instanceof StoreError || errno(e) !== undefined) return { kind: "invalid" };
+    throw e;
+  }
+}
+
+function observeLock(path: string): LockObservation {
+  const lock = readLock(path);
+  if (lock === "missing") return { kind: "missing" };
+  if (lock === "unreadable") return { kind: "unreadable" };
+  return { kind: "record", generation: lock.generation, hostname: lock.hostname, pid: lock.pid };
+}
+
+/** Entries of a directory of the store (at most `max`), or [] when it does not exist. */
+function entries(path: string, max = 10_000): { names: string[]; truncated: boolean } {
+  let dir;
+  try {
+    dir = opendirSync(path);
+  } catch (e) {
+    if (errno(e) === "ENOENT") return { names: [], truncated: false };
+    throw e;
+  }
+  const names: string[] = [];
+  try {
+    for (;;) {
+      const entry = dir.readSync();
+      if (!entry) return { names, truncated: false };
+      if (names.length >= max) return { names, truncated: true };
+      names.push(entry.name);
+    }
+  } finally {
+    dir.closeSync();
+  }
+}
+
+export function lockPathOf(store: ReportStore, key: ReportKey): string {
+  return join(store.root, LOCKS_DIR, lockFileName(key));
+}
+
+function keyDirOf(store: ReportStore, key: ReportKey): string {
+  return join(store.root, ...keyDirSegments(key));
+}
+
+function temporaryPrefix(key: ReportKey): string {
+  return `${reportFileName(key)}.tmp-`;
+}
+
+/** Everything recovery needs to know about one key (section 10.3). Read-only. */
+export function observePublication(store: ReportStore, key: ReportKey): PublicationObservation {
+  const report = observeReport(store, key);
+  const lockPath = lockPathOf(store, key);
+  const locksDir = store.checkExisting([LOCKS_DIR]);
+  const lock = locksDir === join(store.root, LOCKS_DIR) ? observeLock(lockPath) : { kind: "missing" as const };
+  const temporaries: string[] = [];
+  const keyDir = keyDirOf(store, key);
+  if (store.checkExisting(keyDirSegments(key)) === keyDir) {
+    const prefix = temporaryPrefix(key);
+    for (const name of entries(keyDir).names) {
+      const generation = name.startsWith(prefix) ? name.slice(prefix.length) : "";
+      if (/^[0-9a-f]{32}$/.test(generation)) temporaries.push(generation);
+    }
+  }
+  const lockStaging: LockStagingObservation[] = [];
+  if (locksDir === join(store.root, LOCKS_DIR)) {
+    for (const name of entries(locksDir).names) {
+      const generation = lockStagingGeneration(key, name);
+      if (generation) lockStaging.push({ generation, path: join(locksDir, name), lock: observeLock(join(locksDir, name)) });
+    }
+  }
+  return { report, lock, lockPath, temporaries: temporaries.sort(), lockStaging };
+}
+
+// ---------------------------------------------------------------- recovery actions
+
+/** What `performActions` did: the actions performed, in order, and why it stopped early (if it did). */
+export interface Performed {
+  performed: RecoveryAction[];
+  error: string | null;
+}
+
+function lstatOrNull(path: string) {
+  try {
+    return lstatSync(path);
+  } catch (e) {
+    if (errno(e) === "ENOENT") return null;
+    throw e;
+  }
+}
+
+/** Removes `path` (a regular file) and syncs its directory. A missing file counts as removed. */
+function removeFile(path: string, dir: string): void {
+  const st = lstatOrNull(path);
+  if (st === null) return;
+  if (!st.isFile()) throw new Error(`not a regular file, left in place: ${path}`);
+  rmSync(path);
+  syncDirectory(dir);
+}
+
+/**
+ * Performs recovery actions in order, each only while its file still names the action's
+ * generation (the ownership check). Stops at the first action it cannot perform; the caller
+ * then commits nothing (`completeRecovery` sees fewer actions than planned).
+ */
+export function performActions(store: ReportStore, key: ReportKey, actions: readonly RecoveryAction[]): Performed {
+  const performed: RecoveryAction[] = [];
+  try {
+    rootOrThrow(store);
+    for (const action of actions) {
+      switch (action.kind) {
+        case "remove_temporary": {
+          const dir = keyDirOf(store, key);
+          if (store.checkExisting(keyDirSegments(key)) === dir) removeFile(join(dir, `${temporaryPrefix(key)}${action.generation}`), dir);
+          break;
+        }
+        case "remove_lock_staging": {
+          const dir = join(store.root, LOCKS_DIR);
+          const expected = join(dir, lockStagingName(key, action.generation));
+          if (action.path !== expected) throw new Error(`not this key's staging file of generation ${action.generation}: ${action.path}`);
+          if (store.checkExisting([LOCKS_DIR]) !== dir) break;
+          const record = readLock(expected);
+          if (typeof record === "object" && record.generation !== action.generation) throw new Error(`the staging file now names another generation, left in place: ${expected}`);
+          removeFile(expected, dir);
+          break;
+        }
+        case "remove_lock": {
+          const dir = join(store.root, LOCKS_DIR);
+          if (action.lockPath !== lockPathOf(store, key)) throw new Error(`not this key's lock: ${action.lockPath}`);
+          if (store.checkExisting([LOCKS_DIR]) !== dir) break;
+          const record = readLock(action.lockPath);
+          if (record === "missing") break;
+          if (record === "unreadable" || record.generation !== action.generation) throw new Error(`the lock no longer names generation ${action.generation}, left in place: ${action.lockPath}`);
+          removeFile(action.lockPath, dir);
+          break;
+        }
+      }
+      performed.push(action);
+    }
+    return { performed, error: null };
+  } catch (e) {
+    return { performed, error: (e as Error).message };
+  }
+}
+
+// ---------------------------------------------------------------- validation (section 10.4)
+
+export interface ValidationInput {
+  /** The job's key. */
+  key: JobKey;
+  /** Strings that must not appear: the API's own directories and server URLs. */
+  forbidden: string[];
+}
+
+const verdict = (code: ValidationCode): ResultVerdict => ({ kind: "refused", code });
+
+/**
+ * Validates an uploaded result in its spool file with the shared functions: size, digest of the
+ * file, UTF-8 JSON, `validateStoredReport` for the job's key (publishing mode), forbidden
+ * strings. The identity it returns (key, generation, baseline) is checked against the job by
+ * T6's guard. Throws only when the API itself failed to read its spool file (then 503).
+ */
+export function validateResult(spoolPath: string, input: ValidationInput): ResultVerdict {
+  const read = readBounded(spoolPath, MAX_STORED_BYTES);
+  if (read.kind === "invalid" && read.reason === "too_large") return verdict("report_too_large");
+  if (read.kind !== "ok") throw new Error(`the spool file could not be read: ${read.kind}`);
+  const computedDigest = createHash("sha256").update(read.bytes).digest("hex");
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(read.bytes));
+  } catch {
+    return verdict("invalid_report");
+  }
+  const checked = validateStoredReport(value, reportKeyOf(input.key), { malformedOutput: "refuse" });
+  if (!checked.ok) return verdict(checked.reason === "baseline_mismatch" ? "baseline_mismatch" : "invalid_report");
+  if (findForbidden(value, input.forbidden) !== null) return verdict("forbidden_content");
+  const stored = value as StoredReport;
+  if (!isReportKey(stored.key)) return verdict("invalid_report");
+  const base = (stored.report.revision as { base?: string | null }).base ?? null;
+  return {
+    kind: "valid",
+    computedDigest,
+    envelope: {
+      key: { server: stored.key.server, repositoryId: stored.key.repositoryId, revision: stored.key.revision, processorVersion: stored.key.processorVersion },
+      generation: stored.generation,
+      baseline: base === null ? "root" : `first-parent:${base}`,
+    },
+  };
+}
+
+// ---------------------------------------------------------------- publication (sections 10.1, 10.2)
+
+export interface PublishInput {
+  key: JobKey;
+  generation: string;
+  spoolPath: string;
+  /** The accepted digest (T6): the spool file must still have it. */
+  digest: string;
+  replace: boolean;
+  replaceGeneration: string | null;
+  env: LockEnvironment;
+}
+
+/** Test fault points inside publication (section 10.1's P2 and P3). */
+export interface PublishHooks {
+  lock?: LockHooks;
+  /** P2: the lock is held, nothing published yet. */
+  afterLock?: () => void;
+  /** P3, before the rename: the temporary file G is complete. */
+  afterTemporary?: (temporary: string) => void;
+  /** P3, after the rename, before the lock is released. */
+  afterRename?: () => void;
+}
+
+/** The event P5 commits, with what the log needs. */
+export type PublishOutcome =
+  | { event: { kind: "published"; generation: string }; directorySync: { ok: true } | { ok: false; error: string }; lockReleased: boolean }
+  | { event: { kind: "kept_existing"; generation: string } }
+  | { event: { kind: "deferred"; code: "store_locked" | "store_busy" }; detail: string }
+  | { event: { kind: "publication_refused"; code: "store_error" | "store_conflict" }; detail: string };
+
+/**
+ * P2–P4: takes the key's lock for the generation, decides under it (section 10.2), publishes,
+ * releases the lock only while it still names the generation. Never throws for a store
+ * problem: every outcome is an event for P5. A bug (or the thread's death) leaves the files as
+ * they are, for recovery.
+ */
+export async function publishResult(store: ReportStore, input: PublishInput, hooks: PublishHooks = {}): Promise<PublishOutcome> {
+  const key = reportKeyOf(input.key);
+  const read = readBounded(input.spoolPath, MAX_STORED_BYTES);
+  if (read.kind !== "ok") return { event: { kind: "publication_refused", code: "store_error" }, detail: `the accepted result could not be read again: ${read.kind}` };
+  const bytes = read.bytes;
+  if (createHash("sha256").update(bytes).digest("hex") !== input.digest) {
+    return { event: { kind: "publication_refused", code: "store_error" }, detail: "the accepted result changed on disk" };
+  }
+
+  let lock: KeyLock;
+  try {
+    rootOrThrow(store);
+    lock = KeyLock.acquire(store, key, input.generation, input.env, hooks.lock ?? {});
+  } catch (e) {
+    if (e instanceof LockHeldError) return { event: { kind: "deferred", code: "store_locked" }, detail: e.message };
+    const detail = e instanceof LockUnsupportedError || e instanceof StoreError || e instanceof StoreUnavailableError ? e.message : `the key lock could not be taken: ${errno(e) ?? (e as Error).message}`;
+    if (errno(e) === undefined && !(e instanceof LockUnsupportedError || e instanceof StoreError || e instanceof StoreUnavailableError)) throw e;
+    return { event: { kind: "publication_refused", code: "store_error" }, detail };
+  }
+  hooks.afterLock?.();
+
+  let released = false;
+  try {
+    // Section 10.2, under the lock: the existing report decides, read with the reader's rules.
+    let replace = false;
+    let exists: boolean;
+    try {
+      exists = store.reportExists(key);
+    } catch (e) {
+      if (e instanceof StoreError || errno(e) !== undefined) return { event: { kind: "publication_refused", code: "store_conflict" }, detail: (e as Error).message };
+      throw e;
+    }
+    if (exists) {
+      const existing = observeReport(store, key);
+      if (existing.kind === "missing") {
+        exists = false; // removed since the check: publish as new
+      } else if (existing.kind === "invalid") {
+        return { event: { kind: "publication_refused", code: "store_conflict" }, detail: "an existing report is unreadable or invalid; it was left untouched" };
+      } else if (!input.replace || existing.generation !== input.replaceGeneration) {
+        return { event: { kind: "kept_existing", generation: existing.generation } };
+      } else {
+        replace = true;
+      }
+    }
+    try {
+      const result = await publishReport(store, key, input.generation, bytes, { replace, ...(hooks.afterTemporary && { afterTemporary: hooks.afterTemporary }) });
+      hooks.afterRename?.();
+      released = lock.release(); // P4
+      return { event: { kind: "published", generation: input.generation }, directorySync: result.directorySync, lockReleased: released };
+    } catch (e) {
+      if (e instanceof ReportExistsError) {
+        // Only a writer that ignores the lock gets here.
+        const now = observeReport(store, key);
+        return now.kind === "valid"
+          ? { event: { kind: "kept_existing", generation: now.generation } }
+          : { event: { kind: "publication_refused", code: "store_conflict" }, detail: "a report appeared without the key lock and is not valid" };
+      }
+      if (errno(e) === "EPERM" || errno(e) === "EBUSY") return { event: { kind: "deferred", code: "store_busy" }, detail: `the old report is held open (${errno(e)})` };
+      if (e instanceof StoreError || errno(e) !== undefined) return { event: { kind: "publication_refused", code: "store_error" }, detail: errno(e) ?? (e as Error).message };
+      throw e;
+    }
+  } finally {
+    // P4 for every other outcome: nothing of G is left but the lock. Released only while it names G.
+    // (A thread that dies before this leaves the lock to recovery, which removes it only while it names G.)
+    if (!released) lock.release();
+  }
+}
+
+// ---------------------------------------------------------------- admin status (section 10.3: listed, never removed)
+
+export interface StoreScan {
+  locks: Array<{ name: string; generation: string | null; pid: number | null; hostname: string | null; unreadable: boolean }>;
+  lockStaging: string[];
+  temporaries: Array<{ path: string; generation: string }>;
+  work: string[];
+  publisher: boolean;
+  truncated: boolean;
+}
+
+/**
+ * Lists what may need an operator: every lock and staging file in `.locks`, every temporary file
+ * in the key directories, every `.work` entry. Bounded: at most `maxEntries` directory entries
+ * are looked at; `truncated` says the list may be incomplete. Paths are relative to the store.
+ */
+export function scanStore(store: ReportStore, maxEntries = 50_000): StoreScan {
+  rootOrThrow(store);
+  const scan: StoreScan = { locks: [], lockStaging: [], temporaries: [], work: [], publisher: false, truncated: false };
+  let budget = maxEntries;
+  const list = (path: string) => {
+    const got = entries(path, Math.max(0, budget));
+    budget -= got.names.length;
+    if (got.truncated) scan.truncated = true;
+    return got.names;
+  };
+  const locksDir = join(store.root, LOCKS_DIR);
+  if (store.checkExisting([LOCKS_DIR]) === locksDir) {
+    for (const name of list(locksDir)) {
+      if (name === PUBLISHER_FILE) scan.publisher = true;
+      else if (/\.lock$/.test(name)) {
+        const lock = readLock(join(locksDir, name));
+        scan.locks.push(typeof lock === "object"
+          ? { name, generation: lock.generation, pid: lock.pid, hostname: lock.hostname, unreadable: false }
+          : { name, generation: null, pid: null, hostname: null, unreadable: true });
+      } else scan.lockStaging.push(name);
+    }
+  }
+  const workDir = join(store.root, WORK_DIR);
+  if (store.checkExisting([WORK_DIR]) === workDir) scan.work = list(workDir);
+  const temp = /^[1-9][0-9]{0,5}\.json\.tmp-([0-9a-f]{32})$/;
+  for (const server of list(store.root)) {
+    if (!/^[0-9a-f]{16}$/.test(server) || budget <= 0) continue;
+    for (const repository of list(join(store.root, server))) {
+      if (!/^[0-9a-f]{32}$/.test(repository) || budget <= 0) continue;
+      for (const revision of list(join(store.root, server, repository))) {
+        if (!/^[0-9a-f]{64}$/.test(revision) || budget <= 0) continue;
+        try {
+          store.checkExisting([server, repository, revision]);
+        } catch {
+          continue; // an untrusted directory is the reader's problem; nothing is listed below it
+        }
+        for (const name of list(join(store.root, server, repository, revision))) {
+          const m = temp.exec(name);
+          if (m) scan.temporaries.push({ path: [server, repository, revision, name].join("/"), generation: m[1]! });
+        }
+      }
+    }
+  }
+  return scan;
+}

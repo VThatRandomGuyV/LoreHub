@@ -16,8 +16,12 @@ import { MIN_REPORT_LIMITS, REPORT_LIMITS, type ReportLimits } from "./reports.t
 /** The only hosts the API may listen on. There is no authentication in this milestone. */
 export const LOOPBACK_LISTEN_HOSTS = ["127.0.0.1", "::1", "localhost"] as const;
 
-/** Server ids that would collide with the web app's URLs (/api/..., /assets/...), whose routes start with a server id. */
-export const RESERVED_SERVER_IDS = ["api", "assets"] as const;
+/**
+ * Server ids that would collide with the web app's URLs, whose routes start with a server id:
+ * /api/..., /assets/..., and (stage 4a) /runner/... and /admin/..., which the browser listener
+ * always answers 404 so that no other listener's route is served there.
+ */
+export const RESERVED_SERVER_IDS = ["api", "assets", "runner", "admin"] as const;
 
 export interface ConfiguredServer extends ServerTarget { label: string }
 
@@ -33,7 +37,21 @@ export interface ApiConfig {
   reportsDir: string;
   /** Report limits set in the file; the rest take their defaults (REPORT_LIMITS), which are also the highest values. */
   reportLimits: Partial<ReportLimits>;
+  /**
+   * Durable report processing (stage 4a; docs/processing.md): the runner and admin listeners,
+   * the job store and the publisher. Null (the key absent): the API browses only, as before.
+   */
+  processing: ProcessingConfig | null;
 }
+
+/** The two processing listeners. Loopback only: TLS for a remote runner listener is stage 6. */
+export interface ProcessingConfig {
+  runner: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number };
+  admin: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number };
+}
+
+export const DEFAULT_RUNNER_PORT = 4301;
+export const DEFAULT_ADMIN_PORT = 4302;
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -78,7 +96,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -99,7 +117,7 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     onlyKeys(s, ["id", "label", "url"], `servers[${i}]`);
     if (typeof s.id !== "string") throw new ConfigError(`servers[${i}].id must be a string`);
     if ((RESERVED_SERVER_IDS as readonly string[]).includes(s.id.toLowerCase())) {
-      throw new ConfigError(`servers[${i}].id must not be ${RESERVED_SERVER_IDS.map(r => `"${r}"`).join(" or ")}: the web app's URLs start with the server id`);
+      throw new ConfigError(`servers[${i}].id must not be ${RESERVED_SERVER_IDS.map(r => `"${r}"`).join(", ")}: the web app's URLs start with the server id`);
     }
     if (typeof s.url !== "string") throw new ConfigError(`servers[${i}].url must be a string`);
     const label = field(s, "label", `servers[${i}].`) ?? s.id;
@@ -130,6 +148,8 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     }
   }
 
+  const processing = parseProcessing(field(json, "processing", ""), port as number);
+
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },
     dataDir: resolve(baseDir, dataDir),
@@ -138,5 +158,33 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     webDir: webDir === undefined ? null : resolve(baseDir, webDir as string),
     reportsDir: resolve(baseDir, reportsDir),
     reportLimits: reportLimits as Partial<ReportLimits>,
+    processing,
   };
+}
+
+function parseListener(value: unknown, name: "runner" | "admin", defaultPort: number): ProcessingConfig["runner"] {
+  const where = `processing.${name}`;
+  const v = value ?? {};
+  if (!isObject(v)) throw new ConfigError(`${where} must be an object`);
+  onlyKeys(v, ["host", "port"], where);
+  const host = field(v, "host", `${where}.`) ?? "127.0.0.1";
+  if (typeof host !== "string" || !(LOOPBACK_LISTEN_HOSTS as readonly string[]).includes(host)) {
+    throw new ConfigError(`${where}.host must be one of ${LOOPBACK_LISTEN_HOSTS.join(", ")}: `
+      + (name === "admin" ? "the admin listener serves this machine only" : "a runner listener on another address needs TLS, which is not supported yet"));
+  }
+  const port = field(v, "port", `${where}.`) ?? defaultPort;
+  if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) throw new ConfigError(`${where}.port must be an integer from 1 to 65535`);
+  return { host: host as ProcessingConfig["runner"]["host"], port: port as number };
+}
+
+function parseProcessing(value: unknown, browserPort: number): ProcessingConfig | null {
+  if (value === undefined) return null;
+  if (!isObject(value)) throw new ConfigError("processing must be an object");
+  onlyKeys(value, ["runner", "admin"], "processing");
+  const runner = parseListener(field(value, "runner", "processing."), "runner", DEFAULT_RUNNER_PORT);
+  const admin = parseListener(field(value, "admin", "processing."), "admin", DEFAULT_ADMIN_PORT);
+  if (new Set([browserPort, runner.port, admin.port]).size !== 3) {
+    throw new ConfigError("listen.port, processing.runner.port and processing.admin.port must be three different ports: each listener serves only its own routes");
+  }
+  return { runner, admin };
 }

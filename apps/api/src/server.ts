@@ -17,6 +17,8 @@
  *   Responses still carry the repository id they were read from.
  * - With `reports`, stored semantic reports are looked up (reports.ts). The route only reads:
  *   no request generates a report or parses an asset.
+ * - Header and request timeouts (stage 4, PD-16): headers within 10 s, the whole request within
+ *   120 s (http-server.ts). Sending a response, such as a large download, is not limited.
  * - With `web`, every other GET serves the built web app (decision B-5; web.ts): a file of
  *   the build, or index.html for the app's own routes, under a strict CSP. The loopback
  *   checks apply to it too.
@@ -28,6 +30,7 @@ import type {
 } from "@lorehub/api-types";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode } from "@lorehub/lore-client";
 import type { ConfiguredServer } from "./config.ts";
+import { BROWSER_TIMEOUTS, serverFactory, type ListenerTimeouts } from "./http-server.ts";
 import type { ReportLookups } from "./reports.ts";
 import { resolveWebRequest, WEB_CSP, type WebApp } from "./web.ts";
 
@@ -54,6 +57,8 @@ export interface ServerOptions {
   reports?: ReportLookups | null;
   /** The built web app to serve outside /api; without it, only the API is served. */
   web?: WebApp | null;
+  /** The HTTP server's timeouts (default BROWSER_TIMEOUTS: headers 10 s, request 120 s; stage 4, PD-16). */
+  timeouts?: ListenerTimeouts;
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
@@ -171,6 +176,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     trustProxy: false,
     bodyLimit: 1024, // read-only: no request needs a body
     maxParamLength: 300, // repository names may be up to 255 characters
+    serverFactory: serverFactory(options.timeouts ?? BROWSER_TIMEOUTS),
   });
 
   app.addHook("onRequest", async (req, reply) => {
@@ -187,7 +193,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const web = options.web ?? null;
   app.setNotFoundHandler((req, reply) => {
     const path = req.url.split("?", 1)[0]!;
-    const isApi = path === "/api" || path.startsWith("/api/");
+    // The runner and admin listeners' paths are never the web app's either: 404 here (A36.4).
+    const isApi = ["/api", "/runner", "/admin"].some(prefix => path === prefix || path.startsWith(`${prefix}/`));
     const file = web && !isApi && (req.method === "GET" || req.method === "HEAD") ? resolveWebRequest(web, path) : null;
     if (!file) return sendError(reply, "not_found", isApi ? "no such API endpoint" : "no such page");
     reply.header("content-security-policy", WEB_CSP);

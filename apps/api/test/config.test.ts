@@ -20,7 +20,31 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
     webDir: null,
     reportsDir: join(base, ".lorehub-reports"),
     reportLimits: {},
+    processing: null,
   });
+});
+
+test("stage 4a: processing is off unless configured; its listeners default to loopback 4301 and 4302", () => {
+  assert.equal(parseConfig(minimal, base).processing, null);
+  assert.deepEqual(parseConfig({ ...minimal, processing: {} }, base).processing, {
+    runner: { host: "127.0.0.1", port: 4301 }, admin: { host: "127.0.0.1", port: 4302 },
+  });
+  assert.deepEqual(parseConfig({ ...minimal, processing: { runner: { host: "::1", port: 5001 }, admin: { host: "localhost", port: 5002 } } }, base).processing, {
+    runner: { host: "::1", port: 5001 }, admin: { host: "localhost", port: 5002 },
+  });
+});
+
+test("A36.3/A36.5: the runner and admin listeners refuse any non-loopback host; the three ports must differ", () => {
+  for (const host of ["0.0.0.0", "::", "192.168.1.10", "example.test"]) {
+    assert.throws(() => parseConfig({ ...minimal, processing: { runner: { host } } }, base), /processing.runner.host must be one of .*needs TLS/, host);
+    assert.throws(() => parseConfig({ ...minimal, processing: { admin: { host } } }, base), /processing.admin.host must be one of .*this machine only/, host);
+  }
+  assert.throws(() => parseConfig({ ...minimal, processing: { runner: { port: 4300 } } }, base), /three different ports/);
+  assert.throws(() => parseConfig({ ...minimal, processing: { runner: { port: 5000 }, admin: { port: 5000 } } }, base), /three different ports/);
+  assert.throws(() => parseConfig({ ...minimal, processing: { runner: { port: 0 } } }, base), /port must be an integer from 1 to 65535/);
+  assert.throws(() => parseConfig({ ...minimal, processing: { runner: { tls: true } } }, base), /unknown key "tls" in processing.runner/);
+  assert.throws(() => parseConfig({ ...minimal, processing: { remote: {} } }, base), /unknown key "remote" in processing/);
+  assert.throws(() => parseConfig({ ...minimal, processing: null }, base), /must not be null/);
 });
 
 test("webDir is resolved against the configuration file's directory", () => {
@@ -90,8 +114,10 @@ test("invalid values and unknown keys are refused", () => {
       const limit = key as keyof typeof REPORT_LIMITS;
       return [REPORT_LIMITS[limit] + 1, MIN_REPORT_LIMITS[limit] - 1, 1.5, "1"].map(v => [{ ...minimal, reportLimits: { [limit]: v } }, new RegExp(`reportLimits.${limit} must be an integer`)]);
     }),
-    [{ servers: [{ id: "api", url: "lore://h:1" }] }, /servers\[0\].id must not be "api" or "assets"/],
-    [{ servers: [{ id: "Assets", url: "lore://h:1" }] }, /servers\[0\].id must not be "api" or "assets"/],
+    [{ servers: [{ id: "api", url: "lore://h:1" }] }, /servers\[0\].id must not be "api", "assets", "runner", "admin"/],
+    [{ servers: [{ id: "Assets", url: "lore://h:1" }] }, /servers\[0\].id must not be "api", "assets"/],
+    [{ servers: [{ id: "runner", url: "lore://h:1" }] }, /servers\[0\].id must not be/],
+    [{ servers: [{ id: "Admin", url: "lore://h:1" }] }, /servers\[0\].id must not be/],
   ];
   for (const [json, message] of bad) assert.throws(() => parseConfig(json, base), (e: unknown) => e instanceof ConfigError && message.test(e.message), message.source);
 });
