@@ -137,3 +137,7 @@ PR #20 merged at main `a63e925`; PR #21 sole open, mergeable, head `65fb1b8`. St
 ## PR #21 — Second-review gate (2026-12-06)
 
 Head `067edfa`, main `a63e925`. F054–F056 and reconciliation fence resolved at source/test level; F053 residual durability barrier blocking (fresh R2 plan omits already-unlinked files and may commit with no sync); F057 writer close and fully-counted gap corrected, parser-complete vs application-received backpressure boundary must be tested and clarified (owner decision if weaker contract needed). See reviews.md. Narrow re-review required; no merge recommendation or Stage 4b authorization. Reported Windows/WSL2 test failures disclosed; target hardware, actual runner, real Lore and deployment gates unchanged. Do not expand into other stages.
+
+## PR #21 — Third-review gate (2026-12-06)
+
+Head `679fe8c`, main `a63e925`. All F053–F057 technically resolved at source/test level; reconciliation fence resolved. Recommend owner accept application receipt contract (decision 30), other disclosed decisions and merge. No new blocking implementation changes requested. Canonical design §10.4/A35.13 should record accepted boundary; preserve rename warning exception. Stage 4a not merged at review; Stage 4b separately assigned after owner approval/merge. Real local runner/supervision, remaining A34/A35/A36 and profile B, live read-only sandbox E2E and mixed load still due. Target host gate remains proposed; no remote deployment, UI/discovery, server upgrade, real data or criterion 28 authorization.
