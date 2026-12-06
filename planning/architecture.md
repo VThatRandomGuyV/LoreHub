@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-05 local · Merged baseline: `b4bfefe` (PR #19). PR #20 open at inspection.
+Last reviewed: 2026-12-05 local · Merged baseline: `a63e925` (PR #20). No open PRs at inspection.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.
@@ -130,3 +130,6 @@ F051 option B implemented at `62dd2ee`: SDK revisionGraphBranchResolve(remote) o
 
 ## PR #20 — Third review (2026-12-05)
 F052 correction at `5bad6ef`: branch_not_found UI no longer reads cached enumeration to infer repository emptiness; always offers explicit retry and offers default navigation if a branch was explicitly named. Frozen-empty-list regression verifies recovery and pinned file link without re-fetching enumeration. Existing graph resolve/identity/visit/query/mirror boundaries unchanged from `62dd2ee`. Recommend merge; no additional architecture change. Target Linux measurements and resource boundaries remain necessary before operational rollout. Stage 4 and later implementation separately authorized.
+
+## PR #20 merge reconciliation and next assignment proposal (2026-12-05)
+Stage 3.5 merged at `a63e925`. Planning branch is docs-only at its tip; source of implementation design/code remains main and feature PRs, planning paths unchanged. Next recommended 4a scope: separate loopback runner/admin listeners and authenticated admin CLI, synchronous job store lifecycle, bounded admission/streaming spool, single publisher thread, generation-fenced publication, atomic KeyLock, actual filesystem startup recovery/reconciliation and scripted fake runner. Retain existing report envelope/key/lookup and CLI coexistence. Stage 4b owns real apps/runner, profile A supervision and remaining runner-side/profile B verification. R1 before R0, ordered owned cleanup then fenced R2, no listeners before recovery/reconciliation; do not treat mock/DB tests as filesystem proof. No remote listeners/deployment, UI status, discovery or production upgrade.

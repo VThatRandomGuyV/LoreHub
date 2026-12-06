@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-05 local · Merged baseline: `b4bfefe` (PR #19). PR #20 open at inspection.
+Last reviewed: 2026-12-05 local · Merged baseline: `a63e925` (PR #20). No open PRs at inspection.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
@@ -144,3 +144,6 @@ F051 resolved at source level: fresh graph branch resolution and frontend naviga
 
 ## PR #20 — Third review (2026-12-05)
 F052 resolved: Files.tsx:65–76 removes stale-empty-list inference, retains retry and conditional default link. Regression freezes empty list, creates missing branch, retries and verifies pinned URL, resolve count 2, list count 1, selector includes resolved branch. Previous version reportedly fails control. F051 remains resolved. No new blocking defects; minor redundant default link possible when default explicitly named, not a functional regression. Linux 8 MiB fileWrite performance/CPU, large-report throughput, flush latency, T001/T002/T003/T004/T009, historical EBUSY flake and scratch probe reproducibility remain open. Proposed Linux target-hardware performance gate after Stage 4 before distributed processing (owner decision pending); use disposable synthetic workloads, measure actual hardware/network/resource limits, no persistent-server change implied. Full runner-specific tests must follow actual implementation. No independent runtime execution.
+
+## PR #20 merge reconciliation and next assignment proposal (2026-12-05)
+PR #20 merged; F051/F052 resolved. Target Linux performance, auth/TLS, native cancellation/resource bounds and deployment limitations remain; no new verification. Stage 4a recommended to exercise actual disk recovery, owner/fence checks, crash points, atomic lock, listener gate and spool ownership/bounds, including Windows and non-root Linux as design requires. Runner-specific acceptance may be deferred explicitly to 4b but not silently marked passed; whole Stage 4 remains incomplete until both reviewed. Preserve existing debt and proposed performance gate.
