@@ -133,3 +133,7 @@ Owner clarified that manual triggering in earlier stages is acceptable for devel
 
 ## PR #21 — Stage 4a first-review gate (2026-12-05)
 PR #20 merged at main `a63e925`; PR #21 sole open, mergeable, head `65fb1b8`. Stage 4a scope passes; **changes requested F053–F057** (post-rename/cleanup ownership and durability, incomplete recovery observations, idle waiter retention, revoked long-poll claims, full-body disconnect/spool ownership). Re-review after narrow corrections, owner merge and separate 4b authorization. 4b still owns actual runner/supervision and remaining A35/A36, profile B and live sandbox E2E; whole Stage 4 not complete. Windows A35.4 exceptions and D1–D21 decisions pending owner acceptance; target hardware gate remains proposed. No remote deployment, UI/discovery work, persistent-server upgrade, real data or criterion 28 authorization.
+
+## PR #21 — Second-review gate (2026-12-06)
+
+Head `067edfa`, main `a63e925`. F054–F056 and reconciliation fence resolved at source/test level; F053 residual durability barrier blocking (fresh R2 plan omits already-unlinked files and may commit with no sync); F057 writer close and fully-counted gap corrected, parser-complete vs application-received backpressure boundary must be tested and clarified (owner decision if weaker contract needed). See reviews.md. Narrow re-review required; no merge recommendation or Stage 4b authorization. Reported Windows/WSL2 test failures disclosed; target hardware, actual runner, real Lore and deployment gates unchanged. Do not expand into other stages.
