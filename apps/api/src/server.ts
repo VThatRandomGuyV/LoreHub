@@ -17,6 +17,9 @@
  *   Responses still carry the repository id they were read from.
  * - With `reports`, stored semantic reports are looked up (reports.ts). The route only reads:
  *   no request generates a report or parses an asset.
+ * - With `processingStatus` (stage 5), `/revisions/{rev}/processing` answers a report job's
+ *   status for the repository id the page already has: the job store only, no Lore call, so
+ *   the page can poll it every few seconds. Nothing on this listener starts or changes a job.
  * - Header and request timeouts (stage 4, PD-16): headers within 10 s, the whole request within
  *   120 s (http-server.ts). Sending a response, such as a large download, is not limited.
  * - With `web`, every other GET serves the built web app (decision B-5; web.ts): a file of
@@ -25,8 +28,8 @@
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, BranchList, BranchSummary, ErrorCode, Health, HistoryPage, RepositoryDetail, RepositoryIdHeader, RepositorySummary,
-  ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
+  ApiError, BranchList, BranchSummary, ErrorCode, Health, HistoryPage, ProcessingLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader,
+  RepositorySummary, ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
 } from "@lorehub/api-types";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode } from "@lorehub/lore-client";
 import type { ConfiguredServer } from "./config.ts";
@@ -55,6 +58,11 @@ export interface ServerOptions {
   logger?: FastifyServerOptions["logger"];
   /** Stored semantic reports; without it, the report endpoint doesn't exist. */
   reports?: ReportLookups | null;
+  /**
+   * Stage 5: a report key's job status, from the job store only (no Lore call, no report read).
+   * With it, `/revisions/{rev}/processing` exists; the API passes it when processing is on.
+   */
+  processingStatus?: ((server: string, repositoryId: string, revision: string) => ReportProcessing | null) | null;
   /** The built web app to serve outside /api; without it, only the API is served. */
   web?: WebApp | null;
   /** The HTTP server's timeouts (default BROWSER_TIMEOUTS: headers 10 s, request 120 s; stage 4, PD-16). */
@@ -62,6 +70,7 @@ export interface ServerOptions {
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
+const REPOSITORY_ID = /^[0-9a-f]{32}$/;
 const NO_STORE = "no-store";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -259,6 +268,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const rev = hashParam(params(req).rev, "revision");
       const { body } = await reports.lookup(params(req).server, params(req).repo, rev);
       return reply.type("application/json; charset=utf-8").send(body); // already serialized, within its byte budget
+    });
+  }
+
+  const processingStatus = options.processingStatus ?? null;
+  if (processingStatus) {
+    const known = new Set(servers.map(s => s.id));
+    app.get("/api/repos/:server/:repo/revisions/:rev/processing", async (req): Promise<ProcessingLookup> => {
+      const rev = hashParam(params(req).rev, "revision");
+      const repositoryId = stringParam(query(req).repositoryId, "repositoryId");
+      if (!REPOSITORY_ID.test(repositoryId)) throw new HttpError("bad_request", "repositoryId must be a 32-character lower-case hex repository id");
+      if (!known.has(params(req).server)) throw new HttpError("unknown_server", "unknown server");
+      // The repository name in the path is not looked up: the id is what the page has reconciled.
+      return { repositoryId, revision: rev, processing: processingStatus(params(req).server, repositoryId, rev) };
     });
   }
 

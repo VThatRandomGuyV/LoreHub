@@ -29,6 +29,8 @@ import { Capacity, type CapacityLimits, type Reservation } from "./capacity.ts";
 import { hit, type Faults } from "./faults.ts";
 import { lockPathOf, observePublication, observeReport, openReportStore, performActions, syncDirectory, type Performed, type PublishOutcome, type StoreScan } from "./publication.ts";
 import { Publisher, PublisherFailedError } from "./publisher.ts";
+import { ProgressMemory, processingView } from "./status.ts";
+import type { ProcessingProgress, ReportProcessing } from "@lorehub/api-types";
 
 export const SWEEP_MS = 15_000;
 export const RECONCILE_MS = 10 * 60_000;
@@ -225,6 +227,7 @@ export class Processing {
   #timers: NodeJS.Timeout[] = [];
   #tasks = new Set<Promise<unknown>>();
   #closed = false;
+  readonly #progress = new ProgressMemory();
   /** Jobs left in `publishing` after an in-process recovery that could not complete (the next start recovers them). */
   readonly stuck = new Set<string>();
   /** Succeeded jobs whose report was invalid at the last reconciliation (listed, never touched). */
@@ -378,9 +381,24 @@ export class Processing {
   #sweep(): void {
     try {
       if (this.jobs.sweep() > 0) this.#wake();
+      this.#progress.prune(id => this.jobs.get(id));
     } catch (e) {
       this.#options.log("error", { error: (e as Error).message }, "the lease sweep failed");
     }
+  }
+
+  // ---------------------------------------------------------------- page status (stage 5)
+
+  /** Keeps a running attempt's latest progress (from its heartbeat), in memory only. */
+  recordProgress(jobId: string, attemptId: string, progress: ProcessingProgress): void {
+    this.#progress.record(jobId, attemptId, progress);
+  }
+
+  /** The job status of a report key for the browser API (section 16): one indexed read of the job store, rule E applied. Null: no job. */
+  statusOf(key: ReportKey): ReportProcessing | null {
+    const job = this.jobs.findByReportKey(key);
+    if (!job) return null;
+    return processingView(job, this.jobs.clock.now(), this.#progress.of(job.id));
   }
 
   // ---------------------------------------------------------------- authentication
@@ -679,6 +697,7 @@ export class Processing {
       publisher: { pending: this.publisher.pending, busy: this.publisher.busy, starts: this.publisher.starts, failures: this.publisher.failures },
       waitingClaims: this.#waitingClaims.size,
       waiters: this.#waiters.size,
+      progressEntries: this.#progress.size,
       tasks: this.#tasks.size,
     };
   }

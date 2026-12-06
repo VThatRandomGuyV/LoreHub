@@ -9,6 +9,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { AppRoutes } from "../../src/App.tsx";
 import { createServices, ServicesProvider, type Services } from "../../src/queries.ts";
+import type { PollClock } from "../../src/lib/processing.ts";
 import type { FakeLoreHub } from "./fake-api.ts";
 
 export interface Rendered {
@@ -32,12 +33,14 @@ export interface RenderOptions {
    * effect replaces within the same act().
    */
   onCommit?: () => void;
+  /** The report status polling's timers (stage 5); the browser's by default. */
+  clock?: PollClock;
 }
 
 const mounted: Array<() => void> = [];
 
 export function renderApp(fake: FakeLoreHub, path: string, options: RenderOptions = {}): Rendered {
-  const services = createServices(fake.fetch);
+  const services = createServices(fake.fetch, options.clock);
   const probe: { navigate?: NavigateFunction; location?: string } = {};
   function Probe() {
     probe.navigate = useNavigate();
@@ -71,3 +74,49 @@ export function unmountAll(): void {
 
 /** Lets pending responses and React updates settle. */
 export const settle = (ms = 20) => act(() => new Promise<void>(r => setTimeout(r, ms)));
+
+/**
+ * A clock for the report status polling that moves only when a test says so. Its timers run in
+ * order as `advance` passes their time, each followed by a real pause, so that the request it
+ * starts is answered and rendered before the next timer runs.
+ */
+export class ManualClock implements PollClock {
+  #now = 1_800_000_000_000;
+  #next = 1;
+  readonly #timers = new Map<number, { at: number; fn: () => void }>();
+
+  now(): number {
+    return this.#now;
+  }
+
+  setTimeout(fn: () => void, ms: number): number {
+    const id = this.#next++;
+    this.#timers.set(id, { at: this.#now + ms, fn });
+    return id;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.#timers.delete(handle as number);
+  }
+
+  /** Timers waiting, and when they are due (ms from now). */
+  get pending(): number[] {
+    return [...this.#timers.values()].map(t => t.at - this.#now).sort((a, b) => a - b);
+  }
+
+  /** Moves the time forward by `ms`, running every timer due on the way. */
+  async advance(ms: number): Promise<void> {
+    const end = this.#now + ms;
+    for (;;) {
+      let due: [number, { at: number; fn: () => void }] | undefined;
+      for (const entry of this.#timers) if (entry[1].at <= end && (!due || entry[1].at < due[1].at)) due = entry;
+      if (!due) break;
+      this.#timers.delete(due[0]);
+      this.#now = due[1].at;
+      await act(async () => due[1].fn());
+      await settle(5);
+    }
+    this.#now = end;
+    await settle(5);
+  }
+}

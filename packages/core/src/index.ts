@@ -130,6 +130,13 @@ export interface ReportOptions {
    * read is checked again.
    */
   maxFileBytes?: number;
+  /**
+   * Called with the number of changed files processed so far and their total: once before the
+   * first file (0 of n), then after each file. Synchronous and best effort: it must return
+   * promptly, and a throw is ignored (it never changes the report). Additive (stage 5: the
+   * runner's progress); without it nothing changes.
+   */
+  onProgress?: (progress: { filesDone: number; filesTotal: number }) => void;
 }
 
 export interface FileReport {
@@ -187,6 +194,7 @@ function checkOptions(options: ReportOptions): void {
     const v = options[name];
     if (v !== undefined && !(Number.isSafeInteger(v) && v >= 0)) throw new RangeError(`${name} must be a non-negative integer`);
   }
+  if (options.onProgress !== undefined && typeof options.onProgress !== "function") throw new TypeError("onProgress must be a function");
 }
 
 /** A side's size from metadata, or why there is no usable size. */
@@ -270,7 +278,16 @@ export async function buildCommitReport(input: RevisionChanges, handlers: FileHa
   checkOptions(options);
   const budget = fileBudget(options.maxHandledFiles);
   const files: FileReport[] = [];
-  for (const change of [...input.changes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+  const changes = [...input.changes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const progress = (filesDone: number) => {
+    try {
+      options.onProgress?.({ filesDone, filesTotal: changes.length });
+    } catch {
+      // Progress is informational: it never changes the report.
+    }
+  };
+  progress(0);
+  for (const change of changes) {
     files.push({
       path: change.path,
       ...(change.previousPath !== undefined && { previousPath: change.previousPath }),
@@ -280,6 +297,7 @@ export async function buildCommitReport(input: RevisionChanges, handlers: FileHa
       ...(change.after && { after: { path: change.after.path, ...(change.after.contentId && { contentId: change.after.contentId }) } }),
       processing: await processChange(change, handlers, options, budget),
     });
+    progress(files.length);
   }
   const partial = input.incomplete
     || files.some(f => f.processing.status === "error" || f.processing.output?.status === "partial");

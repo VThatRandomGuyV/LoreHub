@@ -8,6 +8,8 @@
  *
  *   report.json   the CommitReport, on worker exit 0
  *   failure.json  { "code": WorkerFailureCode }, on worker exit 1
+ *   progress.json how far the worker is, while it works (progress.ts; stage 5). Best effort:
+ *                 a runner passes it on with its heartbeats; nothing depends on it.
  *
  * Any other exit is a crash (for example V8 aborting at the heap limit).
  */

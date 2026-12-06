@@ -15,6 +15,7 @@ import { PROCESSOR_VERSION } from "@lorehub/report-store";
 import type { RepositoryBrowser } from "../server.ts";
 import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
 import { jobView, replyOf, type Processing } from "./processing.ts";
+import type { SupervisorStats } from "./supervisor.ts";
 
 export const MAX_ADMIN_BODY_BYTES = 4096;
 const JOB_ID = /^[1-9][0-9]{0,15}$/;
@@ -28,6 +29,28 @@ export interface AdminListenerOptions {
   browser: Pick<RepositoryBrowser, "repositories" | "revision">;
   logger?: FastifyServerOptions["logger"];
   timeouts?: ListenerTimeouts;
+  /**
+   * Stage 5: the supervised runner's statistics (profile A), when the API supervises one; null
+   * until it has been created. Without it, `status` reports `supervisedRunner: null`.
+   */
+  supervisedRunner?: (() => SupervisorStats | null) | null;
+  /** The supervised runner's record name (shown before the supervisor exists). */
+  supervisedRunnerName?: string;
+}
+
+/**
+ * What `status` says of the supervised runner (stage 5). `condition` sums up whether it works:
+ * `running`; `starting`; `restarting` (exited, waiting for its backoff); `stopping`; `stopped`
+ * (the API is stopping it or stopped it); `held` (it is not restarted: an operator must act, see
+ * `held` for why, and docs/runner.md). `operational` is true only while `running`.
+ */
+export function supervisedRunnerHealth(name: string, stats: SupervisorStats | null) {
+  if (!stats) return { name, condition: "starting" as const, operational: false, state: null, pid: null, starts: 0, lastExit: null, held: null };
+  const condition = stats.held !== null ? "held" as const : stats.state;
+  return {
+    name: stats.name, condition, operational: condition === "running",
+    state: stats.state, pid: stats.pid, starts: stats.starts, lastExit: stats.lastExit, held: stats.held,
+  };
 }
 
 class AdminError extends Error {
@@ -191,6 +214,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
         truncated: scan.truncated,
       },
       spool: { files: spoolFiles, bytes: spoolBytes },
+      supervisedRunner: options.supervisedRunner ? supervisedRunnerHealth(options.supervisedRunnerName ?? "supervised", options.supervisedRunner()) : null,
       ...processing.stats(),
     });
   });

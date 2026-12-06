@@ -40,7 +40,7 @@ Section numbers (§) refer to the design document. Decisions taken here without 
 
 At its first start the API creates the record and keeps its token in `<dataDir>/supervised-runner.token` (0600). Later starts reuse both. Runner records change only by revocation (stage 4a), so the token is not rotated per start **[4b]**. These refuse the API's start: a revoked record, a missing token file, or a token file that doesn't match the record. In that case choose another `name` and revoke the old record. A token file without a record (a job store restored from before the record existed) is replaced.
 
-The API starts `node apps/runner/src/main.ts --supervised` once its runner listener is bound. It restarts an exit it did not ask for after 1, 2, 4 … 60 s, and resets the backoff after a minute of running. Exits 2, 3 and 4 are not restarted **[4b]**: they need an operator, and the runner stays stopped until the API is restarted (`admin status` doesn't show this yet; the API's log does). When the API stops, it ends the runner's stdin first and waits up to 60 s for the runner to stop by itself, then kills its tree.
+The API starts `node apps/runner/src/main.ts --supervised` once its runner listener is bound. It restarts an exit it did not ask for after 1, 2, 4 … 60 s, and resets the backoff after a minute of running. Exits 2, 3 and 4 are not restarted **[4b]**: they need an operator, and the runner stays stopped until the API is restarted. `admin status` shows it as `supervisedRunner.condition: "held"` with the reason, and `lorehub-admin status` says so on stderr (stage 5; [processing.md](processing.md#admin-listener-and-lorehub-admin)); the API's log does too. When the API stops, it ends the runner's stdin first and waits up to 60 s for the runner to stop by itself, then kills its tree.
 
 **Profile B (standalone).**
 
@@ -90,7 +90,7 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 - **One job at a time** (§11). The parent never loads the Lore SDK and never parses asset bytes: the worker does both.
 - **The worker's output** goes into a 64 KiB ring. Its last 8 KiB is logged when an attempt fails **[4b]**.
 - **Before each claim**, the runner checks free disk on the work root.
-- **Progress.** Heartbeats carry no progress yet; that is stage 5 **[4b]**.
+- **Progress** (stage 5). The worker writes `progress.json` in the attempt's work directory: `cloning`, then `comparing` with its file counts. At each heartbeat the runner reads it boundedly (a regular file, not a link, at most 256 bytes, exactly one of the two shapes, else nothing) and sends it as `progress`. The heartbeat cadence is unchanged, so the page's count is up to 15 s old. See [processing.md](processing.md#status-and-progress-for-the-page-stage-5).
 - **The 2 GiB download budget per job** (PD-10) is not implemented. It is listed as debt.
 
 **Claim answers:**
@@ -277,6 +277,7 @@ The runner as that user still claims, produces and publishes, and stops with exi
 | File | Covers |
 |---|---|
 | `e2e.test.ts` | The real runner against the real API: enqueue → claim → produce → publish → `succeeded` → lookup |
+| `progress.test.ts` | Stage 5: heartbeats carry what the worker's progress file says (a scripted fake API); the real runner and API: the worker's counts in the status endpoint and the lookup while it runs, then the published report and no progress |
 | `attempt.test.ts` | F058 and F059 against a scripted fake API: a heartbeat answered 410 or 409 during a failure's `Retry-After` wait ends the wait at once (no more failure calls; the next claim follows promptly); a failure call in flight is aborted at the lease's end; a late 200 doesn't revive the lease (a unit test with a manual clock, and the real runner with a clock moved while a heartbeat is in flight); the wall clock kills a hanging worker and reports `timeout` once; persistent result 503s stop at the deadline; an upload in flight is aborted at the deadline; persistent failure 503s end within the lease past the deadline; no heartbeat after the deadline in each |
 | `receipt.test.ts` | A35.14 against a scripted fake API: I10 resends (same bytes, same digest), `result_in_progress`, `stale`, `digest_conflict`, 410, 422, 400/411/413; the conservative lease (no resend after it ends, 503/429 don't renew it); heartbeat answers; claim answers (204, 429, 401, 426, malformed) |
 | `lifecycle.test.ts` | Cancel → 410 → worker tree killed; A34.16 across an API restart; R0 `interrupted` → 409 → claimed again; failure codes as the API classifies them; graceful stop; a worker that survives its kill (exit 4, refusal to claim, removal once it is gone) |
@@ -326,12 +327,12 @@ The same file also covers these cases, plus `/proc` stat parsing and `descendant
 
 ## Limitations
 
-- **Loopback only.** No TLS or remote runner (stage 6), no page status (stage 5), no discovery (stage 7).
+- **Loopback only.** No TLS or remote runner (stage 6), no discovery (stage 7).
 - **Windows runners have no memory bound** (PD-11). Only the JS heap limit applies.
 - **No download budget per job** (PD-10, 2 GiB). The file count and file size pre-checks apply.
 - **A stopped attempt is not reported.** Its job waits for the lease (60 s) or the API's next start.
 - **A runner killed outright** (SIGKILL, TerminateProcess, power loss) leaves `runner.lock`. Its next start is refused (exit 3) until an operator deletes it. Its leftovers are then judged as above.
-- **A held supervised runner** (exit 2, 3 or 4, or a forced stop that left a process or couldn't be verified) is visible only in the API's log and `stats()` until the API is restarted.
+- **A held supervised runner** (exit 2, 3 or 4, or a forced stop that left a process or couldn't be verified) stays held until the API is restarted. It is visible in the admin status (`supervisedRunner`) and the API's log; nothing notifies an operator.
 - **The forced stop finds workers by their parent pid** (Linux). A process that a worker started and that left the worker's tree before the forced stop began is not found: for example a double fork, reparented to init. A process that exits during the freeze before it was seen stopped makes the stop not verified, rather than unseen.
 - **A small window remains between re-reading a process and signalling it.** A frozen process can't exit by itself, but if something else kills it in that window and init reaps it and its pid is reused within that window, the new process would be signalled. Node has no pidfd signalling to close this.
 - **`/proc` mounted with `hidepid=1`** makes other users' entries unreadable, so every forced stop is not verified (held). `hidepid=2`, which hides them, is fine.

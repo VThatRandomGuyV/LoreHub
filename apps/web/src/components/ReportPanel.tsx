@@ -2,13 +2,19 @@
  * The semantic report panel of the revision page (design
  * docs/design/semantic-diff-integration.md, section 9.1). It says what state the report is in.
  * The changed paths below it never wait for it.
+ *
+ * Stage 5 (docs/design/report-processing-pipeline.md, section 16): when the API processes
+ * reports, it also says what the report's job is doing, and asks again while the job is active.
+ * The report and the job are separate: a report being replaced stays the current one, usable,
+ * until the new one is published, and after a replacement that failed or was cancelled.
  */
 import { useState, type ReactNode } from "react";
-import type { ChangedPath, RevisionDetail } from "@lorehub/api-types";
+import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
 import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
-import type { useReport } from "../queries.ts";
+import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
+import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
 import { Section } from "./Layout.tsx";
 import { CappedList } from "./SemanticDetails.tsx";
 import { ErrorView, Loading } from "./States.tsx";
@@ -35,6 +41,9 @@ type Available = Extract<Reconciled, { state: "available" }>;
  */
 const usableGeneration = (r: Reconciled | undefined) => (r?.state === "available" ? r.report.generation : null);
 
+/** Messages of the lookup the page makes by itself after a job ended: only news. */
+const AUTOMATIC: ReadonlySet<Reloaded["kind"]> = new Set(["replaced", "appeared", "gone"]);
+
 export function ReportPanel({ server, repo, detail, report, reconciled }: {
   server: string;
   repo: string;
@@ -46,18 +55,25 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
   const [reloaded, setReloaded] = useState<Reloaded | null>(null);
   const before = usableGeneration(reconciled);
 
-  const reload = async () => {
+  const reload = async (automatic = false) => {
     if (report.isFetching) return;
-    setReloaded(null);
+    if (!automatic) setReloaded(null);
     const result = await report.refetch();
     if (result.isError || !result.data) return; // the error is shown instead
     // Another repository: the conflict page replaces this panel, so there is nothing to say.
     if (result.data.repositoryId !== detail.repositoryId) return;
     const now = usableGeneration(reconcile(detail, result.data));
-    if (now === null) setReloaded({ kind: before === null ? "nothing" : "gone" });
-    else if (before === null) setReloaded({ kind: "appeared" });
-    else setReloaded(now === before ? { kind: "same" } : { kind: "replaced", from: before, to: now });
+    let found: Reloaded;
+    if (now === null) found = { kind: before === null ? "nothing" : "gone" };
+    else if (before === null) found = { kind: "appeared" };
+    else found = now === before ? { kind: "same" } : { kind: "replaced", from: before, to: now };
+    if (!automatic || AUTOMATIC.has(found.kind)) setReloaded(found);
   };
+  // The report's job, while the lookup agrees with the details (otherwise the conflict page shows).
+  const lookup = report.data?.repositoryId === detail.repositoryId ? report.data : undefined;
+  const processing = useProcessingStatus(server, repo, detail.revision, lookup, report.dataUpdatedAt, () => void reload(true));
+  const job = processing.status;
+  const active = job !== null && isActiveState(job.state);
   // aria-disabled, not disabled: the button keeps the keyboard focus while it loads.
   const reloadButton = (label: string) => (
     <button
@@ -86,15 +102,18 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
             </ErrorView>
           </div>
         )}
+        {job && <JobNote job={job} view={processing} report={reconciled.state} loading={report.isFetching} action={reloadButton("Check again")} />}
         {reconciled.state === "available" && <AvailableReport reconciled={reconciled} detail={detail} action={reloadButton("Reload report")} />}
-        {reconciled.state === "missing" && <MissingReport server={server} repo={repo} detail={detail} others={reconciled.otherProcessorVersions} action={reloadButton("Check again")} />}
+        {reconciled.state === "missing" && (
+          <MissingReport server={server} repo={repo} detail={detail} others={reconciled.otherProcessorVersions} generating={active} action={reloadButton("Check again")} />
+        )}
         {reconciled.state === "invalid" && (
           <div role="note" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
             <p className="font-medium">The semantic report can't be used</p>
             <p className="mt-1">{INVALID_WORDING[reconciled.reason]}</p>
             <p className="mt-1">
               The changed paths below are shown without summaries.
-              {REPLACEABLE.has(reconciled.reason) && <> Generating the report again with <code className="font-mono">--replace</code> may help.</>}
+              {!active && REPLACEABLE.has(reconciled.reason) && <> Generating the report again with <code className="font-mono">--replace</code> may help.</>}
             </p>
             <div className="mt-2">{reloadButton("Check again")}</div>
           </div>
@@ -106,6 +125,59 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
         </p>
       </div>
     </Section>
+  );
+}
+
+/**
+ * What the report's job is doing or how it ended (design 16.2), beside the report it may
+ * replace. Nothing when there is nothing to add: a job that succeeded (the report shows it), or a
+ * first generation that failed after a report appeared some other way.
+ */
+function JobNote({ job, view, report, loading, action }: {
+  job: ReportProcessing; view: ProcessingView; report: Reconciled["state"]; loading: boolean; action: ReactNode;
+}) {
+  const progress = progressText(job);
+  if (isActiveState(job.state)) {
+    const counts = job.progress?.phase === "comparing" && job.progress.filesTotal > 0 ? job.progress : null;
+    return (
+      <div role="note" className="mb-3 rounded-md border border-blue-200 bg-blue-50 px-4 py-3 text-blue-950">
+        <p className="font-medium">{report === "missing" ? "A report is being made" : "A new report is being made"}</p>
+        <p className="mt-1" aria-live="polite">{stateText(job)}</p>
+        {progress && <p className="mt-1">{progress}</p>}
+        {counts && <progress className="mt-1 h-2 w-full max-w-xs" max={counts.filesTotal} value={counts.filesDone} aria-label="Changed files processed" />}
+        {report === "available" && <p className="mt-1">The report below stays the current one until the new one is published.</p>}
+        {view.failing && <p className="mt-1 text-blue-900">The status could not be checked just now. Trying again…</p>}
+        {view.stopped && (
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <p className="text-amber-950">
+              {view.stopped === "timeout" ? "Still not finished after 30 minutes, so this page has stopped checking." : "The status can't be checked at the moment, so this page has stopped checking."}
+            </p>
+            {action}
+          </div>
+        )}
+      </div>
+    );
+  }
+  const ended = endedText(job);
+  if (report === "available") {
+    // A replacement that ended without a new report: the one below is still the earlier one.
+    if (!job.replacing || ended === null) return null;
+    return (
+      <div role="note" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
+        <p className="font-medium">{job.state === "cancelled" ? "Replacement cancelled" : "Replacement failed"}</p>
+        <p className="mt-1">{ended} This is the earlier report.</p>
+      </div>
+    );
+  }
+  if (job.state === "succeeded") {
+    if (report !== "missing") return null;
+    return <p className="mb-3 text-neutral-700">{loading ? "A report was generated. Loading it…" : "A report was generated, but it is no longer there."}</p>;
+  }
+  return (
+    <div role="note" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
+      <p className="font-medium">{job.state === "cancelled" ? "Generating a report was cancelled" : "Generating a report failed"}</p>
+      <p className="mt-1">{ended}</p>
+    </div>
   );
 }
 
@@ -171,7 +243,12 @@ function Paths({ title, entries }: { title: string; entries: Array<Pick<ChangedP
   );
 }
 
-function MissingReport({ server, repo, detail, others, action }: { server: string; repo: string; detail: RevisionDetail; others: string[]; action: ReactNode }) {
+function MissingReport({ server, repo, detail, others, generating, action }: {
+  server: string; repo: string; detail: RevisionDetail; others: string[];
+  /** A job is making it: no instructions to make another. */
+  generating: boolean;
+  action: ReactNode;
+}) {
   const { command, nameLeftOut } = generateCommand(repo, detail.repositoryId, detail.revision);
   return (
     <>
@@ -183,7 +260,7 @@ function MissingReport({ server, repo, detail, others, action }: { server: strin
         </div>
         {action}
       </div>
-      <details className="mt-2">
+      {!generating && <details className="mt-2">
         <summary className="cursor-pointer text-blue-700">How to generate one</summary>
         <p className="mt-2">
           Run this in the LoreHub folder, on the machine that runs LoreHub. Replace the parts in {"<…>"}: the address of Lore server “{visibleName(server)}”, and the folder the API reads reports from.
@@ -191,7 +268,7 @@ function MissingReport({ server, repo, detail, others, action }: { server: strin
         </p>
         <pre tabIndex={0} aria-label="Command that generates the report" className="mt-2 rounded-md border border-neutral-200 bg-neutral-50 p-3 font-mono text-xs break-all whitespace-pre-wrap">{command}</pre>
         <p className="mt-2 text-neutral-600">Nothing on this page starts it. The report will be for revision {shortHash(detail.revision)} only. When it is done, choose “Check again”.</p>
-      </details>
+      </details>}
     </>
   );
 }

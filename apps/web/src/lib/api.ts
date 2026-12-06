@@ -13,8 +13,8 @@
  * repository data: pages render them as text only.
  */
 import type {
-  BranchList, BranchSummary, ChangedPath, ErrorCode, HistoryPage, InvalidReason, ProcessingCode, ProcessingStatus, ReportCoverage, ReportFile,
-  ReportLookup, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
+  BranchList, BranchSummary, ChangedPath, ErrorCode, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  ProcessingState, ProcessingStatus, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
@@ -70,6 +70,8 @@ export const apiPaths = {
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
   revision: (server: string, repo: string, rev: string) => `${apiPaths.repository(server, repo)}/revisions/${seg(rev)}`,
   report: (server: string, repo: string, rev: string) => `${apiPaths.revision(server, repo, rev)}/report`,
+  processing: (server: string, repo: string, rev: string, repositoryId: string) =>
+    withQuery(`${apiPaths.revision(server, repo, rev)}/processing`, { repositoryId }),
   tree: (server: string, repo: string, rev: string, path: string) =>
     withQuery(`${apiPaths.repository(server, repo)}/tree/${seg(rev)}`, { path: path || undefined }),
   blob: (server: string, repo: string, rev: string, path: string) =>
@@ -238,14 +240,65 @@ function revisionReport(v: unknown): RevisionReport {
   };
 }
 
+// ---------------------------------------------------------------- report processing (stage 5)
+
+const PROCESSING_STATES = Object.keys({
+  queued: 0, running: 0, publishing: 0, succeeded: 0, failed: 0, cancelled: 0,
+} satisfies Record<ProcessingState, 0>) as ProcessingState[];
+export const JOB_CODES = Object.keys({
+  lore_unavailable: 0, lore_error: 0, timeout: 0, worker_crashed: 0, internal_error: 0, operator_required: 0, lost: 0,
+  store_locked: 0, store_busy: 0, publication_interrupted: 0,
+  identity_mismatch: 0, repository_not_found: 0, revision_not_found: 0, baseline_mismatch: 0, report_too_large: 0, invalid_report: 0,
+  forbidden_content: 0, digest_mismatch: 0, store_error: 0, store_conflict: 0, recovery_blocked: 0,
+} satisfies Record<JobCode, 0>) as JobCode[];
+
+/** Exactly the keys of `o`, so a response can't carry more than the page knows how to show. */
+const exactKeys = (o: Record<string, unknown>, keys: string[], what: string) =>
+  Object.keys(o).sort().join(",") === [...keys].sort().join(",") ? o : fail(`${what} has unexpected fields`);
+
+function processingProgress(v: unknown): ProcessingProgress {
+  const o = obj(v, "progress");
+  const phase = oneOf(o.phase, ["cloning", "comparing"] as const, "progress phase");
+  if (phase === "cloning") {
+    exactKeys(o, ["phase"], "progress");
+    return { phase };
+  }
+  exactKeys(o, ["phase", "filesDone", "filesTotal"], "progress");
+  const p = { phase: "comparing" as const, filesDone: counted(o.filesDone, "files done"), filesTotal: counted(o.filesTotal, "files in all") };
+  return p.filesDone <= p.filesTotal ? p : fail("more files done than there are");
+}
+
+function reportProcessing(v: unknown): ReportProcessing {
+  const o = obj(v, "processing");
+  exactKeys(o, ["state", "replacing", "cancelRequested", "claims", "failures", "maxAttempts", "retryAt", "code", "progress"], "processing");
+  const p: ReportProcessing = {
+    state: oneOf(o.state, PROCESSING_STATES, "processing state"),
+    replacing: bool(o.replacing, "replacing"),
+    cancelRequested: bool(o.cancelRequested, "cancelRequested"),
+    claims: counted(o.claims, "claims"),
+    failures: counted(o.failures, "failures"),
+    maxAttempts: counted(o.maxAttempts, "attempts allowed"),
+    retryAt: nullableNum(o.retryAt, "retry time"),
+    code: o.code === null ? null : oneOf(o.code, JOB_CODES, "processing code"),
+    progress: o.progress === null ? null : processingProgress(o.progress),
+  };
+  // What only belongs to one state, as the API sends it.
+  if (p.progress !== null && p.state !== "running") fail("progress outside a running attempt");
+  if (p.cancelRequested && p.state !== "running") fail("a cancel request outside a running attempt");
+  if (p.retryAt !== null && p.state !== "queued") fail("a retry time outside the queue");
+  return p;
+}
+
 function reportLookup(v: unknown): ReportLookup {
   const o = obj(v, "report lookup");
   const common = { repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision") };
   const state = oneOf(o.state, ["available", "missing", "invalid"] as const, "lookup state");
+  // Absent when the API doesn't process reports or no job exists for the report's key.
+  const processing = o.processing === undefined ? {} : { processing: reportProcessing(o.processing) };
   switch (state) {
-    case "available": return { state, ...common, report: revisionReport(o.report) };
-    case "missing": return { state, ...common, otherProcessorVersions: strings(o.otherProcessorVersions, "processor versions") };
-    case "invalid": return { state, ...common, reason: oneOf(o.reason, INVALID_REASONS, "reason") };
+    case "available": return { state, ...common, report: revisionReport(o.report), ...processing };
+    case "missing": return { state, ...common, otherProcessorVersions: strings(o.otherProcessorVersions, "processor versions"), ...processing };
+    case "invalid": return { state, ...common, reason: oneOf(o.reason, INVALID_REASONS, "reason"), ...processing };
   }
 }
 
@@ -391,6 +444,24 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       if (lookup.revision !== rev) throw mismatch("revision");
       identities.check(server, repo, lookup.repositoryId, ticket);
       return lookup;
+    },
+
+    /**
+     * The job state of the revision's report, from the API's job store only (no Lore call):
+     * what the page polls while a job is active (stage 5, design 16.1). `repositoryId` is the
+     * one the page already holds; the answer must be about it.
+     */
+    processing: async (server: string, repo: string, rev: string, repositoryId: string, signal?: AbortSignal): Promise<ProcessingLookup> => {
+      const ticket = identities.ticket(server);
+      const l = await json(apiPaths.processing(server, repo, rev, repositoryId), signal, v => {
+        const o = obj(v, "processing lookup");
+        exactKeys(o, ["repositoryId", "revision", "processing"], "processing lookup");
+        return { repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision"), processing: o.processing === null ? null : reportProcessing(o.processing) };
+      });
+      if (l.revision !== rev) throw mismatch("revision");
+      if (l.repositoryId !== repositoryId) throw mismatch("repository");
+      identities.check(server, repo, l.repositoryId, ticket);
+      return l;
     },
 
     tree: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<TreeListing> => {

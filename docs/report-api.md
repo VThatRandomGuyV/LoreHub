@@ -10,7 +10,8 @@ The API only reads. No request makes a report, starts a process, or parses an
 Unreal file.
 
 ```text
-GET /api/repos/{server}/{repo}/revisions/{rev}/report   → ReportLookup
+GET /api/repos/{server}/{repo}/revisions/{rev}/report                       → ReportLookup
+GET /api/repos/{server}/{repo}/revisions/{rev}/processing?repositoryId=     → ProcessingLookup   (stage 5, with processing on)
 ```
 
 ## What a lookup answers
@@ -37,6 +38,36 @@ format as the other endpoints ([browser-api.md](browser-api.md)).
 | `too_large_to_show` | The file entries alone need more than half of the response limit |
 
 The exact cause goes to the server's log only.
+
+## Processing (stage 5)
+
+With processing on ([processing.md](processing.md)), each state may also carry
+`processing`: the job of the report's key (server, repository id, revision,
+processor version), any baseline, the most recently updated if there are
+several. It is absent when there is no job, and always absent with processing
+off.
+
+| Field | Meaning |
+|---|---|
+| `state` | `queued`, `running`, `publishing` (active); `succeeded`, `failed`, `cancelled` |
+| `replacing` | This cycle replaces the key's report (an operator's `replace`) |
+| `cancelRequested` | `running` only: a cancel was asked for; the runner has not stopped yet |
+| `claims`, `failures`, `maxAttempts` | Attempts claimed and failed in this cycle; the `maxAttempts`-th failure ends it |
+| `retryAt` | `queued` only: not before this time (the API's clock), after a failure or a deferral; else null |
+| `code` | The cycle's last code (why it failed or was requeued), one of the 21 job codes; never free text |
+| `progress` | `running` only: `{ phase: "cloning" }` or `{ phase: "comparing", filesDone, filesTotal }` from the worker, or null |
+
+The job is read **before** the report. A `succeeded` job therefore comes with
+its own report or a newer one, never an older one. Rule E applies: a running
+job whose lease ended reads as the next transaction will make it.
+
+**The status endpoint** answers `{ repositoryId, revision, processing }` from
+the job store only: no Lore listing, no report read. `repositoryId` is the id
+the page already holds (32 lower-case hex digits, given once); the answer is
+about that id's key, and `processing` is null without a job. 400 for a bad
+revision or id, 404 `unknown_server`. The page polls it while a job is active
+([revision-report.md](revision-report.md#the-reports-job-stage-5)). The route
+exists only with processing on.
 
 ## How a lookup works
 

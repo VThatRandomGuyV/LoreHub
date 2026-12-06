@@ -14,7 +14,7 @@
  * after a replacement never gets the older report.
  */
 import { setImmediate as nextTurn } from "node:timers/promises";
-import type { InvalidReason, ReportLookup, RepositorySummary } from "@lorehub/api-types";
+import type { InvalidReason, ReportLookup, ReportProcessing, RepositorySummary } from "@lorehub/api-types";
 import { BrowseError, serverKey } from "@lorehub/lore-client";
 import {
   MAX_STORED_BYTES, PATTERNS, PROCESSOR_VERSION, ReportStore, StoreError, keyDirSegments, readBounded, validateStoredReport,
@@ -157,6 +157,11 @@ export interface ReportServiceOptions {
   limits?: Partial<ReportLimits>;
   /** Details of unusable reports, for the server's log only: may contain local paths. */
   log?: (fields: Record<string, unknown>, message: string) => void;
+  /**
+   * Stage 5: the job status of a report key (the job store only), when the API processes
+   * reports. Called once per lookup, after the fresh listing and before the report is read.
+   */
+  processing?: ((key: ReportKey) => ReportProcessing | null) | null;
   /** Tests only. */
   hooks?: {
     /** Awaited once the read slot is held, before the file is opened to be read. */
@@ -168,6 +173,16 @@ export interface ReportServiceOptions {
     /** Called for each parse. */
     onParse?: (key: ReportKey) => void;
   };
+}
+
+/**
+ * An available lookup's serialized body (cached, within its own byte budget) with `processing`
+ * added as its last member: a copy of the body, never a new projection. The processing object
+ * adds well under 1 KiB to the response budget.
+ */
+export function withProcessing(body: Buffer, processing: ReportProcessing): Buffer {
+  if (body[body.length - 1] !== 0x7d) throw new Error("a serialized lookup must end with }");
+  return Buffer.concat([body.subarray(0, body.length - 1), Buffer.from(`,"processing":${JSON.stringify(processing)}}`, "utf8")]);
 }
 
 const errno = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
@@ -209,10 +224,13 @@ export class ReportService implements ReportLookups {
   async lookup(server: string, repository: string, revision: string): Promise<ReportResponse> {
     const repositoryId = await this.freshId(server, repository);
     const key: ReportKey = { server: this.serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION };
+    // The job first, then the report (stage 5): a job read as `succeeded` has published before
+    // this read, so the report found below is that one or a newer one, never an older one.
+    const processing = this.options.processing?.(key) ?? null;
     const found = await this.find(key);
-    const json = (lookup: ReportLookup): ReportResponse => ({ state: lookup.state, body: Buffer.from(JSON.stringify(lookup), "utf8") });
+    const json = (lookup: ReportLookup): ReportResponse => ({ state: lookup.state, body: Buffer.from(JSON.stringify(processing ? { ...lookup, processing } : lookup), "utf8") });
     switch (found.kind) {
-      case "available": return { state: "available", body: found.body };
+      case "available": return { state: "available", body: processing ? withProcessing(found.body, processing) : found.body };
       case "missing": return json({ state: "missing", repositoryId, revision, otherProcessorVersions: this.otherVersions(key) });
       case "invalid":
         this.options.log?.({ key: keyText(key), reason: found.reason, detail: found.detail }, "a stored report can't be used");

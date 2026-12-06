@@ -173,6 +173,12 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     shown = JSON.stringify(JSON.parse(text), null, 2);
   } catch { /* not JSON: shown as it is */ }
   io.out(shown);
+  if (response.ok && req.path === "/admin/v1/status") {
+    // Stage 5: a supervised runner that is not working is said plainly, beside the JSON.
+    const runner = (() => { try { return (JSON.parse(text) as { supervisedRunner?: { name?: unknown; condition?: unknown; held?: unknown } | null }).supervisedRunner ?? null; } catch { return null; } })();
+    if (runner && runner.condition === "held") io.err(`The supervised runner "${String(runner.name)}" is held and is not restarted (${String(runner.held)}). An operator must act; see docs/runner.md.`);
+    else if (runner && runner.condition !== "running") io.err(`The supervised runner "${String(runner.name)}" is ${String(runner.condition)}, not running.`);
+  }
   if (response.ok && req.path === "/admin/v1/runners" && req.method === "POST") io.err("The runner's token is shown only once: store it now (a file only the runner's user can read).");
   return response.ok ? EXIT.ok : EXIT.refused;
 }

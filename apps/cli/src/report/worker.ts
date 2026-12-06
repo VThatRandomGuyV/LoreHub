@@ -8,6 +8,7 @@
  *   buildCommitReport with the file and size budgets (sizes from the revision tree, before
  *                 any content is downloaded)
  *   report.json in the work directory
+ *   progress.json in the work directory while it works (progress.ts; best effort, stage 5)
  *
  * Releasing the size lookups' revision trees and removing the clone at the end are best
  * effort (openRevision's close never rejects): on Windows, removing the clone races Lore's
@@ -20,6 +21,7 @@ import { join } from "node:path";
 import { buildCommitReport, type CommitReport } from "@lorehub/core";
 import { LoreCallError, LoreErrorCodes, openRevision, RevisionOpenError } from "@lorehub/lore-client";
 import { HANDLERS } from "./handlers.ts";
+import { ProgressWriter } from "./progress.ts";
 import { REPORT_FILE, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
 import { runWorker, WorkerFailure } from "./worker-runtime.ts";
 
@@ -27,12 +29,18 @@ import { runWorker, WorkerFailure } from "./worker-runtime.ts";
 const DIAGNOSED = new Set(["read_failed", "size_unknown", "handler_threw", "no_content"]);
 
 /** Builds the job's report. Exported so tests can run it in-process (observeLoreCalls). */
-export async function buildJobReport(job: WorkerJob, log: (line: string) => void = line => console.error(line)): Promise<CommitReport> {
+export async function buildJobReport(
+  job: WorkerJob, log: (line: string) => void = line => console.error(line), progress: ProgressWriter = new ProgressWriter(job.workDir),
+): Promise<CommitReport> {
   log("worker: cloning the repository and checking its identity");
+  progress.cloning(); // progress.json in the work directory, for a runner's heartbeats (stage 5)
   const open = await openRevision({ url: job.url, revision: job.revision }, { workDir: job.workDir, expectedRepositoryId: job.repositoryId, log });
   try {
     log(`worker: ${open.changes.length} changed files listed; comparing`);
-    const report = await buildCommitReport(open, HANDLERS, { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
+    const report = await buildCommitReport(open, HANDLERS, {
+      maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes,
+      onProgress: p => progress.comparing(p.filesDone, p.filesTotal),
+    });
     for (const f of report.files) {
       if (f.processing.code && DIAGNOSED.has(f.processing.code)) log(`worker: ${f.path}: ${f.processing.code}: ${f.processing.reason ?? ""}`);
     }

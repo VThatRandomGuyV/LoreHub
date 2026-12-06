@@ -233,6 +233,51 @@ describe("rule E on reads and in the sweep", () => {
   });
 });
 
+describe("findByReportKey (stage 5: the page's status)", () => {
+  const reportKey = (k: JobKey) => ({ server: k.server, repositoryId: k.repositoryId, revision: k.revision, processorVersion: k.processorVersion });
+
+  test("the job of a report key, whatever its baseline; null when there is none", () => {
+    const { store } = setup();
+    assert.equal(store.findByReportKey(reportKey(KEY)), null);
+    const { job } = store.enqueue(KEY);
+    store.enqueue(key(2));
+    assert.equal(store.findByReportKey(reportKey(KEY))!.id, job.id);
+    assert.equal(store.findByReportKey({ ...reportKey(KEY), processorVersion: "2" }), null);
+    assert.equal(store.findByReportKey({ ...reportKey(KEY), repositoryId: "f".repeat(32) }), null);
+    // Extra fields (a baseline) are ignored: it is a report key.
+    assert.equal(store.findByReportKey({ ...KEY, baseline: "root" } as JobKey)!.id, job.id);
+  });
+
+  test("applies rule E to what it returns and writes nothing", () => {
+    const { clock, store } = setup();
+    const { job } = store.enqueue(KEY);
+    store.claim(RUNNER, NO_LOCKS);
+    assert.equal(store.findByReportKey(reportKey(KEY))!.state, "running");
+    clock.advance(LEASE_MS + SEC);
+    const seen = store.findByReportKey(reportKey(KEY))!;
+    assert.deepEqual([seen.state, seen.code, seen.failures], ["queued", "lost", 1]);
+    assert.deepEqual(store.history(job.id).map(h => h.row), ["T1", "T3"], "reads write nothing");
+    assert.ok(Object.isFrozen(seen));
+  });
+
+  test("of two baselines of one report key, the most recently updated job", () => {
+    const { clock, store } = setup();
+    const first = store.enqueue(KEY).job;
+    clock.advance(SEC);
+    const second = store.enqueue({ ...KEY, baseline: "root" }).job;
+    assert.equal(store.findByReportKey(reportKey(KEY))!.id, second.id);
+    clock.advance(SEC);
+    store.apply(first.id, { kind: "cancel" });
+    assert.equal(store.findByReportKey(reportKey(KEY))!.id, first.id);
+  });
+
+  test("an invalid report key is refused", () => {
+    const { store } = setup();
+    assert.throws(() => store.findByReportKey({ ...reportKey(KEY), revision: "zz" }), InvalidJobKeyError);
+    assert.throws(() => store.findByReportKey(null as never), InvalidJobKeyError);
+  });
+});
+
 describe("I3: result admission is read-only", () => {
   test("admission commits nothing: valid, reserved, cancel-requested, expired, stale, publishing", () => {
     const { clock, store } = setup();

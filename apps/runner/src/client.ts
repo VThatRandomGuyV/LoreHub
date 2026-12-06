@@ -42,8 +42,9 @@ export class RunnerClient {
     return this.#json("/runner/v1/claim", { protocol: Number(PROTOCOL_VERSION), ...body }, options);
   }
 
-  heartbeat(jobId: string, leaseToken: string, options: CallOptions): Promise<Called> {
-    return this.#json(`/runner/v1/jobs/${jobId}/heartbeat`, { leaseToken }, options);
+  /** `progress` (stage 5): the worker's latest progress, already checked; left out when there is none. */
+  heartbeat(jobId: string, leaseToken: string, options: CallOptions, progress: object | null = null): Promise<Called> {
+    return this.#json(`/runner/v1/jobs/${jobId}/heartbeat`, progress ? { leaseToken, progress } : { leaseToken }, options);
   }
 
   failure(jobId: string, leaseToken: string, code: string, options: CallOptions): Promise<Called> {

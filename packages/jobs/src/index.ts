@@ -6,7 +6,7 @@
  * filesystem; `node:crypto` only for token hashing, the constant-time comparison and the
  * in-memory store's random ids.
  */
-export { KEY_PATTERNS, InvalidJobKeyError, isJobKey, checkJobKey, normalizeJobKey, jobKeyString, reportKeyOf, sameReportKey, isGenerationId } from "./key.ts";
+export { KEY_PATTERNS, InvalidJobKeyError, isJobKey, checkJobKey, normalizeJobKey, jobKeyString, reportKeyOf, sameReportKey, checkReportKey, isGenerationId } from "./key.ts";
 export type { JobKey } from "./key.ts";
 export { JOB_STATES, ACTIVE, TERMINAL, isJobState, isActive, isTerminal } from "./states.ts";
 export type { JobState } from "./states.ts";

@@ -14,6 +14,7 @@
 import type { Clock } from "./clock.ts";
 import type { AttemptRecord, HistoryEntry, Job } from "./job.ts";
 import type { JobKey } from "./key.ts";
+import type { ReportKey } from "@lorehub/report-store";
 import type { HostIdentity, LiveOwner, PublicationObservation, R0Step, RecoveryAction, RecoveryCompletion, RecoveryDirectory, RecoveryPlan } from "./recovery.ts";
 import type { Admission, Answer, LifecycleEvent, ResultOffer, RunnerInfo, TransitionResult } from "./transition.ts";
 
@@ -69,6 +70,12 @@ export interface JobStore {
   enqueue(key: JobKey): EnqueueResult;
   get(id: string): Job | null;
   getByKey(key: JobKey): Job | null;
+  /**
+   * The job of a report key (the job key without its baseline; stage 5's page status). While
+   * only first-parent baselines exist, a revision has one baseline, so at most one job matches;
+   * should several, the most recently updated one (then the newest). Rule E applied, as `get`.
+   */
+  findByReportKey(key: ReportKey): Job | null;
   /** Every job, in creation order. */
   list(): Job[];
   /**

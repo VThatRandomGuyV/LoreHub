@@ -6,11 +6,13 @@
  * through ServicesContext. main.tsx creates them over the browser's fetch; component tests
  * create them over a fake API (test/ui).
  */
-import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router";
+import type { ReportLookup, ReportProcessing } from "@lorehub/api-types";
 import { createApi, type Api } from "./lib/api.ts";
-import { IdentityMismatchError, RepositoryIdentities } from "./lib/identity.ts";
+import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "./lib/identity.ts";
+import { backoffAfter, isActiveState, POLL, systemClock, type PollClock } from "./lib/processing.ts";
 import { createQueryClient, forgetRepository, forgetServer, queries } from "./lib/query-core.ts";
 
 export interface Services {
@@ -18,15 +20,17 @@ export interface Services {
   api: Api;
   q: ReturnType<typeof queries>;
   queryClient: QueryClient;
+  /** The timers of the report status polling (stage 5). */
+  clock: PollClock;
 }
 
 type Fetch = Parameters<typeof createApi>[0];
 
 /** A fresh registry, API client and query client over `fetchImpl`. */
-export function createServices(fetchImpl: Fetch): Services {
+export function createServices(fetchImpl: Fetch, clock: PollClock = systemClock): Services {
   const identities = new RepositoryIdentities();
   const api = createApi(fetchImpl, identities);
-  return { identities, api, q: queries(api), queryClient: createQueryClient() };
+  return { identities, api, q: queries(api), queryClient: createQueryClient(), clock };
 }
 
 const ServicesContext = createContext<Services | null>(null);
@@ -109,4 +113,93 @@ export function useStartOver() {
     repository: (server: string, repo: string) => forgetRepository(client, identities, server, repo),
     server: (server: string) => forgetServer(client, identities, server),
   };
+}
+
+/** What the page knows of a report's job: the last answer, and whether it is still asking. */
+export interface ProcessingView {
+  /** The latest of the report lookup's `processing` and the status answers since; null without a job. */
+  status: ReportProcessing | null;
+  /** The last status request failed; the page tries again after a back-off. */
+  failing: boolean;
+  /** Why the page stopped asking while the job was still active: 30 minutes, or 2 minutes of failures. */
+  stopped: "timeout" | "errors" | null;
+}
+
+/**
+ * Polls the job status of a revision's report while its state is active (design 16.1, A38.2,
+ * A38.3). It starts from each new report lookup (`stamp` is the lookup's dataUpdatedAt), with the
+ * repository id that lookup carried, and
+ * - asks every 3 s, one request at a time, while the state is in the shared ACTIVE set;
+ * - on a terminal state stops and calls `onTerminal` once, for one report lookup; that lookup's
+ *   answer starts it again only if a job is active again;
+ * - stops when the component unmounts (the visit ends) or a new lookup arrives: the request in
+ *   flight is aborted and its answer ignored, so an answer never lands on another visit's page;
+ * - stops on an identity conflict or a start-over (RepoGuard shows those);
+ * - stops after 30 minutes, or after 2 minutes of failures (backing off 3 → 6 → 12 → 30 s), and
+ *   says so; a new lookup ("Check again") starts it again.
+ */
+export function useProcessingStatus(server: string, repo: string, rev: string, lookup: ReportLookup | undefined, stamp: number, onTerminal: () => void): ProcessingView {
+  const { api, clock } = useServices();
+  const terminal = useRef(onTerminal);
+  useEffect(() => {
+    terminal.current = onTerminal;
+  });
+  // Polled state belongs to the lookup it started from; a newer lookup replaces it at once.
+  const [polled, setPolled] = useState<ProcessingView & { stamp: number } | null>(null);
+
+  useEffect(() => {
+    const seed = lookup?.processing ?? null;
+    if (!lookup || !seed || !isActiveState(seed.state)) return;
+    const repositoryId = lookup.repositoryId;
+    let live = true;
+    let timer: unknown = null;
+    let controller: AbortController | null = null;
+    const since = clock.now();
+    let status: ReportProcessing = seed;
+    let firstFailure: number | null = null;
+    let failures = 0;
+    const show = (view: ProcessingView) => setPolled({ ...view, stamp });
+    const schedule = (ms: number) => { timer = clock.setTimeout(() => void tick(), ms); };
+
+    async function tick() {
+      timer = null;
+      if (clock.now() - since >= POLL.maxMs) return show({ status, failing: false, stopped: "timeout" });
+      controller = new AbortController();
+      try {
+        const answer = await api.processing(server, repo, rev, repositoryId, controller.signal);
+        if (!live) return;
+        firstFailure = null;
+        failures = 0;
+        if (answer.processing === null || !isActiveState(answer.processing.state)) {
+          // Ended (or no job any more): one report lookup says what there is now.
+          show({ status: answer.processing ?? status, failing: false, stopped: null });
+          terminal.current();
+          return;
+        }
+        status = answer.processing;
+        show({ status, failing: false, stopped: null });
+        schedule(POLL.intervalMs);
+      } catch (e) {
+        if (!live) return;
+        // Another repository under the name, or a start-over: the page is replaced; nothing to poll.
+        if (e instanceof IdentityMismatchError || e instanceof SupersededError) return;
+        const now = clock.now();
+        firstFailure ??= now;
+        failures++;
+        if (now - firstFailure >= POLL.errorWindowMs) return show({ status, failing: false, stopped: "errors" });
+        show({ status, failing: true, stopped: null });
+        schedule(backoffAfter(failures));
+      }
+    }
+
+    schedule(POLL.intervalMs);
+    return () => {
+      live = false;
+      if (timer !== null) clock.clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [api, clock, server, repo, rev, lookup, stamp]);
+
+  if (polled && polled.stamp === stamp) return { status: polled.status, failing: polled.failing, stopped: polled.stopped };
+  return { status: lookup?.processing ?? null, failing: false, stopped: null };
 }
