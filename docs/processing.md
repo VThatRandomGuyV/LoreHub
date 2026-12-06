@@ -295,7 +295,7 @@ Reading after `destroy()`, and relying on the order of Node's own listeners, are
 
 **Which side of the boundary a disconnect falls on** depends on buffer sizes. Node 22's default stream high-water mark is 16 KiB on Windows and 64 KiB on Linux, so a body of a few tens of KiB can end in the pipeline on Linux and be paused in the request on Windows. Either way, the outcome follows the boundary above. The two F057 boundary tests size their bodies from `getDefaultHighWaterMark` so that each runs on its intended side on both platforms.
 
-This narrows the design's "a complete body is connection-independent" (§10.4, A35.13) from the wire's completion to the application's. It is proposed for owner approval.
+This narrows the design's original "a complete body is connection-independent" from the wire's completion to the application's. The owner accepted this boundary (PR #21, decision 30), and §10.4 and A35.13 of the design now state it.
 
 ### After the body is complete
 
@@ -392,7 +392,7 @@ What R2 does with the key's files:
 
 | Platform | Behaviour |
 |---|---|
-| POSIX | Every removal and rename is followed by an fsync of its directory. Every recovery ends with its barrier. A failed sync fails the action or the barrier, so the completion is not committed. |
+| POSIX | Every removal and rename is followed by an fsync of its directory. Every recovery ends with its barrier. A failed sync fails the action or the barrier, so the completion is not committed. **One exception:** a failed sync of the key's directory after the report's own rename stays a warning (`publishReport`, approved in PR #12): the report is in place, the outcome is `published`, and the barrier for a published report does not include that directory (§10.1). |
 | Windows | Node cannot sync a directory, so a power loss can undo a removal. A file that comes back names a generation whose job is no longer `publishing`: it then has an unknown owner. A lock of that kind blocks its key (`store_locked`); nothing removes it automatically; `admin status` lists it. An operator who has checked removes it. |
 
 ## Admin listener and `lorehub-admin`
