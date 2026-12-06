@@ -9,7 +9,7 @@
  *
  * | Phase | Owner | Ends |
  * |---|---|---|
- * | `receiving` | the request | body complete and its file closed → `received`; the request ends first → file removed after its writer closed, all released |
+ * | `receiving` | the request | body complete and its file closed → `received`; the request is destroyed before the body is application-received (its stream ended, or every byte counted) → file removed after its writer closed, all released |
  * | `received` | the attempt's reservation, not the connection | T6 → `publisher` (`handOver`, same synchronous step as the commit); otherwise `release` |
  * | `publisher` | the publisher | `release` after P5 or recovery |
  *
@@ -146,13 +146,21 @@ export class Reservation {
   /**
    * The request ended (or will end) before its body was complete. While `receive` runs, this only
    * asks it to stop (the body stream is destroyed) and `receive` removes the file once its writer
-   * has closed; before `receive` started, it releases at once (no file exists). Ignored once every
-   * declared byte has arrived, and in any later phase. True when it ended or will end the upload.
+   * has closed; before `receive` started, it releases at once (no file exists). True when it
+   * ended or will end the upload.
+   *
+   * Ignored once the body is application-received (F057), and in any later phase. The body is
+   * application-received when the request stream has ended (Node has delivered every byte into
+   * this request's pipeline, whose buffers are bounded; counting and hashing finish whatever the
+   * connection does) or every declared byte is counted. A request destroyed before its stream
+   * ended is incomplete, even if Node's HTTP parser had the whole body: Node destroys a request
+   * whose socket closes before its response, and bytes still in its buffer never reach a pipe.
+   * The runner, which got no answer, resends (I10). See docs/processing.md, the receipt boundary.
    */
   abortReceiving(): boolean {
     if (this.#phase !== "receiving" || this.#abortRequested) return false;
     if (this.#receiving) {
-      if (this.#count === this.bytes) return false; // complete: a disconnect no longer matters
+      if (this.#count === this.bytes || this.#body?.readableEnded) return false; // application-received: a disconnect no longer matters
       this.#abortRequested = true;
       this.#body?.destroy(new Error("the request ended before its body was complete"));
       return true;

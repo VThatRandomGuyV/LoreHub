@@ -252,7 +252,11 @@ An admitted upload is never refused or kept waiting for capacity later.
 - The body streams into an exclusive file (`wx`, 0600) through a transform that counts bytes and hashes them (SHA-256); the main thread never buffers it (A35.3).
 - A body shorter or longer than `Content-Length` is `incomplete_body` or refused.
 - A disconnect before the body is complete removes the file and releases everything; the attempt is unchanged (A35.10, A35.13).
-- **The receipt boundary (F057):** the application has *received* a body once its counter has read, counted and hashed exactly `Content-Length` bytes from the request stream. Before that point a body is incomplete, even if Node's HTTP parser already has all of it (`req.complete`). The details are in [the receipt boundary](#the-receipt-boundary-f057) below.
+- **The receipt boundary (F057):** the application has *received* a body once one of these holds:
+  - Node's request stream has ended, so every byte is in this request's bounded pipeline;
+  - or its counter has counted every declared byte.
+
+  Before that point a body is incomplete, even if Node's HTTP parser already has all of it (`req.complete`). The details are in [the receipt boundary](#the-receipt-boundary-f057) below.
 - **Disconnect ordering (F057):**
   - A disconnect only asks the reservation to stop receiving: the body stream is destroyed, and the reservation stays `receiving`.
   - The file is removed and the reservation released only after the file's writer has closed, so nothing is unlinked while it is still open.
@@ -277,15 +281,19 @@ A probe (scratch only, not committed; Node 22.13.0 and 22.23.5, on Windows and o
 | `read()` in a socket `close` listener placed before Node's own | all 50,000 |
 
 Reading after `destroy()`, and relying on the order of Node's own listeners, are not documented behaviour. **[4a]** therefore builds on neither. Instead:
-- **Received** means application-received: counted and hashed `Content-Length` bytes, as above.
-- **A connection that closes before that** is an incomplete upload, even if the parser was complete:
+- **Application-received** means one of two points:
+  - **the request stream has ended.** Node has delivered every byte into the request's pipeline (counter, then spool writer), whose buffers are bounded. Counting, hashing and writing then finish whatever the connection does.
+  - **or every declared byte is counted.**
+
+  From either point, a disconnect is ignored (`abortReceiving`). The input is then checked as before: exactly `Content-Length` bytes, then the digest, then validation.
+- **A request destroyed before either point** is an incomplete upload, even if the parser was complete:
   - the spool file is removed after its writer closed;
   - the reservation is released;
   - nothing changes in the job store.
 - **The runner** got no answer, so under I10 it resends the same bytes and digest while its lease holds. The resend is accepted.
 - **No buffering is added:** there is no whole-body buffering, and no draining of a destroyed request.
 
-The probe also showed the outcome depends on timing. When the bytes had already left the request's buffer before the close, the request had ended and the pipeline finished normally on Linux. The same run failed on Windows. Either way, the outcome follows the boundary above.
+**Which side of the boundary a disconnect falls on** depends on buffer sizes. Node 22's default stream high-water mark is 16 KiB on Windows and 64 KiB on Linux, so a body of a few tens of KiB can end in the pipeline on Linux and be paused in the request on Windows. Either way, the outcome follows the boundary above. The two F057 boundary tests size their bodies from `getDefaultHighWaterMark` so that each runs on its intended side on both platforms.
 
 This narrows the design's "a complete body is connection-independent" (§10.4, A35.13) from the wire's completion to the application's. It is proposed for owner approval.
 
@@ -471,7 +479,7 @@ The API process reports its own event-loop delay (`monitorEventLoopDelay`, 1 ms 
 | File | Covers |
 |---|---|
 | `e2e.test.ts` | E2E: enqueue → claim → heartbeat → upload → publication → `succeeded` → lookup and revision page; long poll |
-| `admission.test.ts` | A35.1, A35.2/12, A35.3 (a 16 MiB body streamed: with 12 MiB received and a forced GC, the API holds under 2 MiB of it), A35.8–A35.13, A33.10; F055 (repeated idle polls leave no waiters), F056 (revocation while a claim waits), F057 (`Capacity` abort while receiving; a disconnect between the last byte and the spool's close; the receipt boundary: parser complete but bytes uncounted behind backpressure, then a disconnect → incomplete, no change, resend accepted; 25 aborted uploads) |
+| `admission.test.ts` | A35.1, A35.2/12, A35.3 (a 16 MiB body streamed: with 12 MiB received and a forced GC, the API holds under 2 MiB of it), A35.8–A35.13, A33.10; F055 (repeated idle polls leave no waiters), F056 (revocation while a claim waits), F057 (`Capacity` abort while receiving; a disconnect between the last byte and the spool's close; the receipt boundary on both sides (parser complete but bytes still in the request behind backpressure, then a disconnect → incomplete, no change, resend accepted; the request stream ended but nothing counted, then a disconnect → published); 25 aborted uploads) |
 | `publication.test.ts` | F053: lock removal or directory sync failing after the rename (still published, `cleanup.ok` false, lock G kept); EPERM/EBUSY at the rename, with and without a failed cleanup; replacement; the lock lost before the rename; `performActions`' barrier with no action (synced, failing, partial, missing directory); `KeyLock.release` ownership |
 | `listeners.test.ts` | A36.3, A36.4, A35.5, runner tokens, timeouts, A36.1 API side, processing off |
 | `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence. F053 at process level: `release:eperm` and `release-sync:eio` end `succeeded` by T11 with no lock left. The F053 barrier through the real observe → plan → perform → complete sequence: in process (T11; T16 after P3), each with repeated `recovery-sync` failures (job stays publishing) and then success; at start-up (T11, T16), each with refused starts until the sync succeeds; another generation's files left. F054: R1 refusal and R2 removal with 10,001 decoys in each directory. The reconciliation fence: a publication between the read and the commit. |
