@@ -11,6 +11,10 @@
     "lorehub-jobs": "src/lorehub-jobs.ts",
     "lorehub-admin": "src/lorehub-admin.ts"
   },
+  "exports": {
+    "./report/produce": "./src/report/produce.ts",
+    "./report/handlers": "./src/report/handlers.ts"
+  },
   "dependencies": {
     "@lorehub/core": "0.0.0",
     "@lorehub/uasset-diff": "0.0.0",

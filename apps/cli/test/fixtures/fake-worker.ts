@@ -18,6 +18,8 @@
  *   crash        exits with code 3
  *   fail         fails with code identity_mismatch
  *   big          a report.json larger than the job's maxStoredBytes allows the parent to read
+ *   large        valid, about LOREHUB_FAKE_MIB MiB (default 15.9, under maxStoredBytes): 450
+ *                modified files with many change events each (the mixed-load measurement)
  *   inherit      valid, after writing what it inherited to <LOREHUB_FAKE_PIDS>.inherit.json
  *                (its environment's names, whether NODE_OPTIONS ran its preload, and what its
  *                stdout and stderr are) and a marker line to its stdout and its stderr
@@ -102,6 +104,40 @@ export async function fakeReport(job: WorkerJob, plain = false): Promise<CommitR
   }, [handler], { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
 }
 
+/** "large": a valid report of about `mib` MiB, built by core: 450 modified files, each with `perFile` events. */
+export async function largeReport(job: WorkerJob, mib: number): Promise<CommitReport> {
+  const bytes = (s: string) => new TextEncoder().encode(s);
+  const build = (perFile: number) => {
+    const events = (f: number) => Array.from({ length: perFile }, (_, n) => ({ op: "added", kind: "node", name: `Node ${n}`, text: `Node added: Node ${n}`, id: `raw-id-${n}`, graph: { id: `graph-${f % 7}`, name: "EventGraph" } }));
+    const handler: FileHandler = {
+      id: "fake",
+      accepts: p => p.endsWith(".fake"),
+      diff: (_a, b) => {
+        const f = Number(new TextDecoder().decode(b));
+        return { status: "ok", summary: ["Changed"], warnings: [], result: { status: "ok", changes: events(f), warnings: [] } } as never;
+      },
+    };
+    const version = (path: string, content: string) => ({ path, contentId: `${"9".repeat(64)}-ctx`, size: async () => 10, read: async () => bytes(content) });
+    return buildCommitReport({
+      source: { system: "lore", client: "@lore-vcs/sdk 0.15.0", server: job.url.replace(/\/[^/]*$/, ""), access: "temporary bare clone" },
+      repository: { id: job.repositoryId, name: "fake", url: job.url, defaultBranch: "main" },
+      revision: { id: job.revision, number: 2, parents: [BASE], base: BASE, requested: job.revision },
+      warnings: [],
+      changes: Array.from({ length: 450 }, (_, f) => {
+        const path = `Content/Synthetic/Asset_${String(f).padStart(4, "0")}.fake`;
+        return { path, kind: "modified", contentChanged: true, before: version(path, "x"), after: version(path, String(f)) };
+      }) as FileChange[],
+    }, [handler], { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
+  };
+  const size = async (perFile: number) => JSON.stringify(await build(perFile)).length;
+  const target = Math.min(mib * 1048576, job.maxStoredBytes - 65536);
+  // Calibrated where the events have three-digit numbers, as they will; then down by 1% while too large.
+  const base = await size(0), perEvent = ((await size(200)) - (await size(100))) / (100 * 450);
+  let perFile = Math.floor((target - base) / (perEvent * 450));
+  while (perFile > 0 && (await size(perFile)) > target) perFile = Math.floor(perFile * 0.99);
+  return build(perFile);
+}
+
 async function run(job: WorkerJob): Promise<void> {
   const write = (report: unknown) => writeFileSync(join(job.workDir, REPORT_FILE), JSON.stringify(report), { flag: "wx" });
   switch (mode) {
@@ -123,6 +159,7 @@ async function run(job: WorkerJob): Promise<void> {
     case "crash": process.exit(3);
     case "fail": throw new WorkerFailure("identity_mismatch", "fake mismatch");
     case "big": return write({ padding: "x".repeat(job.maxStoredBytes + 1) });
+    case "large": return write(await largeReport(job, Number(process.env.LOREHUB_FAKE_MIB ?? "15.9")));
     case "noisy":
       await Promise.all([spew(process.stderr, 4 << 20), spew(process.stdout, 1 << 20)]);
       break;

@@ -76,7 +76,12 @@ export function writeConfig(dir: string, config: ApiConfig): string {
   const path = join(dir, "lorehub.config.json");
   writeFileSync(path, JSON.stringify({
     listen: config.listen, dataDir: config.dataDir, reportsDir: config.reportsDir,
-    servers: config.servers, processing: config.processing,
+    servers: config.servers,
+    // A configuration file leaves out what it doesn't set (an explicit null is refused).
+    processing: config.processing && {
+      admin: config.processing.admin,
+      runner: { host: config.processing.runner.host, port: config.processing.runner.port, ...(config.processing.runner.supervise && { supervise: config.processing.runner.supervise }) },
+    },
   }));
   return path;
 }

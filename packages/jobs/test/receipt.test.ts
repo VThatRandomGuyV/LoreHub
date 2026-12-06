@@ -5,7 +5,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  LEASE_MS, LOCAL_LEASE_MS, RESEND_BACKOFF_MS, classifyHeartbeatAnswer, classifyResultAnswer, resendDelayMs, type CallAnswer,
+  LEASE_MS, LOCAL_LEASE_MS, RESEND_BACKOFF_MS, classifyFailureAnswer, classifyHeartbeatAnswer, classifyResultAnswer, resendDelayMs, type CallAnswer,
 } from "../src/index.ts";
 
 const answer = (status: number, extra: Partial<Extract<CallAnswer, { kind: "answer" }>> = {}): CallAnswer => ({ kind: "answer", status, ...extra });
@@ -70,4 +70,22 @@ describe("I10: resend timing", () => {
   test("the resend number must be a positive integer", () => {
     for (const attempt of [0, -1, 1.5]) assert.throws(() => resendDelayMs({ attempt, now, leaseValidUntil: until }), RangeError);
   });
+});
+
+// Stage 4b: the runner's failure call. Transient answers are retried (within the lease, by the
+// runner); everything else means the attempt is no longer current and nothing is recorded.
+describe("stage 4b: the failure receipt", () => {
+  const cases: [string, CallAnswer, string][] = [
+    ["200 recorded", answer(200, { state: "queued" }), "recorded"],
+    ["409 stale", answer(409, { code: "stale" }), "discard"],
+    ["409 no code", answer(409), "discard"],
+    ["410 cancelled", answer(410, { code: "cancelled" }), "discard"],
+    ["400 invalid code", answer(400, { code: "invalid_code" }), "discard"],
+    ["401 revoked", answer(401), "discard"],
+    ["429 rate limited", answer(429, { retryAfterSeconds: 1 }), "retry"],
+    ["503", answer(503), "retry"],
+    ["500", answer(500), "discard"],
+    ["no answer", { kind: "no_answer" }, "retry"],
+  ];
+  for (const [name, a, expected] of cases) test(name, () => assert.equal(classifyFailureAnswer(a), expected));
 });

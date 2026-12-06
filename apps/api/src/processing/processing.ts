@@ -111,7 +111,7 @@ export function replyOf(answer: Answer): Reply {
 }
 
 /** Reads a small private file whole (at most `max` bytes) through one descriptor. */
-function readSmall(path: string, max: number): { text: string; mode: number; uid: number } {
+export function readSmall(path: string, max: number): { text: string; mode: number; uid: number } {
   const fd = openSync(path, "r");
   try {
     const st = fstatSync(fd);
@@ -130,13 +130,29 @@ function readSmall(path: string, max: number): { text: string; mode: number; uid
 }
 
 /** Creates `path` with `content` exclusively, 0600, synced. */
-function writeExclusive(path: string, content: string): void {
+export function writeExclusive(path: string, content: string): void {
   const fd = openSync(path, "wx", 0o600);
   try {
     writeSync(fd, content);
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Profile B (section 13.2): with processing on, the API's data and report directories are its own
+ * and closed to every other user, so a runner under another OS user gets EACCES there (A36.6).
+ * Creates `path` (0700) when missing; on POSIX refuses the start when it is not a directory, is a
+ * link, belongs to another user, or grants group or other users any access. On Windows the
+ * directory's ACL decides (documented).
+ */
+export function privateDirectory(path: string, what: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const st = lstatSync(path);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new StartupRefusedError(`the ${what} is not a directory: ${path}`);
+  if (!POSIX) return;
+  if (typeof process.getuid === "function" && Number(st.uid) !== process.getuid()) throw new StartupRefusedError(`the ${what} belongs to another user: ${path}`);
+  if ((Number(st.mode) & 0o077) !== 0) throw new StartupRefusedError(`the ${what} is accessible to other users (mode ${(Number(st.mode) & 0o777).toString(8)}); make it 0700: ${path}`);
 }
 
 /**

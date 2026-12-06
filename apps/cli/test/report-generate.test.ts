@@ -214,7 +214,9 @@ test("a worker that does not exit after the kill keeps the lock and the work dir
 const ROOT = POSIX && process.getuid?.() === 0;
 test("criterion 7: a work directory held after the worker's exit is retried, then reported as leftover (exit 4)", { skip: ROOT && "root ignores the directory permissions this test uses on POSIX" }, async t => {
   const holders: ChildProcess[] = [];
-  t.after(() => holders.forEach(h => h.kill()));
+  // Each holder is waited for: its current directory is inside the store, which a later hook
+  // removes, and a holder that has only been signalled can still hold it (EBUSY on Windows).
+  t.after(() => Promise.all(holders.map(h => (h.exitCode !== null || h.signalCode !== null ? null : new Promise(r => { h.once("exit", r); h.kill(); })))));
   // Registered before any store is made: hooks run in this order, and the store's removal needs it.
   let readOnly = "";
   t.after(() => { if (readOnly) chmodSync(readOnly, 0o700); });

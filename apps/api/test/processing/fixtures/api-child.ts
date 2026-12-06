@@ -4,7 +4,8 @@
 //   node --experimental-strip-types api-child.ts <config.json>
 //
 // Environment: LOREHUB_TEST_FAULT arms a fault point (faults.ts); LOREHUB_LOG_LEVEL the log
-// level; LOREHUB_TEST_CLOCK_OFFSET_MS moves the job store's clock ahead (a restart "later").
+// level; LOREHUB_TEST_CLOCK_OFFSET_MS moves the job store's clock ahead (a restart "later");
+// LOREHUB_TEST_REAL_BROWSER=1 keeps the real LoreBrowser (the measurement against a Lore server).
 // Prints `READY <json>` once listening. Reads commands on stdin: `stop` (graceful stop, then exit 0) and `stats` (one `STATS <json>` line: event-loop delay, memory).
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { createInterface } from "node:readline";
@@ -21,7 +22,7 @@ delay.enable();
 
 try {
   const api = await startApi(config, process.env.LOREHUB_LOG_LEVEL ?? "silent", {
-    browser: opened => fakeBrowser(opened, lore),
+    ...(process.env.LOREHUB_TEST_REAL_BROWSER !== "1" && { browser: opened => fakeBrowser(opened, lore) }),
     processing: {
       fault: parseFault(process.env[FAULT_ENV]),
       ...(process.env.LOREHUB_TEST_CLOCK_OFFSET_MS && { clock: { now: () => Date.now() + Number(process.env.LOREHUB_TEST_CLOCK_OFFSET_MS) } }),

@@ -20,19 +20,37 @@
  *   4. A35.7: five lookups of a published report of about --mib MiB, one after another (last,
  *      so that their garbage is not counted against the uploads' main-thread heap, A35.3).
  *
+ * Stage 4b, --actual: the fake runners of step 2 are replaced by --runners actual runner processes
+ * (apps/runner, started as the API's supervisor starts one: allow-listed environment, the API and
+ * token on stdin, stopped by the end of stdin), each forking a worker that writes a valid report of
+ * about --mib MiB (the stage 1 fake worker, mode "large"; no Lore server). A driver thread keeps
+ * --runners jobs queued through the admin listener for the window, then cancels what is still
+ * queued; the drain waits for the runners' last jobs. The runners start after step 0 (they long-poll
+ * idle through step 1). Their results, resends and outcomes are counted from their events.
+ *
+ * --lore <lore://host:port/repository> (implies --actual): the real LoreBrowser and the actual
+ * worker against that server, read only. The browsing loop views that repository's list, the head
+ * of main and its report; the driver regenerates that report (admin replace) whenever it is done,
+ * so the runners work back to back. Reports are as large as that revision's (small): this is not
+ * the 16 MiB stress. A35.7 is not measured.
+ *
  * Prints one JSON object: the measured values and the A35.4 proposed thresholds beside them.
  * Browsing times include this client's own HTTP handling; bodies are counted, never parsed.
  */
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { classifyResultAnswer, resendDelayMs, LOCAL_LEASE_MS } from "@lorehub/jobs";
 import { ApiChild, writeConfig } from "../../apps/api/test/processing/child.ts";
 import { call, makeConfig, sha256, type Claim } from "../../apps/api/test/processing/harness.ts";
 import { diffed, envelope, event, rev } from "../../apps/api/test/report-fixtures.ts";
 import { MAX_STORED_BYTES } from "@lorehub/report-store";
+import { runnerEnvironment } from "../../apps/api/src/processing/supervisor.ts";
 
 const arg = (name: string, d: number) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -92,9 +110,99 @@ async function runnerLoop(job: RunnerJob): Promise<RunnerTally> {
   return tally;
 }
 
+// ---------------------------------------------------------------- the driver (--actual; worker thread)
+
+interface DriverJob { kind: "driver"; adminUrl: string; adminToken: string; runners: number; until: number; repository: string; revision: string | null; firstRevision: number }
+interface DriverTally { enqueued: number; replaced: number; retried: number; cancelled: number; adminCalls: number; errors: string[] }
+
+async function driver(job: DriverJob): Promise<DriverTally> {
+  const tally: DriverTally = { enqueued: 0, replaced: 0, retried: 0, cancelled: 0, adminCalls: 0, errors: [] };
+  const admin = (method: string, path: string, body?: object) => {
+    tally.adminCalls++;
+    return call(job.adminUrl, method, path, { headers: { authorization: `Bearer ${job.adminToken}` }, ...(body && { body }) });
+  };
+  const ids: string[] = [];
+  for (let n = job.firstRevision; Date.now() < job.until;) {
+    if (job.revision === null) {
+      // Synthetic: a new revision whenever fewer than one job per runner is queued.
+      const status = (await admin("GET", "/admin/v1/status")).body;
+      for (let queued = status.jobs.queued ?? 0; queued < job.runners; queued++) {
+        const r = await admin("POST", "/admin/v1/jobs", { server: "local", repository: job.repository, revision: rev(n++) });
+        if (r.status !== 201) { tally.errors.push(`enqueue ${r.status} ${r.text}`); return tally; }
+        ids.push(r.body.job.id);
+        tally.enqueued++;
+      }
+    } else {
+      // Lore: one key, regenerated whenever its report is done.
+      if (ids.length === 0) ids.push((await admin("POST", "/admin/v1/jobs", { server: "local", repository: job.repository, revision: job.revision })).body.job.id);
+      const current = (await admin("GET", `/admin/v1/jobs/${ids[0]}`)).body.job;
+      if (current.state === "succeeded") {
+        const r = await admin("POST", `/admin/v1/jobs/${ids[0]}/replace`);
+        if (r.status >= 300) tally.errors.push(`replace ${r.status} ${r.text}`); else tally.replaced++;
+      } else if (current.state === "failed") {
+        tally.errors.push(`failed ${current.code}`);
+        await admin("POST", `/admin/v1/jobs/${ids[0]}/retry`);
+        tally.retried++;
+      }
+    }
+    await new Promise(r => setTimeout(r, 200));
+  }
+  for (const id of ids) {
+    if ((await admin("GET", `/admin/v1/jobs/${id}`)).body.job.state !== "queued") continue;
+    await admin("POST", `/admin/v1/jobs/${id}/cancel`);
+    tally.cancelled++;
+  }
+  return tally;
+}
+
 if (!isMainThread) {
-  parentPort!.postMessage(await runnerLoop(workerData as RunnerJob));
+  const data = workerData as RunnerJob | DriverJob;
+  parentPort!.postMessage("kind" in data ? await driver(data) : await runnerLoop(data));
   process.exit(0);
+}
+
+// ---------------------------------------------------------------- actual runners (--actual)
+
+const RUNNER_FIXTURE = fileURLToPath(new URL("../../apps/runner/test/fixtures/supervised.ts", import.meta.url));
+
+interface ActualRunner { process: ChildProcess; events: any[]; log: string[]; exited: Promise<number | null> }
+
+/** An actual runner process, started as the API's supervisor starts one (section 13.3). */
+function startActualRunner(dir: string, api: string, token: string, servers: string[], worker: string, mib: number): ActualRunner {
+  mkdirSync(dir);
+  writeFileSync(join(dir, "fixture.json"), JSON.stringify({ mode: "real", worker, workerEnv: { LOREHUB_FAKE_MIB: String(mib) }, heartbeatMs: null, events: true }));
+  const config = join(dir, "runner.config.json");
+  writeFileSync(config, JSON.stringify({ workRoot: "work", servers: servers.map(url => ({ url })) }));
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", RUNNER_FIXTURE, "--supervised"], {
+    env: runnerEnvironment(process.env, config, process.platform), stdio: ["pipe", "pipe", "pipe"],
+  });
+  const runner: ActualRunner = { process: child, events: [], log: [], exited: new Promise(resolve => child.once("close", code => resolve(code))) };
+  for (const stream of [child.stdout!, child.stderr!]) {
+    createInterface({ input: stream }).on("line", line => {
+      if (line.startsWith("EVENT ")) runner.events.push(JSON.parse(line.slice(6)));
+      else runner.log.push(line);
+    });
+  }
+  child.stdin!.write(`${JSON.stringify({ api, token })}\n`);
+  return runner;
+}
+
+/** What the actual runners did: claims, uploads by answer, resends, outcomes. */
+function actualTally(runners: ActualRunner[]) {
+  const events = runners.flatMap(r => r.events);
+  const count = (values: string[]) => values.reduce<Record<string, number>>((m, v) => ({ ...m, [v]: (m[v] ?? 0) + 1 }), {});
+  const results = events.filter(e => e.kind === "result");
+  const ended = events.filter(e => e.kind === "ended");
+  return {
+    claims: events.filter(e => e.kind === "claimed").length,
+    uploads: results.length,
+    statuses: count(results.map(e => `${e.status}${e.code ? ` ${e.code}` : ""}`)),
+    resends: results.filter(e => e.receipt === "resend").length,
+    outcomes: count(ended.map(e => e.outcome)),
+    notDone: ended.filter(e => e.outcome !== "done").slice(0, 5).map(e => e.reason),
+    heartbeats: count(events.filter(e => e.kind === "heartbeat").map(e => String(e.status))),
+    failures: events.filter(e => e.kind === "failure").map(e => e.code),
+  };
 }
 
 // ---------------------------------------------------------------- the browsing client (main thread)
@@ -123,13 +231,13 @@ const pct = (values: number[], p: number) => {
 const r1 = (n: number | null) => n === null ? null : Math.round(n * 10) / 10;
 const mib = (n: number) => Math.round((n / 1048576) * 10) / 10;
 
-async function browse(base: string, ms: number) {
+async function browse(base: string, ms: number, page: { repositories: string; revision: string; report: string }) {
   const pages: number[] = [], requests: Record<string, number[]> = { repositories: [], revision: [], report: [] };
   const statuses: Record<string, number> = {};
   const until = performance.now() + ms;
   while (performance.now() < until) {
     const t = performance.now();
-    for (const [name, path] of [["repositories", "/api/servers/local/repositories"], ["revision", `/api/repos/local/game/revisions/${rev(0)}`], ["report", `/api/repos/local/game/revisions/${rev(0)}/report`]] as const) {
+    for (const [name, path] of [["repositories", page.repositories], ["revision", page.revision], ["report", page.report]] as const) {
       const answer = await get(base, path);
       requests[name]!.push(answer.ms);
       statuses[answer.status] = (statuses[answer.status] ?? 0) + 1;
@@ -172,8 +280,15 @@ async function sampled<T>(child: ApiChild, work: () => Promise<T>) {
 }
 
 const seconds = arg("seconds", 60), idleSeconds = arg("idle", 20), runners = arg("runners", 1), targetMiB = arg("mib", 15.9);
+const loreUrl = (i => (i >= 0 ? process.argv[i + 1]! : null))(process.argv.indexOf("--lore"));
+const actual = loreUrl !== null || process.argv.includes("--actual");
+const loreServer = loreUrl?.replace(/\/[^/]+\/?$/, "") ?? null;
+const repository = loreUrl?.replace(/\/$/, "").split("/").pop() ?? "game";
 const dir = mkdtempSync(join(tmpdir(), "lorehub-processing-load-"));
-const child = new ApiChild(writeConfig(dir, await makeConfig(dir)), { LOREHUB_LOG_LEVEL: "warn" });
+const apiConfig = await makeConfig(dir);
+if (loreServer) apiConfig.servers = [{ ...apiConfig.servers[0]!, url: loreServer }];
+const child = new ApiChild(writeConfig(dir, apiConfig), { LOREHUB_LOG_LEVEL: "warn", ...(loreServer && { LOREHUB_TEST_REAL_BROWSER: "1" }) });
+const actualRunners: ActualRunner[] = [];
 try {
   const ready = await child.ready();
   const { readFileSync } = await import("node:fs");
@@ -203,14 +318,47 @@ try {
       await new Promise(r => setTimeout(r, 50));
     }
   };
-  await publish(0, undefined);
-  const bigBytes = await publish(1, bigFiles(targetMiB));
-  await get(ready.url, `/api/repos/local/game/revisions/${rev(0)}/report`); // warm-up
+  const startRunners = () => {
+    for (let i = 0; i < runners; i++) actualRunners.push(startActualRunner(join(dir, `runner-${i}`), ready.runnerUrl, tokens[i]!, apiConfig.servers.map(s => s.url), loreServer ? "actual" : "large", targetMiB));
+  };
+  const waitFor = async (id: string, ms: number) => {
+    for (const started = Date.now(); ;) {
+      const job = (await admin("GET", `/admin/v1/jobs/${id}`)).body.job;
+      if (job.state === "succeeded") return;
+      if (job.state === "failed" || Date.now() - started > ms) throw new Error(`job ${id}: ${job.state} ${job.code ?? ""}\n${actualRunners.flatMap(r => r.log).slice(-20).join("\n")}`);
+      await new Promise(r => setTimeout(r, 100));
+    }
+  };
+  let bigBytes = 0;
+  let browseRevision = rev(0);
+  if (loreServer) {
+    // The head of main, its report made once by the actual runner before anything is measured.
+    browseRevision = (await call(ready.url, "GET", `/api/repos/local/${encodeURIComponent(repository)}/resolve?branch=main`)).body.revision;
+    startRunners();
+    await waitFor((await admin("POST", "/admin/v1/jobs", { server: "local", repository, revision: browseRevision })).body.job.id, 300_000);
+  } else {
+    await publish(0, undefined);
+    bigBytes = await publish(1, bigFiles(targetMiB));
+    if (actual) startRunners();
+  }
+  const page = { repositories: "/api/servers/local/repositories", revision: `/api/repos/local/${encodeURIComponent(repository)}/revisions/${browseRevision}`, report: `/api/repos/local/${encodeURIComponent(repository)}/revisions/${browseRevision}/report` };
+  for (const path of Object.values(page)) await get(ready.url, path); // warm-up
 
-  const idle = await sampled(child, () => browse(ready.url, idleSeconds * 1000));
+  const idle = await sampled(child, () => browse(ready.url, idleSeconds * 1000, page));
 
   const until = Date.now() + seconds * 1000;
   const loaded = await sampled(child, async () => {
+    if (actual) {
+      const fed = new Promise<DriverTally>((resolve, reject) => {
+        const w = new Worker(new URL(import.meta.url), {
+          workerData: { kind: "driver", adminUrl: ready.adminUrl, adminToken, runners, until, repository, revision: loreServer ? browseRevision : null, firstRevision: 100 } satisfies DriverJob,
+        });
+        w.once("message", resolve);
+        w.once("error", reject);
+      });
+      const [browsing, driven] = await Promise.all([browse(ready.url, seconds * 1000, page), fed]);
+      return { browsing, tallies: [] as RunnerTally[], driven };
+    }
     const workers = Array.from({ length: runners }, (_, i) => new Promise<RunnerTally>((resolve, reject) => {
       const w = new Worker(new URL(import.meta.url), {
         workerData: { runnerUrl: ready.runnerUrl, adminUrl: ready.adminUrl, adminToken, runnerToken: tokens[i]!, serverKey, mib: targetMiB, until, firstRevision: 100 + i, stride: runners } satisfies RunnerJob,
@@ -218,8 +366,8 @@ try {
       w.once("message", resolve);
       w.once("error", reject);
     }));
-    const [browsing, ...tallies] = await Promise.all([browse(ready.url, seconds * 1000), ...workers]);
-    return { browsing, tallies };
+    const [browsing, ...tallies] = await Promise.all([browse(ready.url, seconds * 1000, page), ...workers]);
+    return { browsing, tallies, driven: null };
   });
 
   // Drain: nothing publishing, nothing in the spool.
@@ -232,10 +380,12 @@ try {
     await new Promise(r => setTimeout(r, 100));
   }
   const spoolLeft = readdirSync(join(dir, "data", "spool"));
+  for (const r of actualRunners) r.process.stdin!.end();
+  const runnerExits = await Promise.all(actualRunners.map(r => r.exited));
   // A35.7 last, so that its garbage is not counted against the uploads (A35.3).
   const lookups = await sampled(child, async () => {
     const out: { status: number; ms: number; bytes: number }[] = [];
-    for (let i = 0; i < 5; i++) out.push(await get(ready.url, `/api/repos/local/game/revisions/${rev(1)}/report`));
+    for (let i = 0; i < (loreServer ? 0 : 5); i++) out.push(await get(ready.url, `/api/repos/local/game/revisions/${rev(1)}/report`));
     return out;
   });
   const tallies = loaded.result.tallies;
@@ -243,6 +393,8 @@ try {
   const sum = (f: (t: RunnerTally) => number) => tallies.reduce((n, t) => n + f(t), 0);
   const statuses: Record<string, number> = {};
   for (const t of tallies) for (const [k, v] of Object.entries(t.statuses)) statuses[k] = (statuses[k] ?? 0) + v;
+  const actualDone = actual ? actualTally(actualRunners) : null;
+  if (actualDone) for (const [k, v] of Object.entries(actualDone.statuses)) statuses[k] = (statuses[k] ?? 0) + v;
   const browsing5xx = (b: { statuses: Record<string, number> }) => Object.entries(b.statuses).filter(([s]) => s.startsWith("5")).reduce((n, [, v]) => n + v, 0);
   const runner5xxOther = Object.entries(statuses).filter(([s]) => s.startsWith("5") && !s.startsWith("503")).reduce((n, [, v]) => n + v, 0);
 
@@ -251,12 +403,12 @@ try {
   const windows = process.platform === "win32";
   console.log(JSON.stringify({
     platform: `${process.platform} ${process.arch}`, node: process.version, uid: process.getuid?.() ?? null,
-    settings: { seconds, idleSeconds, runners, resultBytes: bigBytes },
+    settings: { seconds, idleSeconds, runners, runner: loreServer ? "actual runner, actual worker, real Lore server" : actual ? "actual runner, fake worker (large)" : "scripted (worker threads)", resultBytes: bigBytes, mib: targetMiB },
     idle: { browsing: idle.result, api: idle.api },
-    a35_7_bigLookup: { reportBytes: bigBytes, ms: lookups.result.map(l => r1(l.ms)), statuses: lookups.result.map(l => l.status), apiMaxPauseMs: lookups.api.maxPauseMs, apiMaxHeapUsedMiB: lookups.api.maxHeapUsedMiB },
+    a35_7_bigLookup: loreServer ? null : { reportBytes: bigBytes, ms: lookups.result.map(l => r1(l.ms)), statuses: lookups.result.map(l => l.status), apiMaxPauseMs: lookups.api.maxPauseMs, apiMaxHeapUsedMiB: lookups.api.maxHeapUsedMiB },
     loaded: {
       browsing: loaded.result.browsing, api: loaded.api,
-      runner: {
+      runner: actualDone ? { ...actualDone, driver: loaded.result.driven, exits: runnerExits, logTail: actualRunners.flatMap(r => r.log.filter(l => !/claimed job|: done \(|worker pid/.test(l))).slice(-10) } : {
         uploads: sum(t => t.uploads), accepted: sum(t => t.accepted), resends: sum(t => t.resends), discarded: sum(t => t.discarded),
         acceptedMiB: mib(sum(t => t.bytes)), uploadMs: { p50: r1(pct(uploadMs, 50)), max: r1(Math.max(...uploadMs)) }, statuses,
         errors: tallies.flatMap(t => t.errors),
@@ -280,6 +432,9 @@ try {
 } catch (e) {
   console.error((e as Error).stack);
   console.error(child.output.slice(-20).join("\n"));
+  for (const r of actualRunners) { r.process.stdin!.end(); console.error(r.log.slice(-20).join("\n")); }
+  await Promise.all(actualRunners.map(r => Promise.race([r.exited, new Promise(res => setTimeout(res, 30_000))])));
+  for (const r of actualRunners) if (r.process.exitCode === null) r.process.kill("SIGKILL");
   await child.kill();
   process.exitCode = 1;
 } finally {
