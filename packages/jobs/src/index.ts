@@ -22,12 +22,12 @@ export { attemptRecord } from "./job.ts";
 export type { Job, Attempt, AttemptOutcome, AttemptRecord, HistoryEntry } from "./job.ts";
 export { createJob, transition, admitResult, expire, observe, isCurrent, inScope, claimable, InvalidTransitionError } from "./transition.ts";
 export type { LifecycleEvent, RunnerInfo, EnvelopeIdentity, ResultVerdict, Answer, AnswerCode, TransitionResult, ResultOffer, Admission } from "./transition.ts";
-export { decidePublicationRecovery, planPublicationRecovery, completePublicationRecovery, findLiveOwners, planStartup } from "./recovery.ts";
+export { decidePublicationRecovery, planPublicationRecovery, completePublicationRecovery, findLiveOwners, planStartup, decideReconciliation } from "./recovery.ts";
 export type {
-  ReportObservation, LockObservation, PublicationObservation, HostIdentity, RecoveryAction, RecoveryDecision, RecoveryPlan, RecoveryCompletion, LiveOwner, R0Step, StartupPlan,
+  ReportObservation, LockObservation, LockStagingObservation, PublicationObservation, ReconcileDecision, HostIdentity, RecoveryAction, RecoveryDecision, RecoveryDirectory, RecoveryPlan, RecoveryCompletion, LiveOwner, R0Step, StartupPlan,
 } from "./recovery.ts";
-export { classifyResultAnswer } from "./receipt.ts";
-export type { ResultReceipt, ResultAnswer } from "./receipt.ts";
+export { classifyResultAnswer, classifyHeartbeatAnswer, resendDelayMs, RESEND_BACKOFF_MS, LOCAL_LEASE_MS } from "./receipt.ts";
+export type { ResultReceipt, ResultAnswer, HeartbeatReceipt, CallAnswer, ResendTiming } from "./receipt.ts";
 export { expireAll, newAttemptIdentity, claimLoop, attemptRecordsOf } from "./store-steps.ts";
 export type { AttemptIdentity, ClaimLoop } from "./store-steps.ts";
 export { UnknownJobError } from "./store.ts";

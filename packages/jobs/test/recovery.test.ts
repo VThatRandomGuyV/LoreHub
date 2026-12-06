@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   LEASE_MS, completePublicationRecovery, decidePublicationRecovery, planPublicationRecovery, planStartup, transition,
-  type HostIdentity, type Job, type LockObservation, type PublicationObservation, type RecoveryAction, type RecoveryDecision, type ReportObservation,
+  type HostIdentity, type Job, type LockObservation, type PublicationObservation, type RecoveryAction, type RecoveryDecision, type RecoveryDirectory, type RecoveryPlan, type ReportObservation,
 } from "../src/index.ts";
 import { GEN, GEN2, GEN3, SEC, T0, admit, claimEvent, deepFreeze, failure, heartbeat, newJob, offer, publishingJob, runningJob, step } from "./helpers.ts";
 
@@ -321,13 +321,13 @@ describe("F044: R2 is planned, acted on, then committed, fenced to its attempt a
   test("completion with exactly the planned actions commits the planned event", () => {
     const job = publishingJob();
     const plan = planPublicationRecovery(job, seen(MISSING, lockOf(GEN), [GEN]));
-    const c = completePublicationRecovery(deepFreeze(job), plan, [TEMP_G, LOCK_G], LATER);
+    const c = completePublicationRecovery(deepFreeze(job), plan, [TEMP_G, LOCK_G], ["key", "locks"], LATER);
     assert.equal(c.kind, "committed");
     if (c.kind !== "committed") return;
     assert.equal(c.transition.row, "T16");
     assert.equal(c.transition.job.interruptions, 1);
     const none = planPublicationRecovery(job, seen(valid(GEN), MISSING));
-    const p = completePublicationRecovery(job, none, [], LATER);
+    const p = completePublicationRecovery(job, none, [], ["locks"], LATER);
     assert.equal(p.kind === "committed" && p.transition.job.state, "succeeded");
   });
 
@@ -341,8 +341,30 @@ describe("F044: R2 is planned, acted on, then committed, fenced to its attempt a
       [TEMP_G, { kind: "remove_lock", generation: GEN, lockPath: "/elsewhere.lock" }],
     ];
     for (const performed of wrong) {
-      assert.deepEqual(completePublicationRecovery(job, plan, performed, LATER), { kind: "incomplete" }, JSON.stringify(performed));
+      assert.deepEqual(completePublicationRecovery(job, plan, performed, plan.decision.barrier, LATER), { kind: "incomplete" }, JSON.stringify(performed));
     }
+  });
+
+  test("F053: every plan has a durability barrier, also with no removal; completion needs exactly its directories synced", () => {
+    const job = publishingJob();
+    const cases: Array<[string, RecoveryPlan, readonly string[]]> = [
+      ["interrupted, files present", planPublicationRecovery(job, seen(MISSING, lockOf(GEN), [GEN])), ["key", "locks"]],
+      ["interrupted, files already removed", planPublicationRecovery(job, seen(MISSING, MISSING)), ["key", "locks"]],
+      ["published, lock present", planPublicationRecovery(job, seen(valid(GEN), lockOf(GEN))), ["locks"]],
+      ["published, lock already removed", planPublicationRecovery(job, seen(valid(GEN), MISSING)), ["locks"]],
+      ["blocked, report invalid", planPublicationRecovery(job, seen({ kind: "invalid" }, lockOf(GEN))), ["key", "locks"]],
+    ];
+    for (const [name, plan, barrier] of cases) {
+      assert.deepEqual(plan.decision.barrier, barrier, name);
+      const actions = plan.decision.actions;
+      for (const synced of [[], barrier.slice(0, 1), [...barrier].reverse(), [...barrier, "locks"]] as RecoveryDirectory[][]) {
+        if (synced.join() === barrier.join()) continue;
+        assert.deepEqual(completePublicationRecovery(job, plan, actions, synced, LATER), { kind: "incomplete" }, `${name}: synced ${synced.join() || "nothing"}`);
+      }
+      assert.equal(completePublicationRecovery(job, plan, actions, plan.decision.barrier, LATER).kind, "committed", name);
+    }
+    assert.deepEqual(cases[1][1].decision.actions, [], "the case F053 is about: nothing left to remove");
+    assert.deepEqual(cases[3][1].decision.actions, []);
   });
 
   test("stale: the job left publishing, or another attempt or generation publishes, or another job → nothing committed", () => {
@@ -357,7 +379,7 @@ describe("F044: R2 is planned, acted on, then committed, fenced to its attempt a
     })();
     assert.equal(reclaimed.state, "publishing");
     for (const other of [recovered, published, reclaimed, { ...job, id: "another" }]) {
-      assert.deepEqual(completePublicationRecovery(other, plan, [TEMP_G, LOCK_G], LATER + 2 * SEC), { kind: "stale" }, other.state);
+      assert.deepEqual(completePublicationRecovery(other, plan, [TEMP_G, LOCK_G], plan.decision.barrier, LATER + 2 * SEC), { kind: "stale" }, other.state);
     }
   });
 

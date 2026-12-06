@@ -14,7 +14,7 @@
 import type { Clock } from "./clock.ts";
 import type { AttemptRecord, HistoryEntry, Job } from "./job.ts";
 import type { JobKey } from "./key.ts";
-import type { HostIdentity, LiveOwner, PublicationObservation, R0Step, RecoveryAction, RecoveryCompletion, RecoveryPlan } from "./recovery.ts";
+import type { HostIdentity, LiveOwner, PublicationObservation, R0Step, RecoveryAction, RecoveryCompletion, RecoveryDirectory, RecoveryPlan } from "./recovery.ts";
 import type { Admission, Answer, LifecycleEvent, ResultOffer, RunnerInfo, TransitionResult } from "./transition.ts";
 
 /**
@@ -90,10 +90,11 @@ export interface JobStore {
   beginStartup(observations: ReadonlyMap<string, PublicationObservation>, host: HostIdentity): StartupOutcome;
   /**
    * R2 completion for one job (F044): commits the plan's event only if the job is still
-   * `publishing` with the plan's attempt and generation and `performed` is exactly the plan's
-   * actions; otherwise commits nothing. Also used after the publisher thread has exited.
+   * `publishing` with the plan's attempt and generation, `performed` is exactly the plan's
+   * actions and `synced` exactly its barrier directories (F053); otherwise commits nothing.
+   * Also used after the publisher thread has exited.
    */
-  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[]): RecoveryCompletion;
+  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[], synced: readonly RecoveryDirectory[]): RecoveryCompletion;
   /** Result admission from headers (sections 9, 10.4): read-only, commits nothing (I3). */
   admitResult(id: string, offer: ResultOffer): Admission;
   history(id: string): readonly HistoryEntry[];

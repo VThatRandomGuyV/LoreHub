@@ -1,15 +1,27 @@
 /**
- * The per-key generation lock (docs/design/semantic-diff-integration.md, section 5.2 step 2).
+ * The per-key generation lock (docs/design/semantic-diff-integration.md, section 5.2 step 2),
+ * created atomically (PD-15, docs/design/report-processing-pipeline.md, section 10.3).
  *
- * `<root>/.locks/<key>.lock`, created exclusively, records who holds it and the generation
- * id. It is taken before any Lore call. It fails closed, like the browser's data-directory
- * lock (D016): an existing lock is never taken over, even when its process seems gone. The
- * error says whether that process still seems to run; an operator who has checked deletes
- * the file by hand. A run releases the lock only while the file still holds its generation.
+ * `<root>/.locks/<key>.lock` records who holds it and the generation id. It is taken before
+ * any Lore call. It fails closed, like the browser's data-directory lock (D016): an existing
+ * lock is never taken over, even when its process seems gone. The error says whether that
+ * process still seems to run; an operator who has checked deletes the file by hand. A run
+ * releases the lock only while the file still holds its generation.
+ *
+ * Atomic creation (PD-15, stage 4). The record is first written to a staging file
+ * `<key>.lock.tmp-<generation>` (created exclusively, 0600, fsynced), then hard-linked to
+ * `<key>.lock`. `link` fails with EEXIST when the lock exists, exactly as `open wx` did, so
+ * the contract is unchanged; but a lock file now always holds a complete record. A crash
+ * leaves at most the staging file, whose name says which generation made it; only the owner
+ * of that generation (the API's recovery, for its own generations) ever removes it. Locks
+ * written by older versions can still be empty or partial and still block recovery.
+ *
+ * A file system without hard links can't take this lock: the error says so and nothing is
+ * left behind (fail closed; there is no fallback to the older create-then-write).
  */
-import { closeSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, openSync, rmSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { LOCKS_DIR, checkGeneration, checkKey, isGeneration, lockFileName, type ReportKey } from "./key.ts";
 import { readBounded, type ReportStore } from "./store.ts";
 
@@ -53,6 +65,16 @@ export class LockHeldError extends Error {
   }
 }
 
+/** The report store's file system can't make hard links, which the atomic lock needs (PD-15). */
+export class LockUnsupportedError extends Error {
+  readonly code: string;
+  constructor(path: string, code: string) {
+    super(`the report store's file system cannot make hard links (${code}), which the key lock needs; use a store on a local file system that supports them: ${path}`);
+    this.name = "LockUnsupportedError";
+    this.code = code;
+  }
+}
+
 export function readLock(path: string): LockRecord | "missing" | "unreadable" {
   const read = readBounded(path, 4096);
   if (read.kind === "missing") return "missing";
@@ -65,40 +87,96 @@ export function readLock(path: string): LockRecord | "missing" | "unreadable" {
   return "unreadable";
 }
 
+/** The staging file a lock of `generation` is written to before it is linked into place (PD-15). */
+export function lockStagingName(key: ReportKey, generation: string): string {
+  checkGeneration(generation);
+  return `${lockFileName(key)}.tmp-${generation}`;
+}
+
+/** The generation in a lock staging file's name for `key`, or null if `name` is not one. */
+export function lockStagingGeneration(key: ReportKey, name: string): string | null {
+  const prefix = `${lockFileName(key)}.tmp-`;
+  if (!name.startsWith(prefix)) return null;
+  const generation = name.slice(prefix.length);
+  return isGeneration(generation) ? generation : null;
+}
+
+/** Steps of `KeyLock.acquire`, for fault injection (tests of the API's crash windows). */
+export interface LockHooks {
+  /** The staging file is written and synced; the lock does not exist yet. */
+  afterStage?: (paths: { staging: string; lock: string }) => void;
+  /** The lock is linked into place; the staging name still exists. */
+  afterLink?: (paths: { staging: string; lock: string }) => void;
+}
+
+const errno = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
+/** Errors of `link` that mean the file system has no hard links (Windows reports EPERM on FAT volumes). */
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM", "EXDEV", "EMLINK"]);
+
+/** Writes `bytes` to a new file at `path` (exclusive, 0600) and syncs it. On any failure the file is removed again. */
+function writeExclusive(path: string, bytes: string): void {
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    try {
+      const buffer = Buffer.from(bytes, "utf8");
+      let written = 0;
+      while (written < buffer.length) written += writeSync(fd, buffer, written, buffer.length - written);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    rmSync(path, { force: true });
+    throw e;
+  }
+}
+
 export class KeyLock {
   readonly path: string;
   readonly generation: string;
+  /** Set when the staging name could not be removed after the link (the lock itself is held and complete). */
+  readonly stagingLeft: string | null;
   private released = false;
 
-  private constructor(path: string, generation: string) {
+  private constructor(path: string, generation: string, stagingLeft: string | null) {
     this.path = path;
     this.generation = generation;
+    this.stagingLeft = stagingLeft;
   }
 
-  static acquire(store: ReportStore, key: ReportKey, generation: string, env: LockEnvironment = defaultLockEnvironment): KeyLock {
+  static acquire(store: ReportStore, key: ReportKey, generation: string, env: LockEnvironment = defaultLockEnvironment, hooks: LockHooks = {}): KeyLock {
     checkKey(key);
     checkGeneration(generation);
-    const path = join(store.ensureDir([LOCKS_DIR]), lockFileName(key));
+    const dir = store.ensureDir([LOCKS_DIR]);
+    const path = join(dir, lockFileName(key));
+    const staging = join(dir, lockStagingName(key, generation));
     const record: LockRecord = { pid: env.pid, hostname: env.hostname, startedAt: new Date().toISOString(), generation };
-    let fd: number;
+    // The staging name holds this generation, which is random and new for every run: an existing
+    // one is not ours to overwrite (EEXIST is thrown as it is).
+    writeExclusive(staging, JSON.stringify(record));
+    hooks.afterStage?.({ staging, lock: path });
     try {
-      fd = openSync(path, "wx", 0o600);
+      linkSync(staging, path);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      const held = readLock(path);
-      const holder = typeof held === "object" ? held : null;
-      const stale = holder !== null && holder.hostname === env.hostname && holder.pid !== env.pid && !env.isAlive(holder.pid);
-      throw new LockHeldError(path, holder, stale);
-    }
-    try {
-      writeSync(fd, JSON.stringify(record));
-    } catch (e) {
-      closeSync(fd);
-      rmSync(path, { force: true });
+      rmSync(staging, { force: true });
+      if (errno(e) === "EEXIST") {
+        const held = readLock(path);
+        const holder = typeof held === "object" ? held : null;
+        const stale = holder !== null && holder.hostname === env.hostname && holder.pid !== env.pid && !env.isAlive(holder.pid);
+        throw new LockHeldError(path, holder, stale);
+      }
+      if (NO_HARD_LINKS.has(errno(e) ?? "")) throw new LockUnsupportedError(path, errno(e)!);
       throw e;
     }
-    closeSync(fd);
-    return new KeyLock(path, generation);
+    hooks.afterLink?.({ staging, lock: path });
+    let stagingLeft: string | null = null;
+    try {
+      rmSync(staging, { force: true });
+    } catch {
+      // The lock is held and complete; a leftover staging name is ours and harmless (listed by the API).
+      stagingLeft = staging;
+    }
+    return new KeyLock(path, generation, stagingLeft);
   }
 
   /** Whether the lock file still holds this generation (checked before publishing). */
@@ -109,15 +187,135 @@ export class KeyLock {
   }
 
   /**
-   * Removes the lock file if it still holds this generation. Returns whether it did. A lock
-   * file that now holds another generation (or can't be read) is left alone.
+   * Removes the lock file if it still holds this generation, and this run's staging name if it
+   * was left behind (`stagingLeft`). Returns true when it removed the lock, false when the lock
+   * file is gone or holds another generation (then it is not ours: left alone).
+   *
+   * Throws, and leaves the lock owned by this run (a later `release` tries again), when the lock
+   * file can't be read (fail closed: it may still be ours) or removed. With `syncDirectory`, the
+   * lock directory is synced after the removals and a failed sync throws too: the lock is then
+   * gone but its removal is not durable, and the caller must not treat the cleanup as done
+   * (the API keeps the job `publishing` for recovery). Without it (the CLI) nothing is synced.
    */
-  release(): boolean {
+  release(options: LockReleaseOptions = {}): boolean {
     if (this.released) return false;
-    this.released = true;
+    const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
     const current = readLock(this.path);
-    if (typeof current !== "object" || current.generation !== this.generation) return false;
-    rmSync(this.path, { force: true });
+    if (current === "unreadable") throw new LockReleaseError(this.path, "the lock file can't be read; it was left in place");
+    if (current === "missing" || current.generation !== this.generation) {
+      this.released = true;
+      return false;
+    }
+    if (this.stagingLeft !== null) remove(this.stagingLeft);
+    remove(this.path);
+    this.released = true;
+    options.syncDirectory?.(dirname(this.path));
     return true;
   }
+}
+
+/** Options of `KeyLock.release`. */
+export interface LockReleaseOptions {
+  /** Makes the removals durable; throws on failure (the API passes a POSIX directory fsync). */
+  syncDirectory?: (dir: string) => void;
+  /** Tests only: replaces the file removal, to inject a filesystem error. */
+  remove?: (path: string) => void;
+}
+
+/** The lock could not be released: it is left in place, still this run's. */
+export class LockReleaseError extends Error {
+  readonly path: string;
+  constructor(path: string, message: string) {
+    super(`${message}: ${path}`);
+    this.name = "LockReleaseError";
+    this.path = path;
+  }
+}
+
+// ---------------------------------------------------------------- the API's publisher registration
+
+/** `.locks/api-publisher.json`: the one LoreHub API that publishes automatically into this store (section 10.3). */
+export const PUBLISHER_FILE = "api-publisher.json";
+export const PUBLISHER_SCHEMA = "lorehub.api-publisher/v1";
+
+export interface PublisherRecord {
+  schema: typeof PUBLISHER_SCHEMA;
+  /** The registering API's data directory, as realpath gave it. */
+  dataDir: string;
+  hostname: string;
+  registeredAt: string;
+}
+
+/** Another API (another data directory), or an unreadable record, holds the report store's publisher registration. */
+export class PublisherConflictError extends Error {
+  readonly path: string;
+  readonly holder: PublisherRecord | null;
+  constructor(path: string, holder: PublisherRecord | null) {
+    const who = holder ? `the LoreHub API with data directory ${holder.dataDir} on ${holder.hostname} (since ${holder.registeredAt})` : "an unreadable registration";
+    super(`the report store is registered to ${who}. Two APIs on one report store are not supported. `
+      + `If that API no longer uses this report store, delete the registration and start again: ${path}`);
+    this.name = "PublisherConflictError";
+    this.path = path;
+    this.holder = holder;
+  }
+}
+
+export function readPublisher(path: string): PublisherRecord | "missing" | "unreadable" {
+  const read = readBounded(path, 8192);
+  if (read.kind === "missing") return "missing";
+  if (read.kind !== "ok") return "unreadable";
+  try {
+    const v = JSON.parse(read.bytes.toString("utf8")) as Partial<PublisherRecord>;
+    if (v.schema === PUBLISHER_SCHEMA && typeof v.dataDir === "string" && v.dataDir !== "" && typeof v.hostname === "string"
+      && typeof v.registeredAt === "string") return v as PublisherRecord;
+  } catch { /* unreadable */ }
+  return "unreadable";
+}
+
+/**
+ * Read-only: refuses (PublisherConflictError) when the store is registered to another data
+ * directory or host, or the record is unreadable. A missing record passes. Used before
+ * anything at start-up changes, so that a refused start leaves every file as it was.
+ */
+export function checkPublisher(store: ReportStore, dataDir: string, env: Pick<LockEnvironment, "hostname"> = defaultLockEnvironment): void {
+  const path = join(store.root, LOCKS_DIR, PUBLISHER_FILE);
+  const current = readPublisher(path);
+  if (current === "missing") return;
+  if (current === "unreadable" || current.dataDir !== dataDir || current.hostname !== env.hostname) {
+    throw new PublisherConflictError(path, typeof current === "object" ? current : null);
+  }
+}
+
+/**
+ * Registers the API of `dataDir` (a realpath) as the store's one automatic publisher, or
+ * confirms an existing registration of the same data directory on the same host. The record
+ * is created atomically (staging file, sync, link: never partial). Another registration, or an
+ * unreadable one, is refused with PublisherConflictError and never replaced. The registration
+ * is kept when the API stops (it names a data directory, not a process).
+ */
+export function registerPublisher(store: ReportStore, dataDir: string, env: Pick<LockEnvironment, "hostname"> = defaultLockEnvironment): { path: string; created: boolean } {
+  const dir = store.ensureDir([LOCKS_DIR]);
+  const path = join(dir, PUBLISHER_FILE);
+  const check = (): { path: string; created: boolean } => {
+    const current = readPublisher(path);
+    if (current === "missing") throw new Error(`the publisher registration disappeared while it was checked: ${path}`);
+    if (current === "unreadable" || current.dataDir !== dataDir || current.hostname !== env.hostname) {
+      throw new PublisherConflictError(path, typeof current === "object" ? current : null);
+    }
+    return { path, created: false };
+  };
+  if (readPublisher(path) !== "missing") return check();
+  const record: PublisherRecord = { schema: PUBLISHER_SCHEMA, dataDir, hostname: env.hostname, registeredAt: new Date().toISOString() };
+  const staging = join(dir, `${PUBLISHER_FILE}.tmp-${process.pid}-${Date.now()}`);
+  writeExclusive(staging, JSON.stringify(record));
+  try {
+    linkSync(staging, path);
+  } catch (e) {
+    if (errno(e) === "EEXIST") return check();
+    if (NO_HARD_LINKS.has(errno(e) ?? "")) throw new LockUnsupportedError(path, errno(e)!);
+    throw e;
+  } finally {
+    rmSync(staging, { force: true });
+  }
+  return { path, created: true };
 }

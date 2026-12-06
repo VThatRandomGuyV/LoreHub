@@ -341,12 +341,12 @@ describe("startup (F044: R0 committed; R2 planned, acted on, then committed per 
     assert.equal(store.apply(r.id, { kind: "heartbeat", runnerId: RUNNER.id, token: runningToken }).answer?.status, 409);
     assert.equal(store.apply(c.id, { kind: "heartbeat", runnerId: OTHER_RUNNER.id, token: cancelToken }).answer?.status, 410);
     // Completing without the actions commits nothing (fail closed); with them, the event.
-    assert.deepEqual(store.completeRecovery(out.recoveries[0], []), { kind: "incomplete" });
+    assert.deepEqual(store.completeRecovery(out.recoveries[0], [], out.recoveries[0].decision.barrier), { kind: "incomplete" });
     assert.equal(store.get(p.id)!.state, "publishing");
-    const done = store.completeRecovery(out.recoveries[0], out.recoveries[0].decision.actions);
+    const done = store.completeRecovery(out.recoveries[0], out.recoveries[0].decision.actions, out.recoveries[0].decision.barrier);
     assert.equal(done.kind, "committed");
     assert.equal(store.get(p.id)!.state, "queued");
-    assert.deepEqual(store.completeRecovery(out.recoveries[0], out.recoveries[0].decision.actions), { kind: "stale" }, "a second completion is fenced off");
+    assert.deepEqual(store.completeRecovery(out.recoveries[0], out.recoveries[0].decision.actions, out.recoveries[0].decision.barrier), { kind: "stale" }, "a second completion is fenced off");
     assert.equal(store.get(p.id)!.interruptions, 1);
   });
 
@@ -411,6 +411,48 @@ describe("startup (F044: R0 committed; R2 planned, acted on, then committed per 
     }
   });
 
+  test("F053: a failed directory sync stops the start and commits nothing, also when the next plan has no removal left; the first successful sync completes", () => {
+    const base = baseline();
+    const syncs = base.steps.flatMap((s, i) => s.startsWith("sync:") ? [i] : []);
+    assert.deepEqual(syncs.map(i => base.steps[i].split(":").slice(2).join()), ["key", "locks", "locks"], "p: key then locks; q (published): locks only");
+    for (const n of syncs) {
+      const f = withPublishing();
+      const out = startUp(f.store, f.disks, HOST, { failAt: n });
+      assert.equal(out.kind, "stopped", base.steps[n]);
+      const failedJob = base.steps[n].split(":")[1];
+      assert.equal(f.store.get(failedJob)!.state, "publishing", base.steps[n]);
+      assertOwnership(f);
+      assert.equal(startUp(f.store, f.disks, HOST).kind, "started");
+      assert.deepEqual(snapshot(f.store), base.store, `after a failed sync at ${base.steps[n]}`);
+      assert.deepEqual(disksOf(f.disks), base.disks);
+    }
+    for (const which of ["p", "q"] as const) {
+      const f = withPublishing();
+      const id = f[which].id, disk = f.disks.get(id)!;
+      // The first start removes G's files, then the sync fails: the removals are not durable.
+      assert.equal(startUp(f.store, f.disks, HOST, { failSyncsOf: id }).kind, "stopped");
+      assert.equal(f.store.get(id)!.state, "publishing");
+      assert.ok(disk.unsynced.size > 0);
+      const removed = [...disk.removed];
+      // Fresh plans now see the files missing: no removal is planned, but the barrier is.
+      const plan = f.store.beginStartup(new Map([[f.p.id, f.disks.get(f.p.id)!.observe()], [f.q.id, f.disks.get(f.q.id)!.observe()]]), HOST);
+      assert.equal(plan.kind, "started");
+      if (plan.kind !== "started") return;
+      const mine = plan.recoveries.find(r => r.jobId === id)!;
+      assert.deepEqual([mine.decision.actions, mine.decision.barrier], [[], which === "p" ? ["key", "locks"] : ["locks"]]);
+      assert.deepEqual(f.store.completeRecovery(mine, [], []), { kind: "incomplete" }, "no removal left, nothing synced: not completed");
+      for (let again = 0; again < 2; again++) {
+        assert.equal(startUp(f.store, f.disks, HOST, { failSyncsOf: id }).kind, "stopped", `repeated sync failure ${again}`);
+        assert.equal(f.store.get(id)!.state, "publishing");
+      }
+      assert.deepEqual(disk.removed, removed, "nothing else removed meanwhile");
+      assert.equal(startUp(f.store, f.disks, HOST).kind, "started");
+      assert.deepEqual([f.store.get(id)!.state, disk.unsynced.size], [which === "p" ? "queued" : "succeeded", 0]);
+      assert.equal(f.store.get(id)!.interruptions, which === "p" ? 1 : 0);
+      assertOwnership(f);
+    }
+  });
+
   test("a lock that no longer names G when it is removed: the removal fails closed, the job stays publishing", () => {
     const f = withPublishing();
     const out = f.store.beginStartup(new Map([[f.p.id, f.disks.get(f.p.id)!.observe()], [f.q.id, f.disks.get(f.q.id)!.observe()]]), HOST);
@@ -421,7 +463,7 @@ describe("startup (F044: R0 committed; R2 planned, acted on, then committed per 
     const [temp, lock] = out.recoveries[0].decision.actions;
     disk.perform(temp);
     assert.throws(() => disk.perform(lock));
-    assert.deepEqual(f.store.completeRecovery(out.recoveries[0], [temp]), { kind: "incomplete" });
+    assert.deepEqual(f.store.completeRecovery(out.recoveries[0], [temp], out.recoveries[0].decision.barrier), { kind: "incomplete" });
     assert.equal(f.store.get(f.p.id)!.state, "publishing");
     assert.deepEqual(disk.lock, LOCK(GEN2), "another generation's lock is never removed");
   });

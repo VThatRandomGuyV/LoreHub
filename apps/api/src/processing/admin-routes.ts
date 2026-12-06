@@ -1,0 +1,232 @@
+/**
+ * The admin listener (sections 12, 13.4): `/admin/v1/*` only, loopback only, the admin token
+ * from `<dataDir>/admin.token`. The admin CLI talks to it; nothing else changes the job store.
+ *
+ * Enqueue resolves the repository's id and the revision's first parent through the API's own
+ * browser (a fresh listing, as the report lookup does), so a job's key is what the browser sees.
+ */
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import { JOB_STATES, InvalidTransitionError, UnknownJobError, isJobState, type Job, type JobKey, type StoreEvent } from "@lorehub/jobs";
+import { RUNNER_NAME, RunnerExistsError } from "@lorehub/jobs-sqlite";
+import { BrowseError } from "@lorehub/lore-client";
+import { PROCESSOR_VERSION } from "@lorehub/report-store";
+import type { RepositoryBrowser } from "../server.ts";
+import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
+import { jobView, replyOf, type Processing } from "./processing.ts";
+
+export const MAX_ADMIN_BODY_BYTES = 4096;
+const JOB_ID = /^[1-9][0-9]{0,15}$/;
+const REVISION = /^[0-9a-f]{64}$/;
+const REPOSITORY_ID = /^[0-9a-f]{32}$/;
+const SERVER_KEY = /^[0-9a-f]{16}$/;
+
+export interface AdminListenerOptions {
+  port: number;
+  /** Resolves repositories and revisions for enqueue (the API's LoreBrowser). */
+  browser: Pick<RepositoryBrowser, "repositories" | "revision">;
+  logger?: FastifyServerOptions["logger"];
+  timeouts?: ListenerTimeouts;
+}
+
+class AdminError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+const BROWSE_STATUS: Record<string, number> = {
+  bad_request: 400, unknown_server: 404, repository_not_found: 404, revision_not_found: 404, busy: 503, timeout: 504,
+};
+
+export function buildAdminListener(processing: Processing, options: AdminListenerOptions): FastifyInstance {
+  const app = fastify({
+    logger: options.logger === undefined || options.logger === false ? false : { ...(options.logger as object), serializers: SAFE_SERIALIZERS },
+    trustProxy: false,
+    bodyLimit: MAX_ADMIN_BODY_BYTES,
+    maxParamLength: 64,
+    serverFactory: serverFactory(options.timeouts ?? PROCESSING_TIMEOUTS),
+  });
+
+  app.addHook("onRequest", async (req, reply) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("cache-control", "no-store");
+    if (checkLoopback(req, reply, options.port)) return reply;
+    if (req.is404) return refuse(reply, 404, "not_found", "no such admin endpoint", { close: true });
+    const token = bearer(req);
+    if (token === null || !processing.isAdminToken(token)) return refuse(reply, 401, "unauthorized", "the admin token is required", { close: true });
+    if (req.method === "POST" && req.headers["content-length"] !== undefined && req.headers["content-length"] !== "0") {
+      const type = (req.headers["content-type"] ?? "").split(";", 1)[0]!.trim().toLowerCase();
+      if (type !== "application/json") return refuse(reply, 400, "bad_request", "this endpoint takes a JSON body", { close: true });
+    }
+  });
+
+  app.setNotFoundHandler((_req, reply) => refuse(reply, 404, "not_found", "no such admin endpoint"));
+
+  app.setErrorHandler((error, req, reply) => {
+    if (error instanceof AdminError) return refuse(reply, error.status, error.code, error.message);
+    if (error instanceof UnknownJobError) return refuse(reply, 404, "job_not_found", "no such job");
+    if (error instanceof RunnerExistsError) return refuse(reply, 409, "runner_exists", error.message);
+    if (error instanceof BrowseError) return refuse(reply, BROWSE_STATUS[error.code] ?? 502, error.code, error.message);
+    if (error instanceof InvalidTransitionError) return refuse(reply, 409, "invalid_transition", error.message);
+    if (error instanceof TypeError && /runner|server|repositor|name/.test(error.message)) return refuse(reply, 400, "bad_request", error.message);
+    const status = (error as { statusCode?: number }).statusCode;
+    if (status === 413) return refuse(reply, 413, "too_large", "the request body is too large", { close: true });
+    if (status && status >= 400 && status < 500) return refuse(reply, 400, "bad_request", "malformed request");
+    req.log.error({ error: (error as Error).message }, "unexpected error");
+    return refuse(reply, 500, "internal_error", "unexpected server error");
+  });
+
+  const id = (req: FastifyRequest) => {
+    const v = (req.params as { id?: string }).id;
+    if (typeof v !== "string" || !JOB_ID.test(v)) throw new AdminError(400, "bad_request", "not a job id");
+    return v;
+  };
+  const view = (job: Job) => jobView(job, processing.repositoryNameOf(job.id));
+  const answer = (reply: FastifyReply, result: { answer: ReturnType<typeof replyOf> | null; job: Job }) => {
+    const r = result.answer ?? { status: 200, body: {} };
+    if (r.retryAfter !== undefined) reply.header("retry-after", String(r.retryAfter));
+    return reply.code(r.status).type("application/json; charset=utf-8").send({ ...r.body, job: view(result.job) });
+  };
+  const apply = (reply: FastifyReply, jobId: string, event: StoreEvent) => {
+    const result = processing.jobs.apply(jobId, event);
+    if (result.changed && result.job.state === "queued") processing.notifyClaimable();
+    return answer(reply, { answer: result.answer && replyOf(result.answer), job: result.job });
+  };
+
+  // ---------------------------------------------------------------- jobs
+
+  app.post("/admin/v1/jobs", async (req, reply) => {
+    const body = req.body;
+    if (!isObject(body) || typeof body.server !== "string" || typeof body.repository !== "string" || body.repository === "" || body.repository.length > 255
+      || typeof body.revision !== "string" || !REVISION.test(body.revision)) {
+      throw new AdminError(400, "bad_request", "enqueue needs { server, repository, revision } (a configured server id, a repository name, a full revision hash)");
+    }
+    const serverKey = processing.serverKeyOf(body.server);
+    if (!serverKey) throw new AdminError(404, "unknown_server", "unknown server");
+    const named = (await options.browser.repositories(body.server)).filter(r => r.name === body.repository);
+    if (named.length === 0) throw new AdminError(404, "repository_not_found", "repository not found");
+    if (named.length > 1) throw new AdminError(502, "lore_error", "the server lists more than one repository with this name");
+    const repositoryId = named[0]!.id;
+    const detail = await options.browser.revision(body.server, body.repository, body.revision);
+    if (detail.repositoryId !== repositoryId || !REPOSITORY_ID.test(repositoryId)) throw new AdminError(409, "identity_changed", "the repository changed while the job was being enqueued; try again");
+    const key: JobKey = {
+      server: serverKey, repositoryId, revision: body.revision,
+      baseline: detail.base === null ? "root" : `first-parent:${detail.base}`, processorVersion: PROCESSOR_VERSION,
+    };
+    const result = processing.jobs.enqueue(key, { repositoryName: body.repository });
+    if (result.created) processing.notifyClaimable();
+    return answer(reply, { answer: replyOf(result.answer), job: result.job });
+  });
+
+  app.get("/admin/v1/jobs", async (req, reply) => {
+    const q = req.query as Record<string, unknown>;
+    if (q.state !== undefined && (typeof q.state !== "string" || !isJobState(q.state))) throw new AdminError(400, "bad_request", `state must be one of ${JOB_STATES.join(", ")}`);
+    const limit = q.limit === undefined ? 100 : Number(q.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new AdminError(400, "bad_request", "limit must be an integer from 1 to 1000");
+    const jobs = processing.jobs.list().filter(j => q.state === undefined || j.state === q.state);
+    return reply.send({ total: jobs.length, jobs: jobs.slice(-limit).map(view) });
+  });
+
+  app.get("/admin/v1/jobs/:id", async (req, reply) => {
+    const job = processing.jobs.get(id(req));
+    if (!job) throw new AdminError(404, "job_not_found", "no such job");
+    return reply.send({ job: view(job), attempts: processing.jobs.attempts(job.id), history: processing.jobs.history(job.id) });
+  });
+
+  app.post("/admin/v1/jobs/:id/cancel", async (req, reply) => apply(reply, id(req), { kind: "cancel" }));
+  app.post("/admin/v1/jobs/:id/retry", async (req, reply) => apply(reply, id(req), { kind: "retry" }));
+
+  app.post("/admin/v1/jobs/:id/replace", async (req, reply) => {
+    const jobId = id(req);
+    const job = processing.jobs.get(jobId);
+    if (!job) throw new AdminError(404, "job_not_found", "no such job");
+    // Replace exactly the report there now (section 10.2); an invalid one is never replaced automatically.
+    const current = await processing.currentReport(job.key);
+    if (current.kind === "invalid") {
+      throw new AdminError(409, "report_invalid", "the key's report is unreadable or invalid; it is never replaced automatically (inspect it, then use the CLI with --replace or remove it)");
+    }
+    return apply(reply, jobId, { kind: "replace", currentGeneration: current.kind === "valid" ? current.generation : null });
+  });
+
+  // ---------------------------------------------------------------- status (sections 10.3, 10.5)
+
+  app.get("/admin/v1/status", async (_req, reply) => {
+    const jobs = processing.jobs.list();
+    const counts = Object.fromEntries(JOB_STATES.map(s => [s, 0])) as Record<string, number>;
+    for (const j of jobs) counts[j.state]!++;
+    const publishingGenerations = new Map(jobs.filter(j => j.state === "publishing").map(j => [j.attempt!.generation, j.id]));
+    const ownerOf = (generation: string | null) => (generation && publishingGenerations.get(generation)) ?? null;
+    const scan = await processing.scan();
+    let spoolFiles = 0, spoolBytes = 0;
+    for (const name of readdirSync(processing.spoolDir)) {
+      spoolFiles++;
+      try {
+        spoolBytes += statSync(join(processing.spoolDir, name)).size;
+      } catch { /* removed meanwhile */ }
+    }
+    return reply.send({
+      processorVersion: PROCESSOR_VERSION,
+      jobs: counts,
+      blocked: jobs.filter(j => j.state === "failed" && (j.code === "recovery_blocked" || j.code === "store_conflict" || j.code === "store_error"))
+        .map(j => ({ id: j.id, code: j.code })),
+      lockLeft: jobs.filter(j => j.lockLeft !== null).map(j => ({ id: j.id, path: j.lockLeft })),
+      stuckPublishing: [...processing.stuck],
+      invalidReports: [...processing.invalidReports],
+      lastReconciliation: processing.lastReconciliation,
+      store: {
+        root: processing.store.root,
+        locks: scan.locks.map(l => ({ ...l, owner: ownerOf(l.generation) })),
+        lockStaging: scan.lockStaging,
+        temporaries: scan.temporaries.map(t => ({ ...t, owner: ownerOf(t.generation) })),
+        work: scan.work,
+        publisherRegistered: scan.publisher,
+        truncated: scan.truncated,
+      },
+      spool: { files: spoolFiles, bytes: spoolBytes },
+      ...processing.stats(),
+    });
+  });
+
+  // ---------------------------------------------------------------- runners (section 12)
+
+  app.post("/admin/v1/runners", async (req, reply) => {
+    const body = req.body;
+    if (!isObject(body) || typeof body.name !== "string" || !RUNNER_NAME.test(body.name) || !Array.isArray(body.servers) || body.servers.length === 0 || body.servers.length > 64
+      || (body.repositories !== undefined && body.repositories !== null && (!Array.isArray(body.repositories) || body.repositories.length === 0 || body.repositories.length > 1000))) {
+      throw new AdminError(400, "bad_request", "a runner needs { name, servers[, repositories] }");
+    }
+    const servers = body.servers.map(s => {
+      if (typeof s !== "string") throw new AdminError(400, "bad_request", "servers are configured server ids or server keys");
+      const key = processing.serverKeyOf(s) ?? (SERVER_KEY.test(s) ? s : null);
+      if (!key) throw new AdminError(400, "bad_request", `unknown server: ${s}`);
+      return key;
+    });
+    const repositories = Array.isArray(body.repositories) ? body.repositories : null;
+    if (repositories && !repositories.every(r => typeof r === "string" && REPOSITORY_ID.test(r))) throw new AdminError(400, "bad_request", "repositories are repository ids (32 hex)");
+    const { runner, token } = processing.addRunner({ name: body.name, servers, repositories: repositories as string[] | null });
+    // The token is shown once; only its hash is stored.
+    return reply.code(201).send({ runner: { id: runner.id, name: runner.name, servers: runner.servers, repositories: runner.repositories, createdAt: runner.createdAt }, token });
+  });
+
+  app.get("/admin/v1/runners", async (_req, reply) => reply.send({
+    runners: processing.jobs.listRunners().map(r => ({ id: r.id, name: r.name, servers: r.servers, repositories: r.repositories, createdAt: r.createdAt, revokedAt: r.revokedAt })),
+  }));
+
+  app.post("/admin/v1/runners/:name/revoke", async (req, reply) => {
+    const name = (req.params as { name?: string }).name;
+    if (typeof name !== "string" || !RUNNER_NAME.test(name)) throw new AdminError(400, "bad_request", "not a runner name");
+    const runner = processing.revokeRunner(name);
+    if (!runner) throw new AdminError(404, "runner_not_found", "no such runner");
+    return reply.send({ runner: { id: runner.id, name: runner.name, revokedAt: runner.revokedAt } });
+  });
+
+  return app;
+}

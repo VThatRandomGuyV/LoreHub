@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { FakeClock, systemClock } from "@lorehub/jobs";
-import { BackupError, SchemaError, SqliteJobStore, backupJobStore } from "@lorehub/jobs-sqlite";
+import { BackupError, SCHEMA_VERSION, SchemaError, SqliteJobStore, backupJobStore } from "@lorehub/jobs-sqlite";
 import { loadSqlite, setBackupFault, type BackupStep } from "@lorehub/jobs-sqlite/testing";
 import { SERVER, T0, keyOf, snapshot } from "./fixtures/ops.ts";
 
@@ -64,7 +64,7 @@ describe("backup", () => {
     const target = file("copy");
     const result = backupJobStore(source, target);
     assert.equal(result.path, target);
-    assert.deepEqual([result.schemaVersion, result.jobs], [1, 5]);
+    assert.deepEqual([result.schemaVersion, result.jobs], [SCHEMA_VERSION, 5]);
     assert.ok(result.attempts === 3 && result.events > 5 && result.bytes > 0);
     const copy = new SqliteJobStore({ path: target, clock: new FakeClock(T0) });
     assert.deepEqual(snapshot(copy), snapshot(store));

@@ -76,7 +76,7 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
   lock). The design's deployment still has one writer, the API; the multi-process tests check
   that nothing breaks if more connections exist.
 
-## Schema (version 1)
+## Schema (version 2)
 
 | Table | Holds | Notes |
 |---|---|---|
@@ -84,6 +84,8 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
 | `job_attempts` | one row per attempt (§6.7) | Never the token or its hash. `UNIQUE (job_id, attempt_id)`; a generation is unique across all attempts (it names the API's own files, §5). An attempt's identity (job, id, cycle, runner, generation, claim time) can't change (trigger). |
 | `job_events` | the history, one row per transition or stale call (§6.7) | Append-only (triggers refuse `UPDATE` and `DELETE`). Never a token or a hash. |
 | `schema_migrations` | applied migrations | Version, name, SHA-256 of the SQL, time. |
+| `runners` (migration 2, stage 4a) | one row per runner (§12) | A random 32-hex id, a unique name, the token's SHA-256 only (`UNIQUE`), the scope: `servers` (a JSON array of server keys) and `repositories` (a JSON array of repository ids, or null for all). Never deleted; a trigger allows only one change, setting `revoked_at` once. |
+| `job_hints` (migration 2) | the repository name a job was last enqueued with | A hint the runner clones by (§5); never part of the identity. One row per job, written in the enqueue's transaction. |
 
 - All tables are `STRICT`. Constraints check formats (hex ids, the key patterns, states,
   booleans), non-negative counters and times, and that a `running` or `publishing` job has its
@@ -125,8 +127,8 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
   before it returns. [A, SQLite's documentation; PD-18]: a committed transaction survives a
   power loss. What the tests verify is narrower: a **killed process** loses no committed change
   and leaves no partial transaction (see Tests). Power loss is not tested.
-- The job store and the report store are two files without a shared transaction; reconciling
-  them (§10.3) is stage 4.
+- The job store and the report store are two files without a shared transaction; the API
+  reconciles them at each start and every 10 minutes ([processing.md](processing.md#start-up-sequence)).
 
 ## Backup and restore
 
@@ -214,6 +216,7 @@ assertions; they get their store from `packages/jobs/test/harness.ts` (default: 
 | `races.test.ts` | A33.9 under competing transactions (F049): for 14 scenarios, two processes make conflicting calls on one file at the same instant, and the answers and the whole final state must equal the in-memory reference in one of the two serial orders. Scenarios: cancel vs result commit, the same result twice, two digests for one attempt, heartbeat vs cancel, claim vs cancel, two claims of one job, the same key and two keys enqueued, the old runner's result vs the reclaim, stale vs current token after a reclaim, heartbeat vs sweep at `leaseExpiresAt`, heartbeat vs a claim 1 ms before it, result vs a claim at it, admission vs cancel. Each runs 20 rounds (`JOBS_SQLITE_RACE_ROUNDS`) with the racers' start staggered by up to ±0.5 ms and their roles swapped, plus once in each forced order; the file checks that calls overlapped and that each order won some rounds. |
 | `multiprocess.test.ts` | On a database file, with child processes: opening a store and taking a backup while another process holds the file exclusively (they wait; past the timeout they fail and change nothing); A33.9's "two processes": 600 calls alternated between two processes, every answer and the state every 25 calls equal to the in-memory reference; concurrent claims (4 claimers and a canceller on 240 jobs: no job claimed twice, every job ends once, histories are chains); a process killed inside the claim transaction after rule E wrote (nothing remains, and a process waiting for the lock goes on); a process killed inside a migration; and `JOBS_SQLITE_KILLS` (default 12) processes killed at random points of a 5,000-call stream, where the file must equal the reference state after the last acknowledged call or after the call in flight (or, for a restart in flight, after R0 and any number of its R2 completions, each its own transaction). |
 | `schema.test.ts` | Pragmas, the application id, migration records and checksums, refusals (another database, a view-only database, a `user_version`-only file, another id, not a database, a marked file with an empty or deleted migration record, a newer version, an edited migration, a schema with an object added, dropped or changed; all but the other-id, newer-version and edited-migration cases are checked byte-for-byte unchanged, and the F048 cases also check that no WAL was created), statistics tables tolerated, rollback of a failing migration, constraints and triggers, indexes used by the claim and the sweep (query plans), the compare-and-set, re-entrancy, a throwing clock, corrupt rows, ids, the busy timeout, the Node floor and the package boundary. |
+| `runners.test.ts` | Migration 2 (stage 4a): runner records (add, list, unique names, the token only as its hash, revocation once, invalid input refused before any write, rows never deleted or re-keyed), the repository-name hint (written with the enqueue, updated by a later one, never part of the key), and a version 1 file migrated to 2 in place, then working as a store. |
 | `backup.test.ts` | A copy equal to the source and usable as a store; `store.backup()`; refusals (existing target, missing or foreign source, missing directory) leaving nothing behind; a consistent copy taken while another process writes; R0 on a restored copy; the CLI's output and exit codes. F046 (POSIX, umask 0022): the temporary file is empty and 0600 before `VACUUM INTO`, and backups by all three entry points are 0600. F047, with a test-only fault hook (`setBackupFault`): a failure at each step before the link throws and leaves nothing; another process's file appearing at the target or replacing the staged file is left untouched; failures after the link return a valid published backup with its problems. F050: a job store put at the staged name just before the link, without failing the step, is refused and nothing is published; a swap between the identity check and the link is detected after it, with nothing deleted; a clean backup publishes the staged inode and leaves no staging directory. `apps/cli/test/jobs-backup.test.ts`: exit 4 and the JSON line for a backup published with problems. |
 
 Kills are `SIGKILL` on POSIX and `TerminateProcess` on Windows; no cleanup runs in the child.

@@ -1,0 +1,292 @@
+// Test harness for stage 4a: an API with processing on free loopback ports, a fake browser for
+// the Lore calls (the real LoreBrowser still holds the data directory lock), an admin client and a
+// scripted fake runner. Everything is synthetic; no Lore server is needed.
+import { createHash } from "node:crypto";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { request, type IncomingHttpHeaders } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RevisionDetail } from "@lorehub/api-types";
+import { BrowseError, serverKey, type LoreBrowser } from "@lorehub/lore-client";
+import type { StoredReport } from "@lorehub/report-store";
+import { parseConfig, type ApiConfig } from "../../src/config.ts";
+import { startApi, type RunningApi, type StartOptions } from "../../src/main.ts";
+import type { RepositoryBrowser } from "../../src/server.ts";
+import { cleanupStack } from "../cleanup.ts";
+import { BASE, ID, POSIX, REV, SERVERS, envelope } from "../report-fixtures.ts";
+
+export { BASE, ID, POSIX, REV, SERVERS };
+export const SERVER_KEYS = { local: serverKey(SERVERS[0]!.url) };
+
+export const freePort = () => new Promise<number>(resolve => {
+  const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
+});
+
+export async function freePorts(n: number): Promise<number[]> {
+  const ports = new Set<number>();
+  while (ports.size < n) ports.add(await freePort());
+  return [...ports];
+}
+
+/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`. */
+export interface FakeLore { repositoryId: string; base: string | null; calls: number }
+
+export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrowser {
+  const unavailable = async () => { throw new BrowseError("lore_unavailable", "no Lore server in this test"); };
+  return {
+    stats: () => opened.stats(),
+    repositories: async (server: string) => {
+      lore.calls++;
+      return [{ server, name: "game", id: lore.repositoryId }];
+    },
+    revision: async (_server: string, name: string, revision: string): Promise<RevisionDetail> => {
+      lore.calls++;
+      if (name !== "game") throw new BrowseError("repository_not_found", "repository not found");
+      return {
+        revision, number: 2, parents: lore.base ? [lore.base] : [], message: "synthetic", timestamp: 0, author: null,
+        repositoryId: lore.repositoryId, base: lore.base, changes: [], warnings: [], incomplete: false,
+      };
+    },
+    repository: unavailable, branches: unavailable, resolveBranch: unavailable, history: unavailable, tree: unavailable, blob: unavailable,
+  } as RepositoryBrowser;
+}
+
+export interface Harness {
+  dir: string;
+  dataDir: string;
+  reportsDir: string;
+  config: ApiConfig;
+  api: RunningApi;
+  lore: FakeLore;
+  admin: AdminClient;
+  /** Starts another API on the same directories (after `api.stop()`). */
+  restart(options?: StartOptions): Promise<RunningApi>;
+  defer(step: () => unknown): void;
+  spoolFiles(): string[];
+}
+
+export interface HarnessOptions extends StartOptions {
+  /** Reuse these directories (a second API). */
+  dir?: string;
+  logLevel?: string;
+}
+
+/** A temporary directory with a configuration that enables processing on three free ports. */
+export async function makeConfig(dir: string): Promise<ApiConfig> {
+  const [browser, runner, admin] = await freePorts(3);
+  return parseConfig({
+    listen: { host: "127.0.0.1", port: browser }, dataDir: "data", reportsDir: "reports",
+    servers: SERVERS, processing: { runner: { port: runner }, admin: { port: admin } },
+  }, dir);
+}
+
+export async function harness(t: { after(fn: () => unknown): void }, options: HarnessOptions = {}): Promise<Harness> {
+  const defer = cleanupStack(t);
+  const dir = options.dir ?? mkdtempSync(join(tmpdir(), "lorehub-processing-"));
+  if (!options.dir) {
+    defer(() => {
+      if (POSIX) try { chmodSync(dir, 0o700); } catch { /* gone */ }
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    });
+  }
+  const config = await makeConfig(dir);
+  const lore: FakeLore = { repositoryId: ID, base: BASE, calls: 0 };
+  const start = async (o: StartOptions) => {
+    const api = await startApi(config, options.logLevel ?? "silent", { browser: opened => fakeBrowser(opened, lore), ...o });
+    defer(() => api.stop());
+    return api;
+  };
+  const api = await start(options);
+  const h: Harness = {
+    dir, dataDir: config.dataDir, reportsDir: config.reportsDir, config, api, lore,
+    admin: new AdminClient(api),
+    restart: async (o = {}) => {
+      const next = await start({ ...options, ...o });
+      h.api = next;
+      h.admin = new AdminClient(next);
+      return next;
+    },
+    defer,
+    spoolFiles: () => readdirSync(join(config.dataDir, "spool")),
+  };
+  return h;
+}
+
+// ---------------------------------------------------------------- HTTP
+
+export interface Answer { status: number; headers: IncomingHttpHeaders; body: any; text: string }
+
+/** One request on its own connection (agent: false), body sent whole. */
+export function call(base: string, method: string, path: string, options: { headers?: Record<string, string>; body?: Buffer | string | object; host?: string } = {}): Promise<Answer> {
+  const url = new URL(path, base);
+  const body = options.body === undefined ? undefined : Buffer.isBuffer(options.body) || typeof options.body === "string" ? Buffer.from(options.body) : Buffer.from(JSON.stringify(options.body));
+  const headers: Record<string, string> = {
+    host: options.host ?? url.host,
+    ...(body !== undefined && !Buffer.isBuffer(options.body) && typeof options.body !== "string" && { "content-type": "application/json" }),
+    ...(body !== undefined && { "content-length": String(body.length) }),
+    ...options.headers,
+  };
+  return new Promise((resolve, reject) => {
+    const req = request({ host: url.hostname, port: url.port, path: url.pathname + url.search, method, headers, agent: false }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", c => chunks.push(c));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let json: unknown = null;
+        try { json = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+        resolve({ status: res.statusCode!, headers: res.headers, body: json, text });
+      });
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/**
+ * Sends the headers only, then waits for the answer while the body is still unsent (A35.1). The
+ * connection is destroyed afterwards; `sent` says how many body bytes were written (0).
+ */
+export function headersOnly(base: string, path: string, headers: Record<string, string>): Promise<{ status: number; headers: IncomingHttpHeaders; body: any; sent: number }> {
+  const url = new URL(path, base);
+  return new Promise((resolve, reject) => {
+    const req = request({ host: url.hostname, port: url.port, path: url.pathname, method: "POST", headers: { host: url.host, ...headers }, agent: false }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", c => chunks.push(c));
+      res.on("end", () => {
+        let json: unknown = null;
+        try { json = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* not JSON */ }
+        resolve({ status: res.statusCode!, headers: res.headers, body: json, sent: 0 });
+        req.destroy();
+      });
+    });
+    req.on("error", e => reject(e));
+    req.flushHeaders();
+  });
+}
+
+/** An upload whose body is written by the test, piece by piece. */
+export function openUpload(base: string, path: string, headers: Record<string, string>) {
+  const url = new URL(path, base);
+  let settle!: (a: Answer | Error) => void;
+  const answer = new Promise<Answer | Error>(r => { settle = r; });
+  const req = request({ host: url.hostname, port: url.port, path: url.pathname, method: "POST", headers: { host: url.host, ...headers }, agent: false }, res => {
+    const chunks: Buffer[] = [];
+    res.on("data", c => chunks.push(c));
+    res.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      let json: unknown = null;
+      try { json = JSON.parse(text); } catch { /* not JSON */ }
+      settle({ status: res.statusCode!, headers: res.headers, body: json, text });
+    });
+  });
+  req.on("error", e => settle(e));
+  req.flushHeaders();
+  return {
+    write: (bytes: Buffer) => new Promise<void>(r => { req.write(bytes, () => r()); }),
+    end: (bytes?: Buffer) => { req.end(bytes); },
+    destroy: () => { req.destroy(); },
+    answer,
+  };
+}
+
+export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+
+// ---------------------------------------------------------------- admin
+
+export class AdminClient {
+  readonly api: RunningApi;
+  constructor(api: RunningApi) {
+    this.api = api;
+  }
+  call(method: string, path: string, body?: object): Promise<Answer> {
+    return call(this.api.adminUrl!, method, path, { headers: { authorization: `Bearer ${readToken(this.api)}` }, ...(body && { body }) });
+  }
+  async enqueue(revision = REV, repository = "game"): Promise<any> {
+    const r = await this.call("POST", "/admin/v1/jobs", { server: "local", repository, revision });
+    if (r.status !== 201 && r.status !== 200) throw new Error(`enqueue: ${r.status} ${r.text}`);
+    return r.body.job;
+  }
+  async job(id: string): Promise<any> {
+    const r = await this.call("GET", `/admin/v1/jobs/${id}`);
+    if (r.status !== 200) throw new Error(`job: ${r.status} ${r.text}`);
+    return r.body;
+  }
+  async status(): Promise<any> {
+    const r = await this.call("GET", "/admin/v1/status");
+    if (r.status !== 200) throw new Error(`status: ${r.status} ${r.text}`);
+    return r.body;
+  }
+  async addRunner(name = "runner-1", servers = ["local"]): Promise<FakeRunner> {
+    const r = await this.call("POST", "/admin/v1/runners", { name, servers });
+    if (r.status !== 201) throw new Error(`runner add: ${r.status} ${r.text}`);
+    return new FakeRunner(this.api.runnerUrl!, r.body.token as string, r.body.runner.id as string);
+  }
+}
+
+export function readToken(api: RunningApi): string {
+  return readFileSync(api.processing!.adminTokenPath, "utf8").trim();
+}
+
+// ---------------------------------------------------------------- the fake runner
+
+export interface Claim {
+  job: { id: string; key: { server: string; repositoryId: string; revision: string; processorVersion: string }; repositoryName: string | null; baseline: string; limits: object };
+  cycle: number; attempt: string; generation: string; leaseToken: string; leaseExpiresAt: number;
+}
+
+/** A scripted runner: the protocol of section 12, nothing more. */
+export class FakeRunner {
+  readonly url: string;
+  readonly token: string;
+  readonly id: string;
+  constructor(url: string, token: string, id: string) {
+    this.url = url;
+    this.token = token;
+    this.id = id;
+  }
+  headers(extra: Record<string, string> = {}): Record<string, string> {
+    return { authorization: `Bearer ${this.token}`, "x-lorehub-protocol": "1", ...extra };
+  }
+  post(path: string, body: object): Promise<Answer> {
+    return call(this.url, "POST", path, { headers: this.headers(), body });
+  }
+  claimRaw(servers: string[] = [SERVER_KEYS.local]): Promise<Answer> {
+    return this.post("/runner/v1/claim", { protocol: 1, processorVersion: "1", handlers: ["uasset-diff"], servers });
+  }
+  async claim(): Promise<Claim> {
+    const r = await this.claimRaw();
+    if (r.status !== 200) throw new Error(`claim: ${r.status} ${r.text}`);
+    return r.body as Claim;
+  }
+  heartbeat(c: Claim, token = c.leaseToken): Promise<Answer> {
+    return this.post(`/runner/v1/jobs/${c.job.id}/heartbeat`, { leaseToken: token, progress: { files: 1 } });
+  }
+  failure(c: Claim, code: string, token = c.leaseToken): Promise<Answer> {
+    return this.post(`/runner/v1/jobs/${c.job.id}/failure`, { leaseToken: token, code });
+  }
+  resultHeaders(c: Claim, bytes: Buffer, over: Record<string, string> = {}): Record<string, string> {
+    return this.headers({
+      "content-type": "application/octet-stream", "content-length": String(bytes.length),
+      "x-lorehub-lease-token": c.leaseToken, "x-lorehub-digest": sha256(bytes), ...over,
+    });
+  }
+  result(c: Claim, bytes: Buffer, over: Record<string, string> = {}): Promise<Answer> {
+    return call(this.url, "POST", `/runner/v1/jobs/${c.job.id}/result`, { headers: this.resultHeaders(c, bytes, over), body: bytes });
+  }
+}
+
+
+/** The envelope a runner would produce for a claim: key, generation and base as the job says. */
+export function resultFor(c: Claim, over: Partial<StoredReport> = {}): Buffer {
+  return Buffer.from(JSON.stringify(envelope(undefined, { key: c.job.key, generation: c.generation, ...over })));
+}
+
+export const until = async (check: () => boolean | Promise<boolean>, what: string, ms = 10_000) => {
+  const deadline = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(r => setTimeout(r, 10));
+  }
+};

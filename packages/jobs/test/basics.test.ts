@@ -155,6 +155,7 @@ describe("A33.11 the runner's receipt rules for a result answer", () => {
     ["200", answer(200), "done", "done"],
     ["422", answer(422, "invalid_report"), "done", "done"],
     ["503", answer(503), "resend", "discard"],
+    ["429 (I10: the runner listener's rate limit, transient)", answer(429), "resend", "discard"],
     ["no answer", { kind: "no_answer" }, "resend", "discard"],
     ["400", answer(400), "report_internal_error", "report_internal_error"],
     ["411", answer(411), "report_internal_error", "report_internal_error"],

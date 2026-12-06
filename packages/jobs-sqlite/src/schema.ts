@@ -126,9 +126,45 @@ CREATE TRIGGER job_attempts_identity BEFORE UPDATE OF job_id, attempt_id, cycle,
 CREATE TRIGGER jobs_no_delete BEFORE DELETE ON jobs BEGIN SELECT RAISE(ABORT, 'jobs are kept'); END;
 `;
 
+/**
+ * Version 2 (stage 4a): runner records (section 12) and the repository name a job was enqueued
+ * with (a hint for cloning, section 5; never part of the identity).
+ *
+ * - A runner's token is kept only as its SHA-256. Revocation sets `revoked_at`; a runner row is
+ *   never deleted (history names runner ids).
+ * - `servers` and `repositories` are the runner's scope (section 13.6): JSON arrays of server keys
+ *   and repository ids (repositories NULL: every repository of those servers).
+ */
+const V2 = `
+CREATE TABLE runners (
+  id TEXT PRIMARY KEY CHECK ${hex("id", 32)},
+  name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 64),
+  token_hash TEXT NOT NULL UNIQUE CHECK ${hex("token_hash", 64)},
+  servers TEXT NOT NULL CHECK (json_valid(servers) AND json_type(servers) = 'array'),
+  repositories TEXT CHECK (repositories IS NULL OR (json_valid(repositories) AND json_type(repositories) = 'array')),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  revoked_at INTEGER CHECK (revoked_at IS NULL OR revoked_at >= created_at)
+) STRICT;
+
+CREATE TRIGGER runners_no_delete BEFORE DELETE ON runners BEGIN SELECT RAISE(ABORT, 'runner records are kept'); END;
+CREATE TRIGGER runners_identity BEFORE UPDATE OF id, name, token_hash, servers, repositories, created_at ON runners
+  WHEN NEW.id IS NOT OLD.id OR NEW.name IS NOT OLD.name OR NEW.token_hash IS NOT OLD.token_hash OR NEW.servers IS NOT OLD.servers
+    OR NEW.repositories IS NOT OLD.repositories OR NEW.created_at IS NOT OLD.created_at
+  BEGIN SELECT RAISE(ABORT, 'a runner record changes only by revocation'); END;
+CREATE TRIGGER runners_revoke_once BEFORE UPDATE OF revoked_at ON runners
+  WHEN OLD.revoked_at IS NOT NULL
+  BEGIN SELECT RAISE(ABORT, 'a runner is revoked once'); END;
+
+CREATE TABLE job_hints (
+  job_id INTEGER PRIMARY KEY REFERENCES jobs (id) DEFERRABLE INITIALLY DEFERRED,
+  repository_name TEXT NOT NULL CHECK (length(repository_name) BETWEEN 1 AND 255)
+) STRICT;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
+  Object.freeze({ version: 2, name: "runners and job hints", sql: V2 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

@@ -297,7 +297,7 @@ function run(seed: number, ops: Op[], jobs: number, checks: boolean, on: StoreHa
         if (op.crash) break;
         for (const plan of out.recoveries) {
           // The disk removes exactly the planned files (the mock disk tests cover failures and partial work).
-          const c = store.completeRecovery(plan, plan.decision.actions);
+          const c = store.completeRecovery(plan, plan.decision.actions, plan.decision.barrier);
           answers.push(c.kind === "committed" ? c.transition.row : c.kind);
           if (checks && c.kind !== "committed") fail(index, `recovery not committed: ${c.kind}`);
         }

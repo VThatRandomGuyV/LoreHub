@@ -3,8 +3,8 @@
  * docs/design/report-processing-pipeline.md; notes in docs/jobs-sqlite.md). Job metadata only:
  * reports stay in the file report store.
  */
-export { SqliteJobStore, ConcurrentUpdateError } from "./sqlite-store.ts";
-export type { SqliteJobStoreOptions } from "./sqlite-store.ts";
+export { SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, RUNNER_NAME } from "./sqlite-store.ts";
+export type { SqliteJobStoreOptions, RunnerRecord } from "./sqlite-store.ts";
 export { backupJobStore, BackupError } from "./backup.ts";
 export type { BackupResult } from "./backup.ts";
 export { MIGRATIONS, SCHEMA_VERSION, APPLICATION_ID, SchemaError, schemaVersion } from "./schema.ts";

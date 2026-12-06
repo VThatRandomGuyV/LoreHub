@@ -302,6 +302,8 @@ export interface PublishOptions {
   retryDelayMs?: number;
   /** Makes the rename durable. Default: fsync of the directory on POSIX, nothing on Windows (Node can't sync a directory there). */
   syncDirectory?: (dir: string) => void;
+  /** Fault injection (tests of the API's crash windows): called once the temporary file is written and synced, before the rename. */
+  afterTemporary?: (temporary: string) => void;
 }
 
 /**
@@ -350,6 +352,7 @@ export async function publishReport(store: ReportStore, key: ReportKey, generati
     } finally {
       closeSync(fd);
     }
+    options.afterTemporary?.(temp);
     // Checked under the key's lock, right before the rename.
     if (checkReportEntry(target) && !options.replace) throw new ReportExistsError(target);
     const retries = options.renameRetries ?? 10;

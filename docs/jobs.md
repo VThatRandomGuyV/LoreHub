@@ -5,11 +5,14 @@ Stage 2 of [design/report-processing-pipeline.md](design/report-processing-pipel
 classification, backoff, the start-up and publication recovery decisions, the runner's receipt
 rules, the `JobStore` interface and an in-memory store. These are pure rules with no I/O.
 The SQLite store (stage 3) is [`@lorehub/jobs-sqlite`](jobs-sqlite.md), built on these
-functions. Nothing in the API, runner or web app uses either store yet.
+functions. Since stage 4a the API uses them for durable processing
+([processing.md](processing.md)); the runner (stage 4b) and the web app do not yet.
 
-Not here: the runner and admin listeners, the protocol,
-uploads and spool files, the publisher thread, reconciliation of the two stores (stage 4),
-page status (stage 5), discovery (stage 7).
+Not here: the listeners, the protocol, uploads and spool files, the publisher thread and the
+file side of recovery and reconciliation (the API, [processing.md](processing.md)), page status
+(stage 5), discovery (stage 7). Stage 4a added three pure pieces here: lock staging files in
+recovery (PD-15), the reconciliation decision and its two fenced events, and the I10 resend
+rules.
 
 ## Boundaries
 
@@ -31,8 +34,8 @@ page status (stage 5), discovery (stage 7).
 | `clock.ts` | `Clock`, `systemClock`, `FakeClock` (moves only forward, only when told) | §6.3 |
 | `job.ts` | `Job`, `Attempt`, `HistoryEntry` (`job_events`: the affected attempt and the calling runner, separately), `AttemptRecord` (`job_attempts`) | §6.2, §6.7 |
 | `transition.ts` | `expire` (rule E), `observe` (a read), `isCurrent`, `createJob` (T1), `transition(job, event, now)`, `admitResult` (read-only admission) | §6.3–6.6, §9, §10.4 |
-| `recovery.ts` | `decidePublicationRecovery`, `planPublicationRecovery` and `completePublicationRecovery` (R2 and in-process recovery), `findLiveOwners` (R1), `planStartup` (R1 → R0 → R2 plans) | §10.3 |
-| `receipt.ts` | `classifyResultAnswer`: the runner's receipt rules for a `result` answer | §7.1, §10.4, A33.11 |
+| `recovery.ts` | `decidePublicationRecovery`, `planPublicationRecovery` and `completePublicationRecovery` (R2 and in-process recovery), `findLiveOwners` (R1), `planStartup` (R1 → R0 → R2 plans), `decideReconciliation` (stage 4a) | §10.3 |
+| `receipt.ts` | `classifyResultAnswer` and `classifyHeartbeatAnswer`: the runner's receipt rules; `resendDelayMs` and `RESEND_BACKOFF_MS`: when to resend a result (I10, stage 4a) | §7.1, §8.3, §10.4, A33.11 |
 | `store.ts` | the `JobStore` interface | §14.3 |
 | `store-steps.ts` | steps both stores share: `expireAll`, `claimLoop` (the claim's order, T15 and T3), `newAttemptIdentity` (token, attempt id, generation), `attemptRecordsOf` (the attempt records a transition writes) | §6.7, §7 |
 | `memory-store.ts` | `InMemoryJobStore` | stage 2 |
@@ -95,12 +98,18 @@ It never mutates its input.
     invalid);
   - the lock: `missing`, `unreadable`, or a record;
   - the lock's path;
-  - the generations of the temporary files present.
+  - the generations of the temporary files present;
+  - (stage 4a, PD-15) the key's lock staging files `<key>.lock.tmp-<generation>`, each with the
+    record inside it (or unreadable: a crash while it was written).
 
   It returns the event to apply, the file actions as an ordered list (temporary file G, then
-  lock G) and `lockLeft`. It only ever names files of G. A valid report G decides first.
+  lock staging file G, then lock G) and `lockLeft`. It only ever names files of G. A valid
+  report G decides first. A staging file is G's when its name carries G, unless its record
+  names another generation (then it is left, A34.10).
 - `planStartup(jobs, observations, host, now)` runs R1 first: a lock naming a `publishing`
   job's G, on this host, with a live pid that is not this process, makes the plan `refuse`.
+  So does such a staging file of G (an old publisher between writing its staging file and
+  linking it holds no lock yet).
   In that case nothing else is computed. Otherwise the plan has one R0 transition per `running`
   job, and one R2 **plan** per `publishing` job.
 
@@ -116,20 +125,51 @@ committed, per job:
 3. **R2 actions**, per plan, in order. The caller removes a file only while it still names G
    (it re-reads the lock record); a file already gone counts as removed. A failed removal
    stops the start (fail closed).
-4. **R2 completion**: `completeRecovery(plan, performed)` commits the plan's event only if the
-   job is still `publishing` with the plan's attempt and generation (`stale` otherwise), and
-   `performed` is exactly the plan's actions in order (`incomplete` otherwise). Either refusal
-   commits nothing.
+4. **R2 durability barrier** (F053): the caller syncs the plan's `barrier` directories, in
+   order. A removal is durable only once its directory is synced. An earlier attempt may have
+   unlinked a file of G and then failed to sync; the file is then missing, so a fresh plan has
+   no action for it. Every plan therefore has a barrier, even one with no actions:
+   - `locks` always;
+   - `key` as well, unless report G is published. There, the key directory's durability is that
+     of the report's rename, whose failed sync is a warning (`publishReport`).
 
-A crash or a failure anywhere before step 4 leaves the job `publishing`, and the next start
-plans again from what is then on disk. That plan has the same event, and its actions are the
-ones not yet done. The start must not go on (no listener opens) until every plan has
+   A failed sync stops the start (fail closed).
+5. **R2 completion**: `completeRecovery(plan, performed, synced)` commits the plan's event only
+   if all of these hold:
+   - the job is still `publishing` with the plan's attempt and generation (`stale` otherwise);
+   - `performed` is exactly the plan's actions, in order (`incomplete` otherwise);
+   - `synced` is exactly its barrier, in order (`incomplete` otherwise).
+
+   Any refusal commits nothing.
+
+A crash or a failure anywhere before step 5 leaves the job `publishing`, and the next start
+plans again from what is then on disk. That plan has the same event, its actions are the ones
+not yet done, and its barrier is the same.
+
+The mock disk of the tests records removals not yet synced. Its driver fails a test if a
+completion commits while any remain. The start must not go on (no listener opens) until every plan has
 committed. Stage 4 implements the file reads and removals; the tests here drive the protocol
 against a mock disk.
 
 - The same plan and completion serve the in-process recovery after the publisher thread has
   exited (§10.4).
-- Reconciling the two stores and clearing the spool are stage 4's work.
+
+### Reconciliation of the two stores (stage 4a)
+
+`decideReconciliation(job, report)` is pure; the API reads the report and applies the event.
+Only `succeeded` jobs are reconciled:
+
+| Report read now | Decision | Row |
+|---|---|---|
+| missing | `report_missing`: a new cycle, requeued (a power loss undid the rename; a restored job store; removed by hand) | `RC.report_missing` |
+| valid, the job's generation | nothing | — |
+| valid, another generation | `report_replaced`: `publishedGeneration` updated, `external` | `RC.external` |
+| invalid or unreadable | nothing; the caller lists it | — |
+
+Both events are fenced on what the reconciliation saw (`expectGeneration`): a job that changed
+in between (a replace, another reconciliation) is left unchanged (`RC.stale`). Reconciliation
+never removes or rewrites a report; a `queued` job whose report already exists ends `external`
+at its publication (T12); a report with no job is ignored until discovery (stage 7).
 
 ## The store
 
@@ -149,8 +189,8 @@ against a mock disk.
   The token (256 bits, base64url) is returned once. The job keeps only its SHA-256, and the
   history and attempt records keep neither.
 - `beginStartup(observations, host)` applies R1, then commits R0 and returns the R2 plans,
-  or changes nothing when R1 refuses. `completeRecovery(plan, performed)` commits one plan,
-  fenced (see the recovery protocol).
+  or changes nothing when R1 refuses. `completeRecovery(plan, performed, synced)` commits one
+  plan, fenced (see the recovery protocol).
 - `admitResult(id, offer)` is read-only (I3).
 - The in-memory store computes everything before it commits, so a throwing `lockExists` or an
   invalid transition leaves it unchanged (tested).
@@ -178,7 +218,7 @@ for owner approval in the PR.
 | I7 | `code` while `queued` | The reason for the last requeue (for example `lore_unavailable`, `lost`, `store_locked`), for the page's "retrying" message (§16). |
 | I8 | Attempt outcomes | T12 ends the attempt `succeeded` (the job is `external`). §6.7's `stale` outcome is never produced, because no row ends an attempt as stale. |
 | I9 | Answer codes the design leaves unnamed | 409 `use_replace` (T26), 400 `invalid_code`, 410 `cancelled`. |
-| I10 | Answers missing from the receipt table (401, 429, 500, …) | Discard, since §7.1 says discarding is always safe. The review recommends treating a 429 as transient and resending while the lease is valid, if stage 4 can emit it; to be decided before the HTTP protocol (stage 4). Unchanged here. |
+| I10 | Answers missing from the receipt table (401, 429, 500, …) | Discard, since §7.1 says discarding is always safe, except 429. Stage 4a (the assignment): 429 is transient. A result answered 429 (like 503, 409 `result_in_progress` or no answer) is resent with the same bytes and digest after `Retry-After` (never earlier) or a bounded backoff (1, 2, 4, 8, then 15 s), and only while the runner's own conservative lease holds (the time it sent the last renewing call plus `LEASE_MS`): `resendDelayMs` returns null when the resend would not happen before it, and the runner discards. A heartbeat answered 429, 503 or not at all is `retry`: nothing is renewed, and the runner keeps heartbeating while the lease can still be valid. The lease is never extended locally. |
 | I11 | Claim priority (§7: interactive > new head > backfill) | Not implemented: §6.2 has no priority field, and every job is interactive until discovery (stage 7). Claims are ordered by `availableAt`, then creation. |
 | I12 | Where the runner's receipt classifier lives | In `packages/jobs`, because stage 2 must test it (A33.11). `apps/runner` (stage 4) would then depend on `packages/jobs`, an edge §4's table does not list. The classifier can move to the runner in stage 4 instead. |
 
@@ -195,6 +235,8 @@ files against SQLite ([jobs-sqlite.md](jobs-sqlite.md#tests)).
 | `idempotency.test.ts` | A33.8 (every row of §9, for both admission and commit), I3 (admission is read-only) |
 | `recovery.test.ts` | A34.1 (every crash point of §10.3 and the F034 scenarios), A34.12, A34.14, F044 (plans, action order, the completion fence, reruns after partial actions) |
 | `basics.test.ts` | A38.1, identity, tokens (including a source check for `timingSafeEqual`), policy, A33.11, the dependency boundary |
+| `stage4a.test.ts` | Stage 4a: PD-15 staging files in R2 and R1 (A34.10's decision half), reconciliation (A34.9's decision half: every divergence row, the fences) |
+| `receipt.test.ts` | I10: the heartbeat receipt, `resendDelayMs` (Retry-After respected, the backoff, no resend at or past the local lease) |
 | `store.test.ts` | the store contract: idempotent enqueue, claim order and scope, T15, atomicity, rule E on reads and in the sweep, history, read-only admission, start-up. F044 against a mock disk (`recovery-driver.ts`): a crash at every step of a start, a second crash during the rerun, and a failed removal all converge to the state of an uninterrupted start; no file of another generation is ever removed |
 | `property.test.ts` | A33.2 (10,000 random sequences of 60 operations, restarts included, some crashing before R2 completes; invariants checked against facts taken from the answers; admission never writes; `interrupted` on a running job is refused), A33.3 (3,000 sequences with and without sweeps, plus 1,000 with sweeps at intermediate times), row coverage, the 14-claim bound reached exactly. Each sequence's trace includes every job's attempt records |
 
