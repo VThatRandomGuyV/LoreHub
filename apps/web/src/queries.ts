@@ -119,7 +119,13 @@ export function useStartOver() {
 export interface ProcessingView {
   /** The latest of the report lookup's `processing` and the status answers since; null without a job. */
   status: ReportProcessing | null;
-  /** The last status request failed; the page tries again after a back-off. */
+  /**
+   * The status came from polling and ended the job (or found none) after the lookup the page
+   * shows: the report shown does not reflect it yet. Only the next lookup confirms what there
+   * is; until it arrives (or when it failed) the page must not say more than the status does.
+   */
+  unconfirmed: boolean;
+  /** The last status request failed or timed out; the page tries again after a back-off. */
   failing: boolean;
   /** Why the page stopped asking while the job was still active: 30 minutes, or 2 minutes of failures. */
   stopped: "timeout" | "errors" | null;
@@ -127,16 +133,21 @@ export interface ProcessingView {
 
 /**
  * Polls the job status of a revision's report while its state is active (design 16.1, A38.2,
- * A38.3). It starts from each new report lookup (`stamp` is the lookup's dataUpdatedAt), with the
- * repository id that lookup carried, and
+ * A38.3; F063). It starts from each new report lookup (`stamp` is the lookup's dataUpdatedAt),
+ * with the repository id that lookup carried, and
  * - asks every 3 s, one request at a time, while the state is in the shared ACTIVE set;
+ * - gives each request at most POLL.requestTimeoutMs: then it is aborted, counts as a failure,
+ *   and its answer, if one still comes, is ignored;
  * - on a terminal state stops and calls `onTerminal` once, for one report lookup; that lookup's
  *   answer starts it again only if a job is active again;
  * - stops when the component unmounts (the visit ends) or a new lookup arrives: the request in
  *   flight is aborted and its answer ignored, so an answer never lands on another visit's page;
  * - stops on an identity conflict or a start-over (RepoGuard shows those);
- * - stops after 30 minutes, or after 2 minutes of failures (backing off 3 → 6 → 12 → 30 s), and
- *   says so; a new lookup ("Check again") starts it again.
+ * - stops at 30 minutes, or 2 minutes after the first of a run of failures (backing off
+ *   3 → 6 → 12 → 30 s), and says so.
+ * The deadlines are kept by the clock, not by answers: its one timer is never set past the
+ * earlier deadline, whether it waits for the next request or for the one in flight, so a
+ * stalled request can't keep the page asking. A new lookup ("Check again") starts afresh.
  */
 export function useProcessingStatus(server: string, repo: string, rev: string, lookup: ReportLookup | undefined, stamp: number, onTerminal: () => void): ProcessingView {
   const { api, clock } = useServices();
@@ -151,55 +162,87 @@ export function useProcessingStatus(server: string, repo: string, rev: string, l
     const seed = lookup?.processing ?? null;
     if (!lookup || !seed || !isActiveState(seed.state)) return;
     const repositoryId = lookup.repositoryId;
+    const deadline = clock.now() + POLL.maxMs;
     let live = true;
+    /** The one timer: the next request, or the end of the one in flight. Both stop at a deadline. */
     let timer: unknown = null;
     let controller: AbortController | null = null;
-    const since = clock.now();
+    /** Identifies the request in flight; an answer to any other is ignored. */
+    let asked = 0;
     let status: ReportProcessing = seed;
-    let firstFailure: number | null = null;
+    let errorDeadline: number | null = null;
     let failures = 0;
-    const show = (view: ProcessingView) => setPolled({ ...view, stamp });
-    const schedule = (ms: number) => { timer = clock.setTimeout(() => void tick(), ms); };
+    const show = (view: Omit<ProcessingView, "unconfirmed"> & { unconfirmed?: boolean }) => setPolled({ unconfirmed: false, ...view, stamp });
+    const wake = (ms: number, fn: () => void) => {
+      const at = Math.min(clock.now() + ms, deadline, errorDeadline ?? Infinity);
+      timer = clock.setTimeout(() => { timer = null; fn(); }, Math.max(0, at - clock.now()));
+    };
+    /** Ends the polling, with what it says, once a deadline has come. */
+    const pastDeadline = (): boolean => {
+      const now = clock.now();
+      const stopped = now >= deadline ? "timeout" : errorDeadline !== null && now >= errorDeadline ? "errors" : null;
+      if (stopped === null) return false;
+      asked = 0;
+      controller?.abort();
+      show({ status, failing: false, stopped });
+      return true;
+    };
+    const failed = () => {
+      errorDeadline ??= clock.now() + POLL.errorWindowMs;
+      failures++;
+      if (pastDeadline()) return;
+      show({ status, failing: true, stopped: null });
+      wake(backoffAfter(failures), () => void ask());
+    };
 
-    async function tick() {
-      timer = null;
-      if (clock.now() - since >= POLL.maxMs) return show({ status, failing: false, stopped: "timeout" });
+    async function ask() {
+      if (pastDeadline()) return;
+      const id = ++asked;
       controller = new AbortController();
+      // The request's own end: a timeout counts as a failure; a deadline ends the polling.
+      wake(POLL.requestTimeoutMs, () => {
+        if (asked !== id || pastDeadline()) return;
+        asked = 0;
+        controller?.abort();
+        failed();
+      });
       try {
         const answer = await api.processing(server, repo, rev, repositoryId, controller.signal);
-        if (!live) return;
-        firstFailure = null;
+        if (!live || asked !== id) return;
+        asked = 0;
+        clock.clearTimeout(timer);
+        timer = null;
+        errorDeadline = null;
         failures = 0;
         if (answer.processing === null || !isActiveState(answer.processing.state)) {
           // Ended (or no job any more): one report lookup says what there is now.
-          show({ status: answer.processing ?? status, failing: false, stopped: null });
+          show({ status: answer.processing, failing: false, stopped: null, unconfirmed: true });
           terminal.current();
           return;
         }
         status = answer.processing;
         show({ status, failing: false, stopped: null });
-        schedule(POLL.intervalMs);
+        wake(POLL.intervalMs, () => void ask());
       } catch (e) {
-        if (!live) return;
+        if (!live || asked !== id) return;
+        asked = 0;
+        clock.clearTimeout(timer);
+        timer = null;
         // Another repository under the name, or a start-over: the page is replaced; nothing to poll.
         if (e instanceof IdentityMismatchError || e instanceof SupersededError) return;
-        const now = clock.now();
-        firstFailure ??= now;
-        failures++;
-        if (now - firstFailure >= POLL.errorWindowMs) return show({ status, failing: false, stopped: "errors" });
-        show({ status, failing: true, stopped: null });
-        schedule(backoffAfter(failures));
+        failed();
       }
     }
 
-    schedule(POLL.intervalMs);
+    wake(POLL.intervalMs, () => void ask());
     return () => {
       live = false;
+      asked = 0;
       if (timer !== null) clock.clearTimeout(timer);
       controller?.abort();
     };
   }, [api, clock, server, repo, rev, lookup, stamp]);
 
-  if (polled && polled.stamp === stamp) return { status: polled.status, failing: polled.failing, stopped: polled.stopped };
-  return { status: lookup?.processing ?? null, failing: false, stopped: null };
+  if (polled && polled.stamp === stamp) return { status: polled.status, unconfirmed: polled.unconfirmed, failing: polled.failing, stopped: polled.stopped };
+  return { status: lookup?.processing ?? null, unconfirmed: false, failing: false, stopped: null };
 }

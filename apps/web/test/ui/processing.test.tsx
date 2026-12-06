@@ -322,11 +322,14 @@ describe("bounds and failures (A38.2)", () => {
       waits.push(s.clock.pending[0]!);
       await s.clock.advance(s.clock.pending[0]!);
     }
-    // 1 at 0 s; then 3, 6, 12, 30, 30, 30: the 8th failure is 141 s after the first.
+    // The 1st failure at 0 s; then 3, 6, 12, 30, 30, 30: the 7th is at 111 s. The next request
+    // would be at 141 s, past the window: the timer wakes at 120 s exactly and stops (F063).
     expect(waits).toEqual([3000, 3000, 6000, 12_000, 30_000, 30_000, 30_000]);
-    expect(s.clock.pending).toEqual([30_000]);
-    await s.clock.advance(30_000);
+    expect(s.clock.pending).toEqual([9000]);
+    const asked = s.statusCalls();
+    await s.clock.advance(9000);
     await within(p).findByText("The status can't be checked at the moment, so this page has stopped checking.");
+    expect(s.statusCalls()).toBe(asked); // stopped, not asked again
     expect(s.clock.pending).toEqual([]);
     expect(p.textContent).not.toContain("Trying again");
     expect(p.textContent).toContain("A report is being made"); // the last state known
@@ -335,6 +338,87 @@ describe("bounds and failures (A38.2)", () => {
     fireEvent.click(within(note(p)).getByRole("button", { name: "Check again" }));
     await within(p).findByText("Opening the revision on the Lore server…");
     expect(s.clock.pending).toEqual([3000]);
+  });
+
+  test("F063: a stalled request is ended after 10 s and counts as a failure; its late answer is ignored", async () => {
+    const s = sandbox(job("running"));
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText("A report is being made");
+    const stalled = s.fake.hold(url => url.pathname.endsWith("/processing"));
+    await s.clock.advance(3000);
+    expect([stalled.waiting, s.clock.pending]).toEqual([1, [10_000]]); // the request's own end
+    await s.clock.advance(10_000);
+    await within(p).findByText("The status could not be checked just now. Trying again…");
+    expect(s.clock.pending).toEqual([3000]); // the back-off after the 1st failure
+    s.publish(G2);
+    s.set(job("succeeded"));
+    stalled.release(); // the stalled request answers late, saying the job ended: ignored
+    await settle();
+    expect(s.lookups()).toBe(1);
+    expect(p.textContent).toContain("Trying again");
+    await s.clock.advance(3000); // the next request is answered: now it counts
+    await within(p).findByText("A report is now available.");
+    expect([s.statusCalls(), s.lookups(), s.clock.pending]).toEqual([2, 2, []]);
+  });
+
+  test("F063: requests that all stall: the polling stops 2 minutes after the first failure, never waiting on an answer", async () => {
+    const s = sandbox(job("running"));
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText("A report is being made");
+    s.fake.hold(url => url.pathname.endsWith("/processing")); // never released
+    const start = s.clock.now();
+    let firstFailure: number | null = null;
+    while (s.clock.pending.length > 0) {
+      await s.clock.advance(s.clock.pending[0]!);
+      if (firstFailure === null && p.textContent!.includes("Trying again")) firstFailure = s.clock.now();
+    }
+    await within(p).findByText("The status can't be checked at the moment, so this page has stopped checking.");
+    // Asked at 3 s, timed out at 13 s (the 1st failure); stopped at 13 + 120 s.
+    expect([firstFailure! - start, s.clock.now() - start]).toEqual([13_000, 133_000]);
+    // Asked at 3, 16, 32, 54 and 94 s, each ended 10 s later; the next would be at 134 s, past the window.
+    expect(s.statusCalls()).toBe(5);
+  });
+
+  test("F063: the error window ends while a request is stalled: it is aborted at the deadline, and its answer ignored", async () => {
+    const s = sandbox(job("running"));
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText("A report is being made");
+    s.fake.setProcessing("game", s.rev, { error: [503, "busy"] });
+    for (let i = 0; i < 6; i++) await s.clock.advance(s.clock.pending[0]!); // failures at 0, 3, 9, 21, 51, 81 s after the first
+    expect(s.clock.pending).toEqual([30_000]);
+    const stalled = s.fake.hold(url => url.pathname.endsWith("/processing"));
+    await s.clock.advance(30_000); // the 7th request, at 111 s, stalls
+    expect([stalled.waiting, s.clock.pending]).toEqual([1, [9000]]); // its end is the window's end, not 10 s
+    await s.clock.advance(9000);
+    await within(p).findByText("The status can't be checked at the moment, so this page has stopped checking.");
+    expect(s.clock.pending).toEqual([]);
+    s.fake.setProcessing("game", s.rev, job("succeeded"));
+    stalled.release();
+    await settle();
+    expect(s.lookups()).toBe(1);
+    expect(p.textContent).toContain("stopped checking");
+  });
+
+  test("F063: the 30-minute deadline ends a request in flight", { timeout: 60_000 }, async () => {
+    const s = sandbox(job("queued"));
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText("A report is being made");
+    await s.clock.advance(30 * 60_000 - 6000); // 598 requests answered, the last at 1794 s
+    expect([s.statusCalls(), s.clock.pending]).toEqual([598, [3000]]);
+    const stalled = s.fake.hold(url => url.pathname.endsWith("/processing"));
+    await s.clock.advance(3000); // asked at 1797 s; it stalls
+    expect([stalled.waiting, s.clock.pending]).toEqual([1, [3000]]); // ended at 1800 s, not 1807 s
+    await s.clock.advance(3000);
+    await within(p).findByText("Still not finished after 30 minutes, so this page has stopped checking.");
+    expect(s.clock.pending).toEqual([]);
+    s.fake.setProcessing("game", s.rev, job("succeeded"));
+    stalled.release();
+    await settle();
+    expect(s.lookups()).toBe(1);
   });
 
   test("a malformed job state is an error, not a guess", async () => {
@@ -356,5 +440,69 @@ describe("bounds and failures (A38.2)", () => {
       expect(note(p).textContent).not.toContain(code);
       unmountAll();
     }
+  });
+});
+
+describe("F065: the lookup after the job ended fails", () => {
+  /** Starts with a running job, then lets the status say `then` while the lookup that follows is held, and fails. */
+  async function endThenFail(withReport: boolean, then: ReportProcessing | null) {
+    const s = sandbox(job("running", { replacing: withReport }), withReport);
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText(withReport ? "A new report is being made" : "A report is being made");
+    const held = s.fake.hold(url => url.pathname.endsWith("/report"));
+    s.set(then);
+    s.fake.setReport("game", s.rev, { error: [500, "internal_error"] });
+    await s.clock.advance(3000);
+    expect(held.waiting).toBe(1);
+    return { s, p, held };
+  }
+
+  test("succeeded, no report shown: 'loading', then 'could not be loaded', never 'no longer there'; Try again shows the report", async () => {
+    const { s, p, held } = await endThenFail(false, job("succeeded"));
+    await within(p).findByText("A report was generated. Loading it…");
+    held.release();
+    await within(p).findByText("It could not be loaded. What is shown below was loaded earlier.", { exact: false });
+    expect(p.textContent).toContain("A report was generated");
+    expect(p.textContent).not.toContain("no longer there");
+    expect(p.textContent).not.toContain("A report is being made");
+    s.publish(G2);
+    fireEvent.click(within(p).getByRole("button", { name: "Try again" }));
+    await within(p).findByTitle(`Generation ${G2}`);
+    expect(p.textContent).not.toContain("could not be loaded");
+  });
+
+  test("succeeded during a replacement: the earlier report is said to be the earlier one", async () => {
+    const { p, held } = await endThenFail(true, job("succeeded", { replacing: true }));
+    await within(p).findByText("A new report was generated. Loading it…");
+    held.release();
+    await within(p).findByText(/It could not be loaded\. The report below is the one loaded earlier\./);
+    expect(within(p).getByTitle(`Generation ${gen(1)}`)).not.toBeNull();
+    expect(p.textContent).not.toContain("being made");
+  });
+
+  test("no job any more: the earlier state is not shown as current; 'could not be checked'", async () => {
+    const { p, held } = await endThenFail(false, null);
+    await within(p).findByText("The report's job is no longer listed. Looking for the report…");
+    held.release();
+    await within(p).findByText(/Whether there is a report now could not be checked\./);
+    expect(p.textContent).not.toContain("A report is being made");
+    expect(p.textContent).not.toContain("Being generated");
+    expect(p.textContent).not.toContain("no longer there");
+  });
+
+  test("no job any more, during a replacement: the same, beside the earlier report", async () => {
+    const { p, held } = await endThenFail(true, null);
+    held.release();
+    await within(p).findByText(/Whether there is a report now could not be checked\. The report below is the one loaded earlier\./);
+    expect(p.textContent).not.toContain("being made");
+  });
+
+  test("confirmed by the lookup: a succeeded job and no report is 'no longer there'", async () => {
+    const s = sandbox(job("succeeded"));
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText("A report was generated, but it is no longer there.");
+    expect(s.statusCalls()).toBe(0);
   });
 });

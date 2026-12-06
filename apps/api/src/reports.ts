@@ -176,13 +176,29 @@ export interface ReportServiceOptions {
 }
 
 /**
- * An available lookup's serialized body (cached, within its own byte budget) with `processing`
- * added as its last member: a copy of the body, never a new projection. The processing object
- * adds well under 1 KiB to the response budget.
+ * Bytes of the response budget kept for `processing` when the API processes reports (stage 5,
+ * F064): the report is projected into `maxResponseBytes` less this, so the body with
+ * `,"processing":{…}` appended still fits `maxResponseBytes`. The member's largest form (every
+ * count a 16-digit safe integer, the longest state and code, a progress at its limits) is about
+ * 300 bytes; a test checks it against this reserve.
+ */
+export const PROCESSING_RESERVE_BYTES = 512;
+
+/** The `processing` member as appended to a lookup body; throws if it would exceed the reserve. */
+export function processingMember(processing: ReportProcessing): Buffer {
+  const member = Buffer.from(`,"processing":${JSON.stringify(processing)}`, "utf8");
+  if (member.length > PROCESSING_RESERVE_BYTES) throw new Error("the processing member exceeds its reserved bytes"); // the reserve is wrong
+  return member;
+}
+
+/**
+ * An available lookup's serialized body (cached, projected within the budget less
+ * PROCESSING_RESERVE_BYTES) with `processing` added as its last member: a copy of the body, never
+ * a new projection, so the cached projection serves every job state.
  */
 export function withProcessing(body: Buffer, processing: ReportProcessing): Buffer {
   if (body[body.length - 1] !== 0x7d) throw new Error("a serialized lookup must end with }");
-  return Buffer.concat([body.subarray(0, body.length - 1), Buffer.from(`,"processing":${JSON.stringify(processing)}}`, "utf8")]);
+  return Buffer.concat([body.subarray(0, body.length - 1), processingMember(processing), Buffer.from("}")]);
 }
 
 const errno = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
@@ -191,6 +207,8 @@ const keyText = (k: ReportKey) => `${k.server}/${k.repositoryId}/${k.revision}/$
 
 export class ReportService implements ReportLookups {
   readonly limits: ReportLimits;
+  /** What a report is projected into: the limits, less the processing reserve when processing is on (F064). */
+  private readonly projection: ReportLimits;
   private readonly options: ReportServiceOptions;
   private readonly serverKeys: Map<string, string>;
   private readonly queue: ReadQueue;
@@ -203,6 +221,7 @@ export class ReportService implements ReportLookups {
   constructor(options: ReportServiceOptions) {
     this.options = options;
     this.limits = { ...REPORT_LIMITS, ...options.limits };
+    this.projection = options.processing ? { ...this.limits, maxResponseBytes: this.limits.maxResponseBytes - PROCESSING_RESERVE_BYTES } : this.limits;
     this.serverKeys = new Map(options.servers.map(s => [s.id, serverKey(s.url)]));
     this.queue = new ReadQueue(this.limits.maxQueuedReads);
     this.cache = new ProjectionCache(this.limits.cacheBytes);
@@ -301,7 +320,7 @@ export class ReportService implements ReportLookups {
     await nextTurn();
 
     if (checked.malformed.length > 0) this.options.log?.({ key: keyId, files: checked.malformed.length }, "a stored report has malformed handler output");
-    const body = projectReport(value as StoredReport, checked.malformed, this.limits);
+    const body = projectReport(value as StoredReport, checked.malformed, this.projection);
     if (!body) return { kind: "invalid", reason: "too_large_to_show", detail: "the file entries alone exceed half of the response budget" };
     this.cache.set(keyId, identityText(file.identity), body);
     return { kind: "available", body };

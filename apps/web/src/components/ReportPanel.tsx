@@ -102,7 +102,9 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
             </ErrorView>
           </div>
         )}
-        {job && <JobNote job={job} view={processing} report={reconciled.state} loading={report.isFetching} action={reloadButton("Check again")} />}
+        {(job || processing.unconfirmed) && (
+          <JobNote job={job} view={processing} report={reconciled.state} loading={report.isFetching} lookupFailed={report.isError} action={reloadButton("Check again")} />
+        )}
         {reconciled.state === "available" && <AvailableReport reconciled={reconciled} detail={detail} action={reloadButton("Reload report")} />}
         {reconciled.state === "missing" && (
           <MissingReport server={server} repo={repo} detail={detail} others={reconciled.otherProcessorVersions} generating={active} action={reloadButton("Check again")} />
@@ -133,9 +135,38 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
  * replace. Nothing when there is nothing to add: a job that succeeded (the report shows it), or a
  * first generation that failed after a report appeared some other way.
  */
-function JobNote({ job, view, report, loading, action }: {
-  job: ReportProcessing; view: ProcessingView; report: Reconciled["state"]; loading: boolean; action: ReactNode;
+function JobNote({ job, view, report, loading, lookupFailed, action }: {
+  /** Null only when polling found no job any more (`view.unconfirmed`). */
+  job: ReportProcessing | null;
+  view: ProcessingView;
+  /** The state of the lookup the page shows, which may be older than `job`. */
+  report: Reconciled["state"];
+  /** The lookup after the job ended is on its way, or it failed. */
+  loading: boolean;
+  lookupFailed: boolean;
+  action: ReactNode;
 }) {
+  // Polling saw the job end, or no job, after the lookup shown (F065). Only a lookup confirms
+  // what there is now: while it is on its way or after it failed, say what the status says and
+  // no more. Never "no longer there", which only a lookup can tell.
+  if (view.unconfirmed && (job === null || job.state === "succeeded")) {
+    const earlier = report === "available";
+    if (loading) {
+      const text = job === null ? "The report's job is no longer listed. Looking for the report…" : `${earlier ? "A new report was" : "A report was"} generated. Loading it…`;
+      return <p role="status" className="mb-3 text-neutral-700">{text}</p>;
+    }
+    if (!lookupFailed) return null;
+    return (
+      <div role="note" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
+        <p className="font-medium">{job === null ? "The report's job is no longer listed" : `${earlier ? "A new report was" : "A report was"} generated`}</p>
+        <p className="mt-1">
+          {job === null ? "Whether there is a report now could not be checked." : "It could not be loaded."}
+          {earlier ? " The report below is the one loaded earlier." : " What is shown below was loaded earlier."}
+        </p>
+      </div>
+    );
+  }
+  if (job === null) return null;
   const progress = progressText(job);
   if (isActiveState(job.state)) {
     const counts = job.progress?.phase === "comparing" && job.progress.filesTotal > 0 ? job.progress : null;
@@ -170,8 +201,9 @@ function JobNote({ job, view, report, loading, action }: {
     );
   }
   if (job.state === "succeeded") {
+    // The lookup itself says so: the job succeeded and the report is missing (removed since).
     if (report !== "missing") return null;
-    return <p className="mb-3 text-neutral-700">{loading ? "A report was generated. Loading it…" : "A report was generated, but it is no longer there."}</p>;
+    return <p className="mb-3 text-neutral-700">A report was generated, but it is no longer there.</p>;
   }
   return (
     <div role="note" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">

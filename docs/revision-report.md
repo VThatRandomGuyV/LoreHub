@@ -133,14 +133,29 @@ are separate. The panel shows the report as before, and the job beside it
   call, no report read.
 - On a terminal state it stops and makes **one** report lookup. If that lookup
   shows a job active again, polling starts again from it.
+- Each request gets at most 10 s. Then it is aborted and counts as a failure,
+  and an answer that still comes is ignored.
 - It stops when the page is left (the request in flight is aborted and its
   answer ignored), when a new lookup arrives (it starts over from that one), on
-  an identity conflict or a start-over, after 30 minutes ("Still not finished
-  after 30 minutes…"), and after 2 minutes of failures, backing off 3, 6, 12,
-  then 30 s ("The status can't be checked at the moment…"). "Check again"
-  starts it again.
+  an identity conflict or a start-over, 30 minutes after it started ("Still not
+  finished after 30 minutes…"), and 2 minutes after the first of a run of
+  failures, backing off 3, 6, 12, then 30 s ("The status can't be checked at
+  the moment…"; a success ends the run). "Check again" starts it again.
+- **The deadlines are kept by the clock, not by answers** (F063). The poller
+  has one timer, for the next request or for the end of the one in flight, and
+  never sets it past the earlier deadline. A stalled request is aborted at a
+  deadline, so it can't keep the page asking.
 - A failure in between says "The status could not be checked just now. Trying
   again…" and keeps the last state known.
+- **Only a lookup confirms the report** (F065). When polling sees the job end,
+  or finds no job any more, the page says only what the status says until the
+  lookup after it arrives: "A report was generated. Loading it…" or "The
+  report's job is no longer listed. Looking for the report…". If that lookup
+  fails, it says that the report could not be loaded, or that whether there is
+  one could not be checked, and that what is shown was loaded earlier. It never
+  says that a report is gone, or shows the earlier "being made" state as
+  current. "A report was generated, but it is no longer there" comes only from
+  a lookup that says so.
 
 ## Text diffs
 
@@ -259,7 +274,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
 | `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |
 | `test/ui/text-diff.test.tsx` | Criterion 26, in the rendered app |
-| `test/ui/processing.test.tsx` | Stage 5, A38.2 to A38.5: every state and the 16.2 table, polling through publishing, one lookup after each terminal state, leaving the page, a late answer after leaving and after a newer lookup, an identity change, the 30-minute and 2-minute bounds with the back-off, recovery, progress, retries, every code's words, a malformed job state. A manual clock drives the polling |
+| `test/ui/processing.test.tsx` | Stage 5, A38.2 to A38.5: every state and the 16.2 table, polling through publishing, one lookup after each terminal state, leaving the page, a late answer after leaving and after a newer lookup, an identity change, the 30-minute and 2-minute bounds with the back-off, recovery, progress, retries, every code's words, a malformed job state. F063: a stalled request ended at 10 s with its late answer ignored; requests that all stall stopping exactly 2 minutes after the first failure; the error window and the 30-minute deadline each ending a request in flight. F065: a succeeded job and a job no longer listed, each followed by a lookup that fails, with and without an earlier report; a lookup that confirms the report is gone. A manual clock drives the polling |
 | `scripts/report-browser-check.ts` | Criterion 27, in a real browser, against a Lore server. Not part of `npm test` |
 
 ## Known limits

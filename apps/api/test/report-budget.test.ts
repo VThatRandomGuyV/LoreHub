@@ -7,7 +7,10 @@ import type { ReportLookup } from "@lorehub/api-types";
 import type { FileReport } from "@lorehub/core";
 import type { ReportKey, StoredReport } from "@lorehub/report-store";
 import { cutDisplay, projectReport } from "../src/report-projection.ts";
-import { CACHE_ENTRY_OVERHEAD, ProjectionCache, REPORT_LIMITS } from "../src/reports.ts";
+import { FAILURE_CODES, JOB_STATES } from "@lorehub/jobs";
+import type { ReportProcessing } from "@lorehub/api-types";
+import { MAX_PROGRESS_FILES } from "../src/processing/status.ts";
+import { CACHE_ENTRY_OVERHEAD, PROCESSING_RESERVE_BYTES, ProjectionCache, REPORT_LIMITS, processingMember } from "../src/reports.ts";
 import { KEY, available, diffed, envelope, event, everyOutcome, gen, outcome, report, rev, setup } from "./report-fixtures.ts";
 
 const LIMITS = { maxResponseBytes: 4 * 1024 * 1024, maxEventsPerFile: 1000, maxDisplayChars: 2000 };
@@ -301,5 +304,61 @@ describe("criterion 19: concurrency, single flight and cache", () => {
       assert.ok(cache.size <= 10_000 / CACHE_ENTRY_OVERHEAD);
       assert.equal(cache.size === 0, cache.bytes === 0);
     }
+  });
+});
+
+// ---------------------------------------------------------------- stage 5, F064
+
+describe("F064: the response budget holds with the job's `processing` added", () => {
+  const longest = <T extends string>(values: readonly T[]) => values.reduce((a, b) => (b.length > a.length ? b : a));
+  /** The largest `processing` the API can send: every count a 16-digit safe integer, the longest state and code, progress at its limits. */
+  const WORST: ReportProcessing = {
+    state: longest(JOB_STATES), replacing: false, cancelRequested: false,
+    claims: Number.MAX_SAFE_INTEGER, failures: Number.MAX_SAFE_INTEGER, maxAttempts: Number.MAX_SAFE_INTEGER, retryAt: Number.MAX_SAFE_INTEGER,
+    code: longest(Object.keys(FAILURE_CODES) as Array<keyof typeof FAILURE_CODES>),
+    progress: { phase: "comparing", filesDone: MAX_PROGRESS_FILES, filesTotal: MAX_PROGRESS_FILES },
+  };
+
+  test("the largest `processing` member fits its reserve", () => {
+    const bytes = processingMember(WORST).length;
+    assert.ok(bytes <= PROCESSING_RESERVE_BYTES, `${bytes} bytes`);
+    assert.ok(bytes > 250, `${bytes} bytes: the worst case is really built`);
+  });
+
+  /** A report much larger than any budget below: `files` files of 1,500 long events each. */
+  const big = (files = 12) => envelope(Array.from({ length: files }, (_, i) =>
+    diffed(`Content/${String(i).padStart(2, "0")}.uasset`, Array.from({ length: 1500 }, (_, n) => event(n, { text: "t".repeat(300), name: AWKWARD[n % AWKWARD.length]! })))));
+
+  for (const maxResponseBytes of [4096, 64 * 1024, REPORT_LIMITS.maxResponseBytes]) {
+    test(`at maxResponseBytes ${maxResponseBytes}: every job state fits, from one cached projection`, async t => {
+      let job: ReportProcessing | null = null;
+      let parses = 0;
+      const s = setup(t, { limits: { maxResponseBytes, maxEventsPerFile: 1000 }, processing: () => job, hooks: { onParse: () => { parses++; } } });
+      await s.publish(big(maxResponseBytes < 8192 ? 2 : 12)); // at the smallest limit, few enough files to show
+      const bodies: Buffer[] = [];
+      for (const next of [null, WORST, { ...WORST, state: "queued", progress: null, code: null } as ReportProcessing, WORST]) {
+        job = next;
+        const r = await s.raw();
+        assert.equal(r.statusCode, 200);
+        assert.ok(r.rawPayload.length <= maxResponseBytes, `${r.rawPayload.length} bytes > ${maxResponseBytes}`);
+        const lookup = r.json() as ReportLookup & { processing?: ReportProcessing };
+        assert.equal(lookup.state, "available");
+        assert.deepEqual(lookup.processing, next ?? undefined);
+        bodies.push(r.rawPayload);
+      }
+      assert.equal(parses, 1, "one projection, cached, for every job state");
+      // The projection uses its budget: within the reserve and 2 KiB of the limit with the largest member.
+      assert.ok(bodies[1]!.length > maxResponseBytes - PROCESSING_RESERVE_BYTES - 2048, `${bodies[1]!.length} bytes`);
+      // The report part is the same bytes whatever the job.
+      const reportPart = (b: Buffer) => JSON.stringify({ ...JSON.parse(b.toString("utf8")), processing: undefined });
+      assert.equal(new Set(bodies.map(reportPart)).size, 1);
+    });
+  }
+
+  test("without processing, the whole budget is the report's, as before", async t => {
+    const s = setup(t, { limits: { maxResponseBytes: 64 * 1024 } });
+    await s.publish(big());
+    const bytes = (await s.raw()).rawPayload.length;
+    assert.ok(bytes <= 64 * 1024 && bytes > 64 * 1024 - 2048, `${bytes} bytes`);
   });
 });

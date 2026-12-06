@@ -57,6 +57,14 @@ off.
 | `code` | The cycle's last code (why it failed or was requeued), one of the 21 job codes; never free text |
 | `progress` | `running` only: `{ phase: "cloning" }` or `{ phase: "comparing", filesDone, filesTotal }` from the worker, or null |
 
+**Response budget** (F064). With processing on, a report is projected into
+`maxResponseBytes` less 512 bytes, which are kept for `processing`. Its largest
+form (every count a 16-digit integer, the longest state and code, progress at
+its limits) is about 300 bytes, checked by a test. The body with `processing`
+added therefore never exceeds `maxResponseBytes`, and the cached projection
+serves every job state. With processing off, the whole budget is the report's,
+as before.
+
 The job is read **before** the report. A `succeeded` job therefore comes with
 its own report or a newer one, never an older one. Rule E applies: a running
 job whose lease ended reads as the next transaction will make it.
@@ -175,7 +183,7 @@ the server. Browsing works without reports, and lookups say what is wrong.
 |---|---|
 | `apps/api/test/report-lookup.test.ts` | Criteria 14, 15 and 20; that the API process never loads the asset differ or the CLI |
 | `apps/api/test/report-invalid.test.ts` | Criteria 16 and 17 |
-| `apps/api/test/report-budget.test.ts` | Criteria 18 and 19 |
+| `apps/api/test/report-budget.test.ts` | Criteria 18 and 19; F064 (the largest `processing` member within its reserve; at 4 KiB, 64 KiB and 4 MiB limits every job state fits, from one cached projection; without processing the whole budget is used) |
 | `apps/api/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): generate with the real CLI, look up over HTTP, replace, look up again |
 | `packages/report-store/test` | Identity without reading, root check, version listing, the two validation modes |
 

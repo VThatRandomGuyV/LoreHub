@@ -13,9 +13,11 @@ import { formatTime } from "./format.ts";
 export const POLL = Object.freeze({
   /** Between two status requests while the state is active. */
   intervalMs: 3000,
+  /** The longest a status request may take; then it is aborted and counts as a failure (F063). */
+  requestTimeoutMs: 10_000,
   /** After this long, the page stops asking and says so. */
   maxMs: 30 * 60_000,
-  /** Requests that failed for this long, one after the other, stop the polling. */
+  /** This long after the first of a run of failed requests, the polling stops (a success ends the run). */
   errorWindowMs: 2 * 60_000,
   /** The waits after the 1st, 2nd, 3rd and later failures in a row. */
   backoffMs: Object.freeze([3000, 6000, 12_000, 30_000]),
