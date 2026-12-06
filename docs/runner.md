@@ -108,10 +108,12 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 
 **The attempt's wall clock is a hard deadline (§7, F059).** It is the claim's send time plus the job's `wallClockMs` (10 min by default), on the runner's monotonic clock, and it spans the whole attempt, not only the worker. At the deadline:
 - a worker that still runs is killed (its tree, as for a cancel), and its failure is reported as `timeout`;
-- a result upload in flight is aborted, which the API treats as an incomplete upload (§10.4);
+- a result upload in flight is aborted by the runner. Aborting does not withdraw it. If the API had not yet received the whole body, the upload is incomplete and changes nothing (§10.4). If the API had already received it in full (the receipt boundary, F057, in [processing.md](processing.md)), it may still validate and publish the result after the deadline or the runner's disconnect;
 - from then on the runner sends no heartbeat, renews nothing and sends no result.
 
-The one call still allowed after the deadline is the attempt's failure report, with its retries. It is sent only while the lease, which is no longer renewed, still holds: at most 60 s past the deadline. If a result was already sent, no failure follows it, because the API may still be receiving it. The attempt is then discarded and its lease expires (`lost`, retried). A result that is ready only after the deadline, before any upload, is reported as `timeout`. A narrower clock that covers only the worker was not used: it would need the owner's approval (§7).
+The one call still allowed after the deadline is the attempt's failure report, with its retries. It is sent only while the lease, which is no longer renewed, still holds: at most 60 s past the deadline. Two cases are told apart once a result has been sent:
+- **An ambiguous receipt:** the upload was aborted in flight, got no answer, or got 409 `result_in_progress`, 429 or 503. No failure follows it, because the API may still have the result or be publishing it. The attempt is discarded. If the API did not publish the result, the lease expires and the job is retried (`lost`).
+- **A definitive rejection:** the API refused the request as malformed (400, 411, 413). The API did not take the result, so the runner reports `internal_error`, within the remaining lease like any failure. A result that is ready only after the deadline, before any upload, is reported as `timeout`. A narrower clock that covers only the worker was not used: it would need the owner's approval (§7).
 
 **Every call and wait belongs to its attempt (F058).** A heartbeat answered 410 or 409, the end of the lease, and a stop all end the attempt. At once, its worker is killed, its HTTP requests in flight (heartbeat, result or failure) are aborted, and its retry waits end. Nothing more is sent for it, so the next claim is not held back by a `Retry-After` that no longer matters. `publishing` (a heartbeat's answer) ends result uploads and waits as accepted, and failure reports as moot.
 
@@ -159,13 +161,26 @@ The API ends the runner's stdin and waits up to 60 s for it to stop by itself. A
 
 - **Linux.**
   1. The runner's process group is frozen (SIGSTOP), so it can't start anything more.
-  2. Its descendants are read from `/proc` by parent pid. Each one that leads its own process group is frozen with that group. That includes the worker, which the producer starts detached, so a SIGKILL to the runner's group alone would miss it.
-  3. Every such group, every other descendant (by pid) and the runner's group get SIGKILL. Nothing else is signalled: only the runner's own descendants, read before the kill, and the groups they lead.
-  4. `/proc` is read until the runner and every descendant have exited, for up to 10 s. A zombie counts as exited.
-- **Windows.** `taskkill /T /F` on the runner, then its exit is awaited. The worker is in the runner's kill-on-close job object (libuv puts every child it starts that is not detached in one), so the OS ends the worker when the runner ends.
-- **Other POSIX systems** (no `/proc`): the runner's group is killed, but its workers can't be found, so the kill counts as not verified.
+  2. Its descendants are read from `/proc` by parent pid. Each one is frozen, together with the group it leads. That includes the worker, which the producer starts detached, so a SIGKILL to the runner's group alone would miss it.
+  3. SIGSTOP takes effect asynchronously, so each process is read again until it is seen stopped (up to 2 s a round). Then the tree is read again. This repeats until a read made after every known process was seen stopped finds nothing new.
+  4. The groups the known processes lead, each known process by pid, and the runner's group get SIGKILL.
+  5. `/proc` is read until every known process has exited and the runner's exit is reported, for up to 10 s. A zombie counts as exited.
 
-**Fail closed.** A process that is still running, or a kill that can't be verified, is logged as an error with the pids. The supervisor holds the runner (`stats().held`; it is not restarted) and touches nothing of the runner's own.
+  Every descendant ever seen is kept, by pid and start time (`/proc/<pid>/stat` field 22). A process that later leaves the tree, because its parent exited, is therefore still killed and checked. Nothing is signalled without being read again first with the same start time, so a pid that now names another process is never signalled. A group is signalled only while that process still leads it, and the runner's group only until the runner's exit is reported (until then its pid can't be reused).
+- **Windows.** `taskkill /T /F` on the runner, then its exit is awaited. The kill counts as verified only when taskkill exits 0 within 10 s and the runner then exits within 10 s. The supervisor does not list the runner's workers itself. Their end rests on taskkill's own walk of the tree, and on the runner's kill-on-close job object: libuv puts every child it starts that is not detached in one, so the OS ends the worker when the runner ends. A taskkill that fails, can't be run or doesn't finish is **not verified**, even if the runner then exits.
+- **Other POSIX systems** (no `/proc`): the runner's group is killed, but its workers can't be found, so the kill is never verified.
+
+**What counts as not verified (Linux).** Only a read that fails with ENOENT or ESRCH, a zombie, or a different start time counts as an exit. Each of these makes the forced stop **not verified**:
+- a `/proc` entry that can't be read (EACCES, EIO or any other error) or doesn't parse, including entries that may belong to another user's process;
+- a process table that can't be listed;
+- a signal that fails for any reason but ESRCH;
+- a process that is not seen stopped within its round;
+- a process that exits before it was seen stopped, since a process it started may have gone to another parent unseen;
+- the runner exiting before its tree was read;
+- a tree still changing after 8 reads;
+- a process not seen exited in time.
+
+**Fail closed.** A process that still runs, or a kill that is not verified, is logged as an error that says why (`stats().held` starts "not verified: …", with the pids). The supervisor holds the runner: it is not restarted. It closes its own ends of the runner's pipes, so a surviving process can't keep the API running, but that says nothing about whether the process is gone. It touches nothing of the runner's own.
 
 After any forced stop, verified or not, the runner's work root lock and the attempt's work directory and owner record stay where they are. The next runner therefore refuses to start (exit 3) or to claim (exit 4) until an operator has made sure that no process of it runs and has removed them.
 
@@ -276,10 +291,26 @@ The runner as that user still claims, produces and publishes, and stops with exi
 - the allow-list equal to the worker's;
 - restarts, and exits 2, 3 and 4 held;
 - a runner that ignores the end of stdin is killed;
-- F060: an unresponsive real runner whose real worker leads its own process group and is blocked (so it ignores the IPC disconnect) is killed with that worker, and the kill is verified. The lock, owner record and work directory stay. On Linux the test first checks that the worker's process group is its own and its parent is the runner. Also on Linux, a worker group that survives (SIGKILL dropped by a test seam) is held with its pid. A runner that survives (on every platform) is held;
+- F060, with real processes: an unresponsive real runner whose real worker leads its own process group and is blocked (so it ignores the IPC disconnect) is killed with that worker, and the kill is verified. The lock, owner record and work directory stay. On Linux the test first checks that the worker's process group is its own and its parent is the runner. Also on Linux, a worker that survives (its SIGKILLs dropped by a test seam) is held, not verified, with its pid. A runner that survives (on every platform) is held, and the API closes its ends of the runner's pipes. On Windows, a taskkill that reports failure is held even though the runner exits;
 - F061: a child that can't be started (the spawn's error emitted, or thrown) settles once per start, is restarted with the backoff, and a stop is immediate; the output's line splitter never holds more than 2 KiB;
 - the supervised record and token file;
 - on Linux, the real child's `/proc` cmdline and environ.
+
+`apps/api/test/processing/force-stop.test.ts` covers F060's verification against a simulated `/proc`, simulated signals and a simulated taskkill, on every platform. Each of these is not verified:
+- an unreadable (EACCES, EIO) or unparseable entry;
+- a table that can't be listed;
+- a known worker whose stat becomes unreadable after the kill;
+- a failed SIGSTOP or SIGKILL (EPERM);
+- SIGKILLs accepted without effect (survivors reported);
+- a process that never stops;
+- a descendant seen first and outside the tree later (still killed and checked);
+- the runner exiting before its tree was read;
+- a tree that keeps changing;
+- on Windows, taskkill failed, threw or timed out (even though the runner exited), and a runner that doesn't exit.
+
+The same file also covers these cases, plus `/proc` stat parsing and `descendants`:
+- a stop that takes effect late while the worker starts a process: the process is found, frozen and killed, and the stop is verified;
+- a pid reused between the freeze and the kill: it is never signalled.
 
 `listeners.test.ts` gains the A36.6 start-up check (0700 directories; 0750 refused).
 
@@ -301,5 +332,10 @@ The runner as that user still claims, produces and publishes, and stops with exi
 - **A stopped attempt is not reported.** Its job waits for the lease (60 s) or the API's next start.
 - **A runner killed outright** (SIGKILL, TerminateProcess, power loss) leaves `runner.lock`. Its next start is refused (exit 3) until an operator deletes it. Its leftovers are then judged as above.
 - **A held supervised runner** (exit 2, 3 or 4, or a forced stop that left a process or couldn't be verified) is visible only in the API's log and `stats()` until the API is restarted.
-- **The forced stop finds workers by their parent pid**, read while the runner is frozen. A process that a worker started and that left the worker's tree before the freeze (a double fork, reparented to init) is not found. On Windows the kill relies on `taskkill /T` and libuv's job object; workers are not enumerated. POSIX systems without `/proc` can't verify the kill (held, fail closed).
+- **The forced stop finds workers by their parent pid** (Linux). A process that a worker started and that left the worker's tree before the forced stop began is not found: for example a double fork, reparented to init. A process that exits during the freeze before it was seen stopped makes the stop not verified, rather than unseen.
+- **A small window remains between re-reading a process and signalling it.** A frozen process can't exit by itself, but if something else kills it in that window and init reaps it and its pid is reused within that window, the new process would be signalled. Node has no pidfd signalling to close this.
+- **`/proc` mounted with `hidepid=1`** makes other users' entries unreadable, so every forced stop is not verified (held). `hidepid=2`, which hides them, is fine.
+- **On Windows the supervisor relies on taskkill and the job object.** Workers are not listed independently; a taskkill exit 0 and the runner's exit are what is checked.
+- **POSIX systems without `/proc`** can't verify the kill (held, fail closed).
+- **Profile A is for development and the sandbox.** On target Linux, systemd's cgroup (profile B, `KillMode=control-group`) is the stronger bound.
 - **Profile B is tested on WSL2 (Linux), not on target hardware or under systemd.** A Windows service account is not tested.

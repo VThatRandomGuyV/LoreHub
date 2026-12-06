@@ -22,9 +22,13 @@
  * and aborts a result upload in flight; from then on it sends no heartbeat, renews nothing and
  * sends no result. The one call it may still make is the attempt's failure report (`timeout` when
  * the deadline ended the work, or the worker's own code), once and with retries, only while the
- * lease that it no longer renews still holds: at most `leaseMs` after the deadline. A result that
- * was already sent is not followed by a failure (its receipt may be pending at the API): the
- * attempt is discarded and the lease expires.
+ * lease that it no longer renews still holds: at most `leaseMs` after the deadline. Aborting an
+ * upload does not withdraw it: an upload the API has already received in full may still be
+ * validated and published after the deadline or a disconnect (the receipt boundary, F057). So a
+ * result whose receipt is ambiguous (aborted in flight, no answer, 409 `result_in_progress`, 429,
+ * 503) is not followed by a failure: the attempt is discarded and the lease expires. A definitive
+ * rejection of the request as malformed (400, 411, 413) is not ambiguous, since the API did not
+ * take the result: it is reported as `internal_error`, within the lease like any failure.
  *
  * **Every call and wait belongs to its attempt (F058).** A heartbeat answered 410 or 409, the
  * lease's end and a stop abort the attempt: its worker, its HTTP requests in flight (heartbeat,

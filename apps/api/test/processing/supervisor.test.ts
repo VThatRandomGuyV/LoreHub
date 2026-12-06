@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hashToken, systemClock } from "@lorehub/jobs";
 import { WINDOWS_SPAWN_ADDS, WORKER_ENVIRONMENT } from "../../../cli/src/report/worker-environment.ts";
-import { BoundedLines, MAX_LINE, RUNNER_ENVIRONMENT, RunnerSupervisor, SUPERVISED_TOKEN_FILE, descendants, parseProcStat, runnerEnvironment, type SupervisorOptions } from "../../src/processing/supervisor.ts";
+import { BoundedLines, MAX_LINE, RUNNER_ENVIRONMENT, RunnerSupervisor, SUPERVISED_TOKEN_FILE, parseProcStat, runnerEnvironment, type SupervisorOptions } from "../../src/processing/supervisor.ts";
 import { SERVERS } from "../report-fixtures.ts";
 import { POSIX, call, harness, until, REV } from "./harness.ts";
 
@@ -244,48 +244,57 @@ test("F060: an unresponsive runner whose real worker leads its own process group
   assert.equal(left.filter(n => /^[0-9a-f]{32}$/.test(n)).length, 1, "the work directory stays");
 });
 
-test("F060 (Linux): a worker group that survives the forced stop fails closed: held, with its pid, never restarted", { skip: process.platform !== "linux" }, async t => {
+test("F060 (Linux): a worker that survives the forced stop fails closed: held and not verified, with its pid, never restarted", { skip: process.platform !== "linux" }, async t => {
   let runnerPid = 0;
-  // Every SIGKILL to a group but the runner's is lost: the worker's group survives (frozen).
+  // Every SIGKILL but the runner group's is accepted and lost: the worker survives (frozen).
   const signal = (target: number, sig: NodeJS.Signals) => {
-    if (sig === "SIGKILL" && target < 0 && target !== -runnerPid) return;
+    if (sig === "SIGKILL" && target !== -runnerPid) return;
     process.kill(target, sig);
   };
   const { h, worker, runner } = await stuckRunner(t, { signal, killWaitMs: 1000 });
   runnerPid = runner;
   await h.api.stop();
   const stats = h.api.supervisor!.stats();
-  assert.match(stats.held ?? "", new RegExp(`worker process pid ${worker} \\(group ${worker}\\) still runs`));
+  assert.match(stats.held ?? "", new RegExp(`^not verified: .*pid ${worker} \\(group ${worker}\\) still runs`));
   assert.equal(hasExited(worker), false, "the survivor is reported, not hidden");
   assert.equal(stats.state, "stopped");
   await new Promise(r => setTimeout(r, 300));
   assert.equal(h.api.supervisor!.stats().starts, 1, "not restarted");
 });
 
-test("F060: a runner that survives the forced stop fails closed: held, never restarted", async t => {
-  const { h, config } = await supervised(t, { mode: "deaf" }, { stopWaitMs: 300, killWaitMs: 500, signal: () => {}, treeKill: async () => {} });
+test("F060: a runner that survives the forced stop fails closed: held, never restarted; the API lets go of its pipes", async t => {
+  const { h, config } = await supervised(t, { mode: "deaf" }, { stopWaitMs: 300, killWaitMs: 500, signal: () => {}, treeKill: async () => ({ ok: true }) });
+  await until(() => h.api.supervisor!.stats().state === "running" && starts(config) === 1, "the runner to run (the fixture loaded)");
+  const runner = h.api.supervisor!.stats().pid!;
+  t.after(() => killLeft([runner]));
+  const pipes = () => process.getActiveResourcesInfo().filter(r => r === "PipeWrap").length;
+  const before = pipes();
+  await h.api.stop();
+  const stats = h.api.supervisor!.stats();
+  assert.match(stats.held ?? "", new RegExp(`^not verified: .*the runner \\(pid ${runner}\\) has not exited`));
+  assert.equal(hasExited(runner), false);
+  assert.equal(starts(config), 1);
+  await until(() => pipes() <= before - 3, "the API's ends of the runner's three pipes to be closed", 2000);
+});
+
+test("F060 (Windows): a taskkill that fails is not verified, even when the runner then exits", { skip: process.platform !== "win32" }, async t => {
+  // The seam ends the runner (its job object ends what it started) but reports taskkill's failure.
+  const treeKill = async (pid: number) => {
+    process.kill(pid, "SIGKILL");
+    return { ok: false as const, why: "exit 128" };
+  };
+  const { h, config } = await supervised(t, { mode: "deaf" }, { stopWaitMs: 300, killWaitMs: 5000, treeKill });
   await until(() => h.api.supervisor!.stats().state === "running" && starts(config) === 1, "the runner to run (the fixture loaded)");
   const runner = h.api.supervisor!.stats().pid!;
   t.after(() => killLeft([runner]));
   await h.api.stop();
   const stats = h.api.supervisor!.stats();
-  assert.match(stats.held ?? "", new RegExp(`the runner \\(pid ${runner}\\) has not exited`));
-  assert.equal(hasExited(runner), false);
+  assert.equal(stats.held, `not verified: taskkill /T /F on the runner (pid ${runner}) failed (exit 128); the runner exited, but whether its workers ended with it (through its job object) can't be checked here`);
+  assert.equal(hasExited(runner), true);
   assert.equal(starts(config), 1);
 });
 
-test("F060 (unit): descendants by parent pid, zombies left out; /proc stat with spaces and parentheses in the command", () => {
-  assert.deepEqual(parseProcStat("42 (node (x) y) S 7 42 42 0"), { pid: 42, state: "S", ppid: 7, pgrp: 42 });
-  const table = [
-    { pid: 10, state: "S", ppid: 1, pgrp: 10 },  // the runner
-    { pid: 11, state: "S", ppid: 10, pgrp: 11 }, // its worker, its own group
-    { pid: 12, state: "S", ppid: 11, pgrp: 11 }, // the worker's child
-    { pid: 13, state: "Z", ppid: 10, pgrp: 13 }, // an exited worker
-    { pid: 20, state: "S", ppid: 1, pgrp: 20 },  // unrelated
-    { pid: 21, state: "S", ppid: 20, pgrp: 10 }, // unrelated, though in the runner's group by number
-  ];
-  assert.deepEqual(descendants(table, 10).map(p => p.pid), [11, 12]);
-});
+// The forced stop's verification against simulated /proc, signals and taskkill: force-stop.test.ts.
 
 // ---------------------------------------------------------------- F061: spawn failures, bounded lines
 
