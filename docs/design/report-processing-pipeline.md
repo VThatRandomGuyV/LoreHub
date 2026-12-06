@@ -21,6 +21,13 @@ runner processes that reach only the API, one host by default, remote runners
 optional. Nothing new is added: no PostgreSQL, Redis, ORM, broker or other
 service.
 
+**Amendment after stage 4a (PR #21, owner-accepted decision 30).** Section
+10.4 and A35.13 define when an upload is connection-independent by the
+application's receipt of the body (request stream ended, or every declared
+byte counted), not by the HTTP parser's completion; section 10.1 states the
+report-rename directory-sync warning as the one exception to fail-closed
+directory durability. Nothing else in the design changes.
+
 **Evidence labels.** In this document:
 
 | Label | Meaning |
@@ -463,7 +470,13 @@ API (main thread):  transaction T11/T12/T13/T14/T18; delete the spool file      
   it really holds; scopes, attempt history and revocation limit and expose
   that (section 13).
 - **The rename is the point of no return** (unchanged from PR #12). A failed
-  directory sync after it is logged; the job still succeeds.
+  directory sync after it is logged; the job still succeeds. This
+  report-rename warning is the **one exception** to fail-closed directory
+  durability: a failed sync after removing a lock, a lock staging file or a
+  temporary file, or in recovery's durability barrier (stage 4a, F053),
+  stops the completion from being committed. Recovery's barrier for a
+  published report therefore covers the lock directory only and leaves the
+  key's directory to the rename's own (warning-only) sync.
 - **Compatibility.** Store layout, envelope schema and the read path are
   unchanged. CLI and runner reports are indistinguishable to readers.
 
@@ -672,14 +685,37 @@ admin request would stall browsing (W11). Rules (defaults are PD-16):
 
   | Phase | Owner | The file is removed when |
   |---|---|---|
-  | receiving (body incomplete) | the request | the connection closes or times out before `Content-Length` bytes: refused, no lifecycle change (the attempt stays `running`); the runner resends |
-  | received, validating, waiting for the commit | the attempt's reservation, **not** the connection | T28 commits (refused result), or the transaction finds the attempt no longer current (409/410), or the API could not validate (503) |
+  | receiving (not yet application-received, below) | the request | the connection closes or times out before the application has received the body: refused, no lifecycle change (the attempt stays `running`); the runner resends |
+  | application-received, validating, waiting for the commit | the attempt's reservation, **not** the connection | T28 commits (refused result), or the transaction finds the attempt no longer current (409/410), or the API could not validate (503) |
   | from T6's commit | **the API's publisher**: the path is recorded in the job row in the T6 transaction, and the reservation hands the file over in the same synchronous step | after P5, or by recovery (section 10.3); never by the request |
 
-  After the body has arrived complete with the right digest, a client
-  disconnect no longer cancels anything. Validation and the commit (T6 or
-  T28) still happen, and the runner learns the outcome by resending (the
-  answers of section 9). After T6, a disconnect, a lost 202 or a request
+  **The receipt boundary (accepted by the owner after stage 4a, PR #21
+  decision 30).** The point from which a disconnect no longer matters is
+  the *application's* receipt of the body, not the wire's or the HTTP
+  parser's completion. The API has received a body when either holds:
+  - the request stream has ended: Node has delivered every byte into the
+    request's own bounded pipeline (byte counter and digest, then the spool
+    writer), which then finishes whatever the connection does; or
+  - the byte counter has counted all `Content-Length` bytes.
+
+  Node's HTTP parser can complete a message while its last bytes still wait,
+  unread, in the request's buffer under backpressure; if the socket then
+  closes, Node destroys the request and those bytes are not delivered. Such
+  an upload is **incomplete**, even though the parser had all of it: the
+  spool file is removed after its writer has closed, the reservation is
+  released, and the job store is not touched. The runner got no answer, so
+  under I10 it resends the same bytes with the same digest while its
+  conservative lease is valid, and the resend is admitted as any first
+  request. The API does not buffer whole envelopes to narrow this window and
+  does not read from a destroyed request or rely on the order of Node's
+  internal listeners. Receipt is not acceptance: exact length
+  (`Content-Length` bytes, no more, no fewer), the digest and validation are
+  still required after it.
+
+  From application receipt on, a client disconnect no longer cancels
+  anything. Validation and the commit (T6 or T28) still happen, and the
+  runner learns the outcome by resending (the answers of section 9). After
+  T6, a disconnect, a lost 202 or a request
   timeout cannot remove the committed input: the cleanup path of the
   request deletes the file only while the reservation still owns it, and
   the handover happens on the main thread right after the commit returns,
@@ -1457,8 +1493,8 @@ disconnect can remove it; `409 result_in_progress` is the one retryable 409
 | The same attempt's result sent again while the first is receiving, validating, or received but not yet committed | 409 `result_in_progress`, body not read; one spool file; the first decides |
 | The same result sent again after T6 | 202 or 200 from the job's state (section 9) |
 | Upload stalls (slow client) | `requestTimeout` 120 s closes it; spool file removed; reservation released; attempt still `running` |
-| The connection closes before `Content-Length` bytes | refused; file removed; reservation released; attempt still `running`; the runner resends |
-| The connection closes after the body arrived, before T6 | validation and T6/T28 still happen; the resend gets the outcome |
+| The connection closes before the application has received the body (fewer than `Content-Length` bytes, or the parser complete but bytes still unread behind backpressure) | refused; file removed; reservation released; attempt still `running`; the runner resends the same bytes and digest |
+| The connection closes after application receipt (stream ended or all bytes counted), before T6 | validation and T6/T28 still happen; the resend gets the outcome |
 | The connection closes after T6, or the 202 is lost | the publisher keeps the spool file until P5; the resend gets 202 or 200 |
 | Both downstream slots taken, receiving slot free | 503 before the body |
 | The digest differs | T28 `digest_mismatch`, 422 |
@@ -1495,12 +1531,17 @@ disconnect can remove it; `409 result_in_progress` is the one retryable 409
   receiving slot, a downstream slot and the bytes together; an admitted
   upload is never refused or kept waiting for capacity after its body
   arrives; the publisher queue never exceeds 2 (asserted continuously).
-- **A35.13** (stage 4, third review) Client disconnect on either side of T6,
-  each a test: before the body is complete → spool file removed, slots and
-  bytes released, attempt still `running`; after the body is complete and
-  before T6 → validation and T6 (or T28) still happen and the resend gets
-  the state's answer; after T6 (including a lost 202) → the spool file stays
-  until P5, publication completes, the resend gets 202 or 200.
+- **A35.13** (stage 4, third review; receipt boundary as accepted after
+  stage 4a) Client disconnect on either side of application receipt and of
+  T6, each a test: before the application has received the body, including
+  a parser-complete body whose last bytes are still unread behind
+  backpressure → spool file removed after its writer closed, slots and bytes
+  released, attempt still `running` with no history entry, and a resend of
+  the same bytes and digest is accepted; after application receipt (the
+  request stream ended, or every declared byte counted) and before T6 →
+  validation and T6 (or T28) still happen and the resend gets the state's
+  answer; after T6 (including a lost 202) → the spool file stays until P5,
+  publication completes, the resend gets 202 or 200.
 - **A35.14** (stage 4, third review) The runner, against a fake API,
   resends on 409 `result_in_progress` and keeps heartbeating, and discards
   on 409 `stale` and `digest_conflict`.
