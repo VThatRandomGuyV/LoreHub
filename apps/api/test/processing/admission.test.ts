@@ -3,11 +3,14 @@
 // (A35.10, A35.13), validation outcomes (A35.11), cancel and expiry around an upload (A33.10).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { FakeClock, LEASE_MS } from "@lorehub/jobs";
+import { tmpdir } from "node:os";
+import { Capacity } from "../../src/processing/capacity.ts";
 import { MAX_STORED_BYTES } from "@lorehub/report-store";
 import { BASE, REV, call, harness, headersOnly, openUpload, resultFor, sha256, until, type Claim, type FakeRunner, type Harness } from "./harness.ts";
 import { envelope, report, rev } from "../report-fixtures.ts";
@@ -66,6 +69,58 @@ test("A35.8: one waiting claim per runner; a second gets 429", async t => {
   assert.equal(second.body.code, "claim_waiting");
   assert.equal(second.headers["retry-after"], "1");
   assert.equal((await first).status, 204);
+});
+
+test("F055: idle long polls leave no waiter callbacks behind; the waiter set stays bounded by the waiting claims", async t => {
+  const h = await harness(t, { processing: { claimWaitMs: 2500 } });
+  const p = h.api.processing!;
+  const runners = [await h.admin.addRunner("idle-1"), await h.admin.addRunner("idle-2")];
+  for (let round = 0; round < 4; round++) {
+    const polls = runners.map(r => r.claimRaw());
+    await until(() => p.stats().waitingClaims === 2, "both claims waiting");
+    assert.ok(p.waiterCount <= 2, `while waiting: ${p.waiterCount} callbacks for 2 waiting claims`);
+    for (const answer of await Promise.all(polls)) assert.equal(answer.status, 204);
+    // Each poll waited through about 3 ticks (1 s each) that timed out, none woken.
+    assert.equal(p.waiterCount, 0, `round ${round}: every timed-out callback left the set`);
+  }
+  // A wake-up still reaches a waiting claim, and leaves nothing behind either.
+  const waiting = runners[0]!.claimRaw();
+  await until(() => p.stats().waitingClaims === 1, "a claim waiting");
+  await h.admin.enqueue();
+  assert.equal((await waiting).status, 200);
+  assert.equal(p.waiterCount, 0);
+});
+
+test("F056: a runner revoked while its claim waits gets 401 and no lease, whether the revocation or a later enqueue wakes the claim", async t => {
+  const h = await harness(t, { processing: { claimWaitMs: 10_000 } });
+  const p = h.api.processing!;
+
+  // Revoked through the admin API: the revocation wakes the claim, which ends with 401.
+  const a = await h.admin.addRunner("revoked-by-admin");
+  const t0 = Date.now();
+  const pollA = a.claimRaw();
+  await until(() => p.stats().waitingClaims === 1, "the claim waiting");
+  assert.equal((await h.admin.call("POST", "/admin/v1/runners/revoked-by-admin/revoke")).status, 200);
+  const answerA = await pollA;
+  assert.deepEqual([answerA.status, answerA.body.code], [401, "unauthorized"]);
+  assert.ok(Date.now() - t0 < 5000, "answered at the revocation, not at the end of the wait");
+
+  // Revoked without a wake-up (the store and the token map only), then an enqueue wakes the claim:
+  // the registration is checked again right before the claim, so no lease is granted.
+  const b = await h.admin.addRunner("revoked-quietly");
+  const pollB = b.claimRaw();
+  await until(() => p.stats().waitingClaims === 1, "the claim waiting");
+  p.jobs.revokeRunner("revoked-quietly");
+  p.refreshRunners();
+  const job = await h.admin.enqueue();
+  const answerB = await pollB;
+  assert.deepEqual([answerB.status, answerB.body.code], [401, "unauthorized"]);
+  const after = await h.admin.job(job.id);
+  assert.deepEqual([after.job.state, after.attempts.length], ["queued", 0], "no lease, no attempt");
+  // Its token is refused from now on; an active runner gets the job.
+  assert.equal((await b.claimRaw()).status, 401);
+  const c = await h.admin.addRunner("active");
+  assert.equal((await c.claim()).job.id, job.id);
 });
 
 test("A35.2/A35.12: a second upload while one receives gets 503; with both downstream slots taken, too; reserved bytes and spool size stay bounded", async t => {
@@ -354,4 +409,78 @@ test("A35.3: a 16 MiB upload is streamed to its spool file: with 12 MiB received
   assert.ok(during.heapUsed - before.heapUsed < 8 * MiB, `heap grew by ${((during.heapUsed - before.heapUsed) / MiB).toFixed(1)} MiB`);
   upload.destroy();
   await until(() => h.api.processing!.capacity.downstream === 0, "the release");
+});
+
+// ---------------------------------------------------------------- F057: disconnects, spool completion and cleanup
+
+test("F057 (unit): an abort while receiving removes the spool file only after its writer has closed; the reservation is then fully released", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-capacity-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const capacity = new Capacity(dir);
+  for (let round = 0; round < 10; round++) {
+    const reservation = capacity.admit(`${round}`.padStart(32, "a"), 1000);
+    assert.ok(typeof reservation === "object");
+    const body = new PassThrough();
+    const receiving = reservation.receive(body);
+    body.write(Buffer.alloc(400, 0x61));
+    await until(() => existsSync(reservation.spoolPath), "the spool file");
+    assert.equal(reservation.abortReceiving(), true);
+    // Asked, not done: receive() removes the file once the pipeline settled and the writer closed.
+    assert.equal(reservation.phase, "receiving");
+    assert.equal(await receiving, false);
+    assert.equal(reservation.phase, "released");
+    assert.equal(existsSync(reservation.spoolPath), false);
+    assert.deepEqual([capacity.receiving, capacity.downstream, capacity.bytes, capacity.reservedAttempts, capacity.leaked.length], [0, 0, 0, 0, 0]);
+  }
+  // Complete bodies: an abort after the last byte changes nothing.
+  const done = capacity.admit("b".repeat(32), 10) as Exclude<ReturnType<Capacity["admit"]>, string>;
+  const body = new PassThrough();
+  const receiving = done.receive(body);
+  body.end(Buffer.alloc(10, 0x62));
+  assert.equal(await receiving, true);
+  assert.equal(done.abortReceiving(), false);
+  assert.deepEqual([done.phase, existsSync(done.spoolPath)], ["received", true]);
+  done.release();
+});
+
+test("F057: a disconnect after the whole body arrived but before its spool file is complete does not remove the input; it is validated and published", async t => {
+  const hold = gate();
+  const h = await harness(t, { processing: { hooks: { bodyComplete: () => hold.wait() } } });
+  const p = h.api.processing!;
+  const { runner, claim } = await claimed(h);
+  const bytes = resultFor(claim);
+  const upload = openUpload(runner.url, resultPath(claim), runner.resultHeaders(claim, bytes));
+  upload.end(bytes);
+  await hold.reached; // every byte counted; the last chunk not yet written to the spool file
+  upload.destroy(); // the client goes away in that gap
+  await new Promise(r => setTimeout(r, 200)); // the server sees the close
+  assert.equal(h.spoolFiles().length, 1, "the complete input is kept");
+  hold.open();
+  await until(() => p.capacity.receiving === 0, "receiving done");
+  // Validation (in the thread) is not one of idle()'s tasks; the downstream slot is released only
+  // at P5 (or a refusal), so wait for it before looking at the job.
+  await until(() => p.capacity.downstream === 0, "validated, committed and published");
+  await p.idle();
+  const job = (await h.admin.job(claim.job.id)).job;
+  assert.deepEqual([job.state, job.publishedGeneration], ["succeeded", claim.generation], "validated, committed (T6) and published although the client had gone");
+  const resend = await runner.result(claim, bytes);
+  assert.deepEqual([resend.status, resend.body.published], [200, "attempt"]);
+  assert.deepEqual([h.spoolFiles(), p.capacity.leaked, p.capacity.downstream, p.capacity.bytes], [[], [], 0, 0]);
+});
+
+test("F057: repeated uploads aborted mid-body leave no spool file, no leaked file and no reservation; the next upload is accepted", async t => {
+  const h = await harness(t);
+  const p = h.api.processing!;
+  const { runner, claim } = await claimed(h);
+  const bytes = resultFor(claim);
+  for (let n = 0; n < 25; n++) {
+    const upload = openUpload(runner.url, resultPath(claim), runner.resultHeaders(claim, bytes));
+    await upload.write(bytes.subarray(0, 1 + ((n * 97) % (bytes.length - 2))));
+    await until(() => h.spoolFiles().length === 1 || p.capacity.receiving === 1, "receiving");
+    upload.destroy();
+    await until(() => p.capacity.downstream === 0 && p.capacity.receiving === 0, `release ${n}`);
+    assert.deepEqual([h.spoolFiles(), p.capacity.leaked, p.capacity.reservedAttempts], [[], [], 0], `round ${n}`);
+  }
+  assert.equal((await h.admin.job(claim.job.id)).job.state, "running");
+  assert.equal((await runner.result(claim, bytes)).status, 202);
 });

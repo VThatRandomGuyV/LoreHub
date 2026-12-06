@@ -75,6 +75,10 @@ export interface ProcessingHooks {
   beforeCommit?: (jobId: string) => Promise<void> | void;
   /** T6 is committed and the publisher owns the file; the publication has not been sent to the thread. */
   beforePublish?: (jobId: string) => Promise<void> | void;
+  /** A reconciliation batch's reports are read; its decisions have not been applied. */
+  afterReconcileRead?: (jobIds: string[]) => Promise<void> | void;
+  /** The receiving counter has seen every declared byte; the last chunk is not yet written to the spool file. */
+  bodyComplete?: (attemptId: string) => Promise<void> | void;
 }
 
 /** What the result route needs to decide, besides the reservation. */
@@ -218,7 +222,7 @@ export class Processing {
     this.adminTokenPath = adminToken.path;
     this.#adminTokenHash = hashToken(adminToken.token);
     this.spoolDir = spoolDir;
-    this.capacity = new Capacity(spoolDir, options.capacity);
+    this.capacity = new Capacity(spoolDir, options.capacity, options.hooks?.bodyComplete ? { bodyComplete: options.hooks.bodyComplete } : {});
     this.publisher = new Publisher({
       reportsDir: store.root, fault: options.fault ?? null, timeoutMs: options.publisherTimeoutMs,
       log: (fields, message) => options.log("error", fields, message),
@@ -253,7 +257,7 @@ export class Processing {
       // R1 then R0 (one call: R1 is read-only and refuses before R0 runs).
       const publishing = jobs.list().filter(j => j.state === "publishing");
       const observations = new Map<string, PublicationObservation>();
-      for (const job of publishing) observations.set(job.id, observePublication(store, reportKeyOf(job.key)));
+      for (const job of publishing) observations.set(job.id, observePublication(store, reportKeyOf(job.key), job.attempt!.generation));
       const begun = jobs.beginStartup(observations, host);
       if (begun.kind === "refused") {
         const who = begun.owners.map(o => `job ${o.jobId}: ${o.lockPath} names live process ${o.pid}`).join("; ");
@@ -382,7 +386,14 @@ export class Processing {
   revokeRunner(name: string): RunnerRecord | null {
     const runner = this.jobs.revokeRunner(name);
     this.refreshRunners();
+    // A waiting claim of this runner looks again now, sees the revocation and ends (F056).
+    if (runner) this.#wake();
     return runner;
+  }
+
+  /** Whether this runner record is still registered and not revoked (checked before every claim). */
+  isActive(runner: RunnerRecord): boolean {
+    return this.#runnersByHash.get(runner.tokenHash)?.id === runner.id;
   }
 
   // ---------------------------------------------------------------- claims (section 7)
@@ -398,15 +409,25 @@ export class Processing {
     this.#wake();
   }
 
+  /**
+   * Waits for a wake-up or `ms`. The callback leaves the waiter set however it settles: a timed-out
+   * wait must not stay in the set until the next wake-up (F055: idle polling would grow it).
+   */
   #waitForWork(ms: number): Promise<void> {
     return new Promise(resolve => {
-      const timer = setTimeout(done, ms);
-      function done() {
+      const done = () => {
         clearTimeout(timer);
+        this.#waiters.delete(done);
         resolve();
-      }
+      };
+      const timer = setTimeout(done, ms);
       this.#waiters.add(done);
     });
+  }
+
+  /** Waiting-claim callbacks registered now (tests: bounded by the waiting claims). */
+  get waiterCount(): number {
+    return this.#waiters.size;
   }
 
   /** The runner's scope as the lifecycle needs it: its records' servers that it also says it serves. */
@@ -418,15 +439,19 @@ export class Processing {
   /**
    * One long-polling claim: claims at once if it can, else waits for a wake-up or the tick, up
    * to CLAIM_WAIT_MS. "busy": this runner already has a waiting claim (429). Null: nothing (204).
-   * `gone()` says the client has gone; then nothing is claimed for it.
+   * `gone()` says the client has gone; then nothing is claimed for it. "revoked": the runner was
+   * revoked while its claim waited (F056); it gets no lease (401).
    */
-  async claim(runner: RunnerRecord, info: RunnerInfo, gone: () => boolean, waitMs = CLAIM_WAIT_MS): Promise<{ job: Job; token: string; transition: TransitionResult } | "busy" | null> {
+  async claim(runner: RunnerRecord, info: RunnerInfo, gone: () => boolean, waitMs = CLAIM_WAIT_MS): Promise<{ job: Job; token: string; transition: TransitionResult } | "busy" | "revoked" | null> {
     if (this.#waitingClaims.has(runner.id)) return "busy";
     this.#waitingClaims.add(runner.id);
     try {
       const deadline = Date.now() + waitMs;
       for (;;) {
         if (gone() || this.#closed) return null;
+        // Authenticated when the request arrived; the registration is checked again right before
+        // each claim, in the same synchronous step as the claim's transaction.
+        if (!this.isActive(runner)) return "revoked";
         const claimed = this.jobs.claim(info, { lockExists: key => existsSync(lockPathOf(this.store, reportKeyOf(key))) });
         if (claimed) return claimed;
         const left = deadline - Date.now();
@@ -515,6 +540,15 @@ export class Processing {
         return;
       }
       hit(this.#options.fault ?? null, "P4");
+      if (!outcome.cleanup.ok) {
+        // F053: G's lock or other files are not durably gone. P5 would end `publishing` and with it
+        // the job's ownership of those files; recovery removes them first (or the job stays
+        // `publishing` for the next start). A publication that happened stays published: report G
+        // valid decides recovery first.
+        this.#options.log("error", { jobId: job.id, event: outcome.event, error: outcome.cleanup.error }, "publication's cleanup failed; recovering the job");
+        await this.recoverInProcess(job.id);
+        return;
+      }
       if ("detail" in outcome) this.#options.log("warn", { jobId: job.id, event: outcome.event, detail: outcome.detail }, "publication did not publish");
       if ("directorySync" in outcome && !outcome.directorySync.ok) {
         this.#options.log("warn", { jobId: job.id, error: outcome.directorySync.error }, "the report was published but its directory could not be synced");
@@ -538,7 +572,7 @@ export class Processing {
     const job = this.jobs.get(jobId);
     if (!job || job.state !== "publishing") return;
     try {
-      const seen = await this.publisher.run<PublicationObservation>({ op: "observe", args: { key: reportKeyOf(job.key) } });
+      const seen = await this.publisher.run<PublicationObservation>({ op: "observe", args: { key: reportKeyOf(job.key), generation: job.attempt!.generation } });
       const plan = planPublicationRecovery(job, seen);
       const done = await this.publisher.run<Performed>({ op: "perform", args: { key: reportKeyOf(job.key), actions: [...plan.decision.actions] } });
       const completion = this.jobs.completeRecovery(plan, done.performed);
@@ -563,9 +597,11 @@ export class Processing {
       for (let i = 0; i < succeeded.length; i += 50) {
         const batch = succeeded.slice(i, i + 50);
         const seen = await this.publisher.run<ReportObservation[]>({ op: "observeReports", args: { keys: batch.map(j => reportKeyOf(j.key)) } });
-        batch.forEach((observed, n) => {
-          const job = this.jobs.get(observed.id);
-          if (!job) return;
+        await this.#options.hooks?.afterReconcileRead?.(batch.map(j => j.id));
+        batch.forEach((job, n) => {
+          // The decision, and so its generation fence, comes from the job as it was when its
+          // report was read (`batch`), not from a re-read: a job republished since then (another
+          // generation) must get RC.stale, not an event built from a stale observation.
           const decision = decideReconciliation(job, seen[n]!);
           if (decision.kind === "invalid") invalid.add(job.id);
           if (decision.kind !== "event") return;
@@ -618,6 +654,7 @@ export class Processing {
       },
       publisher: { pending: this.publisher.pending, busy: this.publisher.busy, starts: this.publisher.starts, failures: this.publisher.failures },
       waitingClaims: this.#waitingClaims.size,
+      waiters: this.#waiters.size,
       tasks: this.#tasks.size,
     };
   }

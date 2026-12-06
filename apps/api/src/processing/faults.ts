@@ -9,7 +9,9 @@
  * - `throw`: the point throws (a publisher bug, or a thread crash when it is in the thread);
  * - `exit`: the thread or process exits at once (`process.exit` inside the publisher thread
  *   ends only the thread);
- * - `hang`: the thread spins without returning (the publisher's 60 s timeout, which tests lower).
+ * - `hang`: the thread spins without returning (the publisher's 60 s timeout, which tests lower);
+ * - `eperm`, `eio`: the point throws a filesystem error with that code, as a failing `unlink` or
+ *   `fsync` would (only at `release` and `release-sync`, the cleanup's filesystem calls).
  *
  * Unset, nothing happens. A fault can only stop or crash the API; it cannot skip a check.
  */
@@ -37,14 +39,18 @@ export type FaultPoint =
   /** Main thread: publication returned (P4 done), before P5 commits. */
   | "P4"
   /** Thread: during a reconciliation or recovery read. */
-  | "observe";
+  | "observe"
+  /** Thread: publication's cleanup removes the lock (or a staging file) of G. */
+  | "release"
+  /** Thread: publication's cleanup syncs a directory. */
+  | "release-sync";
 
-export type FaultAction = "block" | "throw" | "exit" | "hang";
+export type FaultAction = "block" | "throw" | "exit" | "hang" | "eperm" | "eio";
 
 export interface Fault { point: FaultPoint; action: FaultAction }
 
-const POINTS = new Set<FaultPoint>(["received", "validate", "P1", "lock-staged", "lock-linked", "P2", "P3", "renamed", "P4", "observe"]);
-const ACTIONS = new Set<FaultAction>(["block", "throw", "exit", "hang"]);
+const POINTS = new Set<FaultPoint>(["received", "validate", "P1", "lock-staged", "lock-linked", "P2", "P3", "renamed", "P4", "observe", "release", "release-sync"]);
+const ACTIONS = new Set<FaultAction>(["block", "throw", "exit", "hang", "eperm", "eio"]);
 
 export function parseFault(value: string | undefined): Fault | null {
   if (!value) return null;
@@ -77,5 +83,9 @@ export function hit(fault: Fault | null, point: FaultPoint): void {
     // falls through (unreachable)
     case "hang":
       for (;;) { /* spin: only terminate() ends this */ }
+    // falls through (unreachable)
+    case "eperm":
+    case "eio":
+      throw Object.assign(new Error(`${fault.action.toUpperCase()}: injected at ${point}`), { code: fault.action.toUpperCase() });
   }
 }

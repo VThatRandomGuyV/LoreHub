@@ -153,7 +153,11 @@ for its exit, step 15)
     prints the `published` line and a warning, and exits 4. On Windows Node
     can't sync a directory, so that step is skipped.
 15. Always: stop the worker if it is alive, wait for its exit, remove the work
-    directory, then release the lock if it still holds this generation.
+    directory, then release the lock if it still holds this generation. A lock
+    file that can't be read at that point may still be this run's: it is left
+    in place, and the run ends with exit 4 and the lock's path, like a lock
+    that can't be removed. (Before stage 4a, release left such a lock without
+    a message.)
 
 SIGINT and SIGTERM are handled from the lock's acquisition to its release:
 while a worker runs they stop it ("Termination"); before the worker starts

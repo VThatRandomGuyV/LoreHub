@@ -192,6 +192,53 @@ test("A34.5/A34.15: a lock naming a publishing job's G with a live pid of anothe
   void r1;
 });
 
+// ---------------------------------------------------------------- F054: observations are exact, whatever the directory size
+
+/** More entries than the old bounded listing (10,000) looked at; names sort before any generation but 0…. */
+const DECOYS = 10_001;
+const decoyGeneration = (n: number) => `0${n.toString(16).padStart(31, "0")}`;
+/** Writes many small files into one existing directory (no mkdir per file). */
+function decoys(dir: string, name: (n: number) => string, content: (n: number) => string) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (let n = 0; n < DECOYS; n++) writeFileSync(join(dir, name(n)), content(n));
+}
+const fileHash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+test("F054: R1 finds a live G staging file among more than 10,000 other entries of the lock directory; the start is refused and nothing changes", async t => {
+  const p = prepared(t);
+  const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
+  p.defer(() => { live.kill(); });
+  await new Promise(r => live.once("spawn", r));
+  const a = p.publishing(rev(1)), pa = p.paths(rev(1));
+  assert.ok(!a.generation.startsWith("0") || a.generation > decoyGeneration(DECOYS), "G sorts after the decoys (NTFS lists names in order)");
+  const locksDir = join(p.reportsDir, LOCKS_DIR);
+  decoys(locksDir, n => lockStagingName(pa.rk, decoyGeneration(n)), n => lockRecord(decoyGeneration(n)));
+  p.put(pa.staging(a.generation), lockRecord(a.generation, live.pid!)); // an old publisher between stage and link
+  p.close();
+  const state = () => ({ locks: readdirSync(locksDir).sort(), jobs: fileHash(join(p.dataDir, "jobs.db")), staging: fileHash(pa.staging(a.generation)), data: readdirSync(p.dataDir).filter(n => lstatSync(join(p.dataDir, n)).isFile()).sort() });
+  const before = state();
+  await assert.rejects(start(p), (e: Error) => /another LoreHub process seems to be publishing/.test(e.message) && e.message.includes(String(live.pid)));
+  assert.deepEqual(state(), before, "nothing created, removed or changed: the lock directory, the job store, G's staging file");
+});
+
+test("F054: R2 removes G's temporary and staging files among more than 10,000 other entries; every other entry is left", async t => {
+  const p = prepared(t);
+  const a = p.publishing(rev(1)), pa = p.paths(rev(1));
+  decoys(pa.keyDir, n => `1.json.tmp-${decoyGeneration(n)}`, () => "other generation");
+  decoys(join(p.reportsDir, LOCKS_DIR), n => lockStagingName(pa.rk, decoyGeneration(n)), n => lockRecord(decoyGeneration(n)));
+  p.put(pa.temp(a.generation), "partial");
+  p.put(pa.staging(a.generation), lockRecord(a.generation));
+  p.put(pa.lock, lockRecord(a.generation));
+  const { api } = await start(p);
+  const recovered = api.processing!.startup.recovered;
+  assert.deepEqual(recovered.map(r => [r.jobId, r.row, r.actions]), [[a.job.id, "T16", 3]]);
+  assert.equal(existsSync(pa.temp(a.generation)), false);
+  assert.equal(existsSync(pa.staging(a.generation)), false);
+  assert.equal(existsSync(pa.lock), false);
+  assert.equal(readdirSync(pa.keyDir).length, DECOYS, "every other generation's temporary file is left");
+  assert.equal(readdirSync(join(p.reportsDir, LOCKS_DIR)).filter(n => n !== "api-publisher.json").length, DECOYS, "every other staging file is left");
+});
+
 test("A34.13/A34.16: R0 ends every running attempt once: a committed cancel first, then rule E, else interrupted; old tokens get 410 or 409", async t => {
   const p = prepared(t);
   const cancelled = p.running(rev(1));
@@ -261,6 +308,42 @@ test("A34.9: reconciliation: report missing → new cycle; another valid generat
 
 // ---------------------------------------------------------------- two APIs, one store
 
+test("reconciliation fence: an observation made before the job was republished (another generation) changes nothing (RC.stale)", async t => {
+  let during: (() => Promise<void>) | null = null;
+  let failure: unknown = null;
+  const h = await harness(t, { processing: { hooks: { afterReconcileRead: async () => {
+    const step = during;
+    during = null;
+    try { await step?.(); } catch (e) { failure = e; }
+  } } } });
+  const p = h.api.processing!;
+  const runner = await h.admin.addRunner();
+  const job = await h.admin.enqueue();
+  const first = await runner.claim();
+  assert.equal((await runner.result(first, resultFor(first))).status, 202);
+  await p.idle();
+  const reportPath = join(h.reportsDir, ...keyDirSegments({ ...first.job.key }), "1.json");
+  rmSync(reportPath); // report G1 missing: what the periodic reconciliation will read
+  // Between that read and its decisions: the job is replaced and republished as G2.
+  let second!: Awaited<ReturnType<FakeRunner["claim"]>>;
+  during = async () => {
+    const replaced = await h.admin.call("POST", `/admin/v1/jobs/${job.id}/replace`);
+    assert.equal(replaced.status, 200, replaced.text);
+    second = await runner.claim();
+    assert.equal((await runner.result(second, resultFor(second))).status, 202);
+    await p.idle();
+    assert.equal((await h.admin.job(job.id)).job.publishedGeneration, second.generation);
+  };
+  const changed = await p.reconcile();
+  if (failure) throw failure;
+  assert.equal(during, null, "the interleaving ran");
+  assert.deepEqual(changed, [], "the stale observation (G1 missing) is fenced on G1: nothing changes");
+  const after = await h.admin.job(job.id);
+  assert.deepEqual([after.job.state, after.job.publishedGeneration], ["succeeded", second.generation]);
+  assert.ok(!after.history.some((e: { row: string }) => e.row.startsWith("RC.")), "no reconciliation row");
+  assert.equal(JSON.parse(readFileSync(reportPath, "utf8")).generation, second.generation, "report G2 untouched");
+});
+
 test("A34.8: a second API on another data directory but the same report store refuses to start", async t => {
   const h = await harness(t);
   const otherData = join(h.dir, "other-data");
@@ -327,6 +410,29 @@ test("A35.6: the publisher thread exits at P3 (temp G and lock G) or after the r
     assert.deepEqual(files, expected === "succeeded" ? ["1.json"] : [], `${point}: no temporary file; the report only if renamed`);
     if (expected === "succeeded") assert.equal(sha256(readFileSync(join(keyDir, "1.json"))), sha256(bytes));
     assert.ok(h.api.processing!.publisher.starts >= 2, `${point}: a new thread after the exit`);
+    await h.api.stop();
+  }
+});
+
+test("F053: after the rename, the lock's removal (EPERM) or its directory sync (EIO) fails: P5 is not committed; in-process recovery ends the job succeeded with lock G removed", async t => {
+  for (const point of ["release", "release-sync"] as const) {
+    const action = point === "release" ? "eperm" : "eio";
+    const h = await harness(t, { processing: { fault: { point, action } }, logLevel: "silent" });
+    const runner = await h.admin.addRunner();
+    await h.admin.enqueue();
+    const c = await runner.claim();
+    const bytes = resultFor(c);
+    assert.equal((await runner.result(c, bytes)).status, 202, point);
+    await h.api.processing!.idle();
+    const { job, history } = await h.admin.job(c.job.id);
+    assert.equal(job.state, "succeeded", point);
+    assert.equal(job.publishedGeneration, c.generation);
+    const rows = history.map((e: { row: string }) => e.row);
+    assert.deepEqual(rows, ["T1", "T3", "T6", "T11"], `${point}: one publication event, committed by recovery (not a deferral)`);
+    assert.ok(!rows.includes("T13") && !rows.includes("T14"), "never a deferral");
+    assert.deepEqual(readdirSync(join(h.reportsDir, LOCKS_DIR)), ["api-publisher.json"], `${point}: lock G removed by recovery`);
+    assert.equal(sha256(readFileSync(join(h.reportsDir, ...keyDirSegments(reportKeyOf(job.key)), "1.json"))), sha256(bytes));
+    assert.equal(h.api.processing!.stuck.size, 0);
     await h.api.stop();
   }
 });

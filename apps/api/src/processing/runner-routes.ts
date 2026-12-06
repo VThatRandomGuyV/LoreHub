@@ -144,6 +144,7 @@ export function buildRunnerListener(processing: Processing, options: RunnerListe
     const gone = () => closed || req.socket.destroyed;
     const claimed = await processing.claim(runner, info, gone, options.claimWaitMs);
     if (claimed === "busy") return refuse(reply, 429, "claim_waiting", "this runner already has a claim waiting", { retryAfter: 1 });
+    if (claimed === "revoked") return refuse(reply, 401, "unauthorized", "a valid runner token is required", { close: true });
     if (claimed === null) return reply.code(204).send();
     const job = claimed.job, attempt = job.attempt!;
     return reply.code(200).type("application/json; charset=utf-8").send({

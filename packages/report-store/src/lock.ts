@@ -21,7 +21,7 @@
  */
 import { closeSync, fsyncSync, linkSync, openSync, rmSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { LOCKS_DIR, checkGeneration, checkKey, isGeneration, lockFileName, type ReportKey } from "./key.ts";
 import { readBounded, type ReportStore } from "./store.ts";
 
@@ -187,16 +187,48 @@ export class KeyLock {
   }
 
   /**
-   * Removes the lock file if it still holds this generation. Returns whether it did. A lock
-   * file that now holds another generation (or can't be read) is left alone.
+   * Removes the lock file if it still holds this generation, and this run's staging name if it
+   * was left behind (`stagingLeft`). Returns true when it removed the lock, false when the lock
+   * file is gone or holds another generation (then it is not ours: left alone).
+   *
+   * Throws, and leaves the lock owned by this run (a later `release` tries again), when the lock
+   * file can't be read (fail closed: it may still be ours) or removed. With `syncDirectory`, the
+   * lock directory is synced after the removals and a failed sync throws too: the lock is then
+   * gone but its removal is not durable, and the caller must not treat the cleanup as done
+   * (the API keeps the job `publishing` for recovery). Without it (the CLI) nothing is synced.
    */
-  release(): boolean {
+  release(options: LockReleaseOptions = {}): boolean {
     if (this.released) return false;
-    this.released = true;
+    const remove = options.remove ?? ((path: string) => rmSync(path, { force: true }));
     const current = readLock(this.path);
-    if (typeof current !== "object" || current.generation !== this.generation) return false;
-    rmSync(this.path, { force: true });
+    if (current === "unreadable") throw new LockReleaseError(this.path, "the lock file can't be read; it was left in place");
+    if (current === "missing" || current.generation !== this.generation) {
+      this.released = true;
+      return false;
+    }
+    if (this.stagingLeft !== null) remove(this.stagingLeft);
+    remove(this.path);
+    this.released = true;
+    options.syncDirectory?.(dirname(this.path));
     return true;
+  }
+}
+
+/** Options of `KeyLock.release`. */
+export interface LockReleaseOptions {
+  /** Makes the removals durable; throws on failure (the API passes a POSIX directory fsync). */
+  syncDirectory?: (dir: string) => void;
+  /** Tests only: replaces the file removal, to inject a filesystem error. */
+  remove?: (path: string) => void;
+}
+
+/** The lock could not be released: it is left in place, still this run's. */
+export class LockReleaseError extends Error {
+  readonly path: string;
+  constructor(path: string, message: string) {
+    super(`${message}: ${path}`);
+    this.name = "LockReleaseError";
+    this.path = path;
   }
 }
 

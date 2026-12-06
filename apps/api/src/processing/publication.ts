@@ -23,9 +23,9 @@ import { closeSync, constants, fsyncSync, lstatSync, openSync, opendirSync, rmSy
 import { join } from "node:path";
 import { reportKeyOf, type JobKey, type LockObservation, type LockStagingObservation, type PublicationObservation, type RecoveryAction, type ReportObservation, type ResultVerdict, type ValidationCode } from "@lorehub/jobs";
 import {
-  KeyLock, LOCKS_DIR, LockHeldError, LockUnsupportedError, MAX_STORED_BYTES, PUBLISHER_FILE, ReportExistsError, ReportStore, StoreError, WORK_DIR,
-  findForbidden, isReportKey, keyDirSegments, lockFileName, lockStagingGeneration, lockStagingName, publishReport, readBounded, readLock,
-  reportFileName, validateStoredReport, type LockEnvironment, type LockHooks, type ReportKey, type StoredReport,
+  KeyLock, LOCKS_DIR, LockHeldError, LockReleaseError, LockUnsupportedError, MAX_STORED_BYTES, PUBLISHER_FILE, ReportExistsError, ReportStore, StoreError, WORK_DIR,
+  findForbidden, isReportKey, keyDirSegments, lockFileName, lockStagingName, publishReport, readBounded, readLock,
+  reportFileName, validateStoredReport, type LockEnvironment, type LockHooks, type PublishResult, type ReportKey, type StoredReport,
 } from "@lorehub/report-store";
 
 const POSIX = process.platform !== "win32";
@@ -132,29 +132,26 @@ function temporaryPrefix(key: ReportKey): string {
   return `${reportFileName(key)}.tmp-`;
 }
 
-/** Everything recovery needs to know about one key (section 10.3). Read-only. */
-export function observePublication(store: ReportStore, key: ReportKey): PublicationObservation {
+/**
+ * Everything recovery needs to know about one key and one generation G (section 10.3).
+ * Read-only. G's temporary and lock staging files are looked up by their exact names, never by
+ * listing a directory: a listing is bounded and could miss them in a large directory (F054).
+ * Only G's files enter the decisions (R1, R2), so `temporaries` and `lockStaging` hold at most
+ * G's. A filesystem error other than "not found" throws: the caller then changes nothing.
+ */
+export function observePublication(store: ReportStore, key: ReportKey, generation: string): PublicationObservation {
   const report = observeReport(store, key);
   const lockPath = lockPathOf(store, key);
-  const locksDir = store.checkExisting([LOCKS_DIR]);
-  const lock = locksDir === join(store.root, LOCKS_DIR) ? observeLock(lockPath) : { kind: "missing" as const };
+  const locksDir = join(store.root, LOCKS_DIR);
+  const hasLocks = store.checkExisting([LOCKS_DIR]) === locksDir;
+  const lock = hasLocks ? observeLock(lockPath) : { kind: "missing" as const };
   const temporaries: string[] = [];
   const keyDir = keyDirOf(store, key);
-  if (store.checkExisting(keyDirSegments(key)) === keyDir) {
-    const prefix = temporaryPrefix(key);
-    for (const name of entries(keyDir).names) {
-      const generation = name.startsWith(prefix) ? name.slice(prefix.length) : "";
-      if (/^[0-9a-f]{32}$/.test(generation)) temporaries.push(generation);
-    }
-  }
+  if (store.checkExisting(keyDirSegments(key)) === keyDir && lstatOrNull(join(keyDir, `${temporaryPrefix(key)}${generation}`)) !== null) temporaries.push(generation);
   const lockStaging: LockStagingObservation[] = [];
-  if (locksDir === join(store.root, LOCKS_DIR)) {
-    for (const name of entries(locksDir).names) {
-      const generation = lockStagingGeneration(key, name);
-      if (generation) lockStaging.push({ generation, path: join(locksDir, name), lock: observeLock(join(locksDir, name)) });
-    }
-  }
-  return { report, lock, lockPath, temporaries: temporaries.sort(), lockStaging };
+  const stagingPath = join(locksDir, lockStagingName(key, generation));
+  if (hasLocks && lstatOrNull(stagingPath) !== null) lockStaging.push({ generation, path: stagingPath, lock: observeLock(stagingPath) });
+  return { report, lock, lockPath, temporaries, lockStaging };
 }
 
 // ---------------------------------------------------------------- recovery actions
@@ -174,13 +171,18 @@ function lstatOrNull(path: string) {
   }
 }
 
-/** Removes `path` (a regular file) and syncs its directory. A missing file counts as removed. */
-function removeFile(path: string, dir: string): void {
+/**
+ * Removes `path` (a regular file) and syncs its directory. A missing file counts as removed, but
+ * the directory is synced anyway: an earlier attempt may have removed it and then failed to sync
+ * (F053), and only a successful sync makes the removal durable.
+ */
+function removeFile(path: string, dir: string, sync: (dir: string) => void): void {
   const st = lstatOrNull(path);
-  if (st === null) return;
-  if (!st.isFile()) throw new Error(`not a regular file, left in place: ${path}`);
-  rmSync(path);
-  syncDirectory(dir);
+  if (st !== null) {
+    if (!st.isFile()) throw new Error(`not a regular file, left in place: ${path}`);
+    rmSync(path);
+  }
+  sync(dir);
 }
 
 /**
@@ -188,7 +190,7 @@ function removeFile(path: string, dir: string): void {
  * generation (the ownership check). Stops at the first action it cannot perform; the caller
  * then commits nothing (`completeRecovery` sees fewer actions than planned).
  */
-export function performActions(store: ReportStore, key: ReportKey, actions: readonly RecoveryAction[]): Performed {
+export function performActions(store: ReportStore, key: ReportKey, actions: readonly RecoveryAction[], sync: (dir: string) => void = syncDirectory): Performed {
   const performed: RecoveryAction[] = [];
   try {
     rootOrThrow(store);
@@ -196,7 +198,7 @@ export function performActions(store: ReportStore, key: ReportKey, actions: read
       switch (action.kind) {
         case "remove_temporary": {
           const dir = keyDirOf(store, key);
-          if (store.checkExisting(keyDirSegments(key)) === dir) removeFile(join(dir, `${temporaryPrefix(key)}${action.generation}`), dir);
+          if (store.checkExisting(keyDirSegments(key)) === dir) removeFile(join(dir, `${temporaryPrefix(key)}${action.generation}`), dir, sync);
           break;
         }
         case "remove_lock_staging": {
@@ -206,7 +208,7 @@ export function performActions(store: ReportStore, key: ReportKey, actions: read
           if (store.checkExisting([LOCKS_DIR]) !== dir) break;
           const record = readLock(expected);
           if (typeof record === "object" && record.generation !== action.generation) throw new Error(`the staging file now names another generation, left in place: ${expected}`);
-          removeFile(expected, dir);
+          removeFile(expected, dir, sync);
           break;
         }
         case "remove_lock": {
@@ -214,9 +216,10 @@ export function performActions(store: ReportStore, key: ReportKey, actions: read
           if (action.lockPath !== lockPathOf(store, key)) throw new Error(`not this key's lock: ${action.lockPath}`);
           if (store.checkExisting([LOCKS_DIR]) !== dir) break;
           const record = readLock(action.lockPath);
-          if (record === "missing") break;
-          if (record === "unreadable" || record.generation !== action.generation) throw new Error(`the lock no longer names generation ${action.generation}, left in place: ${action.lockPath}`);
-          removeFile(action.lockPath, dir);
+          if (record !== "missing" && (record === "unreadable" || record.generation !== action.generation)) {
+            throw new Error(`the lock no longer names generation ${action.generation}, left in place: ${action.lockPath}`);
+          }
+          removeFile(action.lockPath, dir, sync); // missing: synced anyway (an earlier removal may not be durable)
           break;
         }
       }
@@ -286,37 +289,84 @@ export interface PublishInput {
   env: LockEnvironment;
 }
 
-/** Test fault points inside publication (section 10.1's P2 and P3). */
+/** Test fault points inside publication (section 10.1's P2 and P3), and test-only filesystem seams. */
 export interface PublishHooks {
   lock?: LockHooks;
   /** P2: the lock is held, nothing published yet. */
   afterLock?: () => void;
   /** P3, before the rename: the temporary file G is complete. */
   afterTemporary?: (temporary: string) => void;
-  /** P3, after the rename, before the lock is released. */
+  /** P3, after the rename, before the cleanup (lock release). */
   afterRename?: () => void;
+  /** Tests only: replaces the lock and staging file removal (inject a filesystem error). */
+  remove?: (path: string) => void;
+  /** Tests only: replaces the directory sync of the cleanup (inject a filesystem error). */
+  syncDirectory?: (dir: string) => void;
 }
 
-/** The event P5 commits, with what the log needs. */
+/**
+ * Whether G's files other than the report are durably gone: the lock released (or not ours any
+ * more), no staging or temporary file of G left, their directories synced (POSIX). Only then may
+ * P5 end `publishing`; otherwise the job stays `publishing` and recovery, which owns G's files
+ * while it does, removes them (F053).
+ */
+export type Cleanup = { ok: true } | { ok: false; error: string };
+
+/** The event P5 commits, with what the log needs, and the cleanup that must be ok before it is committed. */
 export type PublishOutcome =
-  | { event: { kind: "published"; generation: string }; directorySync: { ok: true } | { ok: false; error: string }; lockReleased: boolean }
-  | { event: { kind: "kept_existing"; generation: string } }
-  | { event: { kind: "deferred"; code: "store_locked" | "store_busy" }; detail: string }
-  | { event: { kind: "publication_refused"; code: "store_error" | "store_conflict" }; detail: string };
+  | { event: { kind: "published"; generation: string }; directorySync: { ok: true } | { ok: false; error: string }; cleanup: Cleanup }
+  | { event: { kind: "kept_existing"; generation: string }; cleanup: Cleanup }
+  | { event: { kind: "deferred"; code: "store_locked" | "store_busy" }; detail: string; cleanup: Cleanup }
+  | { event: { kind: "publication_refused"; code: "store_error" | "store_conflict" }; detail: string; cleanup: Cleanup };
+
+/** The lock file stopped naming G before the rename (removed or replaced by someone else). */
+class LockLostError extends Error {}
+
+const isStoreFailure = (e: unknown) => e instanceof StoreError || e instanceof LockReleaseError || e instanceof StoreUnavailableError || errno(e) !== undefined;
+const describe = (e: unknown) => errno(e) ? `${errno(e)}: ${(e as Error).message}` : (e as Error).message;
+
+/**
+ * After G's lock is released (or was never taken): G's staging and temporary files must be
+ * absent, and their directories are synced so that the removals survive a power loss. The key
+ * directory is not synced again after a publication: `publishReport` did, and reports a failure
+ * of that sync as a warning (the approved contract).
+ */
+function settle(store: ReportStore, key: ReportKey, generation: string, sync: (dir: string) => void, syncKeyDir: boolean): Cleanup {
+  try {
+    rootOrThrow(store);
+    const locksDir = join(store.root, LOCKS_DIR);
+    const keyDir = keyDirOf(store, key);
+    const hasLocks = store.checkExisting([LOCKS_DIR]) === locksDir;
+    const hasKeyDir = store.checkExisting(keyDirSegments(key)) === keyDir;
+    if (hasLocks && lstatOrNull(join(locksDir, lockStagingName(key, generation))) !== null) return { ok: false, error: `the lock staging file of generation ${generation} is still there` };
+    if (hasKeyDir && lstatOrNull(join(keyDir, `${temporaryPrefix(key)}${generation}`)) !== null) return { ok: false, error: `the temporary file of generation ${generation} is still there` };
+    if (hasLocks) sync(locksDir);
+    if (hasKeyDir && syncKeyDir) sync(keyDir);
+    return { ok: true };
+  } catch (e) {
+    if (isStoreFailure(e)) return { ok: false, error: describe(e) };
+    throw e;
+  }
+}
 
 /**
  * P2–P4: takes the key's lock for the generation, decides under it (section 10.2), publishes,
- * releases the lock only while it still names the generation. Never throws for a store
- * problem: every outcome is an event for P5. A bug (or the thread's death) leaves the files as
- * they are, for recovery.
+ * then cleans up: releases the lock only while it still names the generation, checks that no
+ * other file of G is left and syncs the directories. Never throws for a store problem: every
+ * outcome is an event for P5 plus the cleanup's verdict. A bug, an injected fault or the thread's
+ * death leaves the files as they are, for recovery.
+ *
+ * The rename is the point of no return: once it happened the outcome is `published`, whatever
+ * the cleanup does; a failed cleanup never turns it into a deferral or a refusal (F053).
  */
 export async function publishResult(store: ReportStore, input: PublishInput, hooks: PublishHooks = {}): Promise<PublishOutcome> {
   const key = reportKeyOf(input.key);
+  const sync = hooks.syncDirectory ?? syncDirectory;
   const read = readBounded(input.spoolPath, MAX_STORED_BYTES);
-  if (read.kind !== "ok") return { event: { kind: "publication_refused", code: "store_error" }, detail: `the accepted result could not be read again: ${read.kind}` };
+  if (read.kind !== "ok") return { event: { kind: "publication_refused", code: "store_error" }, detail: `the accepted result could not be read again: ${read.kind}`, cleanup: { ok: true } };
   const bytes = read.bytes;
   if (createHash("sha256").update(bytes).digest("hex") !== input.digest) {
-    return { event: { kind: "publication_refused", code: "store_error" }, detail: "the accepted result changed on disk" };
+    return { event: { kind: "publication_refused", code: "store_error" }, detail: "the accepted result changed on disk", cleanup: { ok: true } };
   }
 
   let lock: KeyLock;
@@ -324,58 +374,75 @@ export async function publishResult(store: ReportStore, input: PublishInput, hoo
     rootOrThrow(store);
     lock = KeyLock.acquire(store, key, input.generation, input.env, hooks.lock ?? {});
   } catch (e) {
-    if (e instanceof LockHeldError) return { event: { kind: "deferred", code: "store_locked" }, detail: e.message };
+    // Not taken: acquire removed its staging file G; settle checks that and makes it durable.
+    if (e instanceof LockHeldError) return { event: { kind: "deferred", code: "store_locked" }, detail: e.message, cleanup: settle(store, key, input.generation, sync, false) };
+    if (!(e instanceof LockUnsupportedError || isStoreFailure(e))) throw e;
     const detail = e instanceof LockUnsupportedError || e instanceof StoreError || e instanceof StoreUnavailableError ? e.message : `the key lock could not be taken: ${errno(e) ?? (e as Error).message}`;
-    if (errno(e) === undefined && !(e instanceof LockUnsupportedError || e instanceof StoreError || e instanceof StoreUnavailableError)) throw e;
-    return { event: { kind: "publication_refused", code: "store_error" }, detail };
+    return { event: { kind: "publication_refused", code: "store_error" }, detail, cleanup: settle(store, key, input.generation, sync, false) };
   }
   hooks.afterLock?.();
 
-  let released = false;
+  /** Releases the lock (only while it names G), then settles G's other files. */
+  const cleanup = (syncKeyDir: boolean): Cleanup => {
+    try {
+      lock.release({ syncDirectory: sync, ...(hooks.remove && { remove: hooks.remove }) });
+    } catch (e) {
+      if (isStoreFailure(e)) return { ok: false, error: `the lock could not be released: ${describe(e)}` };
+      throw e;
+    }
+    return settle(store, key, input.generation, sync, syncKeyDir);
+  };
+
+  // Section 10.2, under the lock: the existing report decides, read with the reader's rules.
+  let replace = false;
+  let exists: boolean;
   try {
-    // Section 10.2, under the lock: the existing report decides, read with the reader's rules.
-    let replace = false;
-    let exists: boolean;
-    try {
-      exists = store.reportExists(key);
-    } catch (e) {
-      if (e instanceof StoreError || errno(e) !== undefined) return { event: { kind: "publication_refused", code: "store_conflict" }, detail: (e as Error).message };
-      throw e;
-    }
-    if (exists) {
-      const existing = observeReport(store, key);
-      if (existing.kind === "missing") {
-        exists = false; // removed since the check: publish as new
-      } else if (existing.kind === "invalid") {
-        return { event: { kind: "publication_refused", code: "store_conflict" }, detail: "an existing report is unreadable or invalid; it was left untouched" };
-      } else if (!input.replace || existing.generation !== input.replaceGeneration) {
-        return { event: { kind: "kept_existing", generation: existing.generation } };
-      } else {
-        replace = true;
-      }
-    }
-    try {
-      const result = await publishReport(store, key, input.generation, bytes, { replace, ...(hooks.afterTemporary && { afterTemporary: hooks.afterTemporary }) });
-      hooks.afterRename?.();
-      released = lock.release(); // P4
-      return { event: { kind: "published", generation: input.generation }, directorySync: result.directorySync, lockReleased: released };
-    } catch (e) {
-      if (e instanceof ReportExistsError) {
-        // Only a writer that ignores the lock gets here.
-        const now = observeReport(store, key);
-        return now.kind === "valid"
-          ? { event: { kind: "kept_existing", generation: now.generation } }
-          : { event: { kind: "publication_refused", code: "store_conflict" }, detail: "a report appeared without the key lock and is not valid" };
-      }
-      if (errno(e) === "EPERM" || errno(e) === "EBUSY") return { event: { kind: "deferred", code: "store_busy" }, detail: `the old report is held open (${errno(e)})` };
-      if (e instanceof StoreError || errno(e) !== undefined) return { event: { kind: "publication_refused", code: "store_error" }, detail: errno(e) ?? (e as Error).message };
-      throw e;
-    }
-  } finally {
-    // P4 for every other outcome: nothing of G is left but the lock. Released only while it names G.
-    // (A thread that dies before this leaves the lock to recovery, which removes it only while it names G.)
-    if (!released) lock.release();
+    exists = store.reportExists(key);
+  } catch (e) {
+    if (!isStoreFailure(e)) throw e;
+    return { event: { kind: "publication_refused", code: "store_conflict" }, detail: (e as Error).message, cleanup: cleanup(false) };
   }
+  if (exists) {
+    const existing = observeReport(store, key);
+    if (existing.kind === "missing") {
+      exists = false; // removed since the check: publish as new
+    } else if (existing.kind === "invalid") {
+      return { event: { kind: "publication_refused", code: "store_conflict" }, detail: "an existing report is unreadable or invalid; it was left untouched", cleanup: cleanup(false) };
+    } else if (!input.replace || existing.generation !== input.replaceGeneration) {
+      return { event: { kind: "kept_existing", generation: existing.generation }, cleanup: cleanup(false) };
+    } else {
+      replace = true;
+    }
+  }
+
+  let published: PublishResult;
+  try {
+    published = await publishReport(store, key, input.generation, bytes, {
+      replace,
+      afterTemporary: temporary => {
+        hooks.afterTemporary?.(temporary);
+        // The ownership check right before the rename, under the trusted-directory contract: the
+        // lock file must still name G (an operator or another writer may have removed it).
+        if (!lock.isHeld()) throw new LockLostError(`the key lock no longer names generation ${input.generation}: ${lock.path}`);
+      },
+    });
+  } catch (e) {
+    // Before the rename: nothing was published; publishReport removed the temporary file G.
+    if (e instanceof LockLostError) return { event: { kind: "deferred", code: "store_locked" }, detail: e.message, cleanup: cleanup(true) };
+    if (e instanceof ReportExistsError) {
+      // Only a writer that ignores the lock gets here.
+      const now = observeReport(store, key);
+      return now.kind === "valid"
+        ? { event: { kind: "kept_existing", generation: now.generation }, cleanup: cleanup(true) }
+        : { event: { kind: "publication_refused", code: "store_conflict" }, detail: "a report appeared without the key lock and is not valid", cleanup: cleanup(true) };
+    }
+    if (errno(e) === "EPERM" || errno(e) === "EBUSY") return { event: { kind: "deferred", code: "store_busy" }, detail: `the old report is held open (${errno(e)})`, cleanup: cleanup(true) };
+    if (isStoreFailure(e)) return { event: { kind: "publication_refused", code: "store_error" }, detail: errno(e) ?? (e as Error).message, cleanup: cleanup(true) };
+    throw e;
+  }
+  // After the rename: published, whatever happens next.
+  hooks.afterRename?.();
+  return { event: { kind: "published", generation: input.generation }, directorySync: published.directorySync, cleanup: cleanup(false) };
 }
 
 // ---------------------------------------------------------------- admin status (section 10.3: listed, never removed)

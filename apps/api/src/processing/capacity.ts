@@ -9,7 +9,7 @@
  *
  * | Phase | Owner | Ends |
  * |---|---|---|
- * | `receiving` | the request | body complete → `received`; the request ends first → file removed, all released |
+ * | `receiving` | the request | body complete and its file closed → `received`; the request ends first → file removed after its writer closed, all released |
  * | `received` | the attempt's reservation, not the connection | T6 → `publisher` (`handOver`, same synchronous step as the commit); otherwise `release` |
  * | `publisher` | the publisher | `release` after P5 or recovery |
  *
@@ -19,7 +19,7 @@
  * its bytes reserved (the spool never holds more than is reserved).
  */
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, createWriteStream, openSync, rmSync } from "node:fs";
+import { closeSync, createWriteStream, openSync, rmSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -35,6 +35,11 @@ export interface CapacityLimits {
 
 export const CAPACITY_LIMITS: Readonly<CapacityLimits> = Object.freeze({ uploadSlots: 1, downstreamSlots: 2, maxSpoolBytes: 48 * 1024 * 1024 });
 
+/** Tests only: hold the last chunk of a body after it was counted, before it is written. */
+export interface CapacityHooks {
+  bodyComplete?: (attemptId: string) => Promise<void> | void;
+}
+
 export type Phase = "receiving" | "received" | "publisher" | "released" | "leaked";
 
 export class Reservation {
@@ -44,6 +49,11 @@ export class Reservation {
   readonly spoolPath: string;
   #phase: Phase = "receiving";
   #capacity: Capacity;
+  /** `receive` is running (its pipeline, or the writer's close). */
+  #receiving = false;
+  #abortRequested = false;
+  #count = 0;
+  #body: Readable | null = null;
   /** SHA-256 of the received bytes, once complete. */
   digest: string | null = null;
 
@@ -63,24 +73,41 @@ export class Reservation {
    * Streams the body into this request's own spool file (created exclusively, 0600), counting
    * bytes and hashing as it goes; nothing is buffered. True when exactly `bytes` arrived (the
    * reservation is then `received` and the receiving slot is free); false when the body ended
-   * early, was too long, or the connection failed (the file is removed and everything released).
+   * early, was too long, the connection failed or the request was aborted (the file is removed
+   * and everything released).
+   *
+   * F057: the file is only ever removed here, after the pipeline has settled and the file's
+   * writer has closed; an abort while receiving only asks for it (`abortReceiving`). Once every
+   * declared byte has arrived, an abort changes nothing: the input is complete and is decided.
    */
   async receive(body: Readable): Promise<boolean> {
-    if (this.#phase !== "receiving") throw new Error(`receive in phase ${this.#phase}`);
+    if (this.#phase !== "receiving" || this.#receiving) return false;
+    if (this.#abortRequested) {
+      this.#finishAborted();
+      return false;
+    }
+    this.#receiving = true;
+    this.#body = body;
     const hash = createHash("sha256");
-    let count = 0;
     const limit = this.bytes;
+    const reservation = this;
+    const bodyComplete = this.#capacity.hooks.bodyComplete;
     const counter = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
-        count += chunk.length;
-        if (count > limit) return callback(new Error("more bytes than Content-Length"));
+        reservation.#count += chunk.length;
+        if (reservation.#count > limit) return callback(new Error("more bytes than Content-Length"));
         hash.update(chunk);
+        if (reservation.#count === limit && bodyComplete) {
+          Promise.resolve(bodyComplete(reservation.attemptId)).then(() => callback(null, chunk), callback);
+          return;
+        }
         callback(null, chunk);
       },
     });
+    let ok = false;
+    let out: WriteStream | null = null;
     try {
       const fd = openSync(this.spoolPath, "wx", 0o600);
-      let out;
       try {
         out = createWriteStream("", { fd, autoClose: true });
       } catch (e) {
@@ -88,12 +115,16 @@ export class Reservation {
         throw e;
       }
       await pipeline(body, counter, out);
+      ok = true;
     } catch {
-      this.abortReceiving();
-      return false;
+      ok = false;
     }
-    if (count !== this.bytes || this.#phase !== "receiving") {
-      this.abortReceiving();
+    // The writer's descriptor must be closed before the file is validated or removed.
+    if (out !== null && !out.closed) await new Promise<void>(resolve => out!.once("close", () => resolve()));
+    this.#receiving = false;
+    this.#body = null;
+    if (!ok || this.#count !== this.bytes) {
+      this.#finishAborted();
       return false;
     }
     this.digest = hash.digest("hex");
@@ -102,13 +133,31 @@ export class Reservation {
     return true;
   }
 
-  /** The request ended before its body was complete: remove the file, release everything. Only while `receiving`. */
+  /**
+   * The request ended (or will end) before its body was complete. While `receive` runs, this only
+   * asks it to stop (the body stream is destroyed) and `receive` removes the file once its writer
+   * has closed; before `receive` started, it releases at once (no file exists). Ignored once every
+   * declared byte has arrived, and in any later phase. True when it ended or will end the upload.
+   */
   abortReceiving(): boolean {
-    if (this.#phase !== "receiving") return false;
+    if (this.#phase !== "receiving" || this.#abortRequested) return false;
+    if (this.#receiving) {
+      if (this.#count === this.bytes) return false; // complete: a disconnect no longer matters
+      this.#abortRequested = true;
+      this.#body?.destroy(new Error("the request ended before its body was complete"));
+      return true;
+    }
+    this.#abortRequested = true;
+    this.#finishAborted();
+    return true;
+  }
+
+  /** Ends a receiving reservation that did not complete: the file (if any) is removed, everything released. */
+  #finishAborted(): void {
+    if (this.#phase !== "receiving") return;
     this.#capacity.receiving--;
     this.#capacity.endAttempt(this);
     this.#remove();
-    return true;
   }
 
   /**
@@ -158,10 +207,13 @@ export class Capacity {
   readonly #attempts = new Map<string, Reservation>();
   /** Highest values seen (tests assert the bounds held throughout). */
   readonly peak = { receiving: 0, downstream: 0, bytes: 0 };
+  /** Tests only. */
+  readonly hooks: CapacityHooks;
 
-  constructor(spoolDir: string, limits: Partial<CapacityLimits> = {}) {
+  constructor(spoolDir: string, limits: Partial<CapacityLimits> = {}, hooks: CapacityHooks = {}) {
     this.spoolDir = spoolDir;
     this.limits = { ...CAPACITY_LIMITS, ...limits };
+    this.hooks = hooks;
   }
 
   /** Whether a request of this attempt holds its reservation (section 9: `result_in_progress`). */

@@ -133,6 +133,8 @@ Turning processing on also changes the browser listener whether or not a runner 
    | No job for it | Ignored (discovery is stage 7) | — |
 
    Reconciliation never deletes or rewrites a report (A34.9). This covers a power loss that undid a rename, and a job store restored from a backup (A34.11).
+
+   **Fence.** Periodic reconciliation reads a batch of jobs, then the reports through the thread, then commits. Its decision is made from the job as it was read with the batch, and the event is fenced on that job's generation. Suppose the job is replaced and republished between the read and the commit (for example, a publication at G2 after the read saw a missing report of G1). The event is then refused as stale, and nothing changes. A later pass sees the new state.
 8. **Spool and admin token.** The spool directory is created 0700 and its `.part` files are removed (no upload survives a start). Then the admin token is loaded or created. On POSIX, a token file readable by group or other, or owned by another user, refuses the start.
 
 Afterwards `start()` starts the publisher thread and two timers:
@@ -154,7 +156,11 @@ Only then do the browser, runner and admin listeners open, in that order. `stop(
 **Runner tokens:**
 - 64 hex characters, made by `runner add` and shown once.
 - Only their SHA-256 is stored.
-- Revocation takes effect at once and is never undone.
+- Revocation takes effect at once and is never undone. What it does to a runner's requests:
+  - **New requests** (claim, heartbeat, failure, result) answer 401.
+  - **A claim already waiting** is woken by the revocation and answers 401 with no lease. Every pass of the claim loop checks the runner's record before it takes a job, so a revocation without a wake (a later enqueue wakes the claim) also ends in 401 with the job left `queued` (F056).
+  - **An upload already admitted** (authenticated before its body) is received, validated and committed as usual **[4a]**. Its runner's later requests answer 401.
+  - **A lease already granted** is not ended by the revocation. Its runner can no longer heartbeat, so the lease expires (rule E) and the job is retried.
 - Runner records are never deleted.
 
 **Scope:**
@@ -163,7 +169,7 @@ Only then do the browser, runner and admin listeners open, in that order. `stop(
 
 | Endpoint | Body | Answers |
 |---|---|---|
-| `POST /runner/v1/claim` | `{ protocol: 1, processorVersion, handlers, servers }` | 200 with the job; 204 after a long poll (25 s) with nothing claimable; 429 `claim_waiting` if this runner already has a claim waiting (A35.8) |
+| `POST /runner/v1/claim` | `{ protocol: 1, processorVersion, handlers, servers }` | 200 with the job; 204 after a long poll (25 s) with nothing claimable; 429 `claim_waiting` if this runner already has a claim waiting (A35.8); 401 if the runner was revoked while its claim waited (F056) |
 | `POST /runner/v1/jobs/:id/heartbeat` | `{ leaseToken, progress? }` (progress ≤ 2 KiB) | 200 `{ leaseExpiresAt }` or `{ state: "publishing" }`; 409 `stale`; 410 `cancelled` |
 | `POST /runner/v1/jobs/:id/failure` | `{ leaseToken, code }` | as the lifecycle's failure rows |
 | `POST /runner/v1/jobs/:id/result` | the stored-report envelope, `application/octet-stream` | see below |
@@ -244,6 +250,12 @@ An admitted upload is never refused or kept waiting for capacity later.
 - The body streams into an exclusive file (`wx`, 0600) through a transform that counts bytes and hashes them (SHA-256); the main thread never buffers it (A35.3).
 - A body shorter or longer than `Content-Length` is `incomplete_body` or refused.
 - A disconnect before the body is complete removes the file and releases everything; the attempt is unchanged (A35.10, A35.13).
+- **Disconnect ordering (F057):**
+  - A disconnect only asks the reservation to stop receiving: the body stream is destroyed, and the reservation stays `receiving`.
+  - The file is removed and the reservation released only after the file's writer has closed, so nothing is unlinked while it is still open.
+  - A disconnect after the last declared byte has been counted is ignored, even if those bytes are not yet on disk. The upload then goes on as a complete body: validated, committed and published.
+  - The upload's own receive step, not the disconnect handler, does all of this, so the two cannot race.
+- **Idle claims (F055):** a waiting claim's callback is removed from the wait set when it settles, whether by a wake, its timeout or a disconnect. The set therefore holds only claims that are still waiting, at most one per runner. `admin status` reports its size as `waiters`.
 
 **After the body is complete,** the connection no longer matters:
 1. A digest mismatch is refused directly. Otherwise the thread validates. Validation reads the envelope bounded, parses it, applies `validateStoredReport` in refuse mode, checks the job's key, generation and baseline, and runs the forbidden-string scan. Forbidden strings are the configured Lore URLs, their host:port, and the API's directories.
@@ -269,8 +281,20 @@ The reservation is released when the publication's event commits (P5) or the res
    | Valid | no replace request, or another generation (a CLI `--replace` got there first, A34.6) | Keep it: T12, `external` |
    | Invalid | any | `store_conflict` |
 
-4. Publish: temporary file G, fsync, rename onto the report, then directory sync on POSIX. EPERM or EBUSY on Windows (a reader holds the file) is retried by the store, then deferred as `store_busy`.
-5. Release the lock (only while it still names G), then commit the event on the main thread (P5).
+4. Publish: temporary file G, fsync, then a check that the lock still names G, then the rename onto the report, then a directory sync on POSIX.
+   - If the lock no longer names G, the rename does not happen: deferred `store_locked`. The temporary file is removed, and the other lock is left alone.
+   - EPERM or EBUSY on Windows (a reader holds the file) is retried by the store, then deferred as `store_busy`.
+5. **Cleanup** (`KeyLock.release`, then a check that G's staging and temporary files are gone, then a sync of `.locks`, and of the key's directory on the deferral paths). Release removes the lock only while it still names G. On a failed removal, the lock stays owned, and a later release can retry it. A lock that cannot be read is left in place, and release throws `LockReleaseError`.
+6. Commit the event on the main thread (P5).
+
+**The rename's outcome and the cleanup's outcome are separate (F053):**
+- **Outcome.** Once the rename has happened, the outcome is `published` (or `replaced`), whatever the cleanup does. A cleanup failure is never turned into a deferral. Before the rename, a filesystem error is a deferral (`store_busy` or `store_error`), and the cleanup runs after it.
+- **Cleanup.** Every outcome also says whether its cleanup finished durably (`cleanup.ok`). If it did not:
+  - P5 is not committed.
+  - The job stays `publishing`, so its files of G stay owned.
+  - The main thread runs the in-process recovery of §10.3 for the job instead: observe, perform, `completeRecovery`. A published report gives T11; a deferral whose cleanup failed gives T16 (interrupted, requeued).
+  - If that recovery also fails, the job stays `publishing` and is listed as stuck. The next start recovers it.
+- **What is unchanged:** a failed directory sync after the report's own rename. It keeps the approved behaviour of `publishReport` (a warning; the report is in place).
 
 **Coexistence with `lorehub-report` (§10.5):** both use the same lock. The API defers on a CLI's lock, and a CLI run against the API's lock exits 3 (A34.7).
 
@@ -295,6 +319,14 @@ A crash between steps leaves at most the staging file, whose name carries G. Rec
 | `P3` | Temporary file G written, before the rename | R2 removes temporary G, then lock G → T16 |
 | `renamed` | Report G in place, lock G still held | R2: report G valid → `succeeded` (T11), lock G removed |
 | `P4` | Lock released, event not committed | R2: report G valid, no lock → `succeeded` (T11) |
+
+**What R2 observes (F054).** R2 looks up the exact paths of the job's generation G:
+- the report;
+- the lock;
+- the temporary file `<report>.tmp-<G>`;
+- the lock staging file `<key>.lock.tmp-<G>`.
+
+It lists no directory, so the number of other files in a directory (any count, including beyond the store scan's 10,000-entry cap) cannot hide one of G's files. A removal of a file that is already gone still syncs its directory, because an earlier attempt may have removed it without a sync.
 
 What R2 does with the key's files:
 - **Report G valid:** decides first. The job is `succeeded`. An unreadable lock beside it is left and listed (A34.12).
@@ -368,8 +400,9 @@ Notes:
 
 ## Fault injection (tests only)
 
-`LOREHUB_TEST_FAULT=<point>[:block|throw|exit|hang]` arms one point in `faults.ts`.
-- **Points:** `received`, `validate`, `P1`, `lock-staged`, `lock-linked`, `P2`, `P3`, `renamed`, `P4`, `observe`.
+`LOREHUB_TEST_FAULT=<point>[:block|throw|exit|hang|eperm|eio]` arms one point in `faults.ts`.
+- **Points:** `received`, `validate`, `P1`, `lock-staged`, `lock-linked`, `P2`, `P3`, `renamed`, `P4`, `observe`. Two more are in publication's cleanup: `release` (removing G's lock or staging file) and `release-sync` (a directory sync).
+- **`eperm` and `eio`** throw a filesystem error with that code. They are meant for the two cleanup points.
 - **`block`** writes `LOREHUB_FAULT <point>` to stdout, then waits forever. The crash tests then kill the process (SIGKILL / TerminateProcess) and restart it.
 - **`exit`, `throw` and `hang`** in the thread exercise the thread-failure paths.
 
@@ -390,9 +423,10 @@ The API process reports its own event-loop delay (`monitorEventLoopDelay`, 1 ms 
 | File | Covers |
 |---|---|
 | `e2e.test.ts` | E2E: enqueue → claim → heartbeat → upload → publication → `succeeded` → lookup and revision page; long poll |
-| `admission.test.ts` | A35.1, A35.2/12, A35.3 (a 16 MiB body streamed: with 12 MiB received and a forced GC, the API holds under 2 MiB of it), A35.8–A35.13, A33.10 |
+| `admission.test.ts` | A35.1, A35.2/12, A35.3 (a 16 MiB body streamed: with 12 MiB received and a forced GC, the API holds under 2 MiB of it), A35.8–A35.13, A33.10; F055 (repeated idle polls leave no waiters), F056 (revocation while a claim waits), F057 (`Capacity` abort while receiving; a disconnect between the last byte and the spool's close; 25 aborted uploads) |
+| `publication.test.ts` | F053: lock removal or directory sync failing after the rename (still published, `cleanup.ok` false, lock G kept); EPERM/EBUSY at the rename, with and without a failed cleanup; replacement; the lock lost before the rename; R2's sync of a file already gone; `KeyLock.release` ownership |
 | `listeners.test.ts` | A36.3, A36.4, A35.5, runner tokens, timeouts, A36.1 API side, processing off |
-| `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence |
+| `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence; F053 at process level (`release:eperm`, `release-sync:eio` → `succeeded` by T11, no lock left); F054 (R1 refusal and R2 removal with 10,001 decoys in each directory); the reconciliation fence (a publication between the read and the commit) |
 | `crash.test.ts` | Process kill and restart at every crash point (A34.2), five kill/restart scenarios |
 
 Other test files:
