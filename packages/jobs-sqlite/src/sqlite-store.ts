@@ -25,7 +25,7 @@ import {
   UnknownJobError, admitResult, attemptRecordsOf, checkJobKey, claimLoop, completePublicationRecovery, createJob, expireAll,
   observe, planStartup, transition,
   type Admission, type AttemptRecord, type ClaimOptions, type Claimed, type Clock, type EnqueueResult, type HistoryEntry, type HostIdentity, type Job,
-  type JobKey, type JobStore, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryPlan, type ResultOffer,
+  type JobKey, type JobStore, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryDirectory, type RecoveryPlan, type ResultOffer,
   type RunnerInfo, type StartupOutcome, type StoreEvent, type TransitionResult,
 } from "@lorehub/jobs";
 import { ATTEMPT_SELECT, JOB_COLUMNS, JOB_SELECT, attemptColumns, decodeAttempt, decodeEvent, decodeJob, deepFreeze, eventColumns, jobColumns, type Loaded } from "./codec.ts";
@@ -244,10 +244,10 @@ export class SqliteJobStore implements JobStore {
     });
   }
 
-  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[]): RecoveryCompletion {
+  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[], synced: readonly RecoveryDirectory[]): RecoveryCompletion {
     return this.#write(now => {
       const loaded = this.#require(plan.jobId);
-      const completion = completePublicationRecovery(loaded.job, plan, performed, now);
+      const completion = completePublicationRecovery(loaded.job, plan, performed, synced, now);
       if (completion.kind === "committed") this.#save(loaded, completion.transition);
       return deepFreeze(completion);
     });

@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import type { Clock } from "./clock.ts";
 import type { AttemptRecord, HistoryEntry, Job } from "./job.ts";
 import { checkJobKey, jobKeyString, type JobKey } from "./key.ts";
-import { completePublicationRecovery, planStartup, type HostIdentity, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryPlan } from "./recovery.ts";
+import { completePublicationRecovery, planStartup, type HostIdentity, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryDirectory, type RecoveryPlan } from "./recovery.ts";
 import type { ClaimOptions, Claimed, EnqueueResult, JobStore, StartupOutcome, StoreEvent } from "./store.ts";
 import { UnknownJobError } from "./store.ts";
 import { attemptRecordsOf, claimLoop, expireAll } from "./store-steps.ts";
@@ -110,9 +110,9 @@ export class InMemoryJobStore implements JobStore {
     return deepFreeze({ kind: "started", r0: plan.r0, recoveries: plan.recoveries });
   }
 
-  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[]): RecoveryCompletion {
+  completeRecovery(plan: RecoveryPlan, performed: readonly RecoveryAction[], synced: readonly RecoveryDirectory[]): RecoveryCompletion {
     const now = this.clock.now();
-    const completion = completePublicationRecovery(this.#require(plan.jobId), plan, performed, now);
+    const completion = completePublicationRecovery(this.#require(plan.jobId), plan, performed, synced, now);
     if (completion.kind === "committed") this.#commit([completion.transition]);
     return completion;
   }

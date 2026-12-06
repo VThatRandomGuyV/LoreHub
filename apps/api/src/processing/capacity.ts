@@ -35,9 +35,12 @@ export interface CapacityLimits {
 
 export const CAPACITY_LIMITS: Readonly<CapacityLimits> = Object.freeze({ uploadSlots: 1, downstreamSlots: 2, maxSpoolBytes: 48 * 1024 * 1024 });
 
-/** Tests only: hold the last chunk of a body after it was counted, before it is written. */
+/** Tests only. */
 export interface CapacityHooks {
+  /** Holds the last chunk of a body after it was counted, before it is written. */
   bodyComplete?: (attemptId: string) => Promise<void> | void;
+  /** Holds each chunk before it is counted (`counted`: bytes counted so far), with the body stream. */
+  bodyChunk?: (attemptId: string, counted: number, body: Readable) => Promise<void> | void;
 }
 
 export type Phase = "receiving" | "received" | "publisher" | "released" | "leaked";
@@ -91,17 +94,24 @@ export class Reservation {
     const hash = createHash("sha256");
     const limit = this.bytes;
     const reservation = this;
-    const bodyComplete = this.#capacity.hooks.bodyComplete;
+    const { bodyComplete, bodyChunk } = this.#capacity.hooks;
+    const count = (chunk: Buffer, callback: (error?: Error | null, data?: Buffer) => void) => {
+      reservation.#count += chunk.length;
+      if (reservation.#count > limit) return callback(new Error("more bytes than Content-Length"));
+      hash.update(chunk);
+      if (reservation.#count === limit && bodyComplete) {
+        Promise.resolve(bodyComplete(reservation.attemptId)).then(() => callback(null, chunk), callback);
+        return;
+      }
+      callback(null, chunk);
+    };
     const counter = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
-        reservation.#count += chunk.length;
-        if (reservation.#count > limit) return callback(new Error("more bytes than Content-Length"));
-        hash.update(chunk);
-        if (reservation.#count === limit && bodyComplete) {
-          Promise.resolve(bodyComplete(reservation.attemptId)).then(() => callback(null, chunk), callback);
+        if (bodyChunk) {
+          Promise.resolve(bodyChunk(reservation.attemptId, reservation.#count, body)).then(() => count(chunk, callback), callback);
           return;
         }
-        callback(null, chunk);
+        count(chunk, callback);
       },
     });
     let ok = false;

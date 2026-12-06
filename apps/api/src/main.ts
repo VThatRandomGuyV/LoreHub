@@ -30,7 +30,7 @@ import { buildAdminListener } from "./processing/admin-routes.ts";
 import type { CapacityLimits } from "./processing/capacity.ts";
 import type { ListenerTimeouts } from "./http-server.ts";
 import type { ProcessingHooks } from "./processing/processing.ts";
-import { FAULT_ENV, parseFault, type Fault } from "./processing/faults.ts";
+import { FAULT_ENV, parseFault, type Faults } from "./processing/faults.ts";
 import { Processing } from "./processing/processing.ts";
 import { buildRunnerListener } from "./processing/runner-routes.ts";
 import { ReportService } from "./reports.ts";
@@ -70,7 +70,7 @@ export interface StartOptions {
   /** Wraps the opened LoreBrowser (which keeps the data directory lock): tests answer browsing calls with a fake. */
   browser?: (opened: LoreBrowser) => RepositoryBrowser;
   processing?: {
-    fault?: Fault | null;
+    fault?: Faults | null;
     publisherTimeoutMs?: number;
     capacity?: Partial<CapacityLimits>;
     host?: HostIdentity;

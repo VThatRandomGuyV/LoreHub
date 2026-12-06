@@ -122,7 +122,9 @@ Turning processing on also changes the browser listener whether or not a runner 
    | 2 | Remove lock staging file G |
    | 3 | Remove lock G |
 
-   Then `completeRecovery` commits the event, fenced on exactly the actions performed. If an action fails, its directory sync fails, or the commit is refused, the start stops, and the next start plans again from disk.
+   Then the plan's **durability barrier** (F053): a sync of each of its directories, whatever the actions were, even none. The barrier is the lock directory, plus the key's directory unless report G is published.
+
+   Then `completeRecovery` commits the event, fenced on exactly the actions performed and the directories synced. If an action fails, a sync fails, or the commit is refused, the start stops. The job stays `publishing`, and the next start plans again from disk.
 7. **Reconciliation**, of every `succeeded` job against its key's report (`decideReconciliation`):
 
    | Report on disk | Outcome | Row |
@@ -250,6 +252,7 @@ An admitted upload is never refused or kept waiting for capacity later.
 - The body streams into an exclusive file (`wx`, 0600) through a transform that counts bytes and hashes them (SHA-256); the main thread never buffers it (A35.3).
 - A body shorter or longer than `Content-Length` is `incomplete_body` or refused.
 - A disconnect before the body is complete removes the file and releases everything; the attempt is unchanged (A35.10, A35.13).
+- **The receipt boundary (F057):** the application has *received* a body once its counter has read, counted and hashed exactly `Content-Length` bytes from the request stream. Before that point a body is incomplete, even if Node's HTTP parser already has all of it (`req.complete`). The details are in [the receipt boundary](#the-receipt-boundary-f057) below.
 - **Disconnect ordering (F057):**
   - A disconnect only asks the reservation to stop receiving: the body stream is destroyed, and the reservation stays `receiving`.
   - The file is removed and the reservation released only after the file's writer has closed, so nothing is unlinked while it is still open.
@@ -257,7 +260,38 @@ An admitted upload is never refused or kept waiting for capacity later.
   - The upload's own receive step, not the disconnect handler, does all of this, so the two cannot race.
 - **Idle claims (F055):** a waiting claim's callback is removed from the wait set when it settles, whether by a wake, its timeout or a disconnect. The set therefore holds only claims that are still waiting, at most one per runner. `admin status` reports its size as `waiters`.
 
-**After the body is complete,** the connection no longer matters:
+### The receipt boundary (F057)
+
+Node's HTTP parser can be complete before the application has counted every byte:
+- Under backpressure (the counter, then the spool writer), the parser keeps reading. It stops only once the request's own buffer is full.
+- The last bytes of a body can therefore wait in that buffer, or in the pipeline, after the parser has completed the message.
+
+If the socket closes before the response is sent, Node destroys the request (`ECONNRESET`, `aborted`). It does this for every request whose response has not finished, whether or not the parser was complete; a half-close is treated the same way.
+
+A probe (scratch only, not committed; Node 22.13.0 and 22.23.5, on Windows and on WSL2 Linux) observed the following. The parser was complete with 50,000 bytes unread in the request's buffer, then the client disconnected:
+
+| How the bytes were read after the close | Delivered |
+|---|---|
+| `pipe` / `pipeline` / `'data'` (what `receive` uses) | none: the stream is destroyed and errors |
+| `read()` in paused mode | all 50,000 |
+| `read()` in a socket `close` listener placed before Node's own | all 50,000 |
+
+Reading after `destroy()`, and relying on the order of Node's own listeners, are not documented behaviour. **[4a]** therefore builds on neither. Instead:
+- **Received** means application-received: counted and hashed `Content-Length` bytes, as above.
+- **A connection that closes before that** is an incomplete upload, even if the parser was complete:
+  - the spool file is removed after its writer closed;
+  - the reservation is released;
+  - nothing changes in the job store.
+- **The runner** got no answer, so under I10 it resends the same bytes and digest while its lease holds. The resend is accepted.
+- **No buffering is added:** there is no whole-body buffering, and no draining of a destroyed request.
+
+The probe also showed the outcome depends on timing. When the bytes had already left the request's buffer before the close, the request had ended and the pipeline finished normally on Linux. The same run failed on Windows. Either way, the outcome follows the boundary above.
+
+This narrows the design's "a complete body is connection-independent" (§10.4, A35.13) from the wire's completion to the application's. It is proposed for owner approval.
+
+### After the body is complete
+
+The connection no longer matters:
 1. A digest mismatch is refused directly. Otherwise the thread validates. Validation reads the envelope bounded, parses it, applies `validateStoredReport` in refuse mode, checks the job's key, generation and baseline, and runs the forbidden-string scan. Forbidden strings are the configured Lore URLs, their host:port, and the API's directories.
 2. One transaction commits T6 or T28. If the attempt is no longer current (cancel, expiry), it gets the state's answer, for example 410 or 409.
 3. On T6, ownership of the spool file passes to the publication in the same synchronous step, so no await separates the commit from the handover. A disconnect at any point, including a lost 202, cannot remove an accepted input (A35.13).
@@ -326,20 +360,31 @@ A crash between steps leaves at most the staging file, whose name carries G. Rec
 - the temporary file `<report>.tmp-<G>`;
 - the lock staging file `<key>.lock.tmp-<G>`.
 
-It lists no directory, so the number of other files in a directory (any count, including beyond the store scan's 10,000-entry cap) cannot hide one of G's files. A removal of a file that is already gone still syncs its directory, because an earlier attempt may have removed it without a sync.
+It lists no directory, so the number of other files in a directory (any count, including beyond the store scan's 10,000-entry cap) cannot hide one of G's files.
+
+**The durability barrier (F053).** An earlier attempt may have unlinked a file of G and then failed to sync its directory. This can happen in the publication's own cleanup, or in a recovery that stopped. The file is then missing, so a fresh plan has no removal for it, but the removal is not durable. Every plan therefore carries a barrier, and `completeRecovery` commits only when the barrier was synced in full, even when the plan has no action:
+
+| Plan | Barrier, synced in order after the actions |
+|---|---|
+| Report G published (T11) | `.locks` only. The key directory's durability is that of the report's rename, whose failed sync stays a warning (`publishReport`, unchanged); no temporary file of G is left after a rename. |
+| Interrupted (T16), or blocked (T18) | The key's directory, then `.locks` |
+
+- A directory that does not exist counts as synced: nothing can have been removed from it.
+- The barrier syncs directories only. It never touches a file, so the ownership rules below are unchanged.
+- A failed sync leaves the job `publishing`. At start-up the start is refused; in process the job is listed as stuck. Each later recovery plans again, and the first one whose syncs all succeed completes it.
 
 What R2 does with the key's files:
 - **Report G valid:** decides first. The job is `succeeded`. An unreadable lock beside it is left and listed (A34.12).
 - **Report invalid:** `recovery_blocked`, nothing touched.
 - **Files of another generation, and unreadable locks:** never removed (A34.3, A34.4). They are listed by `admin status` with their paths.
 
-**The same recovery in-process.** When the publisher thread fails during a publication, the main thread waits for its `exit`, then runs the same observe → perform → `completeRecovery` for that job through a new thread (A35.6). A job that cannot be recovered in-process stays `publishing` and is listed as stuck; the next start recovers it.
+**The same recovery in-process.** When the publisher thread fails during a publication, or the publication's cleanup did not finish durably, the main thread runs the same sequence for that job: observe → plan → perform (actions, then the barrier) → `completeRecovery`. After a thread failure it first waits for the thread's `exit`, and a new thread does the work (A35.6). A job that cannot be recovered in-process stays `publishing` and is listed as stuck. The next start recovers it; nothing retries it automatically before then **[4a]**.
 
 **Directory durability** (fail closed):
 
 | Platform | Behaviour |
 |---|---|
-| POSIX | Every removal and rename is followed by an fsync of its directory. A failed sync fails the action, so its completion is not committed. |
+| POSIX | Every removal and rename is followed by an fsync of its directory. Every recovery ends with its barrier. A failed sync fails the action or the barrier, so the completion is not committed. |
 | Windows | Node cannot sync a directory, so a power loss can undo a removal. A file that comes back names a generation whose job is no longer `publishing`: it then has an unknown owner. A lock of that kind blocks its key (`store_locked`); nothing removes it automatically; `admin status` lists it. An operator who has checked removes it. |
 
 ## Admin listener and `lorehub-admin`
@@ -400,9 +445,12 @@ Notes:
 
 ## Fault injection (tests only)
 
-`LOREHUB_TEST_FAULT=<point>[:block|throw|exit|hang|eperm|eio]` arms one point in `faults.ts`.
-- **Points:** `received`, `validate`, `P1`, `lock-staged`, `lock-linked`, `P2`, `P3`, `renamed`, `P4`, `observe`. Two more are in publication's cleanup: `release` (removing G's lock or staging file) and `release-sync` (a directory sync).
-- **`eperm` and `eio`** throw a filesystem error with that code. They are meant for the two cleanup points.
+`LOREHUB_TEST_FAULT=<point>[:<action>[:<times>]][,<point>…]` arms one or more points in `faults.ts`. Actions are `block` (the default), `throw`, `exit`, `hang`, `eperm` and `eio`. With `times`, only the first `times` hits of the point act; the count is kept per thread.
+- **Points:** `received`, `validate`, `P1`, `lock-staged`, `lock-linked`, `P2`, `P3`, `renamed`, `P4`, `observe`.
+- **Filesystem points:**
+  - in publication's cleanup: `release` (removing G's lock or staging file) and `release-sync` (a directory sync);
+  - in recovery: `recovery-sync`, a directory sync after a removal or in the barrier. It is hit in the thread when recovery runs in process, and on the main thread at start-up.
+- **`eperm` and `eio`** throw a filesystem error with that code. They are meant for the filesystem points.
 - **`block`** writes `LOREHUB_FAULT <point>` to stdout, then waits forever. The crash tests then kill the process (SIGKILL / TerminateProcess) and restart it.
 - **`exit`, `throw` and `hang`** in the thread exercise the thread-failure paths.
 
@@ -423,10 +471,10 @@ The API process reports its own event-loop delay (`monitorEventLoopDelay`, 1 ms 
 | File | Covers |
 |---|---|
 | `e2e.test.ts` | E2E: enqueue → claim → heartbeat → upload → publication → `succeeded` → lookup and revision page; long poll |
-| `admission.test.ts` | A35.1, A35.2/12, A35.3 (a 16 MiB body streamed: with 12 MiB received and a forced GC, the API holds under 2 MiB of it), A35.8–A35.13, A33.10; F055 (repeated idle polls leave no waiters), F056 (revocation while a claim waits), F057 (`Capacity` abort while receiving; a disconnect between the last byte and the spool's close; 25 aborted uploads) |
-| `publication.test.ts` | F053: lock removal or directory sync failing after the rename (still published, `cleanup.ok` false, lock G kept); EPERM/EBUSY at the rename, with and without a failed cleanup; replacement; the lock lost before the rename; R2's sync of a file already gone; `KeyLock.release` ownership |
+| `admission.test.ts` | A35.1, A35.2/12, A35.3 (a 16 MiB body streamed: with 12 MiB received and a forced GC, the API holds under 2 MiB of it), A35.8–A35.13, A33.10; F055 (repeated idle polls leave no waiters), F056 (revocation while a claim waits), F057 (`Capacity` abort while receiving; a disconnect between the last byte and the spool's close; the receipt boundary: parser complete but bytes uncounted behind backpressure, then a disconnect → incomplete, no change, resend accepted; 25 aborted uploads) |
+| `publication.test.ts` | F053: lock removal or directory sync failing after the rename (still published, `cleanup.ok` false, lock G kept); EPERM/EBUSY at the rename, with and without a failed cleanup; replacement; the lock lost before the rename; `performActions`' barrier with no action (synced, failing, partial, missing directory); `KeyLock.release` ownership |
 | `listeners.test.ts` | A36.3, A36.4, A35.5, runner tokens, timeouts, A36.1 API side, processing off |
-| `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence; F053 at process level (`release:eperm`, `release-sync:eio` → `succeeded` by T11, no lock left); F054 (R1 refusal and R2 removal with 10,001 decoys in each directory); the reconciliation fence (a publication between the read and the commit) |
+| `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence. F053 at process level: `release:eperm` and `release-sync:eio` end `succeeded` by T11 with no lock left. The F053 barrier through the real observe → plan → perform → complete sequence: in process (T11; T16 after P3), each with repeated `recovery-sync` failures (job stays publishing) and then success; at start-up (T11, T16), each with refused starts until the sync succeeds; another generation's files left. F054: R1 refusal and R2 removal with 10,001 decoys in each directory. The reconciliation fence: a publication between the read and the commit. |
 | `crash.test.ts` | Process kill and restart at every crash point (A34.2), five kill/restart scenarios |
 
 Other test files:

@@ -125,14 +125,29 @@ committed, per job:
 3. **R2 actions**, per plan, in order. The caller removes a file only while it still names G
    (it re-reads the lock record); a file already gone counts as removed. A failed removal
    stops the start (fail closed).
-4. **R2 completion**: `completeRecovery(plan, performed)` commits the plan's event only if the
-   job is still `publishing` with the plan's attempt and generation (`stale` otherwise), and
-   `performed` is exactly the plan's actions in order (`incomplete` otherwise). Either refusal
-   commits nothing.
+4. **R2 durability barrier** (F053): the caller syncs the plan's `barrier` directories, in
+   order. A removal is durable only once its directory is synced. An earlier attempt may have
+   unlinked a file of G and then failed to sync; the file is then missing, so a fresh plan has
+   no action for it. Every plan therefore has a barrier, even one with no actions:
+   - `locks` always;
+   - `key` as well, unless report G is published. There, the key directory's durability is that
+     of the report's rename, whose failed sync is a warning (`publishReport`).
 
-A crash or a failure anywhere before step 4 leaves the job `publishing`, and the next start
-plans again from what is then on disk. That plan has the same event, and its actions are the
-ones not yet done. The start must not go on (no listener opens) until every plan has
+   A failed sync stops the start (fail closed).
+5. **R2 completion**: `completeRecovery(plan, performed, synced)` commits the plan's event only
+   if all of these hold:
+   - the job is still `publishing` with the plan's attempt and generation (`stale` otherwise);
+   - `performed` is exactly the plan's actions, in order (`incomplete` otherwise);
+   - `synced` is exactly its barrier, in order (`incomplete` otherwise).
+
+   Any refusal commits nothing.
+
+A crash or a failure anywhere before step 5 leaves the job `publishing`, and the next start
+plans again from what is then on disk. That plan has the same event, its actions are the ones
+not yet done, and its barrier is the same.
+
+The mock disk of the tests records removals not yet synced. Its driver fails a test if a
+completion commits while any remain. The start must not go on (no listener opens) until every plan has
 committed. Stage 4 implements the file reads and removals; the tests here drive the protocol
 against a mock disk.
 
@@ -174,8 +189,8 @@ at its publication (T12); a report with no job is ignored until discovery (stage
   The token (256 bits, base64url) is returned once. The job keeps only its SHA-256, and the
   history and attempt records keep neither.
 - `beginStartup(observations, host)` applies R1, then commits R0 and returns the R2 plans,
-  or changes nothing when R1 refuses. `completeRecovery(plan, performed)` commits one plan,
-  fenced (see the recovery protocol).
+  or changes nothing when R1 refuses. `completeRecovery(plan, performed, synced)` commits one
+  plan, fenced (see the recovery protocol).
 - `admitResult(id, offer)` is read-only (I3).
 - The in-memory store computes everything before it commits, so a throwing `lockExists` or an
   invalid transition leaves it unchanged (tested).

@@ -437,6 +437,121 @@ test("F053: after the rename, the lock's removal (EPERM) or its directory sync (
   }
 });
 
+// ---------------------------------------------------------------- F053: recovery's durability barrier
+//
+// The real sequence: observe → plan → perform (removals, then the barrier's directory syncs) →
+// fenced completion. A removal whose directory sync failed leaves a file that is missing but not
+// durably gone; a fresh plan has no removal for it, and must still not complete before a sync
+// succeeds. `recovery-sync` fails recovery's syncs (`times`: the first n of them, per thread).
+
+/** The job store, read after the API has stopped (or refused to start). */
+function readJobs(p: Prepared, id: string) {
+  const jobs = new SqliteJobStore({ path: join(p.dataDir, "jobs.db"), clock: systemClock });
+  try {
+    return { state: jobs.get(id)!.state, rows: jobs.history(id).map(e => e.row), interruptions: jobs.get(id)!.interruptions };
+  } finally {
+    jobs.close();
+  }
+}
+
+test("F053 in process: lock G unlinked but its sync failed after the rename; recovery's barrier fails twice (job stays publishing), then syncs → T11", async t => {
+  const h = await harness(t, {
+    processing: { fault: [{ point: "release-sync", action: "eio", times: 1 }, { point: "recovery-sync", action: "eio", times: 2 }] }, logLevel: "silent",
+  });
+  const p = h.api.processing!;
+  const runner = await h.admin.addRunner();
+  await h.admin.enqueue();
+  const c = await runner.claim();
+  const bytes = resultFor(c);
+  assert.equal((await runner.result(c, bytes)).status, 202);
+  await p.idle();
+  const locksDir = join(h.reportsDir, LOCKS_DIR);
+  const report = join(h.reportsDir, ...keyDirSegments(reportKeyOf({ ...c.job.key, baseline: c.job.baseline })), "1.json");
+  // Cleanup unlinked lock G and failed to sync; recovery then planned no removal (lock missing) and its barrier failed.
+  let { job, history } = await h.admin.job(c.job.id);
+  assert.deepEqual([job.state, history.map((e: { row: string }) => e.row)], ["publishing", ["T1", "T3", "T6"]], "not completed with an unsynced removal");
+  assert.deepEqual([readdirSync(locksDir), sha256(readFileSync(report))], [["api-publisher.json"], sha256(bytes)]);
+  assert.ok(p.stuck.has(c.job.id));
+  await p.recoverInProcess(c.job.id); // the second failed sync
+  assert.equal((await h.admin.job(c.job.id)).job.state, "publishing", "a repeated sync failure still completes nothing");
+  await p.recoverInProcess(c.job.id); // the sync succeeds
+  ({ job, history } = await h.admin.job(c.job.id));
+  assert.deepEqual([job.state, job.publishedGeneration, history.map((e: { row: string }) => e.row)], ["succeeded", c.generation, ["T1", "T3", "T6", "T11"]]);
+  assert.equal(p.stuck.size, 0);
+  assert.equal(sha256(readFileSync(report)), sha256(bytes), "the report is untouched");
+});
+
+test("F053 in process: interrupted at P3; removals of temporary G and lock G each fail their sync, then the barrier alone fails, then → T16; another generation's files are left", async t => {
+  const h = await harness(t, {
+    processing: { fault: [{ point: "P3", action: "exit" }, { point: "recovery-sync", action: "eio", times: 3 }] }, logLevel: "silent",
+  });
+  const p = h.api.processing!;
+  const runner = await h.admin.addRunner();
+  await h.admin.enqueue();
+  const c = await runner.claim();
+  const rk = reportKeyOf({ ...c.job.key, baseline: c.job.baseline });
+  const keyDir = join(h.reportsDir, ...keyDirSegments(rk)), locksDir = join(h.reportsDir, LOCKS_DIR);
+  const OTHER = "e".repeat(32), otherRecord = lockRecord(OTHER);
+  const foreign = { temp: join(keyDir, `1.json.tmp-${OTHER}`), staging: join(locksDir, lockStagingName(rk, OTHER)) };
+  mkdirSync(keyDir, { recursive: true, mode: 0o700 });
+  writeFileSync(foreign.temp, "another generation's temporary file");
+  writeFileSync(foreign.staging, otherRecord);
+  const tempG = join(keyDir, `1.json.tmp-${c.generation}`), lockG = join(locksDir, lockFileName(rk));
+  assert.equal((await runner.result(c, resultFor(c))).status, 202);
+  await p.idle();
+  const state = async () => (await h.admin.job(c.job.id)).job.state;
+  // 1: temporary G removed, its sync failed; lock G is still there.
+  assert.deepEqual([await state(), existsSync(tempG), existsSync(lockG)], ["publishing", false, true]);
+  await p.recoverInProcess(c.job.id); // 2: lock G removed, its sync failed
+  assert.deepEqual([await state(), existsSync(lockG)], ["publishing", false]);
+  await p.recoverInProcess(c.job.id); // 3: nothing left to remove; the barrier's sync fails
+  assert.equal(await state(), "publishing", "no removal planned, barrier failed: not completed");
+  await p.recoverInProcess(c.job.id); // 4: the barrier syncs
+  const { job, history } = await h.admin.job(c.job.id);
+  assert.deepEqual([job.state, job.interruptions, history.map((e: { row: string }) => e.row)], ["queued", 1, ["T1", "T3", "T6", "T16"]]);
+  assert.deepEqual([readFileSync(foreign.temp, "utf8"), readFileSync(foreign.staging, "utf8")], ["another generation's temporary file", otherRecord], "never removed");
+  assert.equal(p.stuck.size, 0);
+});
+
+test("F053 at start-up: report G valid and lock G already unlinked (sync not done): each start with a failing sync is refused with the job publishing; then T11", async t => {
+  const p = prepared(t);
+  const a = p.publishing(), pa = p.paths();
+  p.put(pa.report, a.bytes); // the rename happened; lock G was unlinked, its sync failed
+  const fault = { point: "recovery-sync" as const, action: "eio" as const };
+  for (let n = 0; n < 2; n++) {
+    await assert.rejects(start(p, undefined, { processing: { fault } }), (e: Error) => /could not complete \(incomplete: EIO/.test(e.message), `start ${n}`);
+    assert.deepEqual(readJobs(p, a.job.id), { state: "publishing", rows: ["T1", "T3", "T6"], interruptions: 0 }, `start ${n}: nothing completed without the barrier`);
+  }
+  const { api } = await start(p);
+  const job = (await adminCall(api, "GET", `/admin/v1/jobs/${a.job.id}`)).body;
+  assert.deepEqual([job.job.state, job.history.map((e: { row: string }) => e.row)], ["succeeded", ["T1", "T3", "T6", "T11"]]);
+  assert.equal(sha256(readFileSync(pa.report)), sha256(a.bytes));
+});
+
+test("F053 at start-up: temporary G and lock G; each removal's sync fails, then the barrier alone fails, each start refused; then T16; another generation's files are left", async t => {
+  const p = prepared(t);
+  const a = p.publishing(), pa = p.paths();
+  const OTHER = "e".repeat(32), otherRecord = lockRecord(OTHER);
+  p.put(pa.temp(a.generation), "partial");
+  p.put(pa.lock, lockRecord(a.generation));
+  p.put(pa.temp(OTHER), "another generation's temporary file");
+  p.put(pa.staging(OTHER), otherRecord);
+  const fault = { point: "recovery-sync" as const, action: "eio" as const };
+  const refused = async (what: string) => {
+    await assert.rejects(start(p, undefined, { processing: { fault } }), /could not complete \(incomplete: EIO/, what);
+    assert.deepEqual(readJobs(p, a.job.id).state, "publishing", what);
+  };
+  await refused("temporary G removed, sync failed");
+  assert.deepEqual([existsSync(pa.temp(a.generation)), existsSync(pa.lock)], [false, true]);
+  await refused("lock G removed, sync failed");
+  assert.equal(existsSync(pa.lock), false);
+  await refused("nothing left to remove, the barrier's sync failed");
+  const { api } = await start(p);
+  const job = (await adminCall(api, "GET", `/admin/v1/jobs/${a.job.id}`)).body;
+  assert.deepEqual([job.job.state, job.job.interruptions, job.history.map((e: { row: string }) => e.row)], ["queued", 1, ["T1", "T3", "T6", "T16"]]);
+  assert.deepEqual([readFileSync(pa.temp(OTHER), "utf8"), readFileSync(pa.staging(OTHER), "utf8")], ["another generation's temporary file", otherRecord], "never removed");
+});
+
 // ---------------------------------------------------------------- replace by generation (A34.6)
 
 test("A34.6: a CLI --replace between the replace request and the job's publication is not overwritten (T12)", async t => {

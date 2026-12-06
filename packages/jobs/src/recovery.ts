@@ -11,11 +11,17 @@
  * 3. **R2**, per `publishing` job of generation G: `planPublicationRecovery` gives the event
  *    the job will get and the file actions, in order (temporary file G, then lock G). The job
  *    **stays `publishing`** while the caller performs them, so its files keep their owner.
+ *    After the actions, the caller syncs the plan's `barrier` directories (F053): a removal
+ *    is durable only once its directory is synced, and an earlier attempt (the publication's
+ *    own cleanup, or a recovery that stopped) may have unlinked a file of G and failed to sync.
+ *    The file is then missing, so a fresh plan has no action for it; the barrier is planned
+ *    whatever the actions are, even none.
  *    Then `completePublicationRecovery` commits the event, fenced: only if the job is still
- *    `publishing` with the plan's attempt and generation, and only if every action was
- *    performed. If an action fails, nothing is committed (fail closed); the next start plans
- *    again from what is then on disk. A crash anywhere in between leaves the job `publishing`,
- *    and recovery runs again from disk.
+ *    `publishing` with the plan's attempt and generation, only if every action was performed,
+ *    and only if every barrier directory was synced. If an action or a sync fails, nothing is
+ *    committed (fail closed); the job stays `publishing`, still owning G's files, and the next
+ *    recovery plans again from what is then on disk. A crash anywhere in between leaves the job
+ *    `publishing`, and recovery runs again from disk.
  *
  * The same plan and completion serve the in-process recovery after the publisher thread has
  * exited (section 10.4); R1 is then not needed.
@@ -79,6 +85,13 @@ export type RecoveryAction =
   | { kind: "remove_lock_staging"; generation: string; path: string }
   | { kind: "remove_lock"; generation: string; lockPath: string };
 
+/**
+ * A directory whose durability recovery confirms (a directory sync) before it completes:
+ * `locks`, the store's lock directory (lock and staging files of G); `key`, the key's report
+ * directory (temporary files of G). A directory that does not exist counts as synced.
+ */
+export type RecoveryDirectory = "key" | "locks";
+
 export interface RecoveryDecision {
   /** The row of the rule that applied, for logs and tests. */
   case:
@@ -90,6 +103,14 @@ export interface RecoveryDecision {
   actions: readonly RecoveryAction[];
   /** Set when an unreadable lock is left beside a published report G. */
   lockLeft: string | null;
+  /**
+   * F053: the directories to sync, in order, after the actions and before completion, whatever
+   * the actions are (an earlier removal may not be durable). `locks` always. `key` too unless
+   * report G is published: there the key directory's durability is that of the report's rename,
+   * whose failed sync is a warning (`publishReport`), and no temporary file of G is left after
+   * a rename.
+   */
+  barrier: readonly RecoveryDirectory[];
 }
 
 /** R2 for one job: the decision, fenced to the attempt and generation it was made for. */
@@ -118,9 +139,9 @@ export function decidePublicationRecovery(job: Job, seen: PublicationObservation
     .filter(s => s.generation === g && !(s.lock.kind === "record" && s.lock.generation !== g))
     .map(s => ({ kind: "remove_lock_staging", generation: g, path: s.path }));
   const published = (c: RecoveryDecision["case"], actions: RecoveryAction[], lockLeft: string | null): RecoveryDecision =>
-    ({ case: c, event: { kind: "published", generation: g, lockLeft }, actions, lockLeft });
+    ({ case: c, event: { kind: "published", generation: g, lockLeft }, actions, lockLeft, barrier: ["locks"] });
   const blocked = (c: RecoveryDecision["case"]): RecoveryDecision =>
-    ({ case: c, event: { kind: "publication_refused", code: "recovery_blocked" }, actions: [], lockLeft: null });
+    ({ case: c, event: { kind: "publication_refused", code: "recovery_blocked" }, actions: [], lockLeft: null, barrier: ["key", "locks"] });
 
   // Step 1: the published report decides first.
   if (report.kind === "valid" && report.generation === g) {
@@ -140,7 +161,7 @@ export function decidePublicationRecovery(job: Job, seen: PublicationObservation
   if (seen.temporaries.includes(g)) actions.push({ kind: "remove_temporary", generation: g });
   actions.push(...staging);
   if (lock.kind === "record" && lock.generation === g) actions.push(removeLock);
-  return { case: "interrupted", event: { kind: "interrupted" }, actions, lockLeft: null };
+  return { case: "interrupted", event: { kind: "interrupted" }, actions, lockLeft: null, barrier: ["key", "locks"] };
 }
 
 /** R2's plan for one job in `publishing`. */
@@ -159,23 +180,26 @@ function sameAction(a: RecoveryAction, b: RecoveryAction): boolean {
 export type RecoveryCompletion =
   /** The job got the plan's event. */
   | { kind: "committed"; transition: TransitionResult }
-  /** Not every action of the plan was performed: nothing committed; the job stays `publishing` (fail closed). */
+  /** Not every action of the plan was performed, or not every barrier directory synced: nothing committed; the job stays `publishing` (fail closed). */
   | { kind: "incomplete" }
   /** The job is no longer `publishing` with the plan's attempt and generation: nothing committed. */
   | { kind: "stale" };
 
 /**
  * Completes R2 for one job: commits the plan's event only if the job is still `publishing`
- * with the plan's attempt and generation, and `performed` is exactly the plan's actions, in
- * order. Pure; the store applies it in one transaction.
+ * with the plan's attempt and generation, `performed` is exactly the plan's actions, in order,
+ * and `synced` is exactly the plan's barrier, in order (F053). Pure; the store applies it in
+ * one transaction.
  */
-export function completePublicationRecovery(job: Job, plan: RecoveryPlan, performed: readonly RecoveryAction[], now: number): RecoveryCompletion {
+export function completePublicationRecovery(job: Job, plan: RecoveryPlan, performed: readonly RecoveryAction[], synced: readonly RecoveryDirectory[], now: number): RecoveryCompletion {
   const a = job.attempt;
   if (job.id !== plan.jobId || job.state !== "publishing" || !a || a.outcome !== null || a.id !== plan.attemptId || a.generation !== plan.generation) {
     return { kind: "stale" };
   }
   const wanted = plan.decision.actions;
   if (performed.length !== wanted.length || !wanted.every((w, i) => sameAction(w, performed[i]))) return { kind: "incomplete" };
+  const barrier = plan.decision.barrier;
+  if (synced.length !== barrier.length || !barrier.every((d, i) => synced[i] === d)) return { kind: "incomplete" };
   return { kind: "committed", transition: transition(job, plan.decision.event, now) };
 }
 

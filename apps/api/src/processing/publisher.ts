@@ -11,7 +11,7 @@
  *   PublisherRequestError; the thread lives on.
  */
 import { Worker } from "node:worker_threads";
-import type { Fault } from "./faults.ts";
+import type { Faults } from "./faults.ts";
 import type { PublisherRequest, PublisherWorkerData } from "./publisher-worker.ts";
 
 export const PUBLISHER_TIMEOUT_MS = 60_000;
@@ -39,7 +39,7 @@ export class PublisherRequestError extends Error {
 
 export interface PublisherOptions {
   reportsDir: string;
-  fault?: Fault | null;
+  fault?: Faults | null;
   timeoutMs?: number;
   log?: (fields: Record<string, unknown>, message: string) => void;
 }

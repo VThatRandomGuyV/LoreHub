@@ -16,6 +16,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import {
   decideReconciliation, hashToken, planPublicationRecovery, reportKeyOf, systemClock, tokenMatches,
   type Clock, type HostIdentity, type Job, type JobKey, type PublicationObservation, type ReportObservation, type ResultVerdict, type RunnerInfo,
@@ -25,8 +26,8 @@ import { SqliteJobStore, type RunnerRecord } from "@lorehub/jobs-sqlite";
 import { PROCESSOR_VERSION, ReportStore, checkPublisher, defaultLockEnvironment, forbiddenStrings, registerPublisher, type ReportKey } from "@lorehub/report-store";
 import type { ConfiguredServer } from "../config.ts";
 import { Capacity, type CapacityLimits, type Reservation } from "./capacity.ts";
-import { hit, type Fault } from "./faults.ts";
-import { lockPathOf, observePublication, observeReport, openReportStore, performActions, type Performed, type PublishOutcome, type StoreScan } from "./publication.ts";
+import { hit, type Faults } from "./faults.ts";
+import { lockPathOf, observePublication, observeReport, openReportStore, performActions, syncDirectory, type Performed, type PublishOutcome, type StoreScan } from "./publication.ts";
 import { Publisher, PublisherFailedError } from "./publisher.ts";
 
 export const SWEEP_MS = 15_000;
@@ -59,7 +60,7 @@ export interface ProcessingOptions {
   serverKeys: ReadonlyMap<string, string>;
   log: Log;
   clock?: Clock;
-  fault?: Fault | null;
+  fault?: Faults | null;
   publisherTimeoutMs?: number;
   capacity?: Partial<CapacityLimits>;
   /** Host identity for R1 (tests make other pids look alive). */
@@ -79,6 +80,8 @@ export interface ProcessingHooks {
   afterReconcileRead?: (jobIds: string[]) => Promise<void> | void;
   /** The receiving counter has seen every declared byte; the last chunk is not yet written to the spool file. */
   bodyComplete?: (attemptId: string) => Promise<void> | void;
+  /** Holds each chunk of a body before it is counted (F057's receipt-boundary test). */
+  bodyChunk?: (attemptId: string, counted: number, body: Readable) => Promise<void> | void;
 }
 
 /** What the result route needs to decide, besides the reservation. */
@@ -222,7 +225,10 @@ export class Processing {
     this.adminTokenPath = adminToken.path;
     this.#adminTokenHash = hashToken(adminToken.token);
     this.spoolDir = spoolDir;
-    this.capacity = new Capacity(spoolDir, options.capacity, options.hooks?.bodyComplete ? { bodyComplete: options.hooks.bodyComplete } : {});
+    this.capacity = new Capacity(spoolDir, options.capacity, {
+      ...(options.hooks?.bodyComplete && { bodyComplete: options.hooks.bodyComplete }),
+      ...(options.hooks?.bodyChunk && { bodyChunk: options.hooks.bodyChunk }),
+    });
     this.publisher = new Publisher({
       reportsDir: store.root, fault: options.fault ?? null, timeoutMs: options.publisherTimeoutMs,
       log: (fields, message) => options.log("error", fields, message),
@@ -275,8 +281,9 @@ export class Processing {
       // R2: the file actions in order, then the fenced completion; any failure stops the start.
       for (const plan of begun.recoveries) {
         const job = jobs.get(plan.jobId)!;
-        const done: Performed = performActions(store, reportKeyOf(job.key), plan.decision.actions);
-        const completion = jobs.completeRecovery(plan, done.performed);
+        // F053: the actions, then the plan's durability barrier; completion needs both done.
+        const done: Performed = performActions(store, reportKeyOf(job.key), plan.decision, dir => { hit(options.fault, "recovery-sync"); syncDirectory(dir); });
+        const completion = jobs.completeRecovery(plan, done.performed, done.synced);
         if (completion.kind !== "committed") {
           throw new StartupRefusedError(`start-up recovery of job ${plan.jobId} could not complete (${completion.kind}${done.error ? `: ${done.error}` : ""}). `
             + "The job stays publishing; nothing else was changed for it. Fix the cause and start again.");
@@ -574,8 +581,9 @@ export class Processing {
     try {
       const seen = await this.publisher.run<PublicationObservation>({ op: "observe", args: { key: reportKeyOf(job.key), generation: job.attempt!.generation } });
       const plan = planPublicationRecovery(job, seen);
-      const done = await this.publisher.run<Performed>({ op: "perform", args: { key: reportKeyOf(job.key), actions: [...plan.decision.actions] } });
-      const completion = this.jobs.completeRecovery(plan, done.performed);
+      const done = await this.publisher.run<Performed>({ op: "perform", args: { key: reportKeyOf(job.key), plan: { actions: [...plan.decision.actions], barrier: [...plan.decision.barrier] } } });
+      // Fenced on the actions and the barrier (F053): a failed sync leaves the job publishing.
+      const completion = this.jobs.completeRecovery(plan, done.performed, done.synced);
       if (completion.kind !== "committed") throw new Error(`recovery ${completion.kind}${done.error ? `: ${done.error}` : ""}`);
       this.stuck.delete(jobId);
       this.#options.log("warn", { jobId, case: plan.decision.case, row: completion.transition.row }, "publication recovered in process");

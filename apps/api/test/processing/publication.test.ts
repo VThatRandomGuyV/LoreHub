@@ -1,8 +1,9 @@
 // F053: publication's cleanup (lock release, staging and temporary files, directory syncs) on
 // both sides of the rename. A rename that happened is `published` whatever the cleanup does; a
 // cleanup that did not durably finish keeps G's files owned (`cleanup.ok` false, so P5 is not
-// committed and recovery removes them). Also R2's removal of a file already gone (synced anyway)
-// and the lock ownership check right before the rename.
+// committed and recovery removes them). Also recovery's durability barrier at the level of
+// `performActions` (the full observe → plan → perform → complete sequence, at start-up and in
+// process, is in recovery.test.ts) and the lock ownership check right before the rename.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -51,9 +52,9 @@ test("F053: the lock can't be removed after the rename → still published, clea
   assert.deepEqual([seen.report, seen.lock.kind, (seen.lock as { generation?: string }).generation], [{ kind: "valid", generation: G }, "record", G]);
   const actions = [{ kind: "remove_lock" as const, generation: G, lockPath: s.paths.lock }];
   const synced: string[] = [];
-  assert.deepEqual(performActions(s.store, RK, actions, dir => synced.push(dir)), { performed: actions, error: null });
+  assert.deepEqual(performActions(s.store, RK, { actions, barrier: ["locks"] }, dir => synced.push(dir)), { performed: actions, synced: ["locks"], error: null });
   assert.equal(existsSync(s.paths.lock), false);
-  assert.deepEqual(synced, [join(s.store.root, LOCKS_DIR)], "the removal is synced");
+  assert.deepEqual(synced, [join(s.store.root, LOCKS_DIR), join(s.store.root, LOCKS_DIR)], "the removal is synced, then the barrier");
 });
 
 test("F053: the lock directory can't be synced after the rename → still published, cleanup not ok", async t => {
@@ -108,17 +109,26 @@ test("F053: the lock stops naming G before the rename → deferred store_locked,
   assert.equal(readFileSync(s.paths.lock, "utf8"), other, "the other lock is left alone");
 });
 
-test("F053: R2 removing a file that is already gone still syncs its directory; a failed sync is not 'performed'", t => {
+test("F053: a plan with no removal still syncs its barrier directories; a failed sync syncs nothing more and reports it", async t => {
   const s = setup(t);
-  const actions = [{ kind: "remove_temporary" as const, generation: G }, { kind: "remove_lock" as const, generation: G, lockPath: s.paths.lock }];
-  // An earlier attempt removed lock G and then failed to sync (simulated: removed without a sync).
-  KeyLock.acquire(s.store, RK, G, ENV).release();
+  // An earlier attempt published G and removed lock G, then failed to sync: nothing left to remove.
+  await s.publish();
   assert.equal(existsSync(s.paths.lock), false);
+  const keyDir = join(s.paths.report, ".."), locks = join(s.store.root, LOCKS_DIR);
   const synced: string[] = [];
-  assert.deepEqual(performActions(s.store, RK, actions.slice(1), dir => synced.push(dir)).error, null);
-  assert.deepEqual(synced, [join(s.store.root, LOCKS_DIR)]);
-  const failed = performActions(s.store, RK, actions.slice(1), () => { throw fsError("EIO"); });
-  assert.deepEqual([failed.performed.length, /EIO/.test(failed.error ?? "")], [0, true], "not performed: completion is not committed");
+  assert.deepEqual(performActions(s.store, RK, { actions: [], barrier: ["key", "locks"] }, dir => synced.push(dir)), { performed: [], synced: ["key", "locks"], error: null });
+  assert.deepEqual(synced, [keyDir, locks], "both directories synced, though no file was removed");
+  let calls = 0;
+  const failed = performActions(s.store, RK, { actions: [], barrier: ["key", "locks"] }, () => { calls++; throw fsError("EIO"); });
+  assert.deepEqual([failed.performed, failed.synced, calls, /EIO/.test(failed.error ?? "")], [[], [], 1, true], "the barrier is not confirmed: completion is refused");
+  const halfway = performActions(s.store, RK, { actions: [], barrier: ["key", "locks"] }, dir => { if (dir === locks) throw fsError("EIO"); });
+  assert.deepEqual(halfway.synced, ["key"], "only what was synced is reported");
+  // A barrier directory that does not exist counts as synced (nothing can have been removed from it).
+  const other = { ...RK, revision: "f".repeat(64) };
+  assert.deepEqual(performActions(s.store, other, { actions: [], barrier: ["key", "locks"] }, () => { throw fsError("EIO"); }).error, "EIO: injected", "locks exists: synced (and failing)");
+  const none: string[] = [];
+  assert.deepEqual(performActions(s.store, other, { actions: [], barrier: ["key"] }, dir => none.push(dir)), { performed: [], synced: ["key"], error: null });
+  assert.deepEqual(none, [], "no key directory, no sync");
 });
 
 test("F053: KeyLock.release keeps the lock owned when the removal fails, and a later release removes it; an unreadable lock is left (throws)", t => {

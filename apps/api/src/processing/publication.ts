@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, openSync, opendirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { reportKeyOf, type JobKey, type LockObservation, type LockStagingObservation, type PublicationObservation, type RecoveryAction, type ReportObservation, type ResultVerdict, type ValidationCode } from "@lorehub/jobs";
+import { reportKeyOf, type JobKey, type LockObservation, type LockStagingObservation, type PublicationObservation, type RecoveryAction, type RecoveryDecision, type RecoveryDirectory, type ReportObservation, type ResultVerdict, type ValidationCode } from "@lorehub/jobs";
 import {
   KeyLock, LOCKS_DIR, LockHeldError, LockReleaseError, LockUnsupportedError, MAX_STORED_BYTES, PUBLISHER_FILE, ReportExistsError, ReportStore, StoreError, WORK_DIR,
   findForbidden, isReportKey, keyDirSegments, lockFileName, lockStagingName, publishReport, readBounded, readLock,
@@ -156,9 +156,14 @@ export function observePublication(store: ReportStore, key: ReportKey, generatio
 
 // ---------------------------------------------------------------- recovery actions
 
-/** What `performActions` did: the actions performed, in order, and why it stopped early (if it did). */
+/**
+ * What `performActions` did: the actions performed, in order; the barrier directories synced, in
+ * order (F053); and why it stopped early (if it did). `completeRecovery` commits only when both
+ * lists are exactly the plan's.
+ */
 export interface Performed {
   performed: RecoveryAction[];
+  synced: RecoveryDirectory[];
   error: string | null;
 }
 
@@ -186,15 +191,20 @@ function removeFile(path: string, dir: string, sync: (dir: string) => void): voi
 }
 
 /**
- * Performs recovery actions in order, each only while its file still names the action's
- * generation (the ownership check). Stops at the first action it cannot perform; the caller
- * then commits nothing (`completeRecovery` sees fewer actions than planned).
+ * Performs a recovery plan: its actions in order, each only while its file still names the
+ * action's generation (the ownership check), then its durability barrier (F053): a sync of each
+ * barrier directory, in order, whatever the actions were (also none: an earlier attempt may have
+ * removed a file of G and failed to sync, and a fresh plan has no action for a missing file).
+ * A barrier directory that does not exist counts as synced (nothing can have been removed from
+ * it). Only directories are synced; no file is touched. Stops at the first action or sync it
+ * cannot perform; the caller then commits nothing (`completeRecovery` sees fewer than planned).
  */
-export function performActions(store: ReportStore, key: ReportKey, actions: readonly RecoveryAction[], sync: (dir: string) => void = syncDirectory): Performed {
+export function performActions(store: ReportStore, key: ReportKey, plan: Pick<RecoveryDecision, "actions" | "barrier">, sync: (dir: string) => void = syncDirectory): Performed {
   const performed: RecoveryAction[] = [];
+  const synced: RecoveryDirectory[] = [];
   try {
     rootOrThrow(store);
-    for (const action of actions) {
+    for (const action of plan.actions) {
       switch (action.kind) {
         case "remove_temporary": {
           const dir = keyDirOf(store, key);
@@ -225,9 +235,14 @@ export function performActions(store: ReportStore, key: ReportKey, actions: read
       }
       performed.push(action);
     }
-    return { performed, error: null };
+    for (const directory of plan.barrier) {
+      const [segments, dir] = directory === "key" ? [keyDirSegments(key), keyDirOf(store, key)] : [[LOCKS_DIR], join(store.root, LOCKS_DIR)];
+      if (store.checkExisting(segments) === dir) sync(dir);
+      synced.push(directory);
+    }
+    return { performed, synced, error: null };
   } catch (e) {
-    return { performed, error: (e as Error).message };
+    return { performed, synced, error: (e as Error).message };
   }
 }
 

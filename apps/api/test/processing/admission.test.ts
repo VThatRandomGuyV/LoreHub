@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, type Readable } from "node:stream";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { FakeClock, LEASE_MS } from "@lorehub/jobs";
@@ -466,6 +466,50 @@ test("F057: a disconnect after the whole body arrived but before its spool file 
   const resend = await runner.result(claim, bytes);
   assert.deepEqual([resend.status, resend.body.published], [200, "attempt"]);
   assert.deepEqual([h.spoolFiles(), p.capacity.leaked, p.capacity.downstream, p.capacity.bytes], [[], [], 0, 0]);
+});
+
+test("F057 receipt boundary: the HTTP parser has the whole body but backpressure kept it from being counted; a disconnect then is an incomplete upload: no file, no reservation, no state change; the resend is accepted", async t => {
+  // The application has received a body once its counter has read, counted and hashed exactly
+  // Content-Length bytes. Node's parser can be complete (`req.complete`) before that: bytes wait
+  // in the request's buffer behind backpressure, and a socket close destroys the request (Node
+  // aborts every request whose response has not been sent), so those bytes are not delivered to
+  // a pipe. Such an upload is incomplete: nothing of it is kept, nothing changes, and the runner,
+  // which got no answer, resends the same bytes (I10).
+  const hold = gate();
+  let wire: { complete: boolean; buffered: number } | null = null;
+  let stream: (Readable & { complete?: boolean }) | null = null;
+  const h = await harness(t, { processing: { hooks: {
+    bodyChunk: async (_attempt, counted, body) => {
+      stream = body;
+      if (counted === 0) await hold.wait(); // the counter holds its first chunk: backpressure
+    },
+  } } });
+  const p = h.api.processing!;
+  const { runner, claim } = await claimed(h);
+  // A valid result padded with JSON whitespace to 28 KiB: more than the counter's 16 KiB buffer.
+  const json = resultFor(claim);
+  const bytes = Buffer.concat([json, Buffer.alloc(28 * 1024 - json.length, 0x20)]);
+  const upload = openUpload(runner.url, resultPath(claim), runner.resultHeaders(claim, bytes));
+  await upload.write(bytes.subarray(0, 20 * 1024));
+  await hold.reached; // the first chunk is held, uncounted; the pipe stops feeding the counter
+  upload.end(bytes.subarray(20 * 1024)); // the rest reaches the parser, which completes the message
+  await until(() => stream!.complete === true && stream!.readableLength > 0, "the parser complete with bytes still in the request's buffer");
+  wire = { complete: stream!.complete === true, buffered: stream!.readableLength };
+  assert.equal(p.capacity.receiving, 1, "not application-received: nothing counted yet");
+  upload.destroy(); // the runner goes away now, before any answer
+  await until(() => stream!.destroyed, "Node destroys the request when its socket closes");
+  hold.open();
+  await until(() => p.capacity.receiving === 0 && p.capacity.downstream === 0, "the reservation released");
+  assert.ok(wire.complete && wire.buffered > 0, JSON.stringify(wire));
+  assert.deepEqual([h.spoolFiles(), p.capacity.leaked, p.capacity.bytes], [[], [], 0], "the incomplete input is removed (after its writer closed)");
+  const { job, history } = await h.admin.job(claim.job.id);
+  assert.deepEqual([job.state, job.attempt.id, history.map((e: { row: string }) => e.row)], ["running", claim.attempt, ["T1", "T3"]], "no state change");
+  assert.ok((await upload.answer) instanceof Error, "the runner got no answer: I10 resends");
+  // The resend (same bytes, same digest, the lease still held) is accepted and published.
+  const resend = await runner.result(claim, bytes);
+  assert.equal(resend.status, 202);
+  await p.idle();
+  assert.deepEqual([(await h.admin.job(claim.job.id)).job.state, h.spoolFiles()], ["succeeded", []]);
 });
 
 test("F057: repeated uploads aborted mid-body leave no spool file, no leaked file and no reservation; the next upload is accepted", async t => {

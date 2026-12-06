@@ -79,7 +79,7 @@ export function perform(store: JobStore, call: Call, completions = Infinity): un
       case "restart": {
         const observations = new Map(store.list().filter(j => j.state === "publishing").map(j => [j.id, PUBLISHING_UNREAD]));
         const outcome = store.beginStartup(observations, { hostname: "h", pid: 1, isAlive: () => false });
-        const done = outcome.kind === "started" ? outcome.recoveries.slice(0, completions).map(plan => store.completeRecovery(plan, plan.decision.actions)) : [];
+        const done = outcome.kind === "started" ? outcome.recoveries.slice(0, completions).map(plan => store.completeRecovery(plan, plan.decision.actions, plan.decision.barrier)) : [];
         return { outcome, completions: done };
       }
     }

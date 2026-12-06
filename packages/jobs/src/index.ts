@@ -24,7 +24,7 @@ export { createJob, transition, admitResult, expire, observe, isCurrent, inScope
 export type { LifecycleEvent, RunnerInfo, EnvelopeIdentity, ResultVerdict, Answer, AnswerCode, TransitionResult, ResultOffer, Admission } from "./transition.ts";
 export { decidePublicationRecovery, planPublicationRecovery, completePublicationRecovery, findLiveOwners, planStartup, decideReconciliation } from "./recovery.ts";
 export type {
-  ReportObservation, LockObservation, LockStagingObservation, PublicationObservation, ReconcileDecision, HostIdentity, RecoveryAction, RecoveryDecision, RecoveryPlan, RecoveryCompletion, LiveOwner, R0Step, StartupPlan,
+  ReportObservation, LockObservation, LockStagingObservation, PublicationObservation, ReconcileDecision, HostIdentity, RecoveryAction, RecoveryDecision, RecoveryDirectory, RecoveryPlan, RecoveryCompletion, LiveOwner, R0Step, StartupPlan,
 } from "./recovery.ts";
 export { classifyResultAnswer, classifyHeartbeatAnswer, resendDelayMs, RESEND_BACKOFF_MS, LOCAL_LEASE_MS } from "./receipt.ts";
 export type { ResultReceipt, ResultAnswer, HeartbeatReceipt, CallAnswer, ResendTiming } from "./receipt.ts";
