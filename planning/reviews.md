@@ -233,3 +233,6 @@ Owner prefers following Lore 0.15 and adapting the application rather than const
 
 ## PR #20 merge reconciliation and next assignment proposal (2026-12-05)
 - Observed PR #20 merged at main `a63e925`; no open PRs. Planning before this update `e1fdaac`. F051/F052 reconciled as merged; no new implementation review or runtime execution. Owner requested planning tip be docs-only; preserved five living documents at original paths, LICENSE and replacement branch-specific README, removed stale implementation snapshot by normal commit on planning only. No history rewrite, no changes to main. Verified CLAUDE.md on main reads these paths via git show without checkout. Reviewed main design §18, §7.1/§9/§10/§12/§13/§21 and jobs.md I10. Recommend optional 4a/4b split and transient 429 policy in next owner assignment; no inferred approval or later-stage authorization.
+
+## Owner scope clarification — automatic semantic diffs, optional second machine (2026-12-05)
+Owner clarified desired outcome: automatic semantic diff generation, optional second processing machine, responsive website. Record scope boundary and recommended narrowed Stage 6/7 above. Main `a63e925` and no open PRs at inspection; no new review or runtime verification. No implementation files modified, no server changes, and no new milestone/deployment authorization inferred.

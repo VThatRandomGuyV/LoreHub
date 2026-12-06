@@ -147,3 +147,6 @@ F052 resolved: Files.tsx:65–76 removes stale-empty-list inference, retains ret
 
 ## PR #20 merge reconciliation and next assignment proposal (2026-12-05)
 PR #20 merged; F051/F052 resolved. Target Linux performance, auth/TLS, native cancellation/resource bounds and deployment limitations remain; no new verification. Stage 4a recommended to exercise actual disk recovery, owner/fence checks, crash points, atomic lock, listener gate and spool ownership/bounds, including Windows and non-root Linux as design requires. Runner-specific acceptance may be deferred explicitly to 4b but not silently marked passed; whole Stage 4 remains incomplete until both reviewed. Preserve existing debt and proposed performance gate.
+
+## Owner scope clarification — automatic semantic diffs, optional second machine (2026-12-05)
+Target-host responsiveness is a product requirement, not just an optimization: measure browsing latency under idle, bounded local generation and remote generation; include upload/validation, shared Lore disk/network and report lookup costs. Keep current target-Linux and security/ownership debt. Remote runner optional, not a dependency of default operation. Historical backfill, automated retention and advanced scheduling are deferred scope, not v1 blockers. Basic repository identity correctness and crash recovery are not deferred.
