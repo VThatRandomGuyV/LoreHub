@@ -90,6 +90,33 @@ export function classifyHeartbeatAnswer(answer: CallAnswer): HeartbeatReceipt {
   }
 }
 
+export type FailureReceipt =
+  /** 200: the API recorded the failure (it decides what the code means, section 8.1). */
+  | "recorded"
+  /** 429, 503 or no answer: transient. Send it again while the runner's lease can still be valid (I10). */
+  | "retry"
+  /** 409 (any code), 410, 401 or anything else: the attempt is not current any more; nothing to record. */
+  | "discard";
+
+/**
+ * The receipt rules for the answer to a `failure` call (stage 4b). Sending a failure again is
+ * idempotent for the API (a second one for an ended attempt is 409), so a transient answer is
+ * retried, but only while the lease can still be valid: past it the API has ended the attempt
+ * itself (rule E).
+ */
+export function classifyFailureAnswer(answer: CallAnswer): FailureReceipt {
+  if (answer.kind === "no_answer") return "retry";
+  switch (answer.status) {
+    case 200:
+      return "recorded";
+    case 429:
+    case 503:
+      return "retry";
+    default:
+      return "discard";
+  }
+}
+
 /** Backoff between resends when the answer has no Retry-After, by resend number (the last value repeats). */
 export const RESEND_BACKOFF_MS: readonly number[] = Object.freeze([1000, 2000, 4000, 8000, 15_000]);
 

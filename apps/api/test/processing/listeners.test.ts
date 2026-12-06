@@ -84,6 +84,19 @@ test("A36.3 (POSIX): a token file readable by others, or not holding a token, re
   await assert.rejects(startApi(h.config, "silent", { browser: o => fakeBrowser(o, h.lore) }), /does not hold a token/);
 });
 
+test("A36.6 (POSIX): with processing, the data and report directories are created 0700; either open to other users refuses the start", { skip: !POSIX && "POSIX permission bits only" }, async t => {
+  const h = await harness(t);
+  for (const path of [h.dataDir, h.reportsDir]) assert.equal(statSync(path).mode & 0o777, 0o700, path);
+  await h.api.stop();
+  for (const [path, what] of [[h.dataDir, "data directory"], [h.reportsDir, "report directory"]] as const) {
+    chmodSync(path, 0o750);
+    await assert.rejects(startApi(h.config, "silent", { browser: o => fakeBrowser(o, h.lore) }), new RegExp(`the ${what} is accessible to other users \\(mode 750\\)`));
+    chmodSync(path, 0o700);
+  }
+  const api = await startApi(h.config, "silent", { browser: o => fakeBrowser(o, h.lore) });
+  await api.stop();
+});
+
 test("a malformed admin token file refuses the start (all platforms)", async t => {
   const h = await harness(t);
   await h.api.stop();

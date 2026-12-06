@@ -26,8 +26,8 @@ export { decidePublicationRecovery, planPublicationRecovery, completePublication
 export type {
   ReportObservation, LockObservation, LockStagingObservation, PublicationObservation, ReconcileDecision, HostIdentity, RecoveryAction, RecoveryDecision, RecoveryDirectory, RecoveryPlan, RecoveryCompletion, LiveOwner, R0Step, StartupPlan,
 } from "./recovery.ts";
-export { classifyResultAnswer, classifyHeartbeatAnswer, resendDelayMs, RESEND_BACKOFF_MS, LOCAL_LEASE_MS } from "./receipt.ts";
-export type { ResultReceipt, ResultAnswer, HeartbeatReceipt, CallAnswer, ResendTiming } from "./receipt.ts";
+export { classifyResultAnswer, classifyHeartbeatAnswer, classifyFailureAnswer, resendDelayMs, RESEND_BACKOFF_MS, LOCAL_LEASE_MS } from "./receipt.ts";
+export type { ResultReceipt, ResultAnswer, HeartbeatReceipt, FailureReceipt, CallAnswer, ResendTiming } from "./receipt.ts";
 export { expireAll, newAttemptIdentity, claimLoop, attemptRecordsOf } from "./store-steps.ts";
 export type { AttemptIdentity, ClaimLoop } from "./store-steps.ts";
 export { UnknownJobError } from "./store.ts";

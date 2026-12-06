@@ -1,0 +1,261 @@
+# The local processing runner (stage 4b)
+
+`apps/runner` claims jobs from the API's runner listener, produces each report in a worker process and sends the result back. The design is [report-processing-pipeline.md](design/report-processing-pipeline.md), sections 7, 8, 10.4 and 11 to 13. The API side (job store, listeners, admission, publication, recovery) is stage 4a: [processing.md](processing.md).
+
+Section numbers (§) refer to the design document. Decisions taken here without an owner decision are marked **[4b]** and listed in the PR.
+
+## Contents
+
+- [Two ways to run it](#two-ways-to-run-it)
+- [Configuration](#configuration)
+- [What one attempt does](#what-one-attempt-does)
+- [The lease, heartbeats, results and failures](#the-lease-heartbeats-results-and-failures)
+- [Cancellation and stopping](#cancellation-and-stopping)
+- [The work root and leftovers](#the-work-root-and-leftovers)
+- [Exit codes](#exit-codes)
+- [Isolation](#isolation)
+- [Profile B on Linux (systemd)](#profile-b-on-linux-systemd)
+- [Tests](#tests)
+- [Mixed-load measurement with the actual runner](#mixed-load-measurement-with-the-actual-runner)
+- [Limitations](#limitations)
+
+## Two ways to run it
+
+| | Profile A: supervised | Profile B: its own OS user |
+|---|---|---|
+| Started by | the API (`processing.runner.supervise`) | a service manager (systemd unit, Windows service) |
+| OS user | the API's | its own (`lorehub-runner`) |
+| API address and token | one line on stdin, written by the API | its configuration file and its own token file (0600) |
+| Stops when | stdin ends (the API stops or dies) | SIGTERM or SIGINT |
+| For | development and the private sandbox only | single-host installs with real assets |
+
+**Profile A.** Add `supervise` to the API's runner listener. `config` is the runner's configuration file, relative to the API's configuration file; `name` is the runner record the API owns for it (default `supervised`).
+
+```json
+"processing": {
+  "runner": { "port": 4301, "supervise": { "config": "runner.config.json" } },
+  "admin": { "port": 4302 }
+}
+```
+
+At its first start the API creates the record and keeps its token in `<dataDir>/supervised-runner.token` (0600). Later starts reuse both. Runner records change only by revocation (stage 4a), so the token is not rotated per start **[4b]**. These refuse the API's start: a revoked record, a missing token file, or a token file that doesn't match the record. In that case choose another `name` and revoke the old record. A token file without a record (a job store restored from before the record existed) is replaced.
+
+The API starts `node apps/runner/src/main.ts --supervised` once its runner listener is bound. It restarts an exit it did not ask for after 1, 2, 4 … 60 s, and resets the backoff after a minute of running. Exits 2, 3 and 4 are not restarted **[4b]**: they need an operator, and the runner stays stopped until the API is restarted (`admin status` doesn't show this yet; the API's log does). When the API stops, it ends the runner's stdin first and waits up to 60 s for the runner to stop by itself, then kills its tree.
+
+**Profile B (standalone).**
+
+```sh
+npm run admin -- runner add runner-1 --servers local      # prints the token once
+# store it in the runner's token file, 0600, owned by the runner's user
+LOREHUB_RUNNER_CONFIG=runner.config.json npm run runner
+# or: node --experimental-strip-types apps/runner/src/main.ts --config runner.config.json
+```
+
+The token is never taken from argv or the environment (A36.2).
+
+## Configuration
+
+[apps/runner/runner.config.example.json](../apps/runner/runner.config.example.json):
+
+```json
+{
+  "api": "http://127.0.0.1:4301",
+  "tokenFile": "runner.token",
+  "workRoot": "runner-work",
+  "servers": [{ "url": "lore://127.0.0.1:41337" }],
+  "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "heapMiB": 1024, "minFreeMiB": 2048 }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `api` | Standalone only. The runner listener: `http`, a loopback address, a port, nothing else (TLS and remote runners are stage 6). |
+| `tokenFile` | Standalone only. 64 hex characters. Not a link; on POSIX, 0600 (no group or other bits) and owned by the runner's user. |
+| `workRoot` | The runner's own directory for work directories (created 0700). One runner per work root. |
+| `servers` | The Lore servers this runner reads, each `{ "url": "lore://host:port" }`. The API sends server keys only, never a Lore URL or credential (§12); the runner maps each key to a URL given here and claims only jobs of these servers. |
+| `limits` | `maxHandledFiles`, `maxFileMiB` (the stage 1 core pre-checks), `heapMiB` (the worker's `--max-old-space-size`), `minFreeMiB` (no claim with less free disk on the work root, §11). |
+
+Relative paths are relative to the configuration file. A supervised runner's configuration must not contain `api` or `tokenFile` **[4b]**: the API gives both on stdin.
+
+## What one attempt does
+
+```text
+claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the work root
+  → worker (stage 1 producer: allow-listed environment, stdio drained, below-normal priority,
+            --max-old-space-size, the attempt's wall clock)
+  → envelope (bounded read, validated, forbidden-content check) → POST result (I10 resends)
+  → the worker has exited → remove <generation>/ and its owner record → claim again
+```
+
+- **One job at a time** (§11). The parent never loads the Lore SDK and never parses asset bytes: the worker does both.
+- **The worker's output** goes into a 64 KiB ring. Its last 8 KiB is logged when an attempt fails **[4b]**.
+- **Before each claim**, the runner checks free disk on the work root.
+- **Progress.** Heartbeats carry no progress yet; that is stage 5 **[4b]**.
+- **The 2 GiB download budget per job** (PD-10) is not implemented. It is listed as debt.
+
+**Claim answers:**
+- 204: claim again.
+- 429: wait `Retry-After`.
+- 401 (revoked or wrong token) and 426 (another protocol): exit 3.
+- No answer or 5xx: back off (1 s doubling, up to 30 s).
+- A malformed claim answer: logged and ignored. Its lease expires on the API's side.
+
+## The lease, heartbeats, results and failures
+
+**The lease is kept conservatively** (§7, §8.3). The runner's lease ends `leaseMs` (60 s) after it *sent* the last call that renewed it: the claim, or a heartbeat answered 200. It is measured on the runner's own monotonic clock; the API's `leaseExpiresAt` is never compared with it. Only a 200 heartbeat renews it, never a 429, a 503 or a resend. When it ends, the runner kills its worker and discards the attempt. The API has ended the attempt by then (rule E), or will. No further call is made for that attempt.
+
+**Heartbeats.** Every 15 s while the attempt is the runner's: while the worker runs, while the result is sent and resent, and while a failure is reported. Answers (`classifyHeartbeatAnswer`):
+
+| Answer | Does |
+|---|---|
+| 200 `{ leaseExpiresAt }` | Renews the lease |
+| 200 `{ state: "publishing" }` | The API owns the job; heartbeats stop |
+| 429, 503, none | Tried again sooner: after `Retry-After`, or 1, 2, 4, 8 s (capped at the interval) |
+| 410 | Cancelled. The worker's tree is killed, the result discarded, the work directory removed (A34.16) |
+| 409 (any code), anything else | The attempt is no longer current. The same as 410 |
+
+**Results** (§10.4, I10; `classifyResultAnswer`, `resendDelayMs`). The envelope is sent with its SHA-256 as `X-LoreHub-Digest` and its exact `Content-Length`. Resends carry the same bytes and the same digest.
+
+| Answer | Does |
+|---|---|
+| 202, 200 | Done. |
+| 422 | Done: the API recorded the refusal and failed the job. |
+| 409 `result_in_progress`, 429, 503, none | Resend after `Retry-After` or the backoff, only while the lease is valid. |
+| 409 `stale`, `digest_conflict` or any other 409; 410 | Discard. |
+| 400, 411, 413 | A runner bug: reported as `internal_error`. |
+
+**Failures.** These go through the `failure` call while the lease holds; transient answers are retried. The API decides what each code means (§8.1): `identity_mismatch` is final, `worker_crashed` is retried, and so on. The producer's codes are:
+- the worker's own codes;
+- `timeout` (the attempt's wall clock);
+- `worker_crashed`;
+- `invalid_report`;
+- `forbidden_content`;
+- `report_too_large`;
+- `internal_error`.
+
+`classifyFailureAnswer` (in `@lorehub/jobs`, **[4b]**) maps 200 to recorded; 429, 503 and no answer to retry; anything else to discard.
+
+## Cancellation and stopping
+
+- **Cancel** (admin): the next heartbeat gets 410, the worker's tree is killed and the work directory removed. If the API restarted in between, its R0 ends the attempt `cancelled`, the next heartbeat gets 410, and the outcome is the same. The job is not claimed again until an operator retries it.
+- **An API restart without a cancel:** R0 ends the attempt `interrupted`. The next heartbeat gets 409, the worker is killed, and the requeued job is claimed again.
+- **Stopping the runner** (a signal, or the end of stdin when supervised): no new claim. A running attempt ends at once: its worker is killed and its work directory removed. **Nothing is reported for it [4b]**: its lease expires and the API retries the job, or the API's next start ends it (R0). The work root's lock is released.
+- **A worker that survives its kill:** the runner reports nothing more, keeps the work directory (the worker may still use it), releases its lock and exits 4 (`operator_required`). Its next start refuses to claim while that worker still runs.
+
+## The work root and leftovers
+
+- **`runner.lock`** is created with O_EXCL, one runner per work root. Like the API's data-directory lock (D016), it is never taken over automatically. A runner killed outright leaves it; an operator who has checked deletes it.
+- **Owner records.** Each attempt has `<generation>.owner.json` (this runner's pid and host, then its worker's pid) beside `<generation>/` **[4b]**. The record is written before the directory is made and before the worker starts. It is removed after the directory, so a directory without a record was not made by this code.
+- **At start:**
+  - a leftover whose worker is gone is removed;
+  - a leftover whose worker still runs or might is kept and reported, and the runner refuses to claim (exit 4). "Might" covers an unknown pid **[4b]**, an unreadable record, another host, or no record;
+  - a pid is alive when signal 0 reaches it or is refused (EPERM). A reused pid keeps a leftover (fail closed), never the other way round.
+- **On POSIX** the work root must be the runner user's own and not group- or world-writable.
+
+## Exit codes
+
+| Code | Meaning | Supervised (profile A) |
+|---|---|---|
+| 0 | Stopped on request | not restarted (the API asked) |
+| 1 | Unexpected error | restarted after the backoff |
+| 2 | Usage or configuration | held: an operator must fix the configuration |
+| 3 | Refused: the work root is in use or unsafe, the token is not accepted (revoked, wrong), or the API speaks another protocol | held |
+| 4 | An operator must look: a worker that may still run has kept its work directory | held |
+
+## Isolation
+
+| | Profile A | Profile B |
+|---|---|---|
+| Environment of the runner (A36.1) | The allow-list only: `PATH`, `SystemRoot`, `TEMP`, `TMP`, `TMPDIR`, `HOME`, `USERPROFILE`, `LANG`, plus `LOREHUB_RUNNER_CONFIG`. Never `NODE_OPTIONS`, the API's configuration or secrets. | Its own service environment |
+| Environment of each worker (A36.1) | The same allow-list again (stage 1's `worker-environment.ts`) | The same |
+| Runner token (A36.2) | Written to stdin once. Never in argv (other users can read it), the environment or a log line, its forwarded output included. | Its own token file, 0600 |
+| API's data and report directories | **Readable**: the same OS user. That is profile A's accepted risk (sandbox only). | **No access** (A36.6). With processing on, the API creates both 0700 and refuses to start on POSIX when either belongs to another user or grants group or other users any access **[4b]**. |
+
+On Windows the directories' ACLs decide (Q13). The runner refuses a token file that is a link, other users can read, or another user owns. Neither the API nor the runner ever logs a token.
+
+## Profile B on Linux (systemd)
+
+1. Create a system user with no login, for example `lorehub-runner`, and a home such as `/var/lib/lorehub-runner` (0700, its own).
+2. Put its configuration there with `api`, `tokenFile` and `workRoot`. Add the token from `runner add` as `runner.token`, 0600, owned by `lorehub-runner`.
+3. Leave the API's `dataDir` and `reportsDir` as the API created them: 0700, owned by the API's user. The API refuses to start otherwise.
+4. The checkout and Node must be readable and executable by `lorehub-runner`, not writable by it.
+
+```ini
+[Unit]
+Description=LoreHub runner (profile B)
+After=network-online.target
+
+[Service]
+User=lorehub-runner
+Group=lorehub-runner
+UMask=0077
+WorkingDirectory=/var/lib/lorehub-runner
+Environment=LOREHUB_RUNNER_CONFIG=/var/lib/lorehub-runner/runner.config.json
+ExecStart=/usr/bin/node --experimental-strip-types --no-warnings /opt/lorehub/apps/runner/src/main.ts
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2 3 4
+MemoryMax=1G
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Notes on the unit:
+- **`MemoryMax`** is the worker's memory bound on Linux (§11: cgroup v2, 1 GiB proposed). It covers the runner and its workers.
+- **`RestartPreventExitStatus`** matches the supervisor's rule: exits 2, 3 and 4 need an operator.
+- **Paths** are examples. The unit itself is documentation only; the test below starts the runner as another user directly.
+
+**Tested** (A36.6): `apps/runner/test/profile-b.test.ts` runs as root on Linux (the WSL2 root run). The API runs as root; the runner runs as uid 65534 with its own home, configuration, 0600 token file and work root, over loopback. The test opens the parent directory, so only the directories' own modes protect them. Uid 65534 then gets:
+- `EACCES` listing or writing into the data and report directories;
+- `EACCES` reading `admin.token` and `jobs.db`.
+
+The runner as that user still claims, produces and publishes, and stops with exit 0 on SIGTERM. Its output holds no token. A Windows service account is not tested.
+
+## Tests
+
+`apps/runner/test/` (the API side is the stage 4a harness; the worker is stage 1's fake worker unless noted):
+
+| File | Covers |
+|---|---|
+| `e2e.test.ts` | The real runner against the real API: enqueue → claim → produce → publish → `succeeded` → lookup |
+| `receipt.test.ts` | A35.14 against a scripted fake API: I10 resends (same bytes, same digest), `result_in_progress`, `stale`, `digest_conflict`, 410, 422, 400/411/413; the conservative lease (no resend after it ends, 503/429 don't renew it); heartbeat answers; claim answers (204, 429, 401, 426, malformed) |
+| `lifecycle.test.ts` | Cancel → 410 → worker tree killed; A34.16 across an API restart; R0 `interrupted` → 409 → claimed again; failure codes as the API classifies them; graceful stop; a worker that survives its kill (exit 4, refusal to claim, removal once it is gone) |
+| `units.test.ts` | Work root (lock, owner records, leftovers), configuration, token file, handshake, claim parser, the parent never loads the SDK |
+| `isolation.test.ts` | A36.1: with `NODE_OPTIONS` (a preload) and a secret in the runner's environment, its worker inherits neither. A36.2: nothing the supervisor logs, the runner's forwarded output included, holds the token |
+| `profile-b.test.ts` | A36.6 (root on Linux only) |
+| `live.test.ts` | Live, read only (`LOREHUB_LORE_URL`): the real API (real LoreBrowser) supervises the real runner, which forks the **actual worker** against the Lore server; the head of main is enqueued, published and found by the lookup |
+
+`apps/api/test/processing/supervisor.test.ts` covers profile A:
+- the API starts, uses and stops the runner;
+- A36.1 and A36.2 on the runner child's argv, environment and stdin;
+- the allow-list equal to the worker's;
+- restarts, and exits 2, 3 and 4 held;
+- a runner that ignores the end of stdin is killed;
+- the supervised record and token file;
+- on Linux, the real child's `/proc` cmdline and environ.
+
+`listeners.test.ts` gains the A36.6 start-up check (0700 directories; 0750 refused).
+
+## Mixed-load measurement with the actual runner
+
+`scripts/measure/processing-load.ts --actual` repeats A35.4 with the actual runner in place of the scripted one:
+- the same browsing loop and API sampling as stage 4a;
+- `--runners` runner processes, started as the API's supervisor starts one (allow-listed environment, stdin handshake);
+- each forks a worker that writes a valid report of about 16 MiB (the fake worker's `large` mode), so the API sees the same result sizes;
+- a driver thread keeps one job per runner queued.
+
+`--lore lore://host:port/repository` runs the actual worker against a real Lore server, with the real LoreBrowser for browsing. It regenerates the head of main back to back. The reports are that revision's own (small), so this is not the 16 MiB stress. The results are in the PR.
+
+## Limitations
+
+- **Loopback only.** No TLS or remote runner (stage 6), no page status (stage 5), no discovery (stage 7).
+- **Windows runners have no memory bound** (PD-11). Only the JS heap limit applies.
+- **No download budget per job** (PD-10, 2 GiB). The file count and file size pre-checks apply.
+- **A stopped attempt is not reported.** Its job waits for the lease (60 s) or the API's next start.
+- **A runner killed outright** (SIGKILL, TerminateProcess, power loss) leaves `runner.lock`. Its next start is refused (exit 3) until an operator deletes it. Its leftovers are then judged as above.
+- **A held supervised runner** (exit 2, 3 or 4) is visible only in the API's log until the API is restarted.
+- **Profile B is tested on WSL2 (Linux), not on target hardware or under systemd.** A Windows service account is not tested.

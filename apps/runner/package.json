@@ -1,0 +1,17 @@
+{
+  "name": "@lorehub/runner",
+  "version": "0.0.0",
+  "private": true,
+  "description": "LoreHub processing runner: claims report jobs from the API, produces reports in a worker process, sends the results. Its parent never loads the Lore SDK.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "bin": {
+    "lorehub-runner": "src/main.ts"
+  },
+  "dependencies": {
+    "@lorehub/cli": "0.0.0",
+    "@lorehub/jobs": "0.0.0",
+    "@lorehub/lore-client": "0.0.0",
+    "@lorehub/report-store": "0.0.0"
+  }
+}

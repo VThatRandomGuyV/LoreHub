@@ -70,6 +70,8 @@ export interface HarnessOptions extends StartOptions {
   /** Reuse these directories (a second API). */
   dir?: string;
   logLevel?: string;
+  /** Stage 4b: a supervised runner (profile A) with this runner configuration file. */
+  supervise?: { config: string; name?: string };
 }
 
 /** A temporary directory with a configuration that enables processing on three free ports. */
@@ -91,6 +93,7 @@ export async function harness(t: { after(fn: () => unknown): void }, options: Ha
     });
   }
   const config = await makeConfig(dir);
+  if (options.supervise) config.processing!.runner.supervise = { config: options.supervise.config, name: options.supervise.name ?? "supervised" };
   const lore: FakeLore = { repositoryId: ID, base: BASE, calls: 0 };
   const start = async (o: StartOptions) => {
     const api = await startApi(config, options.logLevel ?? "silent", { browser: opened => fakeBrowser(opened, lore), ...o });

@@ -1,4 +1,4 @@
-# Durable report processing in the API (stage 4a)
+# Durable report processing in the API (stages 4a and 4b)
 
 The API side of the report pipeline in
 [report-processing-pipeline.md](design/report-processing-pipeline.md):
@@ -9,7 +9,7 @@ The API side of the report pipeline in
 - start-up recovery and reconciliation of the two stores (10.3);
 - the `lorehub-admin` CLI (13.4).
 
-The runner itself (`apps/runner`, its supervision and isolation profiles) is stage 4b. Until then, the tests drive the protocol with a scripted fake runner.
+The runner itself (`apps/runner`), the API's supervision of it (profile A) and profile B are stage 4b: [runner.md](runner.md). The stage 4a tests drive the protocol with a scripted fake runner; the stage 4b tests use the real one.
 
 Section numbers (§) refer to the design document. Decisions taken here without an owner decision are marked **[4a]** and listed in the PR.
 
@@ -48,6 +48,8 @@ Configuration rules:
 - **Hosts:** each listener's `host` defaults to `127.0.0.1` and must be a loopback address. A runner listener on another address needs TLS, which is stage 6. The admin listener serves this machine only.
 - **Ports:** the three listener ports must differ.
 - **Reserved server ids:** `runner` and `admin` join `api` and `assets` as reserved, because the web app's URLs start with the server id.
+- **Supervised runner (4b):** `processing.runner.supervise: { config, name? }` makes the API start and supervise one runner (profile A; [runner.md](runner.md)).
+- **Private directories (4b):** with processing on, the API creates `dataDir` and `reportsDir` 0700 and, on POSIX, refuses to start when either belongs to another user or grants group or other users any access (profile B, A36.6).
 
 What the API keeps in `dataDir` when processing is on:
 
@@ -55,6 +57,7 @@ What the API keeps in `dataDir` when processing is on:
 |---|---|
 | `jobs.db` (+ `-wal`, `-shm`) | The job store (`@lorehub/jobs-sqlite`, migration 2). |
 | `admin.token` | The admin token: 64 hex characters, created 0600 at first start and reused afterwards. |
+| `supervised-runner.token` | With `supervise` (4b): the supervised runner's token, created 0600 with its record at first start and reused afterwards. |
 | `spool/` | 0700. Result bodies being received or published: `<attempt>-<request>.part`, 0600. |
 | `lorehub.lock` | The existing data-directory lock (D016). |
 
@@ -449,7 +452,8 @@ Notes:
 - **Tokens:** neither tokens nor token hashes are logged. The listeners' request serializers log method and path only, and the crash tests grep the debug logs for every token.
 - **Admin token file:** created 0600 and refused on POSIX if others can read it. On Windows its protection is the data directory's ACL (Q13).
 - **Publisher thread:** runs with an empty environment (A36.1, API side).
-- **Still to do in 4b and stage 6:** the runner child's environment allow-list, argv and token handling, and profile B (A36.1 and A36.2 runner side, A36.6) are stage 4b. TLS and remote runners are stage 6.
+- **Runner side (4b):** the supervised runner child gets an environment allow-list and its token on stdin only (A36.1, A36.2); profile B is tested on Linux (A36.6). See [runner.md](runner.md#isolation).
+- **Still to do in stage 6:** TLS and remote runners.
 
 ## Fault injection (tests only)
 
@@ -472,6 +476,8 @@ The variable is read by `apps/api/src/main.ts` only. Unset, every hit is a no-op
 
 The API process reports its own event-loop delay (`monitorEventLoopDelay`, 1 ms resolution), RSS and heap every 500 ms. Results are in the PR. The Lore side is faked, so these numbers isolate the API's own cost; a real Lore server shares the machine's CPU and network.
 
+Stage 4b adds `--actual` (actual runner processes in place of the scripted runners) and `--lore <url>` (the actual worker against a real Lore server): [runner.md](runner.md#mixed-load-measurement-with-the-actual-runner).
+
 ## Tests
 
 `apps/api/test/processing/`:
@@ -484,6 +490,7 @@ The API process reports its own event-loop delay (`monitorEventLoopDelay`, 1 ms 
 | `listeners.test.ts` | A36.3, A36.4, A35.5, runner tokens, timeouts, A36.1 API side, processing off |
 | `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence. F053 at process level: `release:eperm` and `release-sync:eio` end `succeeded` by T11 with no lock left. The F053 barrier through the real observe → plan → perform → complete sequence: in process (T11; T16 after P3), each with repeated `recovery-sync` failures (job stays publishing) and then success; at start-up (T11, T16), each with refused starts until the sync succeeds; another generation's files left. F054: R1 refusal and R2 removal with 10,001 decoys in each directory. The reconciliation fence: a publication between the read and the commit. |
 | `crash.test.ts` | Process kill and restart at every crash point (A34.2), five kill/restart scenarios |
+| `supervisor.test.ts` | 4b, profile A: the supervised runner's start, use and stop; its environment, argv and stdin (A36.1, A36.2); restarts and held exits; its record and token file |
 
 Other test files:
 - `packages/report-store/test/lock.test.ts`: PD-15 and the publisher registration.
@@ -491,10 +498,11 @@ Other test files:
 - `packages/jobs/test/stage4a.test.ts`, `receipt.test.ts`: reconciliation events, staging recovery, I10.
 - `packages/jobs-sqlite/test/runners.test.ts`: migration 2.
 - `apps/cli/test/admin.test.ts`: the admin CLI.
+- `apps/runner/test/`: the runner (4b; [runner.md](runner.md#tests)).
 
 ## Limitations
 
-- **Deployment:** loopback only (no TLS, no remote runner); no `apps/runner` (4b); no page status or polling (stage 5); no discovery (stage 7).
+- **Deployment:** loopback only (no TLS, no remote runner); no page status or polling (stage 5); no discovery (stage 7).
 - **Windows durability:** no directory durability on Windows (see above, fail closed).
 - **Main-thread report reads:** the 16 MiB report lookup (existing path, A35.7) still reads and projects on the main thread; measured, not changed (Q14).
 - **Early refusals:** a refusal before the body closes the connection. A runner still writing a large body may then see a reset instead of the answer; I10 treats that as "no answer", a resend while the lease holds.

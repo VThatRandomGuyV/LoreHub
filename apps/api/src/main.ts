@@ -31,8 +31,9 @@ import type { CapacityLimits } from "./processing/capacity.ts";
 import type { ListenerTimeouts } from "./http-server.ts";
 import type { ProcessingHooks } from "./processing/processing.ts";
 import { FAULT_ENV, parseFault, type Faults } from "./processing/faults.ts";
-import { Processing } from "./processing/processing.ts";
+import { Processing, privateDirectory } from "./processing/processing.ts";
 import { buildRunnerListener } from "./processing/runner-routes.ts";
+import { RunnerSupervisor, supervisedRunnerToken, type SupervisorOptions } from "./processing/supervisor.ts";
 import { ReportService } from "./reports.ts";
 import { buildServer, isLoopbackAddress, type RepositoryBrowser } from "./server.ts";
 import { loadWebApp, type WebApp } from "./web.ts";
@@ -54,6 +55,8 @@ export interface RunningApi {
   adminUrl: string | null;
   /** Durable processing, when configured. */
   processing: Processing | null;
+  /** The supervised runner (profile A, stage 4b), when configured. */
+  supervisor: RunnerSupervisor | null;
   /** Whether the web app is served (false: API only, the build was not found). */
   servesWebApp: boolean;
   browser: LoreBrowser;
@@ -79,6 +82,8 @@ export interface StartOptions {
     hooks?: ProcessingHooks;
     /** The runner and admin listeners' timeouts (default PROCESSING_TIMEOUTS). */
     timeouts?: ListenerTimeouts;
+    /** The supervised runner's process (tests: another script, the environment it inherits, shorter waits). */
+    supervisor?: Pick<SupervisorOptions, "script" | "execArgv" | "parentEnv" | "restartBackoffMs" | "stopWaitMs">;
   };
 }
 
@@ -103,6 +108,13 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   const webDir = config.webDir ?? DEFAULT_WEB_DIR;
   const web: WebApp | null = config.webDir !== null || existsSync(webDir) ? loadWebApp(webDir) : null;
 
+  // With processing, the data and report directories are the API's alone (profile B, A36.6),
+  // checked before the LoreBrowser creates or locks the data directory.
+  if (config.processing) {
+    privateDirectory(config.dataDir, "data directory");
+    privateDirectory(config.reportsDir, "report directory");
+  }
+
   // LoreBrowser diagnostics go to the server's log once it exists.
   let log = (message: string) => console.warn(message);
   let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(message, fields); };
@@ -113,11 +125,15 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let runnerApp: FastifyInstance | undefined;
   let adminApp: FastifyInstance | undefined;
   let processing: Processing | null = null;
+  let supervisor: RunnerSupervisor | null = null;
+  let supervisedToken: string | null = null;
   let stopping: Promise<void> | null = null;
   let restoreObserver: (() => void) | null = null;
   const stop = () => {
     stopping ??= (async () => {
       try {
+        // The supervised runner first, while its API still answers: it ends its attempt and exits.
+        await supervisor?.stop();
         await Promise.all([server?.close(), runnerApp?.close(), adminApp?.close()]);
       } finally {
         try {
@@ -164,6 +180,13 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         hooks: knobs.hooks,
       });
       if (processing.startup.adminTokenCreated) built.log.info({ path: processing.adminTokenPath }, "created the admin token file");
+      // Profile A: the supervised runner's record and token, before anything listens (a refusal stops the start).
+      if (p.runner.supervise) {
+        const opened = processing;
+        const supervised = supervisedRunnerToken(opened, config.dataDir, p.runner.supervise.name, config.servers.map(s => serverKey(s.url)), (level, fields, message) => built.log[level](fields, message));
+        if (supervised.created) built.log.info({ runner: p.runner.supervise.name, path: supervised.path }, "created the supervised runner's record and token file");
+        supervisedToken = supervised.token;
+      }
       await processing.start();
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger: { level: logLevel }, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
       adminApp = buildAdminListener(processing, { port: p.admin.port, browser, logger: { level: logLevel }, timeouts: knobs.timeouts });
@@ -172,7 +195,14 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     const url = await listenLoopback(built, config.listen.host, config.listen.port);
     const runnerUrl = p && runnerApp ? await listenLoopback(runnerApp, p.runner.host, p.runner.port) : null;
     const adminUrl = p && adminApp ? await listenLoopback(adminApp, p.admin.host, p.admin.port) : null;
-    return { url, runnerUrl, adminUrl, processing, servesWebApp: web !== null, browser: loreBrowser, stop };
+    if (p?.runner.supervise && supervisedToken !== null && runnerUrl) {
+      supervisor = new RunnerSupervisor({
+        name: p.runner.supervise.name, config: p.runner.supervise.config, api: runnerUrl, token: supervisedToken,
+        log: (level, fields, message) => built.log[level](fields, message), ...startOptions.processing?.supervisor,
+      });
+      supervisor.start();
+    }
+    return { url, runnerUrl, adminUrl, processing, supervisor, servesWebApp: web !== null, browser: loreBrowser, stop };
   } catch (e) {
     await stop();
     throw e;
@@ -202,6 +232,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   console.log(`LoreHub API listening on ${api.url}`);
   if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
+  if (api.supervisor) console.log(`supervising a runner (profile A: same OS user, development and private sandbox only; docs/runner.md), pid ${api.supervisor.stats().pid ?? "starting"}`);
   console.log(api.servesWebApp ? `LoreHub web app at ${api.url}/` : "web app not built (npm run web:build): serving the API only");
 
   return new Promise<number>(resolve => {

@@ -27,10 +27,10 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
 test("stage 4a: processing is off unless configured; its listeners default to loopback 4301 and 4302", () => {
   assert.equal(parseConfig(minimal, base).processing, null);
   assert.deepEqual(parseConfig({ ...minimal, processing: {} }, base).processing, {
-    runner: { host: "127.0.0.1", port: 4301 }, admin: { host: "127.0.0.1", port: 4302 },
+    runner: { host: "127.0.0.1", port: 4301, supervise: null }, admin: { host: "127.0.0.1", port: 4302 },
   });
   assert.deepEqual(parseConfig({ ...minimal, processing: { runner: { host: "::1", port: 5001 }, admin: { host: "localhost", port: 5002 } } }, base).processing, {
-    runner: { host: "::1", port: 5001 }, admin: { host: "localhost", port: 5002 },
+    runner: { host: "::1", port: 5001, supervise: null }, admin: { host: "localhost", port: 5002 },
   });
 });
 
@@ -45,6 +45,20 @@ test("A36.3/A36.5: the runner and admin listeners refuse any non-loopback host; 
   assert.throws(() => parseConfig({ ...minimal, processing: { runner: { tls: true } } }, base), /unknown key "tls" in processing.runner/);
   assert.throws(() => parseConfig({ ...minimal, processing: { remote: {} } }, base), /unknown key "remote" in processing/);
   assert.throws(() => parseConfig({ ...minimal, processing: null }, base), /must not be null/);
+});
+
+test("stage 4b: processing.runner.supervise: config resolved against the file's directory, name defaults to \"supervised\"", () => {
+  const parse = (supervise: unknown) => parseConfig({ ...minimal, processing: { runner: { supervise } } }, base).processing!.runner.supervise;
+  assert.equal(parseConfig({ ...minimal, processing: {} }, base).processing!.runner.supervise, null);
+  assert.deepEqual(parse({ config: "runner/runner.config.json" }), { config: resolve(base, "runner/runner.config.json"), name: "supervised" });
+  assert.deepEqual(parse({ config: "r.json", name: "local-runner_1" }), { config: resolve(base, "r.json"), name: "local-runner_1" });
+  assert.throws(() => parse({}), /supervise\.config must be the path/);
+  assert.throws(() => parse({ config: "" }), /supervise\.config must be the path/);
+  assert.throws(() => parse({ config: "r.json", name: "no spaces" }), /supervise\.name must be a runner name/);
+  assert.throws(() => parse({ config: "r.json", token: "x" }), /unknown key "token"/);
+  assert.throws(() => parse(null), /must not be null/);
+  assert.throws(() => parse("r.json"), /supervise must be an object/);
+  assert.throws(() => parseConfig({ ...minimal, processing: { admin: { supervise: { config: "r.json" } } } }, base), /unknown key "supervise" in processing.admin/);
 });
 
 test("webDir is resolved against the configuration file's directory", () => {

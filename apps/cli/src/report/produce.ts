@@ -44,7 +44,7 @@ import {
   type ReportKey, type ReportLimits, type StoredReport,
 } from "@lorehub/report-store";
 import { HANDLERS } from "./handlers.ts";
-import { FAILURE_FILE, REPORT_FILE, WORKER_FAILURES, type WorkerJob } from "./protocol.ts";
+import { FAILURE_FILE, REPORT_FILE, WORKER_FAILURES, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
 import { findForbidden, forbiddenStrings, storedCommitReport } from "./sanitize.ts";
 import { workerEnvironment } from "./worker-environment.ts";
 
@@ -118,10 +118,18 @@ export type WorkerState =
   /** It did not exit within `killWaitMs` of being killed: it may still use the work directory. */
   | { state: "survived"; pid: number; killWaitMs: number };
 
+/**
+ * Why there is no envelope, as a code (stage 4b: a runner reports it through its `failure` call;
+ * the CLI prints only the message). Every code but `interrupted` is a runner failure code of
+ * `@lorehub/jobs` (section 8.1). `interrupted`: the caller's abort signal ended the run, so the
+ * caller decides (a runner that was cancelled, lost its lease or is stopping reports nothing).
+ */
+export type ProductionFailureCode = WorkerFailureCode | "timeout" | "worker_crashed" | "invalid_report" | "forbidden_content" | "interrupted";
+
 export type Production = (
   | { ok: true; envelope: StoredReport; bytes: Buffer; durationMs: number }
   /** `message` has already been logged as "generation failed: <message>". */
-  | { ok: false; message: string }
+  | { ok: false; message: string; code: ProductionFailureCode }
 ) & { worker: WorkerState };
 
 export const DEFAULT_KILL_WAIT_MS = 30_000;
@@ -348,6 +356,18 @@ export function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean>
   return Promise.race([p.then(() => true), expired]).finally(() => clearTimeout(timer));
 }
 
+/** The code of a worker outcome that is not "exited 0 or 1". */
+function outcomeCode(o: Outcome): ProductionFailureCode {
+  switch (o.kind) {
+    case "timeout": return "timeout";
+    case "interrupted": return "interrupted";
+    case "exited": return "worker_crashed";
+    case "protocol":
+    case "spawn_failed":
+    case "output_failed": return "internal_error";
+  }
+}
+
 function describeOutcome(o: Outcome, limits: ReportLimits): string {
   switch (o.kind) {
     case "timeout": return `the wall-clock limit of ${limits.timeoutMs / 1000} s was reached; killing the worker`;
@@ -377,16 +397,16 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
   const maxBytes = options.maxWorkerOutputBytes ?? DEFAULT_MAX_WORKER_OUTPUT_BYTES;
   /** Why the default policy passes nothing on, if it doesn't. */
   let stderrRefused: string | null = null;
-  let result: { ok: true; envelope: StoredReport; bytes: Buffer; durationMs: number } | { ok: false; message: string };
-  const fail = (message: string) => {
+  let result: { ok: true; envelope: StoredReport; bytes: Buffer; durationMs: number } | { ok: false; message: string; code: ProductionFailureCode };
+  const fail = (message: string, code: ProductionFailureCode) => {
     log(`generation failed: ${message}`);
-    return { ok: false as const, message };
+    return { ok: false as const, message, code };
   };
   try {
     result = await (async () => {
       const { serverUrl } = parseRepositoryUrl(url);
       const env = workerEnvironment(process.env, options.workerEnv);
-      if (options.signal?.aborted) return fail(`interrupted (${String(options.signal.reason)}) before the worker started`);
+      if (options.signal?.aborted) return fail(`interrupted (${String(options.signal.reason)}) before the worker started`, "interrupted");
       const job: WorkerJob = {
         url, repositoryId: key.repositoryId, revision: key.revision, workDir,
         maxHandledFiles: limits.maxHandledFiles, maxFileBytes: limits.maxFileBytes, maxStoredBytes,
@@ -403,14 +423,14 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
         const pid = worker.pid;
         const hook = (async () => { await onWorkerStart(pid); })().then(() => null, (e: unknown) => ({ error: e }));
         const first = await Promise.race([worker.outcome.then(() => null), hook]);
-        if (first !== null) return fail(errorText(first.error));
+        if (first !== null) return fail(errorText(first.error), "internal_error");
       }
       const outcome = await worker.outcome;
       const durationMs = Math.round(performance.now() - started);
 
       // Only an exit 0 with a report goes on.
       if (outcome.kind !== "exited" || outcome.signal !== null || (outcome.code !== 0 && outcome.code !== 1)) {
-        return fail(describeOutcome(outcome, limits));
+        return fail(describeOutcome(outcome, limits), outcomeCode(outcome));
       }
       if (outcome.code === 1) {
         const failure = readBounded(join(workDir, FAILURE_FILE), 4096);
@@ -423,21 +443,21 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
         }
         return fail(failureCode
           ? `${failureCode}: ${WORKER_FAILURES[failureCode as keyof typeof WORKER_FAILURES]}`
-          : "the worker exited with code 1 without a readable failure code");
+          : "the worker exited with code 1 without a readable failure code", (failureCode as WorkerFailureCode | null) ?? "internal_error");
       }
       const read = readBounded(join(workDir, REPORT_FILE), maxStoredBytes);
-      if (read.kind !== "ok") return fail(`the worker's report is ${read.kind === "missing" ? "missing" : `unusable (${read.reason})`}`);
+      if (read.kind !== "ok") return fail(`the worker's report is ${read.kind === "missing" ? "missing" : `unusable (${read.reason})`}`, read.kind === "missing" ? "internal_error" : "invalid_report");
       let workerReport: unknown;
       try {
         workerReport = JSON.parse(read.bytes.toString("utf8"));
       } catch {
-        return fail("the worker's report is not valid JSON");
+        return fail("the worker's report is not valid JSON", "invalid_report");
       }
 
       // Validate as the API would, plus the key.
       const checked = validateCommitReport(workerReport, key);
-      if (!checked.ok) return fail(`the worker's report is invalid (${checked.reason}: ${checked.detail})`);
-      if (checked.malformed.length) return fail(`malformed handler output for ${checked.malformed.length} file(s): ${checked.malformed.slice(0, 5).join(", ")}`);
+      if (!checked.ok) return fail(`the worker's report is invalid (${checked.reason}: ${checked.detail})`, "invalid_report");
+      if (checked.malformed.length) return fail(`malformed handler output for ${checked.malformed.length} file(s): ${checked.malformed.slice(0, 5).join(", ")}`, "invalid_report");
 
       // Diagnostic rules, then the forbidden-string check on the whole envelope.
       const report = storedCommitReport(workerReport as CommitReport);
@@ -449,16 +469,16 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
       };
       const final = validateStoredReport(envelope, key);
       if (!final.ok || final.malformed.length) {
-        return fail(`the stored report would be invalid (${final.ok ? "malformed output" : `${final.reason}: ${final.detail}`})`);
+        return fail(`the stored report would be invalid (${final.ok ? "malformed output" : `${final.reason}: ${final.detail}`})`, "invalid_report");
       }
       const forbidden = forbiddenStrings({ url, serverUrl, directories: [workDir, ...(request.privateDirectories ?? []), homedir(), tmpdir()] });
-      if (findForbidden(envelope, forbidden) !== null) return fail("the report contains a server URL or a local directory; nothing was published");
+      if (findForbidden(envelope, forbidden) !== null) return fail("the report contains a server URL or a local directory; nothing was published", "forbidden_content");
       const bytes = Buffer.from(JSON.stringify(envelope), "utf8");
-      if (bytes.length > maxStoredBytes) return fail(`the stored report would be ${bytes.length} bytes, more than ${maxStoredBytes}`);
+      if (bytes.length > maxStoredBytes) return fail(`the stored report would be ${bytes.length} bytes, more than ${maxStoredBytes}`, "report_too_large");
       return { ok: true as const, envelope, bytes, durationMs };
     })();
   } catch (e) {
-    result = fail(errorText(e));
+    result = fail(errorText(e), "internal_error");
   }
 
   // Stop the worker and wait for its exit. The kill is not trusted to succeed, or even to return: one wait covers both.

@@ -46,9 +46,22 @@ export interface ApiConfig {
 
 /** The two processing listeners. Loopback only: TLS for a remote runner listener is stage 6. */
 export interface ProcessingConfig {
-  runner: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number };
+  runner: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number; supervise: SuperviseConfig | null };
   admin: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number };
 }
+
+/**
+ * Profile A (stage 4b, docs/runner.md): the API starts one runner child with this runner
+ * configuration file, gives it its token on stdin, and restarts it if it fails.
+ */
+export interface SuperviseConfig {
+  /** The runner's own configuration file (absolute). */
+  config: string;
+  /** The runner record the API owns for it. Default "supervised". */
+  name: string;
+}
+
+export const DEFAULT_SUPERVISED_NAME = "supervised";
 
 export const DEFAULT_RUNNER_PORT = 4301;
 export const DEFAULT_ADMIN_PORT = 4302;
@@ -148,7 +161,7 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     }
   }
 
-  const processing = parseProcessing(field(json, "processing", ""), port as number);
+  const processing = parseProcessing(field(json, "processing", ""), port as number, baseDir);
 
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },
@@ -162,11 +175,11 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   };
 }
 
-function parseListener(value: unknown, name: "runner" | "admin", defaultPort: number): ProcessingConfig["runner"] {
+function parseListener(value: unknown, name: "runner" | "admin", defaultPort: number): ProcessingConfig["admin"] {
   const where = `processing.${name}`;
   const v = value ?? {};
   if (!isObject(v)) throw new ConfigError(`${where} must be an object`);
-  onlyKeys(v, ["host", "port"], where);
+  onlyKeys(v, name === "runner" ? ["host", "port", "supervise"] : ["host", "port"], where);
   const host = field(v, "host", `${where}.`) ?? "127.0.0.1";
   if (typeof host !== "string" || !(LOOPBACK_LISTEN_HOSTS as readonly string[]).includes(host)) {
     throw new ConfigError(`${where}.host must be one of ${LOOPBACK_LISTEN_HOSTS.join(", ")}: `
@@ -177,11 +190,27 @@ function parseListener(value: unknown, name: "runner" | "admin", defaultPort: nu
   return { host: host as ProcessingConfig["runner"]["host"], port: port as number };
 }
 
-function parseProcessing(value: unknown, browserPort: number): ProcessingConfig | null {
+function parseSupervise(value: unknown, baseDir: string): SuperviseConfig | null {
+  if (value === undefined || value === null) return null;
+  const where = "processing.runner.supervise";
+  if (!isObject(value)) throw new ConfigError(`${where} must be an object`);
+  onlyKeys(value, ["config", "name"], where);
+  const config = field(value, "config", `${where}.`);
+  if (typeof config !== "string" || config.length === 0) throw new ConfigError(`${where}.config must be the path of the runner's configuration file`);
+  const name = field(value, "name", `${where}.`) ?? DEFAULT_SUPERVISED_NAME;
+  if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) throw new ConfigError(`${where}.name must be a runner name (1 to 64 letters, digits, dots, dashes or underscores)`);
+  return { config: resolve(baseDir, config), name };
+}
+
+function parseProcessing(value: unknown, browserPort: number, baseDir: string): ProcessingConfig | null {
   if (value === undefined) return null;
   if (!isObject(value)) throw new ConfigError("processing must be an object");
   onlyKeys(value, ["runner", "admin"], "processing");
-  const runner = parseListener(field(value, "runner", "processing."), "runner", DEFAULT_RUNNER_PORT);
+  const runnerValue = field(value, "runner", "processing.");
+  const runner = {
+    ...parseListener(runnerValue, "runner", DEFAULT_RUNNER_PORT),
+    supervise: parseSupervise(isObject(runnerValue) ? field(runnerValue, "supervise", "processing.runner.") : undefined, baseDir),
+  };
   const admin = parseListener(field(value, "admin", "processing."), "admin", DEFAULT_ADMIN_PORT);
   if (new Set([browserPort, runner.port, admin.port]).size !== 3) {
     throw new ConfigError("listen.port, processing.runner.port and processing.admin.port must be three different ports: each listener serves only its own routes");
