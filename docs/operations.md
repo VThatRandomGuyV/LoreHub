@@ -259,9 +259,36 @@ Then start the API. Start-up recovery ends every lease the backup held, and reco
 repairs differences between the job store and the report store. A cancellation committed after
 the backup was taken is lost (docs/jobs-sqlite.md).
 
-**Drill.** Restore into a scratch state directory and start a second API on other loopback
-ports against it, with processing on and discovery off. Check that its job list and a known
-report match. The target smoke below did exactly this.
+**Restoring somewhere else** (another state directory or another host): the restored report
+store still names the original API as its publisher (`reports/.locks/api-publisher.json`, PD-15).
+An API with a different data directory or host refuses to start and names that file. Delete the
+file only once the original API no longer publishes to that store. An in-place restore keeps the
+same registration and needs nothing more.
+
+**Drill.** Restore into a scratch state directory and delete the restored registration (the
+original API keeps its own). Then start a second API against it on other loopback ports, with
+discovery off, and check that its job list and known reports match the live API. The target
+smoke below did exactly this.
+
+## Target smoke (Ubuntu, 2026-12-07)
+
+One Ubuntu host. Lore 0.15 with authentication and TLS, plus the three units from
+`deploy/systemd`. Results:
+
+| Check | Result |
+|---|---|
+| Users | issuer under `DynamicUser`, API as `lorehub`, runner as `lorehub-runner`; state directories 0700 |
+| Listeners | LoreHub API, admin, runner and issuer on loopback only |
+| `systemd-analyze security` | API 3.2, runner 3.2, issuer 3.6 ("OK") |
+| Lore access, via loopback and LAN address | no token: 16. LoreHub's read token: list works. Without the CA: 28. Plain `lore://` to the TLS server: 255 |
+| Discovery after the switch to `lores://` | enqueued the head revision; the job succeeded |
+| Large revision (253 changed assets) | 16 s: 47 diffed, 6 partial, 200 unsupported, 0 limited. Browsing during the job: median 8.6 ms, max 12.9 ms (18 samples) |
+| Memory peaks | API 131 MiB of `MemoryMax=1G`; runner 346 MiB of `MemoryMax=2G` (during the large revision) |
+| Backup while the API ran | `jobs.db` and `reports.tar`, checksums verified on restore |
+| Restore drill | the second API refused the copied registration as described above. After deleting it: same jobs (2, both succeeded) and the same report generation and coverage for both revisions as the live API |
+
+The download budget was not reached on this host. The PD-10 cutoff is covered by the core test
+(`packages/core/test/budgets.test.ts`).
 
 When repository grants arrive (follow-up), they live in the same SQLite job store and so are
 in this backup.
