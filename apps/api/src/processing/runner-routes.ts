@@ -18,6 +18,7 @@ import { MAX_STORED_BYTES } from "@lorehub/report-store";
 import type { Reservation } from "./capacity.ts";
 import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
 import { replyOf, type Processing, type Reply, type ResultCall } from "./processing.ts";
+import { parseProgress } from "./status.ts";
 
 /** The runner protocol version this API speaks (`X-LoreHub-Protocol`). */
 export const PROTOCOL_VERSION = "1";
@@ -173,7 +174,16 @@ export function buildRunnerListener(processing: Processing, options: RunnerListe
     if (progress !== undefined && (!isObject(progress) || Buffer.byteLength(JSON.stringify(progress)) > MAX_PROGRESS_BYTES)) {
       throw new BadRequest(`progress must be an object of at most ${MAX_PROGRESS_BYTES} bytes`);
     }
-    return runnerEvent(req, reply, { kind: "heartbeat", runnerId: req.runner!.id, token });
+    const id = jobId(req);
+    const result = processing.jobs.apply(id, { kind: "heartbeat", runnerId: req.runner!.id, token });
+    // Stage 5: the attempt's progress, kept only when the heartbeat renewed its lease. A progress
+    // that is not exactly one of the two shapes is ignored, never refused: that would end the attempt.
+    const parsed = parseProgress(progress);
+    if (parsed && result.answer?.status === 200 && result.job.state === "running" && result.job.attempt) {
+      processing.recordProgress(result.job.id, result.job.attempt.id, parsed);
+    }
+    if (result.job.state === "queued" && result.changed) processing.notifyClaimable();
+    return send(reply, replyOf(result.answer!));
   });
 
   app.post("/runner/v1/jobs/:id/failure", async (req, reply) => {

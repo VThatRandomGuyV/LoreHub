@@ -107,7 +107,8 @@ parameter may be given once.
 | `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch`: the branch's head now (authoritative); name compared regardless of case, answered in the branch's own spelling |
 | `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) |
 | `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` |
-| `GET /repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup`: the stored semantic report, if any ([report-api.md](report-api.md)) |
+| `GET /repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup`: the stored semantic report, if any, and with processing on its job's state ([report-api.md](report-api.md)) |
+| `GET /repos/{server}/{repo}/revisions/{rev}/processing?repositoryId=` | `ProcessingLookup`: the job state of the report's key, from the job store only (stage 5; only with processing on; [report-api.md](report-api.md#processing-stage-5)) |
 | `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) |
 | `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes; header `X-LoreHub-Repository-Id` |
 

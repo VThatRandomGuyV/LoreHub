@@ -124,6 +124,8 @@ export function listingBrowser() {
 export interface SetupOptions {
   limits?: ReportServiceOptions["limits"];
   hooks?: ReportServiceOptions["hooks"];
+  /** Stage 5: the job status of a key, as the API passes it when it processes reports. */
+  processing?: ReportServiceOptions["processing"];
   /** Don't create the store. */
   noStore?: boolean;
   browser?: RepositoryBrowser;
@@ -143,7 +145,7 @@ export function setup(t: { after(fn: () => unknown): void }, options: SetupOptio
   const browser = options.browser ?? fake;
   const logs: string[] = [];
   const service = new ReportService({
-    repositories: id => browser.repositories(id), servers: SERVERS, reportsDir, limits: options.limits, hooks: options.hooks,
+    repositories: id => browser.repositories(id), servers: SERVERS, reportsDir, limits: options.limits, hooks: options.hooks, processing: options.processing,
     log: (fields, message) => { logs.push(`${message} ${JSON.stringify(fields)}`); },
   });
   const app = buildServer({ browser, servers: SERVERS, port: PORT, reports: service });

@@ -5,7 +5,9 @@ of section 15 in
 [design/semantic-diff-integration.md](design/semantic-diff-integration.md), the
 approved design. The page only reads reports. It never makes one, and there is
 no button that starts it ([report-generator.md](report-generator.md) does,
-[report-api.md](report-api.md) serves them).
+[report-api.md](report-api.md) serves them). When the API processes reports
+(stage 5), the page also shows what the report's job is doing; see
+[The report's job](#the-reports-job-stage-5).
 
 ![A revision with its semantic report](images/revision-report.png)
 
@@ -34,7 +36,7 @@ error in the panel.
 |---|---|
 | Loading | "Looking for a semantic report…", in the panel only |
 | Available | Processor, time, generation id, coverage, warnings, "Reload report" |
-| Missing | "No semantic report for this revision", how to make one, "Check again" |
+| Missing | "No semantic report for this revision", how to make one (not while a job makes it), "Check again" |
 | Invalid | Why it can't be used, "Check again" |
 | API error | The usual error box, inside the panel |
 | Different repository | The conflict page |
@@ -75,7 +77,10 @@ If the API left events out, the page says how many it got and how many exist.
 
 - On every entry to the page, back and forward included.
 - When you choose "Reload report", "Check again" or "Try again".
-- Never otherwise. There is no polling, and focus or reconnect does nothing.
+- Once after the report's job ended (stage 5, below). Its message is said only
+  when there is news: replaced, new, or gone.
+- Never otherwise. Focus or reconnect does nothing. Only the job's status is
+  polled, never the report.
 
 After a reload the panel says what happened: the same report, a replaced one
 (with both generation ids), a new one, or none. It only counts a report the page
@@ -87,6 +92,77 @@ Each entry has its own cache key (`useEntry`), and the answer is dropped when
 the page is left. Starting over drops it with everything else about the
 repository. An answer that was on its way is refused, as for every request
 ([web-app.md](web-app.md), Repository identity).
+
+## The report's job (stage 5)
+
+When the API processes reports ([processing.md](processing.md)), a lookup
+carries `processing`: the state of the job for the report's key, if there is
+one ([report-api.md](report-api.md#processing-stage-5)). The report and the job
+are separate. The panel shows the report as before, and the job beside it
+(design section 16.2):
+
+![A replacement being made beside the current report](images/revision-report-job.png)
+
+| Report | Job | What you see |
+|---|---|---|
+| any | queued, running, publishing | "A report is being made" (or "A new report is being made") with the state, the attempt after a failure, the time a retry waits for, and while running the worker's progress |
+| available | queued, running, publishing | The report as the current one, usable (summaries, details, text diffs), with "The report below stays the current one until the new one is published" |
+| available | succeeded | The new report, and "This report was replaced: generation a → b" |
+| available | failed or cancelled, replacing | The earlier report, usable, with "Replacement failed: (reason). This is the earlier report." or "Replacement cancelled" |
+| available | failed or cancelled, not replacing | Nothing more: the report came some other way |
+| missing | failed or cancelled | "No semantic report", with "Generating a report failed" and the reason, or "was cancelled"; how to make one |
+| invalid | any | The invalid view, with the job's state; no `--replace` advice while a job is active |
+
+![A replacement that failed: the earlier report stays](images/revision-report-replacement-failed.png)
+
+- **States and reasons are worded by code** (`src/lib/processing.ts`, a
+  record over the 21 codes). Nothing the API or a runner could send as text is
+  shown, so no path, stack or credential reaches the page.
+- **Progress is the worker's own count:** "Opening the revision on the Lore
+  server…", then "n of m changed files processed" with a progress bar of those
+  counts. Files differ in cost, so it is a count, not a share of the time.
+  Before the first count there is no bar. It can be up to one heartbeat (15 s)
+  old.
+- **The retry time** is the API's clock, shown in the browser's time zone.
+
+**Polling** (design 16.1, `useProcessingStatus` in `src/queries.ts`):
+- Only while the state is in `ACTIVE` from `@lorehub/jobs/states` (queued,
+  running, publishing): every 3 s, one request at a time, to
+  `GET …/revisions/{rev}/processing?repositoryId=`, with the repository id of
+  the lookup the page holds. The endpoint reads the job store only; no Lore
+  call, no report read.
+- On a terminal state it stops and makes **one** report lookup. If that lookup
+  shows a job active again, polling starts again from it.
+- Each request gets at most 10 s. Then it is aborted and counts as a failure,
+  and an answer that still comes is ignored. Every request has its own number,
+  never reused while the page polls; only the request in flight is answered
+  to. A late answer to an earlier request, even one that comes while the next
+  is in flight, can't change the state shown, the timer or the lookup.
+- It stops when the page is left (the request in flight is aborted and its
+  answer ignored), when a new lookup arrives (it starts over from that one), on
+  an identity conflict or a start-over, 30 minutes after it started ("Still not
+  finished after 30 minutes…"), and 2 minutes after the first of a run of
+  failures, backing off 3, 6, 12, then 30 s ("The status can't be checked at
+  the moment…"; a success ends the run). "Check again" starts it again.
+- **The deadlines are kept by the clock, not by answers** (F063). The poller
+  has one timer, for the next request or for the end of the one in flight, and
+  never sets it past the earlier deadline. A stalled request is aborted at a
+  deadline, so it can't keep the page asking. Every answer is checked against
+  both deadlines before it is accepted: a timer can run late (browsers throttle
+  background tabs), and an answer after a deadline stops the polling instead.
+  The time is the browser's monotonic clock (`performance.now()`), so a change
+  of the computer's clock moves no deadline.
+- A failure in between says "The status could not be checked just now. Trying
+  again…" and keeps the last state known.
+- **Only a lookup confirms the report** (F065). When polling sees the job end,
+  or finds no job any more, the page says only what the status says until the
+  lookup after it arrives: "A report was generated. Loading it…" or "The
+  report's job is no longer listed. Looking for the report…". If that lookup
+  fails, it says that the report could not be loaded, or that whether there is
+  one could not be checked, and that what is shown was loaded earlier. It never
+  says that a report is gone, or shows the earlier "being made" state as
+  current. "A report was generated, but it is no longer there" comes only from
+  a lookup that says so.
 
 ## Text diffs
 
@@ -193,7 +269,8 @@ Almost all of a lookup is the repository list that every lookup asks for.
 |---|---|
 | `src/lib/report.ts` | Matching, wording, grouping, the command |
 | `src/lib/textdiff.ts` | The text diff |
-| `src/components/ReportPanel.tsx` | The panel |
+| `src/components/ReportPanel.tsx` | The panel, and the job beside it (stage 5) |
+| `src/lib/processing.ts` | Stage 5: the polling policy, the words for states, codes and progress |
 | `src/components/SemanticDetails.tsx` | One file's outcome, changes and warnings |
 | `src/components/TextDiff.tsx` | Reading the two versions, showing the diff |
 | `src/pages/Revision.tsx` | The page |
@@ -204,6 +281,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
 | `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |
 | `test/ui/text-diff.test.tsx` | Criterion 26, in the rendered app |
+| `test/ui/processing.test.tsx` | Stage 5, A38.2 to A38.5: every state and the 16.2 table, polling through publishing, one lookup after each terminal state, leaving the page, a late answer after leaving and after a newer lookup, an identity change, the 30-minute and 2-minute bounds with the back-off, recovery, progress, retries, every code's words, a malformed job state. F063: a stalled request ended at 10 s with its late answer ignored; requests that all stall stopping exactly 2 minutes after the first failure; the error window and the 30-minute deadline each ending a request in flight; a timed-out request answering while the next is in flight (a terminal and an active answer) changes neither the state, the timer nor the lookups; an answer after either deadline, its timer late, is not accepted; the system clock is monotonic. F065: a succeeded job and a job no longer listed, each followed by a lookup that fails, with and without an earlier report; a lookup that confirms the report is gone. A manual clock drives the polling |
 | `scripts/report-browser-check.ts` | Criterion 27, in a real browser, against a Lore server. Not part of `npm test` |
 
 ## Known limits

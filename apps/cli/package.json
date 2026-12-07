@@ -13,7 +13,8 @@
   },
   "exports": {
     "./report/produce": "./src/report/produce.ts",
-    "./report/handlers": "./src/report/handlers.ts"
+    "./report/handlers": "./src/report/handlers.ts",
+    "./report/progress": "./src/report/progress.ts"
   },
   "dependencies": {
     "@lorehub/core": "0.0.0",

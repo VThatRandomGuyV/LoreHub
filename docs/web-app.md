@@ -70,7 +70,10 @@ branch again.
   - Branch resolutions, branch lists and repository details are keyed by a
     *visit*: the router's location key, which is new for every navigation.
   - Within a visit the result is fixed. Nothing refetches it on focus,
-    reconnect or a timer, and there is no polling.
+    reconnect or a timer, and there is no polling. The one exception (stage 5)
+    is a report job's status, polled while the job is active
+    ([revision-report.md](revision-report.md#the-reports-job-stage-5)); never
+    branch heads or repository data.
   - These queries are dropped as soon as no page uses them, so a later visit,
     back and forward included, asks the server again.
   - Repository lists are fetched each time a list is shown.
@@ -231,7 +234,8 @@ configured `webDir`.
 |---|---|
 | `src/main.tsx` | Creates the services over the browser's `fetch` and mounts the app under a `BrowserRouter`. |
 | `src/App.tsx` | The routes inside the page frame (`AppRoutes`), shared by `main.tsx` and the component tests. |
-| `src/queries.ts` | `createServices` (identity registry, API client, query client) and `ServicesProvider`; React hooks over the query options; the visit key; identity-conflict subscriptions; "start over". |
+| `src/queries.ts` | `createServices` (identity registry, API client, query client, the polling clock) and `ServicesProvider`; React hooks over the query options; the visit key; identity-conflict subscriptions; "start over"; `useProcessingStatus` (stage 5). |
+| `src/lib/processing.ts` | Stage 5: the report job's polling policy and wording. |
 | `src/lib/query-core.ts` | Query options and cache policy (revision data vs mutable metadata), `forgetRepository` / `forgetServer`. |
 | `src/lib/download.ts` | Download links bound to their bytes and file name. |
 | `src/components/RepoGuard.tsx` | Replaces every repository page with the identity conflict once one is recorded. |
@@ -359,8 +363,10 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   after the user moved on, back or forward, never replace the page on screen,
   and each page lists exactly its own revisions.
 
-- **`report-panel.test.tsx`, `text-diff.test.tsx`:** the revision page's report
-  and text diffs ([revision-report.md](revision-report.md)).
+- **`report-panel.test.tsx`, `text-diff.test.tsx`, `processing.test.tsx`:** the
+  revision page's report, text diffs and the report's job
+  ([revision-report.md](revision-report.md)). `harness.tsx`'s `ManualClock`
+  drives the job polling.
 
 Each component test was checked against its defect: with the defect put back
 (no `RepoGuard`, branch lists not keyed by visit, download links neither bound

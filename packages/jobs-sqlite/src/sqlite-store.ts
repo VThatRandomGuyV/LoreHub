@@ -22,7 +22,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import {
-  UnknownJobError, admitResult, attemptRecordsOf, checkJobKey, claimLoop, completePublicationRecovery, createJob, expireAll,
+  UnknownJobError, admitResult, attemptRecordsOf, checkJobKey, checkReportKey, claimLoop, completePublicationRecovery, createJob, expireAll,
   observe, planStartup, transition,
   type Admission, type AttemptRecord, type ClaimOptions, type Claimed, type Clock, type EnqueueResult, type HistoryEntry, type HostIdentity, type Job,
   type JobKey, type JobStore, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryDirectory, type RecoveryPlan, type ResultOffer,
@@ -31,6 +31,9 @@ import {
 import { ATTEMPT_SELECT, JOB_COLUMNS, JOB_SELECT, attemptColumns, decodeAttempt, decodeEvent, decodeJob, deepFreeze, eventColumns, jobColumns, type Loaded } from "./codec.ts";
 import { checkSqliteVersion, loadSqlite, setBusyTimeout, type Database, type StatementSync } from "./driver.ts";
 import { connections } from "./internal.ts";
+
+/** The report store's key (the job key without its baseline), as the JobStore contract names it. */
+type ReportKey = Parameters<JobStore["findByReportKey"]>[0];
 import { inspectSchema, migrate, rollback } from "./schema.ts";
 import { vacuumInto, type BackupResult } from "./backup.ts";
 
@@ -267,6 +270,16 @@ export class SqliteJobStore implements JobStore {
     return this.#read(now => {
       const loaded = this.#loadByKey(key);
       return loaded ? deepFreeze(observe(loaded.job, now)) : null;
+    });
+  }
+
+  findByReportKey(key: ReportKey): Job | null {
+    checkReportKey(key);
+    return this.#read(now => {
+      // The unique key's index, by its first columns; the baseline is not part of a report key.
+      const row = this.#sql(`${JOB_SELECT} WHERE j.server = ? AND j.repository_id = ? AND j.revision = ? AND j.processor_version = ? ORDER BY j.updated_at DESC, j.id DESC LIMIT 1`)
+        .get(key.server, key.repositoryId, key.revision, key.processorVersion);
+      return row ? deepFreeze(observe(this.#decode(row).job, now)) : null;
     });
   }
 

@@ -14,7 +14,7 @@
  * after a replacement never gets the older report.
  */
 import { setImmediate as nextTurn } from "node:timers/promises";
-import type { InvalidReason, ReportLookup, RepositorySummary } from "@lorehub/api-types";
+import type { InvalidReason, ReportLookup, ReportProcessing, RepositorySummary } from "@lorehub/api-types";
 import { BrowseError, serverKey } from "@lorehub/lore-client";
 import {
   MAX_STORED_BYTES, PATTERNS, PROCESSOR_VERSION, ReportStore, StoreError, keyDirSegments, readBounded, validateStoredReport,
@@ -157,6 +157,11 @@ export interface ReportServiceOptions {
   limits?: Partial<ReportLimits>;
   /** Details of unusable reports, for the server's log only: may contain local paths. */
   log?: (fields: Record<string, unknown>, message: string) => void;
+  /**
+   * Stage 5: the job status of a report key (the job store only), when the API processes
+   * reports. Called once per lookup, after the fresh listing and before the report is read.
+   */
+  processing?: ((key: ReportKey) => ReportProcessing | null) | null;
   /** Tests only. */
   hooks?: {
     /** Awaited once the read slot is held, before the file is opened to be read. */
@@ -170,12 +175,40 @@ export interface ReportServiceOptions {
   };
 }
 
+/**
+ * Bytes of the response budget kept for `processing` when the API processes reports (stage 5,
+ * F064): the report is projected into `maxResponseBytes` less this, so the body with
+ * `,"processing":{…}` appended still fits `maxResponseBytes`. The member's largest form (every
+ * count a 16-digit safe integer, the longest state and code, a progress at its limits) is about
+ * 300 bytes; a test checks it against this reserve.
+ */
+export const PROCESSING_RESERVE_BYTES = 512;
+
+/** The `processing` member as appended to a lookup body; throws if it would exceed the reserve. */
+export function processingMember(processing: ReportProcessing): Buffer {
+  const member = Buffer.from(`,"processing":${JSON.stringify(processing)}`, "utf8");
+  if (member.length > PROCESSING_RESERVE_BYTES) throw new Error("the processing member exceeds its reserved bytes"); // the reserve is wrong
+  return member;
+}
+
+/**
+ * An available lookup's serialized body (cached, projected within the budget less
+ * PROCESSING_RESERVE_BYTES) with `processing` added as its last member: a copy of the body, never
+ * a new projection, so the cached projection serves every job state.
+ */
+export function withProcessing(body: Buffer, processing: ReportProcessing): Buffer {
+  if (body[body.length - 1] !== 0x7d) throw new Error("a serialized lookup must end with }");
+  return Buffer.concat([body.subarray(0, body.length - 1), processingMember(processing), Buffer.from("}")]);
+}
+
 const errno = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
 const identityText = (i: FileIdentity) => `${i.dev}:${i.ino}:${i.size}:${i.mtimeNs}:${i.ctimeNs}`;
 const keyText = (k: ReportKey) => `${k.server}/${k.repositoryId}/${k.revision}/${k.processorVersion}`;
 
 export class ReportService implements ReportLookups {
   readonly limits: ReportLimits;
+  /** What a report is projected into: the limits, less the processing reserve when processing is on (F064). */
+  private readonly projection: ReportLimits;
   private readonly options: ReportServiceOptions;
   private readonly serverKeys: Map<string, string>;
   private readonly queue: ReadQueue;
@@ -188,6 +221,7 @@ export class ReportService implements ReportLookups {
   constructor(options: ReportServiceOptions) {
     this.options = options;
     this.limits = { ...REPORT_LIMITS, ...options.limits };
+    this.projection = options.processing ? { ...this.limits, maxResponseBytes: this.limits.maxResponseBytes - PROCESSING_RESERVE_BYTES } : this.limits;
     this.serverKeys = new Map(options.servers.map(s => [s.id, serverKey(s.url)]));
     this.queue = new ReadQueue(this.limits.maxQueuedReads);
     this.cache = new ProjectionCache(this.limits.cacheBytes);
@@ -209,10 +243,13 @@ export class ReportService implements ReportLookups {
   async lookup(server: string, repository: string, revision: string): Promise<ReportResponse> {
     const repositoryId = await this.freshId(server, repository);
     const key: ReportKey = { server: this.serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION };
+    // The job first, then the report (stage 5): a job read as `succeeded` has published before
+    // this read, so the report found below is that one or a newer one, never an older one.
+    const processing = this.options.processing?.(key) ?? null;
     const found = await this.find(key);
-    const json = (lookup: ReportLookup): ReportResponse => ({ state: lookup.state, body: Buffer.from(JSON.stringify(lookup), "utf8") });
+    const json = (lookup: ReportLookup): ReportResponse => ({ state: lookup.state, body: Buffer.from(JSON.stringify(processing ? { ...lookup, processing } : lookup), "utf8") });
     switch (found.kind) {
-      case "available": return { state: "available", body: found.body };
+      case "available": return { state: "available", body: processing ? withProcessing(found.body, processing) : found.body };
       case "missing": return json({ state: "missing", repositoryId, revision, otherProcessorVersions: this.otherVersions(key) });
       case "invalid":
         this.options.log?.({ key: keyText(key), reason: found.reason, detail: found.detail }, "a stored report can't be used");
@@ -283,7 +320,7 @@ export class ReportService implements ReportLookups {
     await nextTurn();
 
     if (checked.malformed.length > 0) this.options.log?.({ key: keyId, files: checked.malformed.length }, "a stored report has malformed handler output");
-    const body = projectReport(value as StoredReport, checked.malformed, this.limits);
+    const body = projectReport(value as StoredReport, checked.malformed, this.projection);
     if (!body) return { kind: "invalid", reason: "too_large_to_show", detail: "the file entries alone exceed half of the response budget" };
     this.cache.set(keyId, identityText(file.identity), body);
     return { kind: "available", body };

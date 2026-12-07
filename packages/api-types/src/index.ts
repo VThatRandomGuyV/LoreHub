@@ -129,12 +129,67 @@ export type InvalidReason =
  * A lookup of the stored semantic report of one revision. All three states are normal (200).
  * `repositoryId` is the id the repository's name had in a listing made for this lookup; a
  * client must check it against the id of the other data it shows.
+ *
+ * `processing` (stage 5; docs/design/report-processing-pipeline.md, section 16): present only
+ * when the API processes reports and a job exists for the report's key. It is read before the
+ * report, so a `succeeded` job comes with its own report or a newer one. The report's state
+ * and the job's state are separate: an available report stays available while a job replaces
+ * it, and after the job failed or was cancelled.
  */
 export type ReportLookup =
-  | { state: "available"; repositoryId: string; revision: string; report: RevisionReport }
+  | { state: "available"; repositoryId: string; revision: string; report: RevisionReport; processing?: ReportProcessing }
   /** `otherProcessorVersions`: highest first, at most 20, from a bounded directory listing. */
-  | { state: "missing"; repositoryId: string; revision: string; otherProcessorVersions: string[] }
-  | { state: "invalid"; repositoryId: string; revision: string; reason: InvalidReason };
+  | { state: "missing"; repositoryId: string; revision: string; otherProcessorVersions: string[]; processing?: ReportProcessing }
+  | { state: "invalid"; repositoryId: string; revision: string; reason: InvalidReason; processing?: ReportProcessing };
+
+// ---------------------------------------------------------------- report processing (stage 5)
+// docs/design/report-processing-pipeline.md, sections 6.1, 8.1 and 16; docs/processing.md.
+
+/** A report job's state (section 6.1). `queued`, `running` and `publishing` are active; the page polls only while active. */
+export type ProcessingState = "queued" | "running" | "publishing" | "succeeded" | "failed" | "cancelled";
+
+/** Why a job failed or was requeued (section 8.1). The client words these; no free text is sent. */
+export type JobCode =
+  | "lore_unavailable" | "lore_error" | "timeout" | "worker_crashed" | "internal_error" | "operator_required" | "lost"
+  | "store_locked" | "store_busy" | "publication_interrupted"
+  | "identity_mismatch" | "repository_not_found" | "revision_not_found" | "baseline_mismatch" | "report_too_large" | "invalid_report"
+  | "forbidden_content" | "digest_mismatch" | "store_error" | "store_conflict" | "recovery_blocked";
+
+/**
+ * What the runner last reported of a running attempt, from the worker's own counts. `cloning`:
+ * opening the revision (clone, identity checks, listing its changes). `comparing`: `filesDone`
+ * of the revision's `filesTotal` changed files have been processed; files differ in cost, so
+ * this is a count, not a share of the time.
+ */
+export type ProcessingProgress =
+  | { phase: "cloning" }
+  | { phase: "comparing"; filesDone: number; filesTotal: number };
+
+export interface ReportProcessing {
+  state: ProcessingState;
+  /** This cycle replaces the key's existing report (an operator's replace request). */
+  replacing: boolean;
+  /** `running` only: an operator asked to cancel; the runner has not stopped yet. */
+  cancelRequested: boolean;
+  /** Attempts claimed in this cycle. */
+  claims: number;
+  /** Failures and lost leases in this cycle; the `maxAttempts`-th ends it as `failed`. */
+  failures: number;
+  maxAttempts: number;
+  /** `queued` only: not before this time (ms since epoch, the API's clock), after a failure or a deferral. Null: as soon as a runner is free. */
+  retryAt: number | null;
+  /** The cycle's last code: why it failed, or why it was requeued. Null: none. */
+  code: JobCode | null;
+  /** `running` only: the attempt's latest progress, or null before the runner reported any. */
+  progress: ProcessingProgress | null;
+}
+
+/**
+ * `GET /api/repos/{server}/{repo}/revisions/{rev}/processing?repositoryId=`: the job state of
+ * the report key that the server, `repositoryId` and `rev` name. Read from the job store only:
+ * no Lore call, no report read. `processing` is null when no job exists for the key.
+ */
+export interface ProcessingLookup { repositoryId: string; revision: string; processing: ReportProcessing | null }
 
 export interface RevisionReport {
   /** 32 hex; changes when the report is replaced. */

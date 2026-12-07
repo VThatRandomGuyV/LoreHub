@@ -20,6 +20,9 @@
  *   big          a report.json larger than the job's maxStoredBytes allows the parent to read
  *   large        valid, about LOREHUB_FAKE_MIB MiB (default 15.9, under maxStoredBytes): 450
  *                modified files with many change events each (the mixed-load measurement)
+ *   progress     (stage 5) writes its progress with the real ProgressWriter: cloning, then
+ *                comparing 0 of 5 and 2 of 5; waits until <workDir>/release exists (at most
+ *                120 s), then comparing 5 of 5 and a plain valid report
  *   inherit      valid, after writing what it inherited to <LOREHUB_FAKE_PIDS>.inherit.json
  *                (its environment's names, whether NODE_OPTIONS ran its preload, and what its
  *                stdout and stderr are) and a marker line to its stdout and its stderr
@@ -36,12 +39,13 @@
  * LOREHUB_FAKE_PIDS: a file to append this worker's pid (and its child's) to.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, fstatSync, mkdirSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, existsSync, fstatSync, mkdirSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCommitReport, type CommitReport, type FileChange, type FileHandler } from "@lorehub/core";
 import { runWorker, WorkerFailure } from "../../src/report/worker-runtime.ts";
 import { REPORT_FILE, type WorkerJob } from "../../src/report/protocol.ts";
+import { ProgressWriter } from "../../src/report/progress.ts";
 
 export const BASE = "c".repeat(64);
 export const SECRET = "SECRET-LORE-DIAGNOSTIC-7f3a";
@@ -142,6 +146,15 @@ async function run(job: WorkerJob): Promise<void> {
   const write = (report: unknown) => writeFileSync(join(job.workDir, REPORT_FILE), JSON.stringify(report), { flag: "wx" });
   switch (mode) {
     case "hang": return forever();
+    case "progress": {
+      const progress = new ProgressWriter(job.workDir, { intervalMs: 0 });
+      progress.cloning();
+      progress.comparing(0, 5);
+      progress.comparing(2, 5);
+      for (const end = Date.now() + 120_000; !existsSync(join(job.workDir, "release")) && Date.now() < end;) await new Promise(r => setTimeout(r, 20));
+      progress.comparing(5, 5);
+      return write(await fakeReport(job, true));
+    }
     case "stuck": return block();
     case "hang-tree": {
       const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });

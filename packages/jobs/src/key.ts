@@ -63,6 +63,15 @@ export function reportKeyOf(key: JobKey): ReportKey {
   return { server: key.server, repositoryId: key.repositoryId, revision: key.revision, processorVersion: key.processorVersion };
 }
 
+const REPORT_KEY_FIELDS = ["server", "repositoryId", "revision", "processorVersion"] as const;
+
+/** Throws InvalidJobKeyError unless `key` is a report key (the job key without its baseline). */
+export function checkReportKey(key: unknown): asserts key is ReportKey {
+  if (!key || typeof key !== "object") throw new InvalidJobKeyError("not a valid report key");
+  const v = key as Record<string, unknown>;
+  if (!REPORT_KEY_FIELDS.every(f => typeof v[f] === "string" && KEY_PATTERNS[f].test(v[f] as string))) throw new InvalidJobKeyError("not a valid report key");
+}
+
 export function sameReportKey(a: ReportKey, b: ReportKey): boolean {
   return a.server === b.server && a.repositoryId === b.repositoryId && a.revision === b.revision && a.processorVersion === b.processorVersion;
 }

@@ -195,3 +195,50 @@ test("F014: a refused response never establishes the repository identity; file b
   const ok = createApi(async () => new Response("x", { headers: { "content-type": "application/octet-stream; charset=binary", "x-lorehub-repository-id": ID } }), new RepositoryIdentities());
   assert.equal((await ok.blob("local", "g", h(1), "a")).repositoryId, ID, "parameters on the content type are allowed");
 });
+
+// ---------------------------------------------------------------- stage 5: the report's job
+
+const JOB = { state: "running", replacing: false, cancelRequested: false, claims: 1, failures: 0, maxAttempts: 3, retryAt: null, code: null, progress: { phase: "comparing", filesDone: 1, filesTotal: 4 } };
+const missing = (processing?: unknown) => ({ body: { state: "missing", repositoryId: ID, revision: h(1), otherProcessorVersions: [], ...(processing !== undefined && { processing }) } });
+
+test("stage 5: a lookup's `processing` is optional and checked exactly", async () => {
+  const path = apiPaths.report("local", "g", h(1));
+  const lookup = async (processing?: unknown) => fakeApi({ [path]: missing(processing) }).api.report("local", "g", h(1));
+  assert.equal("processing" in await lookup(), false, "absent: no job, or an API that doesn't process reports");
+  assert.deepEqual((await lookup(JOB)).processing, JOB);
+  assert.deepEqual((await lookup({ ...JOB, state: "failed", progress: null, code: "lore_unavailable" })).processing?.code, "lore_unavailable");
+  for (const bad of [
+    null, { ...JOB, state: "paused" }, { ...JOB, code: "something_new" }, { ...JOB, extra: 1 }, { ...JOB, claims: -1 }, { ...JOB, failures: 1.5 },
+    { ...JOB, progress: { phase: "comparing", filesDone: 5, filesTotal: 4 } }, { ...JOB, progress: { phase: "listing" } }, { ...JOB, progress: { phase: "cloning", filesDone: 0 } },
+    { ...JOB, state: "queued" }, // progress outside a running attempt
+    { ...JOB, cancelRequested: true, state: "publishing", progress: null }, { ...JOB, retryAt: 1 }, { ...JOB, message: "C:\secret\path" },
+  ]) {
+    await assert.rejects(lookup(bad), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", JSON.stringify(bad));
+  }
+});
+
+test("stage 5: the status endpoint: its URL, an exact answer about the revision and repository asked for, identity rules", async () => {
+  const path = apiPaths.processing("local", "my game", h(1), ID);
+  assert.equal(path, `/api/repos/local/my%20game/revisions/${h(1)}/processing?repositoryId=${ID}`);
+  let answer: Reply = { body: { repositoryId: ID, revision: h(1), processing: JOB } };
+  const { api, identities } = fakeApi({ [path]: () => answer });
+  assert.deepEqual(await api.processing("local", "my game", h(1), ID), { repositoryId: ID, revision: h(1), processing: JOB });
+  answer = { body: { repositoryId: ID, revision: h(1), processing: null } };
+  assert.equal((await api.processing("local", "my game", h(1), ID)).processing, null);
+  for (const body of [
+    { repositoryId: ID, revision: h(2), processing: null }, { repositoryId: OTHER, revision: h(1), processing: null },
+    { repositoryId: ID, revision: h(1) }, { repositoryId: ID, revision: h(1), processing: null, error: "x" },
+  ]) {
+    answer = { body };
+    await assert.rejects(api.processing("local", "my game", h(1), ID), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", JSON.stringify(body));
+  }
+  // A start-over while the request was in flight: superseded, never recorded.
+  answer = { body: { repositoryId: ID, revision: h(1), processing: null } };
+  identities.forget("local", "my game");
+  const late = api.processing("local", "my game", h(1), ID);
+  identities.forgetServer("local");
+  await assert.rejects(late, SupersededError);
+  // A recorded conflict stops it.
+  identities.recordConflict("local", "my game", ID, OTHER);
+  await assert.rejects(api.processing("local", "my game", h(1), ID), IdentityMismatchError);
+});

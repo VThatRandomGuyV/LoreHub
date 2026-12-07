@@ -24,6 +24,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { LoreBrowser, observeLoreCalls, serverKey } from "@lorehub/lore-client";
+import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
@@ -151,11 +152,23 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   };
 
   try {
+    // Stage 5: with processing on, report lookups and the page's status endpoint read the job
+    // store (opened below, before anything listens). Without it, neither touches jobs.
+    const serverKeys = new Map(config.servers.map(s => [s.id, serverKey(s.url)]));
+    const statusOf = config.processing
+      ? (key: ReportKey) => {
+        if (!processing) throw new Error("processing is not open"); // unreachable: nothing listens before it is
+        return processing.statusOf(key);
+      }
+      : null;
     const reports = new ReportService({
       repositories: id => browser.repositories(id), servers: config.servers, reportsDir: config.reportsDir, limits: config.reportLimits,
-      log: (fields, message) => logFields(fields, message),
+      log: (fields, message) => logFields(fields, message), processing: statusOf,
     });
-    const built = buildServer({ browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel }, reports, web });
+    const built = buildServer({
+      browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel }, reports, web,
+      processingStatus: statusOf && ((server, repositoryId, revision) => statusOf({ server: serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION })),
+    });
     server = built;
     log = message => built.log.warn(message);
     logFields = (fields, message) => built.log.warn(fields, message);
@@ -174,7 +187,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       const knobs = startOptions.processing ?? {};
       processing = Processing.open({
         dataDir: config.dataDir, reportsDir: config.reportsDir, servers: config.servers,
-        serverKeys: new Map(config.servers.map(s => [s.id, serverKey(s.url)])),
+        serverKeys,
         log: (level, fields, message) => built.log[level](fields, message),
         fault: knobs.fault ?? null, publisherTimeoutMs: knobs.publisherTimeoutMs, capacity: knobs.capacity, host: knobs.host, clock: knobs.clock,
         hooks: knobs.hooks,
@@ -189,7 +202,11 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       }
       await processing.start();
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger: { level: logLevel }, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
-      adminApp = buildAdminListener(processing, { port: p.admin.port, browser, logger: { level: logLevel }, timeouts: knobs.timeouts });
+      adminApp = buildAdminListener(processing, {
+        port: p.admin.port, browser, logger: { level: logLevel }, timeouts: knobs.timeouts,
+        // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
+        ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
+      });
     }
 
     const url = await listenLoopback(built, config.listen.host, config.listen.port);

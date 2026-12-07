@@ -60,6 +60,9 @@ test("profile A end to end: the API starts the runner, which claims, produces an
   assert.equal(done.attempts.at(-1).runnerId, runners.find((r: { name: string }) => r.name === "supervised").id);
   const lookup = await call(h.api.url, "GET", `/api/repos/local/game/revisions/${REV}/report`);
   assert.equal(lookup.body.state, "available");
+  // Stage 5: the admin status says the supervised runner works.
+  const health = (await h.admin.status()).supervisedRunner;
+  assert.deepEqual([health.name, health.condition, health.operational, health.held, health.pid], ["supervised", "running", true, null, h.api.supervisor!.stats().pid]);
 
   const pid = h.api.supervisor!.stats().pid!;
   await h.api.stop();
@@ -114,8 +117,23 @@ describe("restarts", () => {
       const stats = h.api.supervisor!.stats();
       assert.deepEqual([stats.state, stats.lastExit?.code, starts(config)], ["stopped", code, 1]);
       assert.match(stats.held!, new RegExp(`exit ${code}`));
+      // Stage 5: held, and why, in the admin status (behind the admin token) and in the CLI's words.
+      const health = (await h.admin.status()).supervisedRunner;
+      assert.deepEqual([health.condition, health.operational, health.state, health.lastExit.code], ["held", false, "stopped", code]);
+      assert.equal(health.held, stats.held);
+      const { main: adminMain } = await import("../../../cli/src/lorehub-admin.ts");
+      const out: string[] = [], err: string[] = [];
+      const exit = await adminMain(["--url", h.api.adminUrl!, "--token-file", h.api.processing!.adminTokenPath, "status"], { env: {}, out: l => out.push(l), err: l => err.push(l), fetch });
+      assert.equal(exit, 0);
+      assert.match(err.join("\n"), new RegExp(`supervised runner "supervised" is held and is not restarted \\(exit ${code}`));
     });
   }
+  test("stage 5: a runner waiting for its restart is `restarting`, not operational", async t => {
+    const { h } = await supervised(t, { mode: "exit", code: 1 }, { restartBackoffMs: [60_000] });
+    await until(() => h.api.supervisor!.stats().state === "restarting", "the first exit");
+    const health = (await h.admin.status()).supervisedRunner;
+    assert.deepEqual([health.condition, health.operational, health.held, health.lastExit.code, health.starts], ["restarting", false, null, 1, 1]);
+  });
   test("a runner that ignores the end of stdin is killed after stopWaitMs; the API's stop completes", async t => {
     const { h } = await supervised(t, { mode: "deaf" }, { stopWaitMs: 500 });
     await until(() => h.api.supervisor!.stats().state === "running", "the start");
@@ -344,4 +362,16 @@ test("F061 (unit): the runner's output is split into lines without holding more 
   lines.end();
   assert.deepEqual(got, ["abcdefghij…", "xyz", "0123456789", "xxxxxxxxxx…", "last"]);
   assert.equal(MAX_LINE, 2048);
+});
+
+test("stage 5 (unit): supervisedRunnerHealth for every supervisor state, held first", async () => {
+  const { supervisedRunnerHealth } = await import("../../src/processing/admin-routes.ts");
+  const stats = (over: object) => ({ name: "s", state: "running" as const, pid: 7, starts: 1, lastExit: null, held: null, ...over });
+  assert.deepEqual(supervisedRunnerHealth("s", null), { name: "s", condition: "starting", operational: false, state: null, pid: null, starts: 0, lastExit: null, held: null });
+  for (const state of ["starting", "running", "restarting", "stopping", "stopped"] as const) {
+    const h = supervisedRunnerHealth("s", stats({ state }));
+    assert.deepEqual([h.condition, h.operational], [state, state === "running"]);
+  }
+  const held = supervisedRunnerHealth("s", stats({ state: "stopped", held: "not verified: pid 9 still runs" }));
+  assert.deepEqual([held.condition, held.operational, held.held], ["held", false, "not verified: pid 9 still runs"]);
 });

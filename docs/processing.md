@@ -22,6 +22,7 @@ Section numbers (§) refer to the design document. Decisions taken here without 
 - [Result admission and capacity (§10.4)](#result-admission-and-capacity-104)
 - [Publisher thread and fenced publication (§10.2)](#publisher-thread-and-fenced-publication-102)
 - [Recovery (§10.3)](#recovery-103)
+- [Status and progress for the page (stage 5)](#status-and-progress-for-the-page-stage-5)
 - [Admin listener and `lorehub-admin`](#admin-listener-and-lorehub-admin)
 - [Listeners: routes, limits, timeouts](#listeners-routes-limits-timeouts)
 - [Security notes](#security-notes)
@@ -175,7 +176,7 @@ Only then do the browser, runner and admin listeners open, in that order. `stop(
 | Endpoint | Body | Answers |
 |---|---|---|
 | `POST /runner/v1/claim` | `{ protocol: 1, processorVersion, handlers, servers }` | 200 with the job; 204 after a long poll (25 s) with nothing claimable; 429 `claim_waiting` if this runner already has a claim waiting (A35.8); 401 if the runner was revoked while its claim waited (F056) |
-| `POST /runner/v1/jobs/:id/heartbeat` | `{ leaseToken, progress? }` (progress ≤ 2 KiB) | 200 `{ leaseExpiresAt }` or `{ state: "publishing" }`; 409 `stale`; 410 `cancelled` |
+| `POST /runner/v1/jobs/:id/heartbeat` | `{ leaseToken, progress? }` (progress ≤ 2 KiB; stage 5 below) | 200 `{ leaseExpiresAt }` or `{ state: "publishing" }`; 409 `stale`; 410 `cancelled` |
 | `POST /runner/v1/jobs/:id/failure` | `{ leaseToken, code }` | as the lifecycle's failure rows |
 | `POST /runner/v1/jobs/:id/result` | the stored-report envelope, `application/octet-stream` | see below |
 
@@ -398,6 +399,24 @@ What R2 does with the key's files:
 | POSIX | Every removal and rename is followed by an fsync of its directory. Every recovery ends with its barrier. A failed sync fails the action or the barrier, so the completion is not committed. **One exception:** a failed sync of the key's directory after the report's own rename stays a warning (`publishReport`, approved in PR #12): the report is in place, the outcome is `published`, and the barrier for a published report does not include that directory (§10.1). |
 | Windows | Node cannot sync a directory, so a power loss can undo a removal. A file that comes back names a generation whose job is no longer `publishing`: it then has an unknown owner. A lock of that kind blocks its key (`store_locked`); nothing removes it automatically; `admin status` lists it. An operator who has checked removes it. |
 
+## Status and progress for the page (stage 5)
+
+The page learns a job's state through the browser listener, read only and without authentication like every browser route (design section 16):
+
+- **In the report lookup:** `processing`, from the job store by the report's key, read before the report ([report-api.md](report-api.md#processing-stage-5)).
+- **`GET /api/repos/:server/:repo/revisions/:rev/processing?repositoryId=`:** the same view alone, from the job store only. No Lore call, no report read: one SQLite read through the `UNIQUE(server, repository_id, revision, baseline, processor_version)` index's prefix (`JobStore.findByReportKey`; the most recently updated job of the key, any baseline; rule E applied, nothing written). The page polls it every 3 s while a job is active.
+
+What it shows is a fixed view (`apps/api/src/processing/status.ts`): state, `replacing`, `cancelRequested`, claims, failures, the attempt limit, the retry time, the code, and progress. Never runner names, tokens, lease data, generations, log text or paths.
+
+**Progress** comes from the worker's own counts, never an estimate:
+1. The worker writes `progress.json` in its work directory (`apps/cli/src/report/progress.ts`): `{ "phase": "cloning" }` before it opens the revision, then `{ "phase": "comparing", "filesDone", "filesTotal" }` from a callback of `buildCommitReport` (`onProgress`, additive). Writes are a temporary file renamed over the target, at most once a second except the first and last count, and never fail the worker.
+2. The runner reads it at each heartbeat (bounded: a regular file, not a link, at most 256 bytes, exactly one of the two shapes; anything else is no progress) and sends it as `progress`. The heartbeat cadence is unchanged (15 s).
+3. The API checks it again (exactly the two shapes, counts ≤ 10,000,000, done ≤ total). It keeps the latest per job in memory only, for the attempt it came from, and only from a heartbeat it answered 200 for a running job. An invalid progress is ignored, not refused, so a bad file never ends an attempt; a body over 2 KiB or not an object is still 400. At most 256 entries; the sweep drops those whose attempt no longer runs. Nothing about progress is written to SQLite, and a restart forgets it until the next heartbeat.
+
+The view shows progress only while its attempt runs, so a retried job never shows the previous attempt's count.
+
+**Cost** (`scripts/measure/status-polling.ts`): the API in its own process with a job queued, one running with progress, and a published report; a browsing loop alone, then with many pages polling every 3 s. Results are in the PR.
+
 ## Admin listener and `lorehub-admin`
 
 Every admin route needs `Authorization: Bearer <admin.token>`. The admin CLI talks only to this listener and never opens the job store; the API is the store's only writer.
@@ -407,7 +426,7 @@ Every admin route needs `Authorization: Bearer <admin.token>`. The admin CLI tal
 | `POST /admin/v1/jobs` `{ server, repository, revision }` | Enqueue. The repository id comes from a fresh Lore listing, the baseline from `browser.revision`. A changed identity answers 409 `identity_changed`. 201 new, 200 existing (T2). |
 | `GET /admin/v1/jobs?state&limit`, `GET /admin/v1/jobs/:id` | Jobs; one job with its attempts and history (never token hashes). |
 | `POST /admin/v1/jobs/:id/cancel`, `/retry`, `/replace` | Lifecycle requests. Replace of an invalid report: 409 `report_invalid` **[4a]**. |
-| `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics. |
+| `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics; `supervisedRunner` (below). |
 | `POST /admin/v1/runners` `{ name, servers, repositories? }` | Adds a runner. Its token is in the answer, once. |
 | `GET /admin/v1/runners`, `POST /admin/v1/runners/:name/revoke` | List, revoke. |
 
@@ -417,6 +436,18 @@ npm run admin -- enqueue local game <revision>
 npm run admin -- runner add runner-1 --servers local
 npm run admin -- --url http://127.0.0.1:4302 --token-file data/admin.token jobs --state publishing
 ```
+
+**`supervisedRunner`** (stage 5) is the profile A runner's health, null without one. Only the admin listener has it; no browser route says anything about runners.
+
+| Field | Meaning |
+|---|---|
+| `name` | The supervised runner's name |
+| `condition` | `running` (operational), `starting`, `restarting` (waiting out the backoff after an exit it did not ask for), `stopping`, `stopped`, or `held`: it is not restarted and an operator must act (exit 2, 3 or 4, or a forced stop that left a process or could not be verified) |
+| `operational` | `condition` is `running` |
+| `state`, `pid`, `starts`, `lastExit` | The supervisor's own state, the child's pid, starts so far, the last exit (code, signal, time) |
+| `held` | Why it is held, else null |
+
+`lorehub-admin status` prints the JSON as before, and on stderr one line when the supervised runner is held (`… is held and is not restarted (reason). An operator must act; see docs/runner.md.`) or otherwise not running. The exit code stays 0: the status was read.
 
 - **URL:** must be http on a loopback address.
 - **Exit codes:**
@@ -490,7 +521,8 @@ Stage 4b adds `--actual` (actual runner processes in place of the scripted runne
 | `listeners.test.ts` | A36.3, A36.4, A35.5, runner tokens, timeouts, A36.1 API side, processing off |
 | `recovery.test.ts` | R2 table, A34.3–A34.13, A34.15/16, A35.6, CLI coexistence. F053 at process level: `release:eperm` and `release-sync:eio` end `succeeded` by T11 with no lock left. The F053 barrier through the real observe → plan → perform → complete sequence: in process (T11; T16 after P3), each with repeated `recovery-sync` failures (job stays publishing) and then success; at start-up (T11, T16), each with refused starts until the sync succeeds; another generation's files left. F054: R1 refusal and R2 removal with 10,001 decoys in each directory. The reconciliation fence: a publication between the read and the commit. |
 | `crash.test.ts` | Process kill and restart at every crash point (A34.2), five kill/restart scenarios |
-| `supervisor.test.ts` | 4b, profile A: the supervised runner's start, use and stop; its environment, argv and stdin (A36.1, A36.2); restarts and held exits; its record and token file; F060, the forced stop of an unresponsive real runner and its real worker's own process group, verified, with survivors held and not verified (and the API's pipe ends closed), and on Windows a failed taskkill held; F061, spawn failures settled once and bounded output lines |
+| `status.test.ts` | Stage 5: the status view and progress checks; every lifecycle state through the lookup and the status endpoint (queued, running with progress, invalid progress ignored, publishing, succeeded); A38.7 (a failed and a cancelled replacement leave the report byte-identical, also while queued and running); an invalid report beside a job; first generation failed, then retried; rule E and progress fenced by attempt; input checks, no Lore call, the route absent on the other listeners and with processing off; `supervisedRunner` on the admin status only |
+| `supervisor.test.ts` | 4b, profile A: the supervised runner's start, use and stop; its environment, argv and stdin (A36.1, A36.2); restarts and held exits; stage 5: `supervisedRunner` running, `restarting`, `held` for exits 2, 3 and 4 with the CLI's line, and every condition as a unit; its record and token file; F060, the forced stop of an unresponsive real runner and its real worker's own process group, verified, with survivors held and not verified (and the API's pipe ends closed), and on Windows a failed taskkill held; F061, spawn failures settled once and bounded output lines |
 | `force-stop.test.ts` | 4b, F060: the forced stop's verification against a simulated `/proc`, signals and taskkill, on every platform: unreadable or unparseable entries, a table that can't be listed, failed or ineffective signals, a stop that takes effect late, a process that never stops, a descendant that leaves the tree, a reused pid (never signalled), the runner gone before its tree was read, a tree that keeps changing; taskkill failed, thrown or timed out though the runner exited |
 
 Other test files:
@@ -499,11 +531,17 @@ Other test files:
 - `packages/jobs/test/stage4a.test.ts`, `receipt.test.ts`: reconciliation events, staging recovery, I10.
 - `packages/jobs-sqlite/test/runners.test.ts`: migration 2.
 - `apps/cli/test/admin.test.ts`: the admin CLI.
+- `packages/jobs/test/store.test.ts` (both stores): `findByReportKey` (stage 5).
+- `apps/cli/test/report-progress.test.ts`: the progress file's writer and bounded reader (stage 5).
+- `packages/core/test/budgets.test.ts`: `onProgress` (stage 5).
 - `apps/runner/test/`: the runner (4b; [runner.md](runner.md#tests)).
 
 ## Limitations
 
-- **Deployment:** loopback only (no TLS, no remote runner); no page status or polling (stage 5); no discovery (stage 7).
+- **Deployment:** loopback only (no TLS, no remote runner); no discovery (stage 7).
+- **Progress age:** progress is as old as the last heartbeat, up to 15 s, and is forgotten by an API restart until the next heartbeat.
+- **Runner health:** the admin status shows the supervised (profile A) runner only. A profile B runner's health is its service manager's; the API knows only its last requests.
+- **Status by key:** the status shows the most recently updated job of the key, any baseline. The page's lookup reconciles the report's baseline as before.
 - **Windows durability:** no directory durability on Windows (see above, fail closed).
 - **Main-thread report reads:** the 16 MiB report lookup (existing path, A35.7) still reads and projects on the main thread; measured, not changed (Q14).
 - **Early refusals:** a refusal before the body closes the connection. A runner still writing a large body may then see a reset instead of the answer; I10 treats that as "no answer", a resend while the lease holds.

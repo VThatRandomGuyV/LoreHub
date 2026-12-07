@@ -41,7 +41,8 @@
  * reported. A transient answer (429, 503, none) is retried sooner, after Retry-After or a short
  * backoff. 410 (cancelled), 409 (any code) and any other answer end the attempt: the worker's tree
  * is killed, the result discarded, the work directory removed (A34.16, A35.14). `publishing`
- * means the API owns the job; heartbeats stop.
+ * means the API owns the job; heartbeats stop. While the worker runs, each heartbeat carries its
+ * latest `progress.json` (stage 5), read boundedly and checked; the cadence is unchanged.
  *
  * **Results** (section 10.4, I10): `classifyResultAnswer` decides. 409 `result_in_progress`, 429,
  * 503 and no answer resend the same bytes with the same digest after `resendDelayMs` (Retry-After
@@ -64,6 +65,7 @@ import { classifyFailureAnswer, classifyHeartbeatAnswer, classifyResultAnswer, H
 import { MAX_STORED_BYTES, PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import { HANDLERS } from "@lorehub/cli/report/handlers";
 import { errorText, produceEnvelope, type ProduceOptions, type Production } from "@lorehub/cli/report/produce";
+import { readProgress } from "@lorehub/cli/report/progress";
 import { sha256, type Called, type RunnerClient } from "./client.ts";
 import type { RunnerConfig, RunnerServer } from "./config.ts";
 import type { WorkDirectory, WorkRoot } from "./work-root.ts";
@@ -204,6 +206,8 @@ export class Attempt {
   readonly deadline: number;
   /** The API answered a heartbeat with `publishing`: the result was accepted (T6). */
   publishing = false;
+  /** The attempt's work directory while its worker may write progress there (stage 5); null before and after. */
+  workDir: string | null = null;
   readonly workSignal: AbortSignal;
   readonly resultSignal: AbortSignal;
   readonly failureSignal: AbortSignal;
@@ -469,6 +473,7 @@ export class Runner {
     }
 
     // The worker: the stage 1 producer, under this attempt's abort signal (cancel, stale, lease, stop).
+    attempt.workDir = work.dir; // its progress.json goes with the heartbeats (stage 5)
     const ring = new OutputRing(WORKER_OUTPUT_RING_BYTES);
     const production: Production = await produceEnvelope({
       url: `${server.url}/${job.repositoryName}`, key: job.key, generation: job.generation, workDir: work.dir,
@@ -506,6 +511,7 @@ export class Runner {
       return { outcome: "operator_required", reason: `the worker (pid ${production.worker.pid}) did not exit within ${production.worker.killWaitMs / 1000} s of being killed` };
     }
     // The worker has exited: its directory can go now (the envelope's bytes are in memory).
+    attempt.workDir = null;
     const removed = await this.#work.remove(work);
     if (!removed.ok) this.#log(`runner: job ${job.jobId}: the work directory could not be removed yet (${removed.error}); the next start removes it: ${work.dir}`);
 
@@ -632,7 +638,9 @@ export class Runner {
       if (signal.aborted || attempt.publishing || attempt.pastDeadline()) return;
       if (!attempt.leaseValid()) return; // the watchdog ends the attempt
       const sentAt = this.#now();
-      const answer = await this.#client.heartbeat(job.jobId, job.leaseToken, { timeoutMs: this.#options.callTimeoutMs ?? 10_000, signal });
+      // Stage 5: the worker's latest progress, read boundedly and checked; none once it has exited.
+      const progress = attempt.workDir === null ? null : readProgress(attempt.workDir);
+      const answer = await this.#client.heartbeat(job.jobId, job.leaseToken, { timeoutMs: this.#options.callTimeoutMs ?? 10_000, signal }, progress);
       if (signal.aborted) return;
       const receipt = classifyHeartbeatAnswer(answer);
       this.#event({ kind: "heartbeat", jobId: job.jobId, status: status(answer), receipt });

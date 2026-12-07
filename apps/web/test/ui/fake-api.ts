@@ -9,11 +9,16 @@
  * The branch list can be frozen to an earlier state, as a Lore 0.15 server answers it from a
  * shared read up to about a second old; `/resolve` always answers the current head (F051).
  *
+ * Stage 5: a report can have a job (`setProcessing`). Its state goes with the report lookup, as
+ * the API's `processing` field, and answers the status endpoint, which, like the real one, makes
+ * no listing: it answers for the repository id it is asked about, and has a job only for the id
+ * the job was made for.
+ *
  * Only the subset of the API the pages use; responses have the shapes in @lorehub/api-types.
  */
 import type {
-  BranchList, ChangedPath, HistoryPage, InvalidReason, ReportLookup, RepositoryDetail, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport,
-  RevisionSummary, TreeEntry, TreeListing,
+  BranchList, ChangedPath, HistoryPage, InvalidReason, ProcessingLookup, ReportLookup, ReportProcessing, RepositoryDetail, RepositorySummary, ResolvedBranch,
+  RevisionDetail, RevisionReport, RevisionSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
 
 export const SERVER = "s";
@@ -37,6 +42,8 @@ interface Repository {
   reports: Map<string, RevisionReport | { invalid: InvalidReason } | { otherProcessorVersions: string[] } | { error: [number, string] }>;
   /** Replaces fields of a revision's details. */
   details: Map<string, Partial<RevisionDetail>>;
+  /** By revision: the report's job, for the repository id it was made for; or what the status endpoint fails with. */
+  jobs: Map<string, { id: string; processing: ReportProcessing } | { error: [number, string] }>;
 }
 interface Hold { match: (url: URL) => boolean; atRequest: boolean; pending: Array<() => void> }
 
@@ -54,7 +61,7 @@ export class FakeLoreHub {
   readonly #holds: Hold[] = [];
 
   addRepository(name: string, id = OLD_ID): void {
-    this.repos.set(name, { id, listedId: null, name, defaultBranch: "main", branches: new Map(), listed: null, revisions: new Map(), reports: new Map(), details: new Map() });
+    this.repos.set(name, { id, listedId: null, name, defaultBranch: "main", branches: new Map(), listed: null, revisions: new Map(), reports: new Map(), details: new Map(), jobs: new Map() });
   }
 
   /** Commits `files` (the whole tree) on `branch`, on top of its head or of `from`; returns the new hash. */
@@ -95,6 +102,16 @@ export class FakeLoreHub {
     else reports.delete(rev);
   }
 
+  /**
+   * The revision's report job (for the repository's id now), or what the status endpoint fails
+   * with (the report lookup then has no `processing`); null: no job.
+   */
+  setProcessing(repo: string, rev: string, processing: ReportProcessing | { error: [number, string] } | null): void {
+    const r = this.#repo(repo);
+    if (processing === null) r.jobs.delete(rev);
+    else r.jobs.set(rev, "error" in processing ? processing : { id: r.id, processing });
+  }
+
   /** What the revision's details say, for what commits can't express (moves, warnings, another base). */
   setDetail(repo: string, rev: string, detail: Partial<RevisionDetail>): void {
     this.#repo(repo).details.set(rev, detail);
@@ -108,15 +125,21 @@ export class FakeLoreHub {
   /**
    * Holds every request whose URL matches until `release`. The answer reflects the state at
    * release time, or with `atRequest` the state when the request arrived (a response that was
-   * produced, then delayed in transit).
+   * produced, then delayed in transit). `releaseOldest` answers only the request held longest
+   * and keeps holding the others.
    */
-  hold(match: (url: URL) => boolean, { atRequest = false } = {}): { release: () => void; readonly waiting: number } {
+  hold(match: (url: URL) => boolean, { atRequest = false } = {}): { release: () => void; releaseOldest: () => void; readonly waiting: number } {
     const hold: Hold = { match, atRequest, pending: [] };
     this.#holds.push(hold);
     return {
       release: () => {
         this.#holds.splice(this.#holds.indexOf(hold), 1);
         for (const answer of hold.pending.splice(0)) answer();
+      },
+      releaseOldest: () => {
+        const answer = hold.pending.shift();
+        if (!answer) throw new Error("no request is held");
+        answer();
       },
       get waiting() { return hold.pending.length; },
     };
@@ -152,7 +175,7 @@ export class FakeLoreHub {
         .sort((a, b) => (a.name < b.name ? -1 : 1));
       return json(list);
     }
-    const m = /^\/api\/repos\/([^/]+)\/([^/]+)(\/[a-z]+)?(?:\/([0-9a-f]{64}))?(\/report)?$/.exec(path);
+    const m = /^\/api\/repos\/([^/]+)\/([^/]+)(\/[a-z]+)?(?:\/([0-9a-f]{64}))?(\/report|\/processing)?$/.exec(path);
     if (!m || decodeURIComponent(m[1]!) !== SERVER) return error(404, "not_found", "no such API endpoint");
     const r = this.repos.get(decodeURIComponent(m[2]!));
     if (!r) return error(404, "repository_not_found", "repository not found");
@@ -175,7 +198,8 @@ export class FakeLoreHub {
       const list: BranchList = { repositoryId: r.id, branches };
       return json(list);
     }
-    if (m[5]) return this.#report(r, hash!);
+    if (m[5] === "/report") return this.#report(r, hash!);
+    if (m[5] === "/processing") return this.#processing(r, hash!, url.searchParams.get("repositoryId") ?? "");
     const rev = hash && r.revisions.get(hash);
     if (!rev) return error(404, "revision_not_found", "revision not found");
     const p = url.searchParams.get("path") ?? "";
@@ -232,9 +256,24 @@ export class FakeLoreHub {
     return error(404, "not_found", "no such API endpoint");
   }
 
+  /** The job of a key, if the job was made for `id`. */
+  #job(r: Repository, revision: string, id: string): ReportProcessing | null {
+    const job = r.jobs.get(revision);
+    return job && "processing" in job && job.id === id ? job.processing : null;
+  }
+
+  #processing(r: Repository, revision: string, repositoryId: string): Response {
+    const job = r.jobs.get(revision);
+    if (job && "error" in job) return error(job.error[0], job.error[1], "the status could not be read");
+    const lookup: ProcessingLookup = { repositoryId, revision, processing: this.#job(r, revision, repositoryId) };
+    return json(lookup);
+  }
+
   #report(r: Repository, revision: string): Response {
     const stored = r.reports.get(revision);
-    const common = { repositoryId: r.listedId ?? r.id, revision };
+    const id = r.listedId ?? r.id;
+    const processing = this.#job(r, revision, id);
+    const common = { repositoryId: id, revision, ...(processing && { processing }) };
     let lookup: ReportLookup;
     if (!stored) lookup = { state: "missing", ...common, otherProcessorVersions: [] };
     else if ("error" in stored) return error(stored.error[0], stored.error[1], "the lookup failed");

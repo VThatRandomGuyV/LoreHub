@@ -173,3 +173,21 @@ test("budgets must be non-negative integers", async () => {
     await assert.rejects(buildCommitReport(input([]), [text], bad), RangeError);
   }
 });
+
+test("onProgress (stage 5): 0 of n before the first file, then once per processed file; a throw changes nothing", async () => {
+  const files = ["c.txt", "a.txt", "b.bin"].map(p => modified(p, counted(p, "1").version, counted(p, "2").version));
+  const seen: Array<[number, number]> = [];
+  const order: string[] = [];
+  const handler: FileHandler = { ...text, diff: (a, b, path) => { order.push(`diff ${path}`); return text.diff(a, b, path); } };
+  const r = await buildCommitReport(input(files), [handler], { onProgress: p => { seen.push([p.filesDone, p.filesTotal]); order.push(`progress ${p.filesDone}`); } });
+  assert.deepEqual(seen, [[0, 3], [1, 3], [2, 3], [3, 3]]);
+  // Each count is reported after its file, in the report's path order.
+  assert.deepEqual(order, ["progress 0", "diff a.txt", "progress 1", "progress 2", "diff c.txt", "progress 3"]);
+
+  const throwing = await buildCommitReport(input(files), [text], { onProgress: () => { throw new Error("sink failed"); } });
+  assert.deepEqual(outcome(throwing), outcome(r));
+  const none = await buildCommitReport(input([]), [text], { onProgress: p => { seen.push([p.filesDone, p.filesTotal]); } });
+  assert.equal(none.files.length, 0);
+  assert.deepEqual(seen.at(-1), [0, 0]);
+  await assert.rejects(buildCommitReport(input(files), [text], { onProgress: 1 as never }), TypeError);
+});

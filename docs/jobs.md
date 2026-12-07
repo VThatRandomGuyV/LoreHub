@@ -28,7 +28,7 @@ rules.
 | File | Contents | Design |
 |---|---|---|
 | `key.ts` | `JobKey` (the report key plus `baseline`), validation, `jobKeyString` (the unique identity), `reportKeyOf` | §5 |
-| `states.ts` | `JOB_STATES`, `ACTIVE`, `TERMINAL` (frozen, derived from one record typed over every state) | §6.1, A38.1 |
+| `states.ts` | `JOB_STATES`, `ACTIVE`, `TERMINAL` (frozen, derived from one record typed over every state). No imports; also exported as `@lorehub/jobs/states`, which the web app uses to decide when to poll (stage 5) | §6.1, A38.1 |
 | `policy.ts` | `LEASE_MS`, `LIMITS`, `FAILURE_BACKOFF_MS`, `DEFERRAL_DELAY_MS`, `MAX_CLAIMS_PER_CYCLE` (14), `FAILURE_CODES` with kind and source | §6.4, §7, §8.1 |
 | `token.ts` | `hashToken`, `tokenMatches` (constant time over the 32-byte digests) | §7.1, §12 |
 | `clock.ts` | `Clock`, `systemClock`, `FakeClock` (moves only forward, only when told) | §6.3 |
@@ -36,7 +36,7 @@ rules.
 | `transition.ts` | `expire` (rule E), `observe` (a read), `isCurrent`, `createJob` (T1), `transition(job, event, now)`, `admitResult` (read-only admission) | §6.3–6.6, §9, §10.4 |
 | `recovery.ts` | `decidePublicationRecovery`, `planPublicationRecovery` and `completePublicationRecovery` (R2 and in-process recovery), `findLiveOwners` (R1), `planStartup` (R1 → R0 → R2 plans), `decideReconciliation` (stage 4a) | §10.3 |
 | `receipt.ts` | `classifyResultAnswer` and `classifyHeartbeatAnswer`: the runner's receipt rules; `resendDelayMs` and `RESEND_BACKOFF_MS`: when to resend a result (I10, stage 4a) | §7.1, §8.3, §10.4, A33.11 |
-| `store.ts` | the `JobStore` interface | §14.3 |
+| `store.ts` | the `JobStore` interface; stage 5 adds `findByReportKey` (the most recently updated job of a report key, any baseline; rule E applied, nothing written) | §14.3, §16 |
 | `store-steps.ts` | steps both stores share: `expireAll`, `claimLoop` (the claim's order, T15 and T3), `newAttemptIdentity` (token, attempt id, generation), `attemptRecordsOf` (the attempt records a transition writes) | §6.7, §7 |
 | `memory-store.ts` | `InMemoryJobStore` | stage 2 |
 

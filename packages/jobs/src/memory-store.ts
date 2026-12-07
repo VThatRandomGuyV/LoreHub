@@ -6,7 +6,8 @@
 import { randomBytes } from "node:crypto";
 import type { Clock } from "./clock.ts";
 import type { AttemptRecord, HistoryEntry, Job } from "./job.ts";
-import { checkJobKey, jobKeyString, type JobKey } from "./key.ts";
+import type { ReportKey } from "@lorehub/report-store";
+import { checkJobKey, checkReportKey, jobKeyString, reportKeyOf, sameReportKey, type JobKey } from "./key.ts";
 import { completePublicationRecovery, planStartup, type HostIdentity, type PublicationObservation, type RecoveryAction, type RecoveryCompletion, type RecoveryDirectory, type RecoveryPlan } from "./recovery.ts";
 import type { ClaimOptions, Claimed, EnqueueResult, JobStore, StartupOutcome, StoreEvent } from "./store.ts";
 import { UnknownJobError } from "./store.ts";
@@ -69,6 +70,16 @@ export class InMemoryJobStore implements JobStore {
     checkJobKey(key);
     const id = this.#byKey.get(jobKeyString(key));
     return id === undefined ? null : this.get(id);
+  }
+
+  findByReportKey(key: ReportKey): Job | null {
+    checkReportKey(key);
+    let found: Job | null = null;
+    for (const job of this.#sorted()) {
+      if (!sameReportKey(reportKeyOf(job.key), key)) continue;
+      if (found === null || job.updatedAt >= found.updatedAt) found = job; // later in creation order wins a tie
+    }
+    return found === null ? null : this.get(found.id);
   }
 
   list(): Job[] {
