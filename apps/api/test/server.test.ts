@@ -1,6 +1,7 @@
 // Route tests through Fastify's inject, with a fake RepositoryBrowser; and, for limits and
 // timeouts, a real LoreBrowser over fake Lore calls. No Lore server needed.
 import { test } from "node:test";
+import { DEV_ACCESS } from "./access-fixtures.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -43,7 +44,7 @@ function fakeBrowser() {
 }
 
 function setup(t: { after(fn: () => unknown): void }, browser = fakeBrowser()) {
-  const app = buildServer({ browser: browser.browser, servers: SERVERS, port: PORT });
+  const app = buildServer({ access: DEV_ACCESS, browser: browser.browser, servers: SERVERS, port: PORT });
   t.after(() => app.close());
   const get = (url: string, extra: Partial<InjectOptions> = {}) =>
     app.inject({ method: "GET", url, headers: { host: HOST }, ...extra } as InjectOptions);
@@ -87,7 +88,7 @@ test("over a real socket: the server answers 127.0.0.1 and refuses a foreign Hos
   const port = await new Promise<number>(resolve => {
     const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
   });
-  const app = buildServer({ browser: fakeBrowser().browser, servers: SERVERS, port });
+  const app = buildServer({ access: DEV_ACCESS, browser: fakeBrowser().browser, servers: SERVERS, port });
   t.after(() => app.close());
   await app.listen({ host: "127.0.0.1", port });
   const status = (host: string) => new Promise<number>((resolve, reject) => {
@@ -243,7 +244,7 @@ test("a stalled Lore call: 504 for its caller, 503 busy while it keeps its slot,
     cloner: async (_url, path) => { mkdirSync(path, { recursive: true }); return { repositoryId: ID }; },
     session,
   });
-  const app = buildServer({ browser, servers: SERVERS, port: PORT });
+  const app = buildServer({ access: DEV_ACCESS, browser, servers: SERVERS, port: PORT });
   // Release the stalled call first, even if an assertion below failed: browser.close() waits for it.
   // Every step runs even when an earlier one throws (a failed HTTP shutdown still closes the browser).
   t.after(() => cleanupAll(
@@ -277,7 +278,7 @@ test("Lore failures carrying local paths never reach the response body", async t
     lockEnvironment: { pid: 1, hostname: "test", isAlive: () => true },
     lister: async (_url, workingDirectory) => { throw new LoreCallError("repository list", 28, `Disconnected; in ${workingDirectory}`); },
   });
-  const app = buildServer({ browser, servers: SERVERS, port: PORT });
+  const app = buildServer({ access: DEV_ACCESS, browser, servers: SERVERS, port: PORT });
   t.after(() => cleanupAll(
     () => app.close(),
     () => browser.close(),

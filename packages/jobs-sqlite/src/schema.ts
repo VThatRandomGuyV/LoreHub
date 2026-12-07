@@ -178,11 +178,53 @@ CREATE TABLE discovery_checkpoints (
 ) STRICT;
 `;
 
+/**
+ * Version 4 (item 4, D031; docs/access-control.md): who may read which repository.
+ *
+ * - A principal is a verified identity: the token issuer and its subject. Its email is display
+ *   only (the last one the provider sent), never identity.
+ * - A grant lets one principal read one repository, keyed by the server key and the Lore
+ *   repository id, never the name: a repository renamed keeps its grants, and a repository made
+ *   again under an old name has none. `repository_name` records the name at the time of the
+ *   grant, for display. Revoking deletes the grant.
+ * - A community repository may be read by every authenticated principal, but only while the
+ *   configuration enables community visibility (off by default).
+ */
+const V4 = `
+CREATE TABLE principals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  issuer TEXT NOT NULL CHECK (length(issuer) BETWEEN 1 AND 255),
+  subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 255),
+  email TEXT CHECK (email IS NULL OR length(email) BETWEEN 1 AND 320),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  last_seen_at INTEGER CHECK (last_seen_at IS NULL OR last_seen_at >= 0),
+  UNIQUE (issuer, subject)
+) STRICT;
+
+CREATE TABLE repository_grants (
+  principal_id INTEGER NOT NULL REFERENCES principals (id),
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  repository_id TEXT NOT NULL CHECK ${hex("repository_id", 32)},
+  repository_name TEXT NOT NULL CHECK (length(repository_name) BETWEEN 1 AND 255),
+  granted_at INTEGER NOT NULL CHECK (granted_at >= 0),
+  PRIMARY KEY (principal_id, server, repository_id)
+) STRICT;
+
+CREATE TABLE community_repositories (
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  repository_id TEXT NOT NULL CHECK ${hex("repository_id", 32)},
+  repository_name TEXT NOT NULL CHECK (length(repository_name) BETWEEN 1 AND 255),
+  enabled_at INTEGER NOT NULL CHECK (enabled_at >= 0),
+  PRIMARY KEY (server, repository_id)
+) STRICT;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
   Object.freeze({ version: 2, name: "runners and job hints", sql: V2 }),
   Object.freeze({ version: 3, name: "discovery checkpoints", sql: V3 }),
+  Object.freeze({ version: 4, name: "principals and repository grants", sql: V4 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

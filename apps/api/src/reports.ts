@@ -145,7 +145,11 @@ export interface ReportResponse { state: ReportLookup["state"]; body: Buffer }
 
 /** The API's view of stored reports, as the route needs it. */
 export interface ReportLookups {
-  lookup(server: string, repository: string, revision: string): Promise<ReportResponse>;
+  /**
+   * `authorize` (item 4, D031): called with the repository id this lookup resolved, before the
+   * job store, the report store or the cache is read; a throw ends the lookup.
+   */
+  lookup(server: string, repository: string, revision: string, authorize?: (repositoryId: string) => void): Promise<ReportResponse>;
 }
 
 export interface ReportServiceOptions {
@@ -240,8 +244,9 @@ export class ReportService implements ReportLookups {
     return { active: this.queue.active, waiting: this.queue.waiting, flights: this.flights.size, cacheBytes: this.cache.bytes, cacheEntries: this.cache.size };
   }
 
-  async lookup(server: string, repository: string, revision: string): Promise<ReportResponse> {
+  async lookup(server: string, repository: string, revision: string, authorize?: (repositoryId: string) => void): Promise<ReportResponse> {
     const repositoryId = await this.freshId(server, repository);
+    authorize?.(repositoryId);
     const key: ReportKey = { server: this.serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION };
     // The job first, then the report (stage 5): a job read as `succeeded` has published before
     // this read, so the report found below is that one or a newer one, never an older one.

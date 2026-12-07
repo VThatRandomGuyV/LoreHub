@@ -4,6 +4,15 @@
  *
  * - Reaches Lore only through RepositoryBrowser, which the caller passes in:
  *   lore-client's LoreBrowser in production, a fake in route tests.
+ * - Identity and authorization (item 4, D031; access.ts, docs/access-control.md): after the
+ *   loopback checks, every request (web app files and unknown routes too) is authenticated by
+ *   `options.access`. In cloudflare-access mode, a request without a valid Access token is 401
+ *   and nothing else runs. Each repository route then authorizes the repository by its id
+ *   before it reads anything of it (an unreadable repository answers exactly like a missing one,
+ *   and a server with nothing readable like an unknown one), and again by the id the answer was
+ *   read from, so a name that comes to name another repository meanwhile returns nothing.
+ *   Listings are filtered. Grants are read from the job store per request: revocation applies
+ *   to the next one. Reports are authorized before the report cache is consulted.
  * - Loopback only. Every request, including unknown routes, must come from a
  *   loopback peer address and carry a Host header naming the loopback listen
  *   address and port; otherwise 403 forbidden_host. The Host check blocks DNS
@@ -28,10 +37,11 @@
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, BranchList, BranchSummary, ErrorCode, Health, HistoryPage, ProcessingLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader,
+  ApiError, BranchList, BranchSummary, ErrorCode, Health, HistoryPage, Me, ProcessingLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader,
   RepositorySummary, ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
 } from "@lorehub/api-types";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode } from "@lorehub/lore-client";
+import { ACCESS_JWT_HEADER, AccessError, type Access, type Viewer } from "./access.ts";
 import type { ConfiguredServer } from "./config.ts";
 import { BROWSER_TIMEOUTS, serverFactory, type ListenerTimeouts } from "./http-server.ts";
 import type { ReportLookups } from "./reports.ts";
@@ -41,6 +51,8 @@ import { resolveWebRequest, WEB_CSP, type WebApp } from "./web.ts";
 export interface RepositoryBrowser {
   stats(): { running: number; queued: number; timedOutStillRunning: number };
   repositories(server: string): Promise<RepositorySummary[]>;
+  /** The id a repository name maps to, without touching a clone (LoreBrowser). Without it, a listing is used. */
+  repositoryId?(server: string, name: string): Promise<string>;
   repository(server: string, name: string): Promise<RepositoryDetail>;
   branches(server: string, name: string): Promise<BranchList>;
   resolveBranch(server: string, name: string, branch: string): Promise<ResolvedBranch>;
@@ -53,6 +65,8 @@ export interface RepositoryBrowser {
 export interface ServerOptions {
   browser: RepositoryBrowser;
   servers: ConfiguredServer[];
+  /** Who may read what (access.ts). Required: development mode must be chosen explicitly. */
+  access: Access;
   /** The configured listen port, which the Host header must name. */
   port: number;
   logger?: FastifyServerOptions["logger"];
@@ -75,6 +89,7 @@ const NO_STORE = "no-store";
 
 const STATUS: Record<ErrorCode, number> = {
   bad_request: 400,
+  unauthenticated: 401,
   forbidden_host: 403,
   not_found: 404,
   unknown_server: 404,
@@ -87,6 +102,7 @@ const STATUS: Record<ErrorCode, number> = {
   not_a_file: 409,
   too_large: 413,
   busy: 503,
+  identity_unavailable: 503,
   lore_unavailable: 502,
   lore_error: 502,
   timeout: 504,
@@ -120,7 +136,7 @@ export function allowedHosts(port: number): Set<string> {
 function sendError(reply: FastifyReply, code: ErrorCode, message: string): FastifyReply {
   const body: ApiError = { error: { code, message } };
   reply.header("cache-control", NO_STORE);
-  if (code === "busy") reply.header("retry-after", "1");
+  if (code === "busy" || code === "identity_unavailable") reply.header("retry-after", "1");
   return reply.code(STATUS[code]).type("application/json; charset=utf-8").send(body);
 }
 
@@ -175,8 +191,13 @@ export function rfc8187(name: string): string {
 
 // ---------------------------------------------------------------- server
 
+/** What an unreadable repository answers: the same as a missing one (lore-client's wording). */
+const NO_REPOSITORY = () => new HttpError("repository_not_found", "repository not found");
+/** What a server with nothing readable answers: the same as an unconfigured one. */
+const NO_SERVER = () => new HttpError("unknown_server", "no server is configured with this id");
+
 export function buildServer(options: ServerOptions): FastifyInstance {
-  const { browser, port } = options;
+  const { browser, port, access } = options;
   const hosts = allowedHosts(port);
   const servers: ServerSummary[] = options.servers.map(s => ({ id: s.id, label: s.label }));
 
@@ -197,7 +218,46 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       req.log.warn({ peer, host }, "refused a request that is not from this machine's loopback address and port");
       return sendError(reply, "forbidden_host", "LoreHub answers only requests to its loopback address");
     }
+    try {
+      viewers.set(req, await access.authenticate(req.headers[ACCESS_JWT_HEADER]));
+    } catch (e) {
+      if (e instanceof AccessError) return sendError(reply, e.code, e.message);
+      throw e;
+    }
   });
+
+  // ---------------------------------------------------------------- authorization (access.ts)
+
+  const viewers = new WeakMap<FastifyRequest, Viewer>();
+  const viewerOf = (req: FastifyRequest): Viewer => {
+    const viewer = viewers.get(req);
+    if (!viewer) throw new Error("a request reached a route without an identity"); // unreachable: the hook sets one or answers
+    return viewer;
+  };
+  const idOf = async (server: string, name: string): Promise<string> => {
+    if (browser.repositoryId) return browser.repositoryId(server, name);
+    const named = (await browser.repositories(server)).filter(r => r.name === name);
+    if (named.length !== 1) throw NO_REPOSITORY();
+    return named[0]!.id;
+  };
+  /**
+   * Before a repository route reads anything of the repository: the id its name maps to must be
+   * readable. Returns that id (null: development mode, no check).
+   */
+  const authorize = async (req: FastifyRequest, server: string, name: string): Promise<string | null> => {
+    const viewer = viewerOf(req);
+    const readable = access.readableIds(viewer, server);
+    if (readable === null) return null;
+    if (readable.size === 0) throw NO_SERVER();
+    const id = await idOf(server, name);
+    if (!readable.has(id)) throw NO_REPOSITORY();
+    return id;
+  };
+  /** After the read: the answer's repository id must be readable too (the name may name another repository by now). */
+  const answered = <T>(req: FastifyRequest, server: string, authorized: string | null, repositoryId: string, answer: T): T => {
+    if (authorized !== null && repositoryId !== authorized && !access.canRead(viewerOf(req), server, repositoryId)) throw NO_REPOSITORY();
+    return answer;
+  };
 
   const web = options.web ?? null;
   app.setNotFoundHandler((req, reply) => {
@@ -231,20 +291,44 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return { ok: true, loreCallsRunning: s.running, loreCallsQueued: s.queued, timedOutStillRunning: s.timedOutStillRunning };
   });
 
-  app.get("/api/servers", async (): Promise<ServerSummary[]> => servers);
+  app.get("/api/me", async (req): Promise<Me> => {
+    const viewer = viewerOf(req);
+    return { mode: access.mode, principal: viewer.kind === "principal" ? viewer.principal : null };
+  });
 
-  app.get("/api/servers/:server/repositories", async (req): Promise<RepositorySummary[]> =>
-    browser.repositories(params(req).server));
+  app.get("/api/servers", async (req): Promise<ServerSummary[]> => {
+    const visible = access.visibleServers(viewerOf(req));
+    return visible === null ? servers : servers.filter(s => visible.has(s.id));
+  });
 
-  app.get("/api/repos/:server/:repo", async (req): Promise<RepositoryDetail> =>
-    browser.repository(params(req).server, params(req).repo));
+  app.get("/api/servers/:server/repositories", async (req): Promise<RepositorySummary[]> => {
+    const { server } = params(req);
+    const readable = access.readableIds(viewerOf(req), server);
+    if (readable !== null && readable.size === 0) throw NO_SERVER();
+    const list = await browser.repositories(server);
+    return readable === null ? list : list.filter(r => readable.has(r.id));
+  });
 
-  app.get("/api/repos/:server/:repo/branches", async (req): Promise<BranchList> =>
-    browser.branches(params(req).server, params(req).repo));
+  app.get("/api/repos/:server/:repo", async (req): Promise<RepositoryDetail> => {
+    const { server, repo } = params(req);
+    const id = await authorize(req, server, repo);
+    const detail = await browser.repository(server, repo);
+    return answered(req, server, id, detail.id, detail);
+  });
+
+  app.get("/api/repos/:server/:repo/branches", async (req): Promise<BranchList> => {
+    const { server, repo } = params(req);
+    const id = await authorize(req, server, repo);
+    const list = await browser.branches(server, repo);
+    return answered(req, server, id, list.repositoryId, list);
+  });
 
   app.get("/api/repos/:server/:repo/resolve", async (req): Promise<ResolvedBranch> => {
     const branch = stringParam(query(req).branch, "branch");
-    return browser.resolveBranch(params(req).server, params(req).repo, branch);
+    const { server, repo } = params(req);
+    const id = await authorize(req, server, repo);
+    const resolved = await browser.resolveBranch(server, repo, branch);
+    return answered(req, server, id, resolved.repositoryId, resolved);
   });
 
   app.get("/api/repos/:server/:repo/history/:rev", async (req): Promise<HistoryPage> => {
@@ -252,21 +336,32 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const cursorValue = optionalString(query(req).cursor, "cursor");
     const cursor = cursorValue === undefined ? null : hashParam(cursorValue, "cursor");
     const limit = limitQuery(query(req).limit);
-    const page = await browser.history(params(req).server, params(req).repo, rev, { cursor, limit });
-    return page;
+    const { server, repo } = params(req);
+    const id = await authorize(req, server, repo);
+    const page = await browser.history(server, repo, rev, { cursor, limit });
+    return answered(req, server, id, page.repositoryId, page);
   });
 
   app.get("/api/repos/:server/:repo/revisions/:rev", async (req): Promise<RevisionDetail> => {
     const rev = hashParam(params(req).rev, "revision");
-    const detail = await browser.revision(params(req).server, params(req).repo, rev);
-    return detail;
+    const { server, repo } = params(req);
+    const id = await authorize(req, server, repo);
+    const detail = await browser.revision(server, repo, rev);
+    return answered(req, server, id, detail.repositoryId, detail);
   });
 
   const reports = options.reports ?? null;
   if (reports) {
     app.get("/api/repos/:server/:repo/revisions/:rev/report", async (req, reply) => {
       const rev = hashParam(params(req).rev, "revision");
-      const { body } = await reports.lookup(params(req).server, params(req).repo, rev);
+      const { server, repo } = params(req);
+      const viewer = viewerOf(req);
+      const readable = access.readableIds(viewer, server);
+      if (readable !== null && readable.size === 0) throw NO_SERVER();
+      // Authorized by the id the lookup itself resolved, before the report store or its cache is read.
+      const { body } = await reports.lookup(server, repo, rev, repositoryId => {
+        if (!access.canRead(viewer, server, repositoryId)) throw NO_REPOSITORY();
+      });
       return reply.type("application/json; charset=utf-8").send(body); // already serialized, within its byte budget
     });
   }
@@ -278,7 +373,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const rev = hashParam(params(req).rev, "revision");
       const repositoryId = stringParam(query(req).repositoryId, "repositoryId");
       if (!REPOSITORY_ID.test(repositoryId)) throw new HttpError("bad_request", "repositoryId must be a 32-character lower-case hex repository id");
-      if (!known.has(params(req).server)) throw new HttpError("unknown_server", "unknown server");
+      if (!known.has(params(req).server)) throw NO_SERVER();
+      const viewer = viewerOf(req);
+      const readable = access.readableIds(viewer, params(req).server);
+      if (readable !== null && readable.size === 0) throw NO_SERVER();
+      if (!access.canRead(viewer, params(req).server, repositoryId)) throw NO_REPOSITORY();
       // The repository name in the path is not looked up: the id is what the page has reconciled.
       return { repositoryId, revision: rev, processing: processingStatus(params(req).server, repositoryId, rev) };
     });
@@ -287,14 +386,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/api/repos/:server/:repo/tree/:rev", async (req): Promise<TreeListing> => {
     const rev = hashParam(params(req).rev, "revision");
     const path = pathQuery(query(req).path, true);
-    const listing = await browser.tree(params(req).server, params(req).repo, rev, path);
-    return listing;
+    const { server, repo } = params(req);
+    const id = await authorize(req, server, repo);
+    const listing = await browser.tree(server, repo, rev, path);
+    return answered(req, server, id, listing.repositoryId, listing);
   });
 
   app.get("/api/repos/:server/:repo/blob/:rev", async (req, reply) => {
     const rev = hashParam(params(req).rev, "revision");
     const path = pathQuery(query(req).path, false);
-    const blob = await browser.blob(params(req).server, params(req).repo, rev, path);
+    const { server, repo } = params(req);
+    const id = await authorize(req, server, repo);
+    const read = await browser.blob(server, repo, rev, path);
+    const blob = answered(req, server, id, read.repositoryId, read);
     // Repository content is untrusted: never let a browser interpret it.
     reply.header("content-security-policy", "default-src 'none'; sandbox");
     reply.header("content-disposition", `attachment; filename*=${rfc8187(fileName(path))}`);

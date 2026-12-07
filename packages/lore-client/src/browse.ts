@@ -356,6 +356,17 @@ export class LoreBrowser {
     });
   }
 
+  /**
+   * The id `name` maps to, from the name map while it is fresh, otherwise from a new
+   * `repositoryList`. Touches no clone: the API authorizes a repository by this id before it
+   * reads anything of it, then checks the id each answer carries.
+   */
+  async repositoryId(serverId: string, name: string): Promise<string> {
+    const server = this.server(serverId);
+    requireName(name, "repository");
+    return this.run("repository id", op => this.idFor(server, name, op, false));
+  }
+
   /** `repositoryInfo` on the clone (made on first use). */
   async repository(serverId: string, name: string): Promise<RepositoryInfo> {
     return this.run("repository info", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {

@@ -76,7 +76,7 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
   lock). The design's deployment still has one writer, the API; the multi-process tests check
   that nothing breaks if more connections exist.
 
-## Schema (version 2)
+## Schema (version 4)
 
 | Table | Holds | Notes |
 |---|---|---|
@@ -86,11 +86,16 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
 | `schema_migrations` | applied migrations | Version, name, SHA-256 of the SQL, time. |
 | `runners` (migration 2, stage 4a) | one row per runner (§12) | A random 32-hex id, a unique name, the token's SHA-256 only (`UNIQUE`), the scope: `servers` (a JSON array of server keys) and `repositories` (a JSON array of repository ids, or null for all). Never deleted; a trigger allows only one change, setting `revoked_at` once. |
 | `job_hints` (migration 2) | the repository name a job was last enqueued with | A hint the runner clones by (§5); never part of the identity. One row per job, written in the enqueue's transaction. |
+| `discovery_checkpoints` (migration 3, stage 7a) | per monitored branch, the newest revision discovery enqueued | Keyed by server key, repository id and branch ([discovery.md](discovery.md)). |
+| `principals` (migration 4, item 4) | verified identities | `UNIQUE (issuer, subject)`; `email` is display only; `last_seen_at` refreshed at most hourly. |
+| `repository_grants` (migration 4) | who may read which repository | Keyed by principal, server key and repository id, never the name (`repository_name` is the name when granted, for display). Revoking deletes the row. |
+| `community_repositories` (migration 4) | repositories every signed-in principal may read when `auth.community` is on | Keyed by server key and repository id. See [access-control.md](access-control.md). |
 
 - All tables are `STRICT`. Constraints check formats (hex ids, the key patterns, states,
   booleans), non-negative counters and times, and that a `running` or `publishing` job has its
   attempt. They are defence in depth; the lifecycle rules are only in `@lorehub/jobs`.
-- Nothing is deleted (triggers on `jobs` and `job_attempts` too). Retention (§17, stage 7) will
+- No job data is deleted (triggers on `jobs` and `job_attempts` too); only a revoked grant or an
+  unmarked community repository row is (migration 4). Retention (§17, stage 7) will
   need a migration that drops those triggers.
 - Values read back are validated: an unknown state, code or outcome, or a malformed key, throws
   `CorruptRowError` instead of being guessed at.

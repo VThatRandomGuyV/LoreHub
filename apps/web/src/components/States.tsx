@@ -24,6 +24,8 @@ export function Empty({ children }: { children: ReactNode }) {
 
 const TITLES: Record<FailureCode, string> = {
   bad_request: "This address isn't valid",
+  unauthenticated: "You're not signed in",
+  identity_unavailable: "Your sign-in can't be checked right now",
   forbidden_host: "LoreHub only answers on its loopback address",
   not_found: "No such page",
   unknown_server: "This Lore server isn't configured",
@@ -46,6 +48,8 @@ const TITLES: Record<FailureCode, string> = {
 
 const HINTS: Partial<Record<FailureCode, string>> = {
   forbidden_host: "Open LoreHub at http://127.0.0.1 or http://localhost on the port it listens on.",
+  unauthenticated: "Open LoreHub through its sign-in address and sign in again.",
+  repository_not_found: "It may not exist, or you may not have access to it. Ask a LoreHub administrator for access.",
   too_large: "LoreHub limits how many folder entries and how many file bytes it reads at once.",
   busy: "Too many Lore operations are waiting. Try again in a moment.",
   timeout: "The operation may still be finishing on the server. Try again shortly.",
@@ -53,7 +57,7 @@ const HINTS: Partial<Record<FailureCode, string>> = {
   network: "Check that the LoreHub API is running.",
 };
 
-const RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>(["busy", "timeout", "lore_unavailable", "lore_error", "network", "internal_error", "invalid_response"]);
+const RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>(["identity_unavailable", "busy", "timeout", "lore_unavailable", "lore_error", "network", "internal_error", "invalid_response"]);
 
 /** A failure detected before any request, e.g. an invalid hash or path in the address. */
 export function invalidAddress(message: string): ApiFailure {

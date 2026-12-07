@@ -1,6 +1,7 @@
 // Live: the API over a real LoreBrowser and Lore server. Read only.
 //   LOREHUB_LORE_URL  a repository seeded by scripts/seed-lore-test-repo.ts
 import { after, before, describe, test } from "node:test";
+import { DEV_ACCESS } from "./access-fixtures.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +32,7 @@ describe("live: the browser API against a Lore server", { skip }, () => {
   before(() => {
     dataDir = mkdtempSync(join(tmpdir(), "lorehub-api-live-"));
     browser = LoreBrowser.open({ dataDir, servers });
-    app = buildServer({ browser, servers, port: PORT });
+    app = buildServer({ access: DEV_ACCESS, browser, servers, port: PORT });
   });
   // Every step runs even when an earlier one throws, so a failed HTTP shutdown still closes the browser.
   after(() => cleanupAll(

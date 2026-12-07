@@ -4,6 +4,12 @@
  *
  * Enqueue resolves the repository's id and the revision's first parent through the API's own
  * browser (a fresh listing, as the report lookup does), so a job's key is what the browser sees.
+ *
+ * Access (item 4, D031; docs/access-control.md): `/admin/v1/access` lists principals, grants and
+ * community repositories; grant, revoke and community take a configured server id and a
+ * repository name (resolved to its id by a fresh listing) or id, and a principal by subject
+ * (issuer: the configured team domain unless given) or by the email it last signed in with.
+ * Only the admin token reaches these: no human identity token is accepted on this listener.
  */
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +18,7 @@ import { JOB_STATES, InvalidTransitionError, UnknownJobError, isJobState, type J
 import { RUNNER_NAME, RunnerExistsError } from "@lorehub/jobs-sqlite";
 import { BrowseError } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION } from "@lorehub/report-store";
+import type { Access } from "../access.ts";
 import type { RepositoryBrowser } from "../server.ts";
 import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
 import { jobView, replyOf, type Processing } from "./processing.ts";
@@ -39,6 +46,8 @@ export interface AdminListenerOptions {
   supervisedRunnerName?: string;
   /** Stage 7a: automatic discovery's status, when configured (null until it has been created). */
   discovery?: (() => DiscoveryStatus | null) | null;
+  /** Item 4: the browser listener's access mode, for the access endpoints (issuer default, community). */
+  access?: Pick<Access, "mode" | "issuer" | "community"> | null;
 }
 
 /**
@@ -254,6 +263,88 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     const runner = processing.revokeRunner(name);
     if (!runner) throw new AdminError(404, "runner_not_found", "no such runner");
     return reply.send({ runner: { id: runner.id, name: runner.name, revokedAt: runner.revokedAt } });
+  });
+
+  // ---------------------------------------------------------------- access (item 4, D031)
+
+  const accessMode = options.access ?? null;
+  const textField = (body: Record<string, unknown>, name: string, max: number): string | undefined => {
+    const v = body[name];
+    if (v === undefined) return undefined;
+    if (typeof v !== "string" || v.length < 1 || v.length > max) throw new AdminError(400, "bad_request", `${name} must be a string of 1 to ${max} characters`);
+    return v;
+  };
+  /** The principal a body names: by subject (and issuer), or by the email it last signed in with. */
+  const principalOf = (body: Record<string, unknown>) => {
+    const subject = textField(body, "subject", 255);
+    const email = textField(body, "email", 320);
+    const issuer = textField(body, "issuer", 255) ?? accessMode?.issuer ?? undefined;
+    if ((subject === undefined) === (email === undefined)) throw new AdminError(400, "bad_request", "name the principal by subject or by email (one of them)");
+    if (subject !== undefined) {
+      if (issuer === undefined) throw new AdminError(400, "bad_request", "give the issuer: auth.mode is not cloudflare-access");
+      return { issuer, subject };
+    }
+    const found = processing.jobs.principalsByEmail(email!).filter(p => issuer === undefined || p.issuer === issuer);
+    if (found.length === 0) throw new AdminError(404, "principal_not_found", "nobody has signed in with this email yet: ask them to open LoreHub once, or grant by subject");
+    if (found.length > 1) throw new AdminError(409, "principal_ambiguous", "more than one principal has signed in with this email: grant by subject");
+    return { issuer: found[0]!.issuer, subject: found[0]!.subject };
+  };
+  /**
+   * The repository a body names, as a server key and repository id: by name through a fresh
+   * listing, or by id (`requireListed`: the id must be listed now, which a grant needs).
+   */
+  const repositoryOf = async (body: Record<string, unknown>, requireListed: boolean) => {
+    if (typeof body.server !== "string") throw new AdminError(400, "bad_request", "server must be a configured server id");
+    const server = processing.serverKeyOf(body.server);
+    if (!server) throw new AdminError(404, "unknown_server", "unknown server");
+    const name = textField(body, "repository", 255);
+    const id = body.repositoryId;
+    if ((name === undefined) === (id === undefined)) throw new AdminError(400, "bad_request", "name the repository by repository (its name) or by repositoryId (one of them)");
+    if (id !== undefined && (typeof id !== "string" || !REPOSITORY_ID.test(id))) throw new AdminError(400, "bad_request", "repositoryId must be 32 hex");
+    if (id !== undefined && !requireListed) return { server, repositoryId: id as string, repositoryName: null };
+    const listed = (await options.browser.repositories(body.server)).filter(r => (name !== undefined ? r.name === name : r.id === id));
+    if (listed.length === 0) throw new AdminError(404, "repository_not_found", "repository not found");
+    if (listed.length > 1) throw new AdminError(502, "lore_error", "the server lists more than one repository with this name");
+    if (!REPOSITORY_ID.test(listed[0]!.id)) throw new AdminError(502, "lore_error", "the server gave an unexpected repository id");
+    return { server, repositoryId: listed[0]!.id, repositoryName: listed[0]!.name };
+  };
+  const body = (req: FastifyRequest) => {
+    if (!isObject(req.body)) throw new AdminError(400, "bad_request", "this endpoint takes a JSON object");
+    return req.body;
+  };
+
+  app.get("/admin/v1/access", async (_req, reply) => reply.send({
+    mode: accessMode?.mode ?? null, issuer: accessMode?.issuer ?? null,
+    community: { enabled: accessMode?.community ?? false, repositories: processing.jobs.communityRepositories() },
+    principals: processing.jobs.principals(),
+  }));
+
+  app.post("/admin/v1/access/grant", async (req, reply) => {
+    const b = body(req);
+    const principal = principalOf(b);
+    const repository = await repositoryOf(b, true);
+    const result = processing.jobs.grantRepository(principal, { server: repository.server, repositoryId: repository.repositoryId, repositoryName: repository.repositoryName! });
+    req.log.info({ issuer: principal.issuer, subject: principal.subject, server: repository.server, repositoryId: repository.repositoryId }, "granted repository read access");
+    return reply.code(result.created ? 201 : 200).send({ granted: { principal, ...repository }, created: result.created });
+  });
+
+  app.post("/admin/v1/access/revoke", async (req, reply) => {
+    const b = body(req);
+    const principal = principalOf(b);
+    const repository = await repositoryOf(b, false);
+    const revoked = processing.jobs.revokeRepository(principal, repository);
+    req.log.info({ issuer: principal.issuer, subject: principal.subject, server: repository.server, repositoryId: repository.repositoryId, revoked }, "revoked repository read access");
+    if (!revoked) throw new AdminError(404, "grant_not_found", "this principal has no grant on this repository");
+    return reply.send({ revoked: { principal, ...repository } });
+  });
+
+  app.post("/admin/v1/access/community", async (req, reply) => {
+    const b = body(req);
+    if (typeof b.enabled !== "boolean") throw new AdminError(400, "bad_request", "community needs { server, repository or repositoryId, enabled: true or false }");
+    const repository = await repositoryOf(b, b.enabled);
+    const changed = processing.jobs.setCommunityRepository({ server: repository.server, repositoryId: repository.repositoryId, repositoryName: repository.repositoryName ?? "(unlisted)" }, b.enabled);
+    req.log.info({ server: repository.server, repositoryId: repository.repositoryId, enabled: b.enabled, changed }, "set community visibility");
+    return reply.send({ community: { ...repository, enabled: b.enabled }, changed, visibilityEnabled: accessMode?.community ?? false });
   });
 
   return app;

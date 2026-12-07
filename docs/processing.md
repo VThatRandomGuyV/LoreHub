@@ -429,6 +429,7 @@ Every admin route needs `Authorization: Bearer <admin.token>`. The admin CLI tal
 | `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics; `supervisedRunner` (below). |
 | `POST /admin/v1/runners` `{ name, servers, repositories? }` | Adds a runner. Its token is in the answer, once. |
 | `GET /admin/v1/runners`, `POST /admin/v1/runners/:name/revoke` | List, revoke. |
+| `GET /admin/v1/access`, `POST /admin/v1/access/grant`, `/revoke`, `/community` | Item 4: principals and repository grants, community marks ([access-control.md](access-control.md)). |
 
 ```sh
 npm run admin -- status                       # URL and token file from LOREHUB_CONFIG

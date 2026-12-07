@@ -83,6 +83,43 @@ function checkCheckpointRef(at: CheckpointRef): void {
   if (typeof at.branch !== "string" || at.branch.length < 1 || at.branch.length > 255) throw new TypeError("branch must be 1 to 255 characters");
 }
 
+/** A verified identity (migration 4): the token issuer and its subject. */
+export interface PrincipalRef { issuer: string; subject: string }
+
+/** A principal's record. `email` is display only: the last one the identity provider sent. */
+export interface PrincipalRecord extends PrincipalRef {
+  id: number;
+  email: string | null;
+  createdAt: number;
+  /** When a request of this principal was last recorded (at most hourly); null: granted before it was seen. */
+  lastSeenAt: number | null;
+}
+
+/** A repository by its stable identity: the server key and the Lore repository id, never its name. */
+export interface RepositoryKey { server: string; repositoryId: string }
+
+/** A grant or a community repository, with the repository's name when it was recorded (display only). */
+export interface RepositoryEntry extends RepositoryKey { repositoryName: string; at: number }
+
+export interface PrincipalWithGrants extends PrincipalRecord { grants: RepositoryEntry[] }
+
+/** How long a principal's `lastSeenAt` may lag before a request writes it again (writes stay rare). */
+export const PRINCIPAL_SEEN_REFRESH_MS = 3_600_000;
+
+function checkPrincipalRef(p: PrincipalRef): void {
+  if (typeof p?.issuer !== "string" || p.issuer.length < 1 || p.issuer.length > 255) throw new TypeError("a principal's issuer must be 1 to 255 characters");
+  if (typeof p.subject !== "string" || p.subject.length < 1 || p.subject.length > 255) throw new TypeError("a principal's subject must be 1 to 255 characters");
+}
+
+function checkRepositoryKey(r: RepositoryKey): void {
+  if (typeof r?.server !== "string" || !/^[0-9a-f]{16}$/.test(r.server)) throw new TypeError("server must be a server key (16 hex)");
+  if (typeof r.repositoryId !== "string" || !/^[0-9a-f]{32}$/.test(r.repositoryId)) throw new TypeError("repositoryId must be 32 hex");
+}
+
+function checkEmail(email: unknown): void {
+  if (email !== null && (typeof email !== "string" || email.length < 1 || email.length > 320)) throw new TypeError("email must be null or 1 to 320 characters");
+}
+
 function checkRepositoryName(name: unknown): void {
   if (name !== undefined && (typeof name !== "string" || name.length < 1 || name.length > 255)) throw new TypeError("repositoryName must be 1 to 255 characters");
 }
@@ -250,6 +287,119 @@ export class SqliteJobStore implements JobStore {
   /** Every runner record, revoked ones included, by name. */
   listRunners(): RunnerRecord[] {
     return this.#read(() => this.#sql("SELECT * FROM runners ORDER BY name").all().map(decodeRunner));
+  }
+
+  // ----- principals and repository grants (migration 4, D031; docs/access-control.md) -----
+  // Every read is its own transaction, so a grant revoked is gone from the next check.
+
+  /**
+   * Records a request of a verified principal: adds it the first time (with no grant), updates
+   * its email when the provider sends another, and refreshes `lastSeenAt` at most every
+   * `refreshMs`. Most calls only read.
+   */
+  seePrincipal(p: PrincipalRef & { email: string | null }, refreshMs = PRINCIPAL_SEEN_REFRESH_MS): PrincipalRecord {
+    checkPrincipalRef(p);
+    checkEmail(p.email);
+    const current = this.#read(() => this.#principal(p));
+    if (current && current.email === p.email && current.lastSeenAt !== null && this.clock.now() - current.lastSeenAt < refreshMs) return current;
+    return this.#write(now => {
+      this.#sql(`INSERT INTO principals (issuer, subject, email, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (issuer, subject) DO UPDATE SET email = excluded.email, last_seen_at = excluded.last_seen_at`)
+        .run(p.issuer, p.subject, p.email, now, now);
+      return this.#principal(p)!;
+    });
+  }
+
+  /** Every principal with its grants, by issuer then subject. */
+  principals(): PrincipalWithGrants[] {
+    return this.#read(() => {
+      const grants = this.#sql("SELECT * FROM repository_grants ORDER BY server, repository_name, repository_id").all();
+      return this.#sql("SELECT * FROM principals ORDER BY issuer, subject").all().map(row => deepFreeze({
+        ...decodePrincipal(row),
+        grants: grants.filter(g => g.principal_id === row.id).map(g => decodeEntry(g, "granted_at")),
+      }));
+    });
+  }
+
+  /** The principals whose recorded email is `email` (compared without case). Lookup only: grants are kept by issuer and subject. */
+  principalsByEmail(email: string): PrincipalRecord[] {
+    checkEmail(email);
+    return this.#read(() => this.#sql("SELECT * FROM principals WHERE lower(email) = lower(?) ORDER BY issuer, subject").all(email).map(decodePrincipal));
+  }
+
+  /**
+   * Lets `principal` read `repository`. A principal not seen yet is recorded (with no email).
+   * `created`: false when the grant existed already (its recorded name is then updated).
+   */
+  grantRepository(principal: PrincipalRef, repository: RepositoryKey & { repositoryName: string }): { created: boolean } {
+    checkPrincipalRef(principal);
+    checkRepositoryKey(repository);
+    checkRepositoryName(repository.repositoryName);
+    return this.#write(now => {
+      this.#sql("INSERT INTO principals (issuer, subject, email, created_at, last_seen_at) VALUES (?, ?, NULL, ?, NULL) ON CONFLICT (issuer, subject) DO NOTHING")
+        .run(principal.issuer, principal.subject, now);
+      const id = this.#principal(principal)!.id;
+      const existed = this.#sql("SELECT 1 FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?").get(id, repository.server, repository.repositoryId);
+      this.#sql(`INSERT INTO repository_grants (principal_id, server, repository_id, repository_name, granted_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (principal_id, server, repository_id) DO UPDATE SET repository_name = excluded.repository_name`)
+        .run(id, repository.server, repository.repositoryId, repository.repositoryName, now);
+      return { created: !existed };
+    });
+  }
+
+  /** Removes `principal`'s grant on `repository`. False: there was none. */
+  revokeRepository(principal: PrincipalRef, repository: RepositoryKey): boolean {
+    checkPrincipalRef(principal);
+    checkRepositoryKey(repository);
+    return this.#write(() => {
+      const p = this.#principal(principal);
+      if (!p) return false;
+      return Number(this.#sql("DELETE FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?")
+        .run(p.id, repository.server, repository.repositoryId).changes) > 0;
+    });
+  }
+
+  /** Marks `repository` as a community repository, or unmarks it (`enabled` false). Returns whether anything changed. */
+  setCommunityRepository(repository: RepositoryKey & { repositoryName: string }, enabled: boolean): boolean {
+    checkRepositoryKey(repository);
+    checkRepositoryName(repository.repositoryName);
+    return this.#write(now => {
+      if (!enabled) return Number(this.#sql("DELETE FROM community_repositories WHERE server = ? AND repository_id = ?").run(repository.server, repository.repositoryId).changes) > 0;
+      return Number(this.#sql("INSERT INTO community_repositories (server, repository_id, repository_name, enabled_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
+        .run(repository.server, repository.repositoryId, repository.repositoryName, now).changes) > 0;
+    });
+  }
+
+  /** Every community repository (whether community visibility is on is the configuration's business). */
+  communityRepositories(): RepositoryEntry[] {
+    return this.#read(() => this.#sql("SELECT * FROM community_repositories ORDER BY server, repository_name, repository_id").all().map(r => decodeEntry(r, "enabled_at")));
+  }
+
+  /** The repositories `principal` may read: its grants, plus the community repositories when `community`. */
+  readableRepositories(principal: PrincipalRef, community: boolean): RepositoryKey[] {
+    checkPrincipalRef(principal);
+    return this.#read(() => {
+      const rows = this.#sql(`SELECT g.server, g.repository_id FROM repository_grants g JOIN principals p ON p.id = g.principal_id
+        WHERE p.issuer = ? AND p.subject = ?`).all(principal.issuer, principal.subject);
+      if (community) rows.push(...this.#sql("SELECT server, repository_id FROM community_repositories").all());
+      return rows.map(r => ({ server: r.server as string, repositoryId: r.repository_id as string }));
+    });
+  }
+
+  /** Whether `principal` may read `repository`: a grant, or a community repository when `community`. */
+  canReadRepository(principal: PrincipalRef, repository: RepositoryKey, community: boolean): boolean {
+    checkPrincipalRef(principal);
+    checkRepositoryKey(repository);
+    return this.#read(() => {
+      if (this.#sql(`SELECT 1 FROM repository_grants g JOIN principals p ON p.id = g.principal_id
+        WHERE p.issuer = ? AND p.subject = ? AND g.server = ? AND g.repository_id = ?`).get(principal.issuer, principal.subject, repository.server, repository.repositoryId)) return true;
+      return community && this.#sql("SELECT 1 FROM community_repositories WHERE server = ? AND repository_id = ?").get(repository.server, repository.repositoryId) !== undefined;
+    });
+  }
+
+  #principal(p: PrincipalRef): PrincipalRecord | null {
+    const row = this.#sql("SELECT * FROM principals WHERE issuer = ? AND subject = ?").get(p.issuer, p.subject);
+    return row ? decodePrincipal(row) : null;
   }
 
   claim(runner: RunnerInfo, options: ClaimOptions): Claimed | null {
@@ -493,6 +643,17 @@ function decodeRunner(row: Record<string, unknown>): RunnerRecord {
     repositories: row.repositories === null ? null : JSON.parse(row.repositories as string) as string[],
     createdAt: row.created_at as number, revokedAt: row.revoked_at as number | null,
   });
+}
+
+function decodePrincipal(row: Record<string, unknown>): PrincipalRecord {
+  return deepFreeze({
+    id: row.id as number, issuer: row.issuer as string, subject: row.subject as string, email: row.email as string | null,
+    createdAt: row.created_at as number, lastSeenAt: row.last_seen_at as number | null,
+  });
+}
+
+function decodeEntry(row: Record<string, unknown>, at: "granted_at" | "enabled_at"): RepositoryEntry {
+  return deepFreeze({ server: row.server as string, repositoryId: row.repository_id as string, repositoryName: row.repository_name as string, at: row[at] as number });
 }
 
 /** A job id is the decimal row id; anything else names no job. */

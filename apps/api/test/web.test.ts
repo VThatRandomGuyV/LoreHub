@@ -1,6 +1,7 @@
 // Serving the built web app (B-5): exact-path lookup in a map read at startup, index.html
 // for app routes, strict headers, and the API and loopback rules unchanged.
 import { test } from "node:test";
+import { DEV_ACCESS } from "./access-fixtures.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +34,7 @@ const noLore = new Proxy({}, {
 
 function server(t: { after(fn: () => unknown): void }, withWeb = true) {
   const { dir, defer } = build(t);
-  const app = buildServer({ browser: noLore, servers: [{ id: "local", label: "Local", url: "lore://127.0.0.1:41337" }], port: PORT, web: withWeb ? loadWebApp(dir) : null });
+  const app = buildServer({ access: DEV_ACCESS, browser: noLore, servers: [{ id: "local", label: "Local", url: "lore://127.0.0.1:41337" }], port: PORT, web: withWeb ? loadWebApp(dir) : null });
   defer(() => app.close());
   return (url: string, extra: { method?: "GET" | "HEAD" | "POST"; host?: string } = {}) =>
     app.inject({ method: extra.method ?? "GET", url, headers: { host: extra.host ?? HOST } });

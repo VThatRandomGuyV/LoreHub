@@ -169,7 +169,7 @@ async function live(page: Page): Promise<void> {
   const serverUrl = LORE_URL!.replace(/\/[^/]+\/?$/, "");
   const repo = LORE_URL!.replace(/\/$/, "").split("/").pop()!;
   const port = await freePort();
-  const config = parseConfig({ listen: { port }, dataDir: "data", servers: [{ id: "sandbox", label: "Sandbox", url: serverUrl }], reportsDir: "reports", webDir: dist }, temp);
+  const config = parseConfig({ listen: { port }, dataDir: "data", servers: [{ id: "sandbox", label: "Sandbox", url: serverUrl }], reportsDir: "reports", webDir: dist, auth: { mode: "development" } }, temp);
   const api = await startApi(config, "silent");
   const origin = `http://127.0.0.1:${port}`;
   try {

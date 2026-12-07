@@ -144,3 +144,25 @@ test("F075: a failure after the originals were moved aside puts them back; a dam
   assert.throws(() => restoreState({ backup, state: elsewhere, log: () => {} }), /not a LoreHub state directory/);
   assert.deepEqual(readdirSync(elsewhere), ["notes.txt"]);
 });
+
+test("item 4: repository grants and community marks are in the backup and come back with a restore", t => {
+  const root = tempDir(t);
+  const clock = { now: () => Date.UTC(2026, 0, 1) };
+  const source = makeState(join(root, "source"), "from-backup");
+  const repository = { server: "0123456789abcdef", repositoryId: "a".repeat(32), repositoryName: "game" };
+  const alice = { issuer: "https://team.cloudflareaccess.com", subject: "alice" };
+  const store = new SqliteJobStore({ path: join(source, "data", "jobs.db"), clock });
+  store.grantRepository(alice, repository);
+  store.setCommunityRepository({ ...repository, repositoryId: "b".repeat(32), repositoryName: "sample" }, true);
+  store.close();
+  const backup = makeBackup(source, join(root, "backup"));
+  const target = makeState(join(root, "target"), "original");
+  restoreState({ backup, state: target, log: () => {} });
+  const restored = new SqliteJobStore({ path: join(target, "data", "jobs.db"), clock });
+  try {
+    assert.equal(restored.canReadRepository(alice, repository, false), true);
+    assert.deepEqual(restored.communityRepositories().map(r => r.repositoryName), ["sample"]);
+  } finally {
+    restored.close();
+  }
+});

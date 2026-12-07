@@ -30,7 +30,7 @@ test("live: generate, look up, replace, look up again", { skip }, async t => {
   const port = await new Promise<number>(resolve => {
     const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
   });
-  const config = parseConfig({ listen: { port }, dataDir: "data", servers: [{ id: "test", url: serverUrl }], reportsDir: "reports" }, dir);
+  const config = parseConfig({ listen: { port }, dataDir: "data", servers: [{ id: "test", url: serverUrl }], reportsDir: "reports", auth: { mode: "development" } }, dir);
   const api = await startApi(config, "silent"); // before the store exists
   defer(() => api.stop());
   const get = (path: string) => new Promise<{ status: number; headers: Record<string, unknown>; body: string; ms: number }>((resolve, reject) => {

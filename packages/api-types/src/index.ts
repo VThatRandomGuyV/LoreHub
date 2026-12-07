@@ -97,12 +97,22 @@ export interface TreeListing { repositoryId: string; revision: string; path: str
 
 export interface Health { ok: true; loreCallsRunning: number; loreCallsQueued: number; timedOutStillRunning: number }
 
+/**
+ * `GET /api/me` (item 4): who the API takes the request to be from. `principal` is the verified
+ * identity (issuer and subject; the email for display only), null in development mode, where
+ * there is no sign-in and every configured repository is readable.
+ */
+export interface Me {
+  mode: "cloudflare-access" | "development";
+  principal: { issuer: string; subject: string; email: string | null } | null;
+}
+
 export interface ApiError { error: { code: ErrorCode; message: string } }
 
 export type ErrorCode =
-  | "bad_request" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
+  | "bad_request" | "unauthenticated" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
-  | "busy" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
+  | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
 
 /** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";

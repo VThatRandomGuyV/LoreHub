@@ -1,6 +1,7 @@
 // Synthetic stored reports for the report API tests. Everything is made up here: no Lore
 // server, no Unreal asset and no generated file is needed.
 import { chmodSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { DEV_ACCESS } from "./access-fixtures.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InjectOptions } from "fastify";
@@ -9,7 +10,8 @@ import { serverKey } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, ReportStore, STORED_REPORT_SCHEMA, publishReport, type ReportKey, type StoredReport } from "@lorehub/report-store";
 import type { ReportLookup, RepositorySummary } from "@lorehub/api-types";
 import { ReportService, type ReportServiceOptions } from "../src/reports.ts";
-import { buildServer, type RepositoryBrowser } from "../src/server.ts";
+import type { Access } from "../src/access.ts";
+import { buildServer, type RepositoryBrowser, type ServerOptions } from "../src/server.ts";
 import { cleanupStack } from "./cleanup.ts";
 
 export const POSIX = process.platform !== "win32";
@@ -129,6 +131,10 @@ export interface SetupOptions {
   /** Don't create the store. */
   noStore?: boolean;
   browser?: RepositoryBrowser;
+  /** Item 4: identity and grants (default: development mode). */
+  access?: Access;
+  /** The page's job status route (`/revisions/{rev}/processing`); absent: no such route. */
+  processingStatus?: ServerOptions["processingStatus"];
 }
 
 /** A report store in a temporary directory, the service over it, and the API over that. */
@@ -148,7 +154,7 @@ export function setup(t: { after(fn: () => unknown): void }, options: SetupOptio
     repositories: id => browser.repositories(id), servers: SERVERS, reportsDir, limits: options.limits, hooks: options.hooks, processing: options.processing,
     log: (fields, message) => { logs.push(`${message} ${JSON.stringify(fields)}`); },
   });
-  const app = buildServer({ browser, servers: SERVERS, port: PORT, reports: service });
+  const app = buildServer({ access: options.access ?? DEV_ACCESS, browser, servers: SERVERS, port: PORT, reports: service, processingStatus: options.processingStatus });
   defer(() => app.close());
   const raw = (revision = REV, extra: Partial<InjectOptions> = {}) =>
     app.inject({ method: "GET", url: `/api/repos/local/game/revisions/${revision}/report`, headers: { host: `127.0.0.1:${PORT}` }, ...extra } as InjectOptions);
