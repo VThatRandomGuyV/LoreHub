@@ -122,6 +122,10 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts }: {
   const [onlyChanges, setOnlyChanges] = useState(false);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const available = reconciled?.state === "available" ? reconciled : null;
+  // The filter needs a usable report. If a reload finds the report missing or unusable, the
+  // filter is switched off (not just hidden), so every changed path shows again and a report
+  // that comes back later doesn't hide files without the user asking (review finding F068).
+  if (onlyChanges && !available) setOnlyChanges(false);
   const rows: Row[] = useMemo(() => d.changes.map((change, i) => {
     const e = available?.entry(change);
     return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file: e?.state === "matched" ? e.file : null };
