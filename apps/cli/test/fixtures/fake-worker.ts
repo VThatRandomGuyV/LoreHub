@@ -26,6 +26,8 @@
  *   inherit      valid, after writing what it inherited to <LOREHUB_FAKE_PIDS>.inherit.json
  *                (its environment's names, whether NODE_OPTIONS ran its preload, and what its
  *                stdout and stderr are) and a marker line to its stdout and its stderr
+ *   leak-token   (F073) writes its job's access token to stderr and stdout, split across
+ *                separate writes, then fails with an error whose message holds the token
  *
  *   noisy        writes 4 MiB to stderr and 1 MiB to stdout (waiting for each pipe to drain),
  *                then valid
@@ -198,6 +200,18 @@ async function run(job: WorkerJob): Promise<void> {
       if (pids) appendFileSync(pids, `late ${late.pid}${String.fromCharCode(10)}`);
       late.unref();
       break;
+    }
+    case "leak-token": {
+      const token = job.accessToken ?? "";
+      const pause = () => new Promise(r => setTimeout(r, 30));
+      const cut = Math.floor(token.length / 2);
+      for (const [stream, prefix] of [[process.stderr, "lore said: "], [process.stdout, "sdk debug: "]] as const) {
+        writeSync(stream.fd, prefix + token.slice(0, cut));
+        await pause(); // a separate chunk at the parent: the token is split between two reads
+        writeSync(stream.fd, token.slice(cut) + " and its signature " + token.slice(token.lastIndexOf(".") + 1) + String.fromCharCode(10));
+        await pause();
+      }
+      throw new Error("authentication failed for " + token);
     }
     case "inherit": {
       // By the mode's type bits: on Windows isFIFO() is false even for a pipe (no S_IFIFO constant there).

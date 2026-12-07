@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkTokenServers, isLoopbackServerUrl, LoreCredentialError, readLoreAccessTokenFile } from "../src/credentials.ts";
+import { checkTokenServers, isLoopbackServerUrl, LoreCredentialError, readLoreAccessTokenFile, redactSecret, SecretRedactor } from "../src/credentials.ts";
 import { canonicalServerUrl, parseRepositoryUrl, serverKey } from "../src/server-url.ts";
 
 const JWT = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsb3JlaHViIn0.c2lnbmF0dXJl";
@@ -16,6 +16,23 @@ test("a token is sent only over lores:// (TLS) or to a loopback lore:// server: 
   assert.equal(isLoopbackServerUrl("lore://192.0.2.10:41337"), false);
   checkTokenServers(["lore://127.0.0.1:41337", "lore://localhost:1", "lores://lore.example:41337"], "x");
   assert.throws(() => checkTokenServers(["lore://127.0.0.1:41337", "lore://lore.example:41337"], "x"), (e: Error) => e instanceof LoreCredentialError && /lore\.example/.test(e.message));
+});
+
+test("F073: a token (and its signature alone) is redacted from text and from a byte stream split at every position", () => {
+  const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsb3JlaHViIn0.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw";
+  const signature = token.slice(token.lastIndexOf(".") + 1);
+  const text = `a ${token} b ${signature} c ${token}${token}`;
+  const expected = "a [redacted] b [redacted] c [redacted][redacted]";
+  assert.equal(redactSecret(text, token), expected);
+  assert.equal(redactSecret(text, null), text);
+  const bytes = Buffer.from(text);
+  for (let size = 1; size <= bytes.length; size++) {
+    const r = new SecretRedactor(token);
+    const out: Buffer[] = [];
+    for (let at = 0; at < bytes.length; at += size) out.push(r.push(bytes.subarray(at, at + size)));
+    out.push(r.end());
+    assert.equal(Buffer.concat(out).toString(), expected, `chunks of ${size}`);
+  }
 });
 
 test("lores:// server URLs: canonical with their scheme, which is part of the server key", () => {

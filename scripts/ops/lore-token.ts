@@ -12,17 +12,23 @@
  *
  *   node --experimental-strip-types scripts/ops/lore-token.ts mint <issuer-key.pem>
  *       --issuer <url> --audience <aud> --subject <name> --actions read[,write,...] --days <n>
- *       [--claim <name>]  (default "lore_actions"; the server's `permission_claim`)
- *       Prints one RS256 JWT on stdout. Redirect it to a 0600 file; never put it on a command line.
+ *       --out <file> [--owner <uid>:<gid>] [--claim <name>]  (default "lore_actions"; the server's `permission_claim`)
+ *       Writes one RS256 JWT to <file> (F074): a new file beside it, created exclusively with
+ *       mode 0600 (and, with --owner, given to that numeric user and group before the token is
+ *       written), fsynced, then renamed over <file>. So the token is never readable by anyone
+ *       else, not even for a moment, and re-minting (rotation) replaces the file atomically.
+ *       Refuses a directory that other users can write to, or a link. Never prints the token.
  *
  * The Lore server checks iss, aud, expiry and the signature (by `kid`) and reads the allowed
  * actions from the claim its `[server.auth] permission_claim` names. Action names (Lore server
  * configuration reference): read, write, owner, admin, migrate, push-protected, set-protected,
  * obliterate, presign.
  */
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { closeSync, existsSync, fchmodSync, fchownSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+
+const POSIX = process.platform !== "win32";
 
 const ACTIONS = new Set(["read", "write", "owner", "admin", "migrate", "push-protected", "set-protected", "obliterate", "presign"]);
 const b64url = (b: Buffer | string) => Buffer.from(b).toString("base64url");
@@ -74,7 +80,42 @@ function mint(keyFile: string, args: Map<string, string>): void {
     [args.get("claim") ?? "lore_actions"]: actions,
   };
   const input = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(payload))}`;
-  process.stdout.write(`${input}.${b64url(sign("sha256", Buffer.from(input), key))}\n`);
+  writeTokenFile(need("out"), `${input}.${b64url(sign("sha256", Buffer.from(input), key))}\n`, args.get("owner"));
+}
+
+/** Private from the first byte: exclusive 0600 temporary file, owner set before writing, then an atomic rename. */
+function writeTokenFile(out: string, token: string, owner: string | undefined): void {
+  const path = resolve(out), dir = dirname(path);
+  let ids: [number, number] | null = null;
+  if (owner !== undefined) {
+    const m = /^(\d+):(\d+)$/.exec(owner);
+    if (!m) fail('--owner must be numeric <uid>:<gid>, e.g. "$(id -u lorehub):$(id -g lorehub)"');
+    if (!POSIX) fail("--owner is for POSIX systems");
+    ids = [Number(m[1]), Number(m[2])];
+  }
+  if (POSIX) {
+    const d = lstatSync(dir);
+    if (!d.isDirectory()) fail(`${dir} is not a directory (or is a link)`);
+    if ((d.mode & 0o022) !== 0) fail(`${dir} can be written by other users; use a private directory (mode 0700 or 0711)`);
+    if (existsSync(path) && !lstatSync(path).isFile()) fail(`${path} exists and is not a regular file`);
+  }
+  const temp = join(dir, `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`);
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    if (POSIX) {
+      fchmodSync(fd, 0o600); // whatever the umask
+      if (ids) fchownSync(fd, ids[0], ids[1]);
+    }
+    writeSync(fd, token);
+    fsyncSync(fd);
+  } catch (e) {
+    closeSync(fd);
+    rmSync(temp, { force: true });
+    fail(`could not write ${path}: ${(e as Error).message}`);
+  }
+  closeSync(fd);
+  renameSync(temp, path);
+  console.error(`lore-token: wrote ${path} (0600${ids ? `, owner ${ids[0]}:${ids[1]}` : ""})`);
 }
 
 const [command, target, ...rest] = process.argv.slice(2);
@@ -85,4 +126,4 @@ for (let i = 0; i < rest.length; i += 2) {
 }
 if (command === "keygen" && target) keygen(target, args.get("issuer") ?? fail("--issuer is required"));
 else if (command === "mint" && target) mint(target, args);
-else fail("usage: lore-token.ts keygen <dir> --issuer URL | mint <issuer-key.pem> --issuer URL --audience A --subject S --actions read --days N [--claim C]");
+else fail("usage: lore-token.ts keygen <dir> --issuer URL | mint <issuer-key.pem> --issuer URL --audience A --subject S --actions read --days N --out FILE [--owner UID:GID] [--claim C]");

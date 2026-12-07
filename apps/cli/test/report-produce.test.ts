@@ -481,6 +481,26 @@ test("F040: a sink that fails after the run's outcome is settled is reported, an
 
 // ---------------------------------------------------------------- operational readiness: Lore token and PD-10
 
+test("F073: the Lore access token never leaves the producer: worker output (split between chunks), log lines and failure messages are redacted", async t => {
+  const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsb3JlaHViIn0.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw";
+  const signature = token.slice(token.lastIndexOf(".") + 1);
+  const chunks: Buffer[] = [];
+  const opts = options("leak-token", { workerOutput: c => { chunks.push(Buffer.from(c)); }, loreAccessToken: token });
+  const production = await produceEnvelope(request(t), opts);
+  assert.equal(production.ok, false);
+  assert.ok(chunks.length >= 2, "the worker's output arrived in several chunks");
+  const output = Buffer.concat(chunks).toString("utf8");
+  for (const line of ["lore said: [redacted] and its signature [redacted]", "sdk debug: [redacted] and its signature [redacted]", "authentication failed for [redacted]"]) assert.ok(output.includes(line), output);
+  // A failure in the producer itself, quoting the token.
+  const hook = options("valid", { loreAccessToken: token, onWorkerStart: () => { throw new Error(`token ${token}`); } });
+  const failed = await produceEnvelope(request(t), hook);
+  assert.equal(failed.ok, false);
+  if (!failed.ok) assert.equal(failed.message, "token [redacted]");
+  for (const text of [output, ...opts.logs, ...hook.logs, production.ok ? "" : production.message]) {
+    assert.equal(text.includes(signature), false, text);
+  }
+});
+
 test("the Lore access token and the download budget reach the worker in its IPC job only: never its environment or arguments", async t => {
   const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsb3JlaHViIn0.c2lnbmF0dXJl";
   const req = request(t, { maxDownloadBytes: 12345 });

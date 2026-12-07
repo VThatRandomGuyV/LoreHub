@@ -38,6 +38,7 @@ import { isatty } from "node:tty";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CommitReport } from "@lorehub/core";
+import { redactSecret, SecretRedactor } from "@lorehub/lore-client/credentials";
 import { parseRepositoryUrl } from "@lorehub/lore-client/server-url";
 import {
   PROCESSOR_VERSION, STORED_REPORT_SCHEMA, readBounded, validateCommitReport, validateStoredReport,
@@ -229,7 +230,12 @@ interface Worker {
 /** `write: null`: nothing is passed on; all of it is read and dropped. */
 interface OutputSink { write: ((chunk: Buffer) => boolean | void) | null; maxBytes: number }
 
-function startWorker(script: string, job: WorkerJob, limits: ReportLimits, env: Record<string, string>, sink: OutputSink, signal: AbortSignal | undefined): Worker {
+/**
+ * `secret`: the Lore access token. Each output stream passes through its own SecretRedactor
+ * before the sink sees it (F073), so the token is replaced even when the pipe splits it between
+ * chunks; a stream's held-back tail is passed on when that stream ends.
+ */
+function startWorker(script: string, job: WorkerJob, limits: ReportLimits, env: Record<string, string>, sink: OutputSink, signal: AbortSignal | undefined, secret?: string): Worker {
   const child: ChildProcess = fork(script, [], {
     execArgv: ["--experimental-strip-types", "--no-warnings", `--max-old-space-size=${limits.heapMiB}`],
     env,
@@ -287,8 +293,22 @@ function startWorker(script: string, job: WorkerJob, limits: ReportLimits, env: 
     }
     dropped += chunk.length - (taken ? part.length : 0);
   };
-  child.stdout?.on("data", onOutput);
-  child.stderr?.on("data", onOutput);
+  for (const stream of [child.stdout, child.stderr]) {
+    if (!stream) continue;
+    if (secret === undefined) {
+      stream.on("data", onOutput);
+      continue;
+    }
+    const redactor = new SecretRedactor(secret);
+    stream.on("data", (chunk: Buffer) => {
+      const part = redactor.push(chunk);
+      if (part.length) onOutput(part);
+    });
+    stream.once("end", () => {
+      const rest = redactor.end();
+      if (rest.length) onOutput(rest);
+    });
+  }
   const exit = new Promise<void>(r => {
     child.once("exit", (code, sig) => {
       exited = true;
@@ -394,10 +414,12 @@ function describeOutcome(o: Outcome, limits: ReportLimits): string {
 /** Runs one worker and returns the envelope it produced, or why there is none. */
 export async function produceEnvelope(request: ProduceRequest, options: ProduceOptions = {}): Promise<Production> {
   const callerLog = options.log ?? (line => console.error(line));
-  // A log that throws must not skip stopping the worker below.
+  const secret = options.loreAccessToken;
+  // A log that throws must not skip stopping the worker below. Every line, and every failure
+  // message returned, is without the access token (F073), whatever error text it quotes.
   const log = (line: string) => {
     try {
-      callerLog(line);
+      callerLog(redactSecret(line, secret));
     } catch {
       // Nothing better to do with the message.
     }
@@ -408,7 +430,8 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
   /** Why the default policy passes nothing on, if it doesn't. */
   let stderrRefused: string | null = null;
   let result: { ok: true; envelope: StoredReport; bytes: Buffer; durationMs: number } | { ok: false; message: string; code: ProductionFailureCode };
-  const fail = (message: string, code: ProductionFailureCode) => {
+  const fail = (rawMessage: string, code: ProductionFailureCode) => {
+    const message = redactSecret(rawMessage, secret);
     log(`generation failed: ${message}`);
     return { ok: false as const, message, code };
   };
@@ -426,7 +449,7 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
       const started = performance.now();
       const policy = options.workerOutput ? { write: options.workerOutput, refused: null } : defaultWorkerOutput();
       stderrRefused = policy.refused;
-      worker = startWorker(options.workerScript ?? fileURLToPath(new URL("./worker.ts", import.meta.url)), job, limits, env, { write: policy.write, maxBytes }, options.signal);
+      worker = startWorker(options.workerScript ?? fileURLToPath(new URL("./worker.ts", import.meta.url)), job, limits, env, { write: policy.write, maxBytes }, options.signal, secret);
       log(`worker pid ${worker.pid ?? "(none)"}; work directory ${workDir}`);
       const onWorkerStart = options.onWorkerStart;
       if (worker.pid !== undefined && onWorkerStart) {

@@ -5,8 +5,8 @@
  */
 export { SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, RUNNER_NAME } from "./sqlite-store.ts";
 export type { SqliteJobStoreOptions, RunnerRecord, CheckpointRef, DiscoveryCheckpoint } from "./sqlite-store.ts";
-export { backupJobStore, BackupError } from "./backup.ts";
-export type { BackupResult } from "./backup.ts";
+export { backupJobStore, BackupError, checkJobStoreFile } from "./backup.ts";
+export type { BackupResult, JobStoreCounts } from "./backup.ts";
 export { MIGRATIONS, SCHEMA_VERSION, APPLICATION_ID, SchemaError, schemaVersion } from "./schema.ts";
 export type { Migration } from "./schema.ts";
 export { CorruptRowError } from "./codec.ts";

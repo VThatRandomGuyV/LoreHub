@@ -69,3 +69,86 @@ export function readLoreAccessTokenFile(path: string): string {
   if (!JWT.test(token)) throw new LoreCredentialError(`the Lore access token file does not hold a JWT: ${path}`);
   return token;
 }
+
+/** What a redacted token is replaced with. */
+export const REDACTED = "[redacted]";
+
+/**
+ * The strings that stand for a token in text: the token and its signature part (with the
+ * signature, a token can be rebuilt from its predictable header and claims). Longest first.
+ */
+function secretParts(secret: string): string[] {
+  const signature = secret.slice(secret.lastIndexOf(".") + 1);
+  return signature.length >= 16 && signature !== secret ? [secret, signature] : [secret];
+}
+
+/** `text` with every occurrence of the token (and of its signature) replaced; `text` itself without a token. */
+export function redactSecret(text: string, secret: string | null | undefined): string {
+  if (!secret) return text;
+  let out = text;
+  for (const part of secretParts(secret)) out = out.split(part).join(REDACTED);
+  return out;
+}
+
+/**
+ * Redacts a token from a byte stream that arrives in chunks of any size, so a token split
+ * between two chunks is still found: it holds back only a chunk's end that could begin the
+ * token (or its signature) until the next chunk or `end()`; a line that ends in a newline is
+ * never held. A token is ASCII (a JWT), so a byte match is a text match.
+ */
+export class SecretRedactor {
+  readonly #parts: Buffer[];
+  readonly #replacement = Buffer.from(REDACTED);
+  #carry: Buffer = Buffer.alloc(0);
+
+  constructor(secret: string) {
+    this.#parts = secretParts(secret).map(p => Buffer.from(p, "utf8"));
+  }
+
+  /** The bytes that can be passed on now (possibly none). */
+  push(chunk: Buffer): Buffer {
+    const all = this.#redact(Buffer.concat([this.#carry, chunk]));
+    const keep = this.#pending(all);
+    this.#carry = Buffer.from(all.subarray(all.length - keep));
+    return all.subarray(0, all.length - keep);
+  }
+
+  /** The longest end of `bytes` that is a proper beginning of a part: it may continue into one. */
+  #pending(bytes: Buffer): number {
+    let keep = 0;
+    for (const part of this.#parts) {
+      for (let n = Math.min(part.length - 1, bytes.length); n > keep; n--) {
+        if (bytes.subarray(bytes.length - n).equals(part.subarray(0, n))) {
+          keep = n;
+          break;
+        }
+      }
+    }
+    return keep;
+  }
+
+  /** The rest, at the end of the stream (no complete token can be in it). */
+  end(): Buffer {
+    const rest = this.#carry;
+    this.#carry = Buffer.alloc(0);
+    return rest;
+  }
+
+  #redact(bytes: Buffer): Buffer {
+    let out = bytes;
+    for (const part of this.#parts) {
+      let at = out.indexOf(part);
+      if (at < 0) continue;
+      const pieces: Buffer[] = [];
+      let from = 0;
+      while (at >= 0) {
+        pieces.push(out.subarray(from, at), this.#replacement);
+        from = at + part.length;
+        at = out.indexOf(part, from);
+      }
+      pieces.push(out.subarray(from));
+      out = Buffer.concat(pieces);
+    }
+    return out;
+  }
+}

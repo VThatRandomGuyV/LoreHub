@@ -18,7 +18,7 @@
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { readLoreAccessTokenFile } from "@lorehub/lore-client/credentials";
+import { readLoreAccessTokenFile, redactSecret } from "@lorehub/lore-client/credentials";
 import { RunnerClient } from "./client.ts";
 import { checkApiUrl, loadRunnerConfig, RunnerConfigError, type RunnerConfig } from "./config.ts";
 import { Runner, RUNNER_EXIT, type RunnerOptions } from "./runner.ts";
@@ -103,7 +103,11 @@ function parseArgs(argv: string[], env: NodeJS.ProcessEnv): { config: string; su
 
 /** Runs the runner; returns its exit code. `options` are test seams (production passes none). */
 export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env, options: RunnerOptions = {}): Promise<number> {
-  const log = options.log ?? ((line: string) => console.error(line));
+  const out = options.log ?? ((line: string) => console.error(line));
+  // Every runner line is without the Lore access token once it is known (F073); worker output
+  // and producer messages are redacted by the producer as well.
+  let secret: string | undefined;
+  const log = (line: string) => out(redactSecret(line, secret));
   const args = parseArgs(argv, env);
   if ("error" in args) {
     log(args.error);
@@ -136,7 +140,7 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
       api = config.api!;
       token = readTokenFile(config.tokenFile!);
     }
-    if (config.loreAccessTokenFile !== null) loreAccessToken = readLoreAccessTokenFile(config.loreAccessTokenFile);
+    if (config.loreAccessTokenFile !== null) secret = loreAccessToken = readLoreAccessTokenFile(config.loreAccessTokenFile);
   } catch (e) {
     log(`runner: ${(e as Error).message}`);
     return RUNNER_EXIT.usage;

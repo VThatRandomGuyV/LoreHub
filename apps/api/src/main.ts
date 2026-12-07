@@ -23,7 +23,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { LoreBrowser, LoreCredentialError, observeLoreCalls, readLoreAccessTokenFile, serverKey, useLoreAccessToken } from "@lorehub/lore-client";
+import { LoreBrowser, LoreCredentialError, observeLoreCalls, readLoreAccessTokenFile, redactLoreToken, serverKey, useLoreAccessToken } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
@@ -120,8 +120,11 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   }
 
   // LoreBrowser diagnostics go to the server's log once it exists.
-  let log = (message: string) => console.warn(message);
-  let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(message, fields); };
+  let log = (message: string) => console.warn(redactLoreToken(message));
+  let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(redactLoreToken(`${message} ${JSON.stringify(fields)}`)); };
+  // Every log line of the three listeners, as written, is without the Lore access token (F073):
+  // Lore and SDK diagnostics can reach a log through error fields as well as messages.
+  const logger = { level: logLevel, hooks: { streamWrite: redactLoreToken } };
   const loreBrowser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
   const browser: RepositoryBrowser = startOptions.browser ? startOptions.browser(loreBrowser) : loreBrowser;
 
@@ -172,7 +175,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       log: (fields, message) => logFields(fields, message), processing: statusOf,
     });
     const built = buildServer({
-      browser, servers: config.servers, port: config.listen.port, logger: { level: logLevel }, reports, web,
+      browser, servers: config.servers, port: config.listen.port, logger, reports, web,
       processingStatus: statusOf && ((server, repositoryId, revision) => statusOf({ server: serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION })),
     });
     server = built;
@@ -207,9 +210,9 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         supervisedToken = supervised.token;
       }
       await processing.start();
-      runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger: { level: logLevel }, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
+      runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
       adminApp = buildAdminListener(processing, {
-        port: p.admin.port, browser, logger: { level: logLevel }, timeouts: knobs.timeouts,
+        port: p.admin.port, browser, logger, timeouts: knobs.timeouts,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
         ...(p.discovery && { discovery: () => discovery?.status() ?? null }),
@@ -270,7 +273,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   try {
     api = await startApi(config, env.LOREHUB_LOG_LEVEL ?? "info", { processing: { fault: parseFault(env[FAULT_ENV]) } });
   } catch (e) {
-    console.error(`cannot start: ${(e as Error).message}`);
+    console.error(redactLoreToken(`cannot start: ${(e as Error).message}`));
     return 1;
   }
   console.log(`LoreHub API listening on ${api.url}`);
@@ -292,7 +295,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       }
       signalled = true;
       console.log(`${signal}: shutting down`);
-      api.stop().then(() => resolve(0), e => { console.error(`shutdown failed: ${(e as Error).message}`); resolve(1); });
+      api.stop().then(() => resolve(0), e => { console.error(redactLoreToken(`shutdown failed: ${(e as Error).message}`)); resolve(1); });
     };
     process.on("SIGINT", () => onSignal("SIGINT"));
     process.on("SIGTERM", () => onSignal("SIGTERM"));

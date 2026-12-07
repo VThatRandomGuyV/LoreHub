@@ -19,6 +19,10 @@ Environment=HOME=/var/lib/lorehub
 Environment=LOREHUB_CONFIG=/etc/lorehub/lorehub.config.json
 # The private CA of a lores:// Lore server (docs/operations.md). Remove for a public certificate.
 Environment=SSL_CERT_FILE=/etc/lorehub/lore-ca.pem
+# Test fault injection (apps/api/src/processing/faults.ts) is for development only (F076).
+# systemd applies UnsetEnvironment last, after Environment=, EnvironmentFile= and drop-ins, so
+# this installation never arms it. Keep this line.
+UnsetEnvironment=LOREHUB_TEST_FAULT
 ExecStart=/opt/lorehub/node/bin/node --experimental-strip-types --no-warnings apps/api/src/main.ts
 KillSignal=SIGTERM
 TimeoutStopSec=90

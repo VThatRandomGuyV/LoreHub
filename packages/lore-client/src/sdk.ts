@@ -16,13 +16,18 @@ import { lore, LoreError } from "@lore-vcs/sdk";
 import { LoreEventTag, LoreSharedStoreMode } from "@lore-vcs/sdk/types/enums";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { LoreGlobalArgs } from "@lore-vcs/sdk/types/args";
+import { redactSecret } from "./credentials.ts";
 
 export class LoreCallError extends Error {
   readonly operation: string;
   readonly code: number;
-  /** Lore's own message, without the operation; may contain local paths, so keep it out of client-facing text. */
+  /**
+   * Lore's own message, without the operation; may contain local paths, so keep it out of
+   * client-facing text. This process's access token, if it appears, is redacted (F073).
+   */
   readonly detail: string;
-  constructor(operation: string, code: number, detail: string) {
+  constructor(operation: string, code: number, rawDetail: string) {
+    const detail = redactLoreToken(rawDetail);
     super(`lore ${operation} failed (code ${code})${detail ? `: ${detail}` : ""}`);
     this.operation = operation;
     this.code = code;
@@ -191,10 +196,18 @@ let accessToken: string | null = null;
 /**
  * Sets the Lore access token for every later SDK call of this process (`accessToken` global:
  * no exchange with an auth service). Null: calls send none. The caller has checked that its
- * servers are loopback (credentials.ts `checkTokenServers`).
+ * servers are `lores://` or loopback (credentials.ts `checkTokenServers`).
  */
 export function useLoreAccessToken(token: string | null): void {
   accessToken = token;
+}
+
+/**
+ * `text` without this process's access token (F073): for anything that may carry Lore's or the
+ * SDK's diagnostics into a log. LoreCallError messages are already redacted.
+ */
+export function redactLoreToken(text: string): string {
+  return redactSecret(text, accessToken);
 }
 
 const auth = (globals: LoreGlobalArgs): LoreGlobalArgs => (accessToken === null ? globals : { ...globals, accessToken });

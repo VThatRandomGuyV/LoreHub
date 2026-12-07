@@ -25,13 +25,16 @@ Tunnel + Access with per-repository grants is a separate follow-up within item 4
 | Runner work root | `/var/lib/lorehub-runner/work` | lorehub-runner, 0700 |
 | Issuer private key | `/etc/lore-issuer/issuer-key.pem` | root, 0600 |
 | Issuer public keys | `/etc/lore-issuer/public/` | root, 0755 |
+| Team members' tokens, until handed over | `/root/lore-tokens/` | root, 0700; tokens 0600 |
 
 Example files: [deploy/lorehub.config.example.json](../deploy/lorehub.config.example.json),
 [deploy/runner.config.example.json](../deploy/runner.config.example.json), units in
 [deploy/systemd/](../deploy/systemd/), and the Lore server additions in
 [deploy/lore/local.toml.auth-example](../deploy/lore/local.toml.auth-example).
 
-Two Unix users, each with no login shell:
+Two Unix users for the services. Create each as a dedicated system user with no login shell
+(`useradd --system --shell /usr/sbin/nologin`) and never give either to a person. (The pilot
+host reused an existing `lorehub` account that has a login; a new installation should not.)
 
 - **`lorehub`** runs the API: browsing, reports, the job queue and discovery.
 - **`lorehub-runner`** runs the runner and its workers. This is profile B ([runner.md](runner.md)).
@@ -125,12 +128,14 @@ API's browsing stayed at 4–17 ms during that job. Tune `MemoryMax` from `syste
 (memory peak) after real jobs; when the cgroup hits its limit the kernel kills the worker, and the
 attempt fails and is retried.
 
-**Disk is not hard-bounded.** These grow without a quota:
+**Disk and network are not hard-bounded.** These grow without a quota:
 - the browser's identity-keyed clones in `data/`;
 - the report store;
 - the Lore server's own store.
 
-Watch `df` and the journal. Retention is out of scope (roadmap 7b).
+The download budget limits the bytes a job asks Lore for, not the network or disk it uses
+(Lore's own transfers, clones and caches). Watch `df` and the journal. Retention is out of scope
+(roadmap 7b).
 
 ## Lore authentication
 
@@ -162,15 +167,21 @@ Nothing is granted to an authenticated caller by default.
 N="/opt/lorehub/node/bin/node --experimental-strip-types --no-warnings"
 T=/opt/lorehub/app/scripts/ops/lore-token.ts
 mkdir -p /etc/lore-issuer && $N $T keygen /etc/lore-issuer --issuer http://127.0.0.1:41340
-# LoreHub's API and runner: read only.
-$N $T mint /etc/lore-issuer/issuer-key.pem --issuer http://127.0.0.1:41340 --audience lore \
-  --subject lorehub --actions read --days 365 > /etc/lorehub/lore.token
-chown lorehub:lorehub /etc/lorehub/lore.token && chmod 0600 /etc/lorehub/lore.token
-# (the same for /etc/lorehub-runner/lore.token, owned by lorehub-runner; a separate subject is fine)
-# A team member: read and write. Hand it over privately; it is a password.
-$N $T mint /etc/lore-issuer/issuer-key.pem --issuer http://127.0.0.1:41340 --audience lore \
-  --subject alice --actions read,write --days 90 > alice.token
+M="$N $T mint /etc/lore-issuer/issuer-key.pem --issuer http://127.0.0.1:41340 --audience lore"
+# LoreHub's API and runner: read only. --out creates the file 0600, owned by --owner, before
+# the token is written, then renames it into place; it refuses a directory others can write.
+$M --subject lorehub --actions read --days 365 \
+  --out /etc/lorehub/lore.token --owner "$(id -u lorehub):$(id -g lorehub)"
+$M --subject lorehub-runner --actions read --days 365 \
+  --out /etc/lorehub-runner/lore.token --owner "$(id -u lorehub-runner):$(id -g lorehub-runner)"
+# A team member: read and write. It is a password: keep it in root's private directory and
+# hand it over privately (not by mail or chat in clear), then delete it here.
+install -d -m 0700 /root/lore-tokens
+$M --subject alice --actions read,write --days 90 --out /root/lore-tokens/alice.token
 ```
+
+Never redirect `mint` output into a file (`> file`): with the usual umask 0022 the file is
+readable by everyone until a later `chmod`. `mint` has no stdout output for this reason.
 
 Then add [deploy/lore/local.toml.auth-example](../deploy/lore/local.toml.auth-example) to the
 Lore server's `local.toml`, start `lore-issuer`, and restart `loreserver`.
@@ -185,7 +196,8 @@ history.
 | `SSL_CERT_FILE` | a copy of the CA certificate |
 
 **Rotation and revocation.**
-- Tokens expire (`--days`). Re-mint and replace the file, then restart the unit.
+- Tokens expire (`--days`). Re-mint with the same `--out` and `--owner`: the new file is private
+  from creation and replaces the old one atomically. Then restart the unit.
 - To revoke every token at once, replace the issuer key: run `keygen` into a fresh directory,
   swap it in, restart `lore-issuer` and `loreserver`, and re-mint.
 - There is no per-token revocation list. Keep expiries short for people.
@@ -249,20 +261,35 @@ What to back up:
 | `/etc/lorehub*`, `/etc/lore-issuer` | root's backup. Without the issuer key every token must be re-minted, and without the CA key every certificate re-issued. |
 | Browser clones in `data/` | not needed: rebuilt on demand |
 
-**Restore** with [scripts/ops/restore.sh](../scripts/ops/restore.sh) `<backup> [state dir]`, as
-`lorehub`, with the API **stopped**. The script:
-1. checks the checksums;
-2. moves the current files aside (never deletes them);
-3. puts the backup in place.
+The backup is **not atomic across the two stores**: a report published between the job store
+copy and the archive can be in one and not the other (reconciliation repairs that). It does not
+include the Lore server's data, configuration or keys.
 
-Then start the API. Start-up recovery ends every lease the backup held, and reconciliation
+**Restore** with [scripts/ops/restore.sh](../scripts/ops/restore.sh) `<backup> [state dir]`, as
+`lorehub`, with the API stopped. It runs
+[apps/cli/src/lorehub-restore.ts](../apps/cli/src/lorehub-restore.ts), which:
+1. refuses a directory that is not a LoreHub state directory (non-empty without `data/`, or a
+   link);
+2. takes the data directory's own lock (`data/lorehub.lock`, the API's) for the whole restore.
+   While an API runs, the restore refuses; an API started during it refuses to start. A stale
+   lock is never removed for you: the message says how to check it;
+3. stages the backup in a private directory inside the state directory and checks it there:
+   SHA256SUMS, the job store (integrity, foreign keys, LoreHub schema), the archive's member
+   names (only `reports/`), and no links in what it extracted. Nothing current is touched until
+   all of this passes;
+4. moves the current `jobs.db` (with `-wal` and `-shm`) and `reports/` into a new, uniquely
+   named `pre-restore-<time>-<random>` directory, then renames the staged files in;
+5. if step 4 fails, puts the originals back. If even that fails, it says where they are.
+
+Delete the `pre-restore-…` directory once the restore is confirmed. Then start the API. Start-up recovery ends every lease the backup held, and reconciliation
 repairs differences between the job store and the report store. A cancellation committed after
 the backup was taken is lost (docs/jobs-sqlite.md).
 
 **Restoring somewhere else** (another state directory or another host): the restored report
 store still names the original API as its publisher (`reports/.locks/api-publisher.json`, PD-15).
-An API with a different data directory or host refuses to start and names that file. Delete the
-file only once the original API no longer publishes to that store. An in-place restore keeps the
+An API with a different data directory or host refuses to start and names that file; the
+restore warns about it too. Delete the file only once the original API no longer publishes to
+that store. An in-place restore keeps the
 same registration and needs nothing more.
 
 **Drill.** Restore into a scratch state directory and delete the restored registration (the
@@ -298,22 +325,36 @@ in this backup.
 What this installation enforces:
 - every LoreHub listener on loopback;
 - separate OS users for the API and the runner, with the runner unable to read the API's state;
-- systemd containment and cgroup limits;
+- systemd containment (no new privileges, no capabilities, read-only system, private /tmp and
+  devices, restricted namespaces and address families; no system-call filter) and cgroup limits;
 - read-only, token-authenticated Lore access for LoreHub over verified TLS;
-- team tokens with only the actions granted;
-- tokens never in environments, arguments, logs or reports;
-- backups 0600 in a 0700 directory.
+- team tokens with only the actions granted, written 0600 from creation (`mint --out`);
+- LoreHub's token never in a worker's environment or arguments, and never in a published
+  report. It is redacted from the API's and runner's logs, from worker output (also when a pipe
+  splits it) and from producer and Lore error messages (F073). This covers accidental leaks: a
+  worker that deliberately re-encodes the token is not contained (it holds the token to do its
+  job);
+- backups 0600 in a 0700 directory; a restore that holds the data directory's lock.
 
 What it does **not** do yet:
 - **No per-person identity or authorization in LoreHub.** Anyone who can forward port 4300
   sees every configured repository. Give SSH access only to people who may read all of them.
   Cloudflare Access + repository grants is the follow-up.
+- **One shared service token per process.** The API (and the runner) send the same read token
+  to every configured Lore server, so all of them must be one trust domain (one issuer).
 - **The admin listener (4302) trusts any local process holding the admin token**, which
   `lorehub` alone can read. Root and `lorehub` are trusted.
-- **Lore tokens are bearer tokens with no revocation list.** Use short expiries for people.
+- **Lore tokens are bearer tokens with no revocation list**, per person or otherwise. Use short
+  expiries for people; replacing the issuer key revokes all of them.
 - **The issuer has no login, MFA or audit.** It is a signing key on the server.
-- **`LOREHUB_TEST_FAULT`** (test fault injection) still exists in the API's code. Under systemd
-  the environment is clean, so it can't be armed by accident. The API prints a warning at start
-  if it is set. Never set it here.
+- **The Lore server needs the issuer at its own start** (keys and discovery document). The
+  units order `lore-issuer` before `loreserver`, but there is no readiness check; after a
+  reboot, check that `loreserver` started.
+- **`LOREHUB_TEST_FAULT`** (test fault injection) still exists in the API's code for
+  development tests. `lorehub-api.service` removes it with `UnsetEnvironment=`, which systemd
+  applies after every other environment setting, so this installation cannot arm it (F076).
+  The API also prints a warning at start if it is set.
+- **`lorehub-lore report` (the CLI) has no token option.** It can read only Lore servers that
+  require no token.
 - **No public exposure.** Port 4300 and the admin and runner ports must never be forwarded
   beyond SSH.

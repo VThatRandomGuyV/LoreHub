@@ -10,8 +10,8 @@ export { openRevision, listChanges, readWritten, RevisionOpenError } from "./rev
 export type { LoreTarget, OpenRevision, OpenRevisionOptions, ListedChanges, RootFile } from "./revision.ts";
 export { classify, LoreFileAction } from "./classify.ts";
 export type { ClassifiedFile, OtherEntry } from "./classify.ts";
-export { LoreSession, LoreCallError, LoreErrorCodes, observeLoreCalls, useLoreAccessToken } from "./sdk.ts";
-export { checkTokenServers, isLoopbackServerUrl, LoreCredentialError, readLoreAccessTokenFile } from "./credentials.ts";
+export { LoreSession, LoreCallError, LoreErrorCodes, observeLoreCalls, redactLoreToken, useLoreAccessToken } from "./sdk.ts";
+export { checkTokenServers, isLoopbackServerUrl, LoreCredentialError, readLoreAccessTokenFile, redactSecret, REDACTED, SecretRedactor } from "./credentials.ts";
 export type { DiffEntry, Address, LoreCallEvent } from "./sdk.ts";
 
 export { LoreBrowser, DEFAULT_LIMITS, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, isRevisionHash, validatePath } from "./browse.ts";
@@ -23,3 +23,4 @@ export { BrowseError } from "./errors.ts";
 export type { BrowseErrorCode } from "./errors.ts";
 export { canonicalServerUrl, serverKey, parseRepositoryUrl } from "./server-url.ts";
 export type { ServerTarget } from "./mirrors.ts";
+export { DataDirLock } from "./mirrors.ts";
