@@ -1,6 +1,7 @@
 /** Loading, empty and error states, shared by every page. Error text is chosen by the API's error code. */
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
+import { Button, Spinner } from "@primer/react";
 import { ApiFailure, type FailureCode } from "../lib/api.ts";
 import { IdentityMismatchError, SupersededError } from "../lib/identity.ts";
 import { shortHash } from "../lib/format.ts";
@@ -11,7 +12,7 @@ import { useStartOver } from "../queries.ts";
 export function Loading({ label }: { label: string }) {
   return (
     <div role="status" aria-live="polite" className="flex items-center gap-2 py-6 text-sm text-muted">
-      <span className="inline-block size-3 animate-pulse rounded-full bg-neutral-300" aria-hidden="true" />
+      <Spinner size="small" srText={null} />
       {label}
     </div>
   );
@@ -67,7 +68,7 @@ export function ErrorView({ error, onRetry, children }: { error: unknown; onRetr
     return (
       <div role="alert" className="rounded-md border border-line bg-subtle px-4 py-3 text-sm">
         <p>This response arrived after you started over and was discarded.</p>
-        {onRetry && <button type="button" onClick={onRetry} className="mt-2 rounded border border-line bg-white px-2 py-1 hover:bg-neutral-100">Load again</button>}
+        {onRetry && <Button size="small" onClick={onRetry} className="mt-2">Load again</Button>}
       </div>
     );
   }
@@ -80,9 +81,7 @@ export function ErrorView({ error, onRetry, children }: { error: unknown; onRetr
       {HINTS[code] && <p className="mt-1 text-red-800">{HINTS[code]}</p>}
       {children}
       {onRetry && RETRYABLE.has(code) && (
-        <button type="button" onClick={onRetry} className="mt-2 rounded border border-red-300 bg-white px-2 py-1 text-red-900 hover:bg-red-100">
-          Try again
-        </button>
+        <Button size="small" onClick={onRetry} className="mt-2">Try again</Button>
       )}
     </div>
   );
@@ -112,12 +111,8 @@ export function IdentityMismatch({ error }: { error: IdentityMismatchError }) {
         It may have been deleted and recreated under the same name. Its new content is not shown next to what you browsed before.
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" onClick={startAgain} className="rounded border border-amber-400 bg-white px-2 py-1 hover:bg-amber-100">
-          Start over with the current repository
-        </button>
-        <button type="button" onClick={backToList} className="rounded border border-amber-400 bg-white px-2 py-1 hover:bg-amber-100">
-          Back to the repository list
-        </button>
+        <Button size="small" variant="primary" onClick={startAgain}>Start over with the current repository</Button>
+        <Button size="small" onClick={backToList}>Back to the repository list</Button>
       </div>
     </div>
   );

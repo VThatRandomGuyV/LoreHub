@@ -4,7 +4,7 @@
  * The API refuses files over its size limit before reading them (too_large).
  */
 import { Link, useParams, useSearchParams } from "react-router";
-import { Box, Breadcrumbs, btn, PinNotice, RepoHeader } from "../components/Layout.tsx";
+import { Box, Breadcrumbs, PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { BidiWarning, DownloadBytes, LineNumberedText } from "../components/FileText.tsx";
 import { ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
@@ -52,7 +52,7 @@ export function BlobPage() {
       <Box
         header={<span className="text-sm text-muted">{decoded.kind === "text" ? `${lines} lines · ` : "Binary · "}{formatSize(bytes.byteLength)}</span>}
         // Keyed by file: a new file gets a new component, never the previous file's link.
-        actions={<DownloadBytes key={JSON.stringify([rev, path])} bytes={bytes} fileName={name} className={btn} />}
+        actions={<DownloadBytes key={JSON.stringify([rev, path])} bytes={bytes} fileName={name} />}
       >
         {decoded.kind === "text" ? (
           <>

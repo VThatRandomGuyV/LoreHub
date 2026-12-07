@@ -1,28 +1,74 @@
-@import "tailwindcss";
+/*
+ * Tailwind without its utilities layer: Primer's component and BaseStyles CSS is unlayered and
+ * would beat every layered utility (e.g. BaseStyles colours every link). Unlayered, utilities
+ * compete by specificity and order, and this file loads after Primer's CSS.
+ */
+@layer theme, base;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css";
 
-/* A GitHub-like palette and type scale (layout conventions only; no external assets). */
-@theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --color-fg: #1f2328;
-  --color-muted: #59636e;
-  --color-line: #d1d9e0;
-  --color-subtle: #f6f8fa;
-  --color-hover: #eff2f5;
-  --color-link: #0969da;
-  --color-topbar: #1f2328;
-  --color-tab: #fd8c73;
-  --color-add: #1a7f37;
-  --color-add-bg: #dafbe1;
-  --color-add-soft: #e6ffec;
-  --color-del: #d1242f;
-  --color-del-bg: #ffebe9;
-  --color-del-soft: #ffeef0;
-  --color-chg: #9a6700;
-  --color-chg-soft: #fff8c5;
-  --color-mov: #8250df;
-  --color-mov-soft: #fbefff;
-  --color-hunk: #ddf4ff;
+/*
+ * Look: GitHub's Primer design system (MIT; @primer/react components, @primer/primitives tokens,
+ * Octicons). Tailwind stays for layout utilities only. Its colour names below point at
+ * Primer's functional tokens, so the few custom parts (semantic change rows, file boxes) follow
+ * Primer's theme. The tokens are defined on ThemeProvider's element (data-color-mode), not on
+ * :root, so the theme is `inline`: utilities use Primer's var() directly, resolved where they apply.
+ */
+@import "@primer/primitives/dist/css/primitives.css";
+@import "@primer/primitives/dist/css/functional/themes/light.css";
+
+@theme inline {
+  --font-sans: var(--fontStack-sansSerif);
+  --font-mono: var(--fontStack-monospace);
+  --color-fg: var(--fgColor-default);
+  --color-muted: var(--fgColor-muted);
+  --color-line: var(--borderColor-default);
+  --color-line-muted: var(--borderColor-muted);
+  --color-canvas: var(--bgColor-default);
+  --color-subtle: var(--bgColor-muted);
+  --color-hover: var(--control-transparent-bgColor-hover);
+  --color-link: var(--fgColor-accent);
+  --color-add: var(--fgColor-success);
+  --color-add-bg: var(--bgColor-success-muted);
+  --color-add-soft: var(--diffBlob-additionLine-bgColor);
+  --color-del: var(--fgColor-danger);
+  --color-del-bg: var(--bgColor-danger-muted);
+  --color-del-soft: var(--diffBlob-deletionLine-bgColor);
+  --color-chg: var(--fgColor-attention);
+  --color-chg-soft: var(--bgColor-attention-muted);
+  --color-mov: var(--fgColor-done);
+  --color-mov-soft: var(--bgColor-done-muted);
+  --color-hunk: var(--diffBlob-hunkLine-bgColor);
+  --color-warn-bg: var(--bgColor-attention-muted);
+  --color-warn-line: var(--borderColor-attention-muted);
+  --color-warn: var(--fgColor-default);
+  --color-warn-dot: var(--fgColor-attention);
+
+  /* Notes and errors written with Tailwind's palette take Primer's Flash colours. */
+  --color-amber-50: var(--bgColor-attention-muted);
+  --color-amber-100: var(--bgColor-attention-muted);
+  --color-amber-300: var(--borderColor-attention-muted);
+  --color-amber-400: var(--fgColor-attention);
+  --color-amber-950: var(--fgColor-default);
+  --color-red-50: var(--bgColor-danger-muted);
+  --color-red-100: var(--bgColor-danger-muted);
+  --color-red-200: var(--borderColor-danger-muted);
+  --color-red-300: var(--borderColor-danger-muted);
+  --color-red-800: var(--fgColor-default);
+  --color-red-900: var(--fgColor-default);
+  --color-blue-50: var(--bgColor-accent-muted);
+  --color-blue-200: var(--borderColor-accent-muted);
+  --color-blue-700: var(--fgColor-accent);
+  --color-blue-900: var(--fgColor-default);
+  --color-blue-950: var(--fgColor-default);
+  --color-green-50: var(--bgColor-success-muted);
+  --color-neutral-100: var(--control-transparent-bgColor-hover);
+  --color-neutral-300: var(--fgColor-muted);
+  --color-neutral-700: var(--fgColor-muted);
+  --color-teal-50: var(--bgColor-accent-muted);
+  --color-teal-600: var(--fgColor-accent);
+  --color-teal-700: var(--fgColor-accent);
 }
 
 body {
