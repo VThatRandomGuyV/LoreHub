@@ -208,3 +208,6 @@ At 9ee3dd9 the restore sets incomplete before throwing on failed rollback; both 
 
 ## PR #31 — First review (2026-12-07)
 PR #30 merge reconciled at 12b3f7e, identical tree to reviewed 9ee3dd9. PR #31 1276487 implements D031 on existing single-host topology: API-side signed Access JWT, verified issuer+subject, SQLite stable repository grants/community marks, token-separated admin/runner, report authorization before cache. F078/F079 block merge: authorize actual repository id before any mirror access including name-resolution retries and error paths; remove global activity counts from authenticated browser health. Preserve existing API ownership, report keys and read-only Lore, no new service or role architecture. No operational authorization or real ingress verification.
+
+## PR #31 — Final corrective review (2026-12-07)
+At 4661dcd, F078/F079 resolved: API-supplied repository guard checked on every resolved id before mirror use and again on result; report cache boundary unchanged. Existing name-based bare clone may fetch a replacement before identity check, but mismatched clone never becomes ready or invokes browsing callback; cleanup best effort. Global metrics confined to trusted admin/development. No new service, role, queue or storage architecture. Recommend owner merge; live ingress and operational verification remain separate.
