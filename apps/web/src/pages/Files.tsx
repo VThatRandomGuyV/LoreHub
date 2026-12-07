@@ -11,24 +11,27 @@
  *   a read up to about a second old, so its heads are never used for navigation, and a
  *   branch it doesn't list yet still opens (F051).
  * - `/:server/:repo/tree/:rev?path=&branch=`: the same view pinned to a revision hash;
- *   `branch` is context only.
+ *   `branch` is context only. The ref bar (components/RefBar.tsx) resolves that branch once per
+ *   visit only to say whether the revision is its current head; the listing never changes.
  *
  * The README at the repository root is shown below the root listing as plain text
  * (decision B-4: no Markdown rendering in this first cut), and only when the listing has one.
  */
-import { useNavigate, useParams, useSearchParams, Link } from "react-router";
-import type { BranchSummary, TreeEntry } from "@lorehub/api-types";
+import { useParams, useSearchParams, Link } from "react-router";
+import type { TreeEntry } from "@lorehub/api-types";
+import { branchHeadProblem, useBranchHead } from "../components/BranchHead.tsx";
 import { BidiWarning } from "../components/FileText.tsx";
-import { BranchIcon, ClockIcon, FileIcon, FolderIcon, LinkIcon } from "../components/Icons.tsx";
-import { ActionList, ActionMenu, Button, Label, LinkButton } from "@primer/react";
+import { ClockIcon, FileIcon, FolderIcon, LinkIcon } from "../components/Icons.tsx";
+import { Button, LinkButton } from "@primer/react";
 import { Box, Breadcrumbs, PinNotice, RepoHeader } from "../components/Layout.tsx";
-import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
+import { RefBar } from "../components/RefBar.tsx";
+import { ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import { IdentityMismatchError } from "../lib/identity.ts";
 import { formatSize } from "../lib/format.ts";
 import { isValidPath, routes } from "../lib/routes.ts";
 import { decodeText, visibleName } from "../lib/text.ts";
-import { useBlob, useBranches, useRepository, useResolvedBranch, useTree, useVisit } from "../queries.ts";
+import { useBlob, useBranches, useTree, useVisit } from "../queries.ts";
 
 /** A README larger than this is linked rather than shown inline. */
 const README_INLINE_MAX = 512 * 1024;
@@ -39,55 +42,22 @@ type RouteParams = { server: string; repo: string; rev?: string };
 export function FilesAtBranch() {
   const { server, repo } = useParams() as RouteParams;
   const [search] = useSearchParams();
-  const branchParam = search.get("branch");
   const path = search.get("path") ?? "";
-  const visit = useVisit();
-  const detail = useRepository(server, repo, visit);
-  const name = branchParam ?? detail.data?.defaultBranch;
-  // The head: one lookup of this branch, per visit. Never one lookup per listed branch.
-  const resolved = useResolvedBranch(server, repo, name ?? "", visit, name !== undefined);
+  const head = useBranchHead(server, repo);
+  const { branchParam, detail, resolved, visit } = head;
   // Only for the branch selector (F051).
   const branches = useBranches(server, repo, visit);
 
-  const header = <RepoHeader server={server} repo={repo} active="files" branch={branchParam} repositoryId={detail.data?.id} />;
+  const header = <RepoHeader server={server} repo={repo} active="files" branch={branchParam} branchRoute repositoryId={detail.data?.id} />;
   if (!isValidPath(path, true)) return <>{header}<ErrorView error={invalidAddress(`"${visibleName(path)}" is not a valid folder path.`)} /></>;
-  if (detail.isError && name === undefined) return <>{header}<ErrorView error={detail.error} onRetry={() => detail.refetch()} /></>;
   // As in FilesAtRevision: a changed identity seen by the auxiliary list replaces the view too.
   if (branches.error instanceof IdentityMismatchError) return <>{header}<ErrorView error={branches.error} /></>;
-  if (resolved.isError) {
-    const code = resolved.error instanceof ApiFailure ? resolved.error.code : null;
-    const shown = visibleName(name!);
-    // A branch can be created or receive its first revision at any moment: let the user ask again.
-    const again = (
-      <button type="button" onClick={() => resolved.refetch()} disabled={resolved.isFetching} className="mt-2 text-xs text-link hover:underline disabled:text-muted">
-        {resolved.isFetching ? "Checking…" : "Check again"}
-      </button>
-    );
-    if (code === "branch_empty") return <>{header}<Empty>The branch "{shown}" has no revisions yet. {again}</Empty></>;
-    if (code === "branch_not_found") {
-      // Only the lookup decides that the branch is missing. The branch list is not consulted:
-      // it may be a stale shared read (an empty one included), so it can't prove that the
-      // repository has no branches, and it never hides the recovery actions (F052).
-      return (
-        <>
-          {header}
-          <ErrorView error={new ApiFailure("branch_not_found", `The server has no branch named "${shown}".`, null)}>
-            {branchParam !== null && <p className="mt-1"><Link to={routes.files(server, repo)} className="underline">Open the default branch</Link></p>}
-            {again}
-          </ErrorView>
-        </>
-      );
-    }
-    return <>{header}<ErrorView error={resolved.error} onRetry={() => resolved.refetch()} /></>;
-  }
-  if (detail.isError) return <>{header}<ErrorView error={detail.error} onRetry={() => detail.refetch()} /></>;
-  if (detail.isPending || resolved.isPending) return <>{header}<Loading label="Resolving the branch…" /></>;
+  const problem = branchHeadProblem(server, repo, "code", head, header);
+  if (problem !== null || !resolved.data || !detail.data) return problem;
 
   return (
     <FilesView
       server={server} repo={repo} rev={resolved.data.revision} path={path} branch={resolved.data.branch}
-      branches={branches.data?.branches ?? []} currentExists
-      branchesError={branches.error} onRetryBranches={() => branches.refetch()}
       latest refreshing={resolved.isFetching}
       onRefresh={() => { void resolved.refetch(); void branches.refetch(); }}
       description={detail.data.description}
@@ -117,19 +87,12 @@ export function FilesAtRevision() {
   if (branches.error instanceof IdentityMismatchError) {
     return <><RepoHeader server={server} repo={repo} active="files" branch={branch} /><ErrorView error={branches.error} /></>;
   }
-  return (
-    <FilesView
-      server={server} repo={repo} rev={rev} path={path} branch={branch} branches={branches.data?.branches}
-      branchesError={branches.error} onRetryBranches={() => branches.refetch()}
-    />
-  );
+  return <FilesView server={server} repo={repo} rev={rev} path={path} branch={branch} />;
 }
 
-function FilesView({ server, repo, rev, path, branch, branches, currentExists, branchesError, onRetryBranches, latest, refreshing, onRefresh, description }: {
-  server: string; repo: string; rev: string; path: string; branch: string | null; branches?: BranchSummary[];
-  /** `branch` was resolved on the server: offer it even if the (possibly stale) list lacks it. */
-  currentExists?: boolean;
-  branchesError?: unknown; onRetryBranches?: () => void;
+function FilesView({ server, repo, rev, path, branch, latest, refreshing, onRefresh, description }: {
+  server: string; repo: string; rev: string; path: string; branch: string | null;
+  /** A branch route: `rev` is the head of `branch`, resolved on this visit. */
   latest?: boolean; refreshing?: boolean; onRefresh?: () => void; description?: string;
 }) {
   const tree = useTree(server, repo, rev, path);
@@ -139,21 +102,14 @@ function FilesView({ server, repo, rev, path, branch, branches, currentExists, b
     <>
       <RepoHeader server={server} repo={repo} active="files" rev={rev} branch={branch} repositoryId={tree.data?.repositoryId} />
       {description && <p className="mb-4 text-base text-fg break-words">{visibleName(description)}</p>}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        {branches && <BranchSelect server={server} repo={repo} branches={branches} current={branch} currentExists={currentExists} />}
-        {branchesError != null && (
-          <span role="alert" className="text-xs text-del">
-            Branches could not be listed{branchesError instanceof ApiFailure ? ` (${branchesError.message})` : ""}.{" "}
-            {onRetryBranches && <button type="button" onClick={onRetryBranches} className="underline">Try again</button>}
-          </span>
-        )}
+      <RefBar server={server} repo={repo} rev={rev} branch={branch} following={latest} area="code">
         <div className="grow"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
         {onRefresh && (
           <Button onClick={onRefresh} disabled={refreshing}>
             {refreshing ? "Checking…" : "Check for newer revisions"}
           </Button>
         )}
-      </div>
+      </RefBar>
 
       <Box
         header={<PinNotice server={server} repo={repo} rev={rev} branch={branch} latest={latest} />}
@@ -178,35 +134,6 @@ function FilesView({ server, repo, rev, path, branch, branches, currentExists, b
 
       {readme && <Readme server={server} repo={repo} rev={rev} branch={branch} entry={readme} />}
     </>
-  );
-}
-
-/** GitHub's branch picker: a menu of the listed branches; choosing one opens its current head. */
-function BranchSelect({ server, repo, branches, current, currentExists }: {
-  server: string; repo: string; branches: BranchSummary[]; current: string | null; currentExists?: boolean;
-}) {
-  const navigate = useNavigate();
-  const listed = current !== null && branches.some(b => b.name === current);
-  const known = listed || (current !== null && currentExists === true);
-  const names = known && !listed ? [...branches.map(b => b.name), current!] : branches.map(b => b.name);
-  const isDefault = new Set(branches.filter(b => b.isDefault).map(b => b.name));
-  return (
-    <ActionMenu>
-      <ActionMenu.Button leadingVisual={BranchIcon} aria-label={known ? `Branch: ${visibleName(current!)}` : "Choose a branch"} className="max-w-64">
-        <span className="font-semibold">{known ? visibleName(current!) : "Choose a branch"}</span>
-      </ActionMenu.Button>
-      <ActionMenu.Overlay width="medium">
-        <ActionList selectionVariant="single" aria-label="Branches">
-          <ActionList.GroupHeading>Switch branches</ActionList.GroupHeading>
-          {names.map(name => (
-            <ActionList.Item key={name} selected={known && name === current} onSelect={() => navigate(routes.files(server, repo, name))}>
-              {visibleName(name)}
-              {isDefault.has(name) && <ActionList.TrailingVisual><Label variant="secondary">default</Label></ActionList.TrailingVisual>}
-            </ActionList.Item>
-          ))}
-        </ActionList>
-      </ActionMenu.Overlay>
-    </ActionMenu>
   );
 }
 

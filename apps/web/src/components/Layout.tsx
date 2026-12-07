@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { shortHash } from "../lib/format.ts";
+import { commitsTab } from "../lib/refstate.ts";
 import { pathSegments, routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
 import { Breadcrumbs as PrimerBreadcrumbs, Header, Label, UnderlineNav } from "@primer/react";
@@ -28,13 +29,19 @@ export function Layout({ children }: { children: ReactNode }) {
 }
 
 /**
- * Server / repository title and tabs (Primer UnderlineNav). Tabs link to the pinned revision
- * when the page has one, so switching between code and commits keeps the same snapshot.
+ * Server / repository title and tabs (Primer UnderlineNav). Code links to the pinned revision
+ * when the page has one, so it keeps the same snapshot. Commits follows the branch the page
+ * was reached from (its current head, resolved on arrival), even from an older snapshot; a
+ * page without branch context links to the pinned revision's history (lib/refstate.ts).
  */
-export function RepoHeader({ server, repo, active, rev, branch, repositoryId }: {
-  server: string; repo: string; active: "files" | "history" | "revision" | "file"; rev?: string; branch?: string | null; repositoryId?: string;
+export function RepoHeader({ server, repo, active, rev, branch, branchRoute, repositoryId }: {
+  server: string; repo: string; active: "files" | "history" | "revision" | "file"; rev?: string; branch?: string | null;
+  /** A branch route: a null `branch` means the default branch. */
+  branchRoute?: boolean;
+  repositoryId?: string;
 }) {
   const current = (on: boolean) => (on ? "page" as const : undefined);
+  const commits = commitsTab(server, repo, rev, branch, branchRoute);
   return (
     <div className="-mt-6 mb-6 bg-subtle [margin-inline:calc(50%-50vw)] [padding-inline:calc(50vw-50%)] pt-4">
       <h1 className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xl break-all">
@@ -49,8 +56,8 @@ export function RepoHeader({ server, repo, active, rev, branch, repositoryId }: 
         <UnderlineNav.Item as={Link} to={rev ? routes.tree(server, repo, rev, "", branch) : routes.files(server, repo, branch)} icon={CodeIcon} aria-current={current(active === "files" || active === "file")}>
           Code
         </UnderlineNav.Item>
-        {rev ? (
-          <UnderlineNav.Item as={Link} to={routes.history(server, repo, rev, null, branch)} icon={CommitIcon} aria-current={current(active === "history" || active === "revision")}>
+        {commits ? (
+          <UnderlineNav.Item as={Link} to={commits} icon={CommitIcon} aria-current={current(active === "history" || active === "revision")}>
             Commits
           </UnderlineNav.Item>
         ) : (

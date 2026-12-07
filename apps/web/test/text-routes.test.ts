@@ -45,7 +45,7 @@ test("bidi controls are detected; invisible characters in names and messages are
   assert.equal(visibleMessage(`bell${ch(7)}`), "bell‹U+0007›");
 });
 
-test("app URLs: the files page takes a branch; every other page is pinned to a hash", () => {
+test("app URLs: the files and branch commits pages take a branch; every other page is pinned to a hash", () => {
   assert.equal(routes.files("local", "my game"), "/local/my%20game");
   assert.equal(routes.files("local", "g", "feature/x", "Content/AI"), "/local/g?branch=feature%2Fx&path=Content%2FAI");
   assert.equal(routes.tree("local", "g", h, ""), `/local/g/tree/${h}`);
@@ -53,12 +53,14 @@ test("app URLs: the files page takes a branch; every other page is pinned to a h
   assert.equal(routes.blob("local", "g", h, "a b.txt"), `/local/g/blob/${h}?path=a+b.txt`);
   assert.equal(routes.history("local", "g", h, null, "main"), `/local/g/history/${h}?branch=main`);
   assert.equal(routes.revision("local", "g", h), `/local/g/revision/${h}`);
+  assert.equal(routes.commits("local", "g"), "/local/g/history");
+  assert.equal(routes.commits("local", "g", "feature/x"), "/local/g/history?branch=feature%2Fx");
 });
 
 test("route matching decodes names that need encoding, slashes included", () => {
   const table = [
     { path: "/" }, { path: "/:server/:repo" }, { path: "/:server/:repo/tree/:rev" }, { path: "/:server/:repo/blob/:rev" },
-    { path: "/:server/:repo/history/:rev" }, { path: "/:server/:repo/revision/:rev" }, { path: "*" },
+    { path: "/:server/:repo/history" }, { path: "/:server/:repo/history/:rev" }, { path: "/:server/:repo/revision/:rev" }, { path: "*" },
   ];
   const match = (url: string) => {
     const m = matchRoutes(table, url);
@@ -69,6 +71,8 @@ test("route matching decodes names that need encoding, slashes included", () => 
     const url = routes.tree("local", name, h, "");
     assert.deepEqual(match(url), { route: "/:server/:repo/tree/:rev", params: { server: "local", repo: name, rev: h } }, name);
     assert.deepEqual(match(routes.files("local", name).split("?")[0]!), { route: "/:server/:repo", params: { server: "local", repo: name } }, name);
+    assert.deepEqual(match(routes.commits("local", name, "main").split("?")[0]!), { route: "/:server/:repo/history", params: { server: "local", repo: name } }, name);
+    assert.deepEqual(match(routes.history("local", name, h).split("?")[0]!), { route: "/:server/:repo/history/:rev", params: { server: "local", repo: name, rev: h } }, name);
   }
   assert.equal(match("/local/g/unknown/x")?.route, "*");
 });

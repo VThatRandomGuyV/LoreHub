@@ -1,6 +1,6 @@
 /**
- * The web app's own URLs (docs/web-app.md, Routes). Only the files page takes a branch
- * name; every other page is pinned to a full revision hash. `branch` on a pinned page
+ * The web app's own URLs (docs/web-app.md, Routes). Only the files page and the branch
+ * commits page take a branch name; every other page is pinned to a full revision hash. `branch` on a pinned page
  * is context (where the user came from), never what is read.
  */
 import { withQuery } from "./api.ts";
@@ -18,6 +18,9 @@ export const routes = {
     withQuery(`${base(server, repo)}/tree/${rev}`, { path: opt(path), branch: opt(branch) }),
   blob: (server: string, repo: string, rev: string, path: string, branch?: string | null) =>
     withQuery(`${base(server, repo)}/blob/${rev}`, { path, branch: opt(branch) }),
+  /** Commits of a branch (the default branch when null): resolved to its current head (`/resolve`) on every visit. */
+  commits: (server: string, repo: string, branch?: string | null) =>
+    withQuery(`${base(server, repo)}/history`, { branch: opt(branch) }),
   history: (server: string, repo: string, rev: string, cursor?: string | null, branch?: string | null) =>
     withQuery(`${base(server, repo)}/history/${rev}`, { cursor: opt(cursor), branch: opt(branch) }),
   revision: (server: string, repo: string, rev: string, branch?: string | null) =>
