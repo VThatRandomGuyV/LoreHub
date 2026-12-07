@@ -1,7 +1,8 @@
 /** `/`: the configured servers and the repositories on each (repository discovery). */
 import { Link } from "react-router";
 import type { ServerSummary } from "@lorehub/api-types";
-import { Section } from "../components/Layout.tsx";
+import { RepoIcon } from "../components/Icons.tsx";
+import { Box, btn } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
 import { routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
@@ -14,7 +15,7 @@ export function Home() {
   if (servers.data.length === 0) return <Empty>No Lore servers are configured. Add one to the API's configuration file.</Empty>;
   return (
     <>
-      <h1 className="mb-4 text-xl font-semibold">Repositories</h1>
+      <h1 className="mb-4 text-2xl font-semibold">Repositories</h1>
       {servers.data.map(s => <ServerRepositories key={s.id} server={s} />)}
     </>
   );
@@ -25,30 +26,34 @@ function ServerRepositories({ server }: { server: ServerSummary }) {
   // A changed identity of any of its repositories, seen on any page, replaces the (possibly cached) list.
   const conflict = useServerConflict(server.id);
   const refresh = (
-    <button type="button" onClick={() => repos.refetch()} disabled={repos.isFetching} className="text-xs text-blue-700 hover:underline disabled:text-neutral-400">
+    <button type="button" onClick={() => repos.refetch()} disabled={repos.isFetching} className={btn}>
       {repos.isFetching && !repos.isPending ? "Refreshing…" : "Refresh"}
     </button>
   );
+  const title = <>{visibleName(server.label)} <span className="font-normal text-muted">({visibleName(server.id)})</span></>;
   return (
-    <Section title={`${visibleName(server.label)} (${visibleName(server.id)})`} actions={refresh}>
+    <Box title={title} actions={refresh}>
       {conflict ? (
-        <ErrorView error={conflict} />
+        <div className="p-4"><ErrorView error={conflict} /></div>
       ) : repos.isPending ? (
-        <Loading label="Listing repositories…" />
+        <div className="px-4"><Loading label="Listing repositories…" /></div>
       ) : repos.isError ? (
-        <ErrorView error={repos.error} onRetry={() => repos.refetch()} />
+        <div className="p-4"><ErrorView error={repos.error} onRetry={() => repos.refetch()} /></div>
       ) : repos.data.length === 0 ? (
-        <Empty>This server has no repositories.</Empty>
+        <div className="p-4"><Empty>This server has no repositories.</Empty></div>
       ) : (
-        <ul className="divide-y divide-neutral-200 rounded-md border border-neutral-200">
+        <ul className="divide-y divide-line">
           {repos.data.map(r => (
-            <li key={r.id} className="flex items-baseline justify-between gap-4 px-4 py-2">
-              <Link to={routes.files(server.id, r.name)} className="font-medium text-blue-700 break-all hover:underline">{visibleName(r.name)}</Link>
-              <code className="shrink-0 font-mono text-xs text-neutral-500" title="Lore repository id">{r.id}</code>
+            <li key={r.id} className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-subtle">
+              <span className="flex min-w-0 items-center gap-2">
+                <RepoIcon className="text-muted" />
+                <Link to={routes.files(server.id, r.name)} className="text-base font-semibold text-link break-all hover:underline">{visibleName(r.name)}</Link>
+              </span>
+              <code className="shrink-0 font-mono text-xs text-muted" title="Lore repository id">{r.id}</code>
             </li>
           ))}
         </ul>
       )}
-    </Section>
+    </Box>
   );
 }

@@ -10,7 +10,7 @@ import { useStartOver } from "../queries.ts";
 
 export function Loading({ label }: { label: string }) {
   return (
-    <div role="status" aria-live="polite" className="flex items-center gap-2 py-6 text-sm text-neutral-500">
+    <div role="status" aria-live="polite" className="flex items-center gap-2 py-6 text-sm text-muted">
       <span className="inline-block size-3 animate-pulse rounded-full bg-neutral-300" aria-hidden="true" />
       {label}
     </div>
@@ -18,7 +18,7 @@ export function Loading({ label }: { label: string }) {
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <p className="rounded-md border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-500">{children}</p>;
+  return <p className="rounded-md border border-dashed border-line px-4 py-6 text-center text-sm text-muted">{children}</p>;
 }
 
 const TITLES: Record<FailureCode, string> = {
@@ -65,9 +65,9 @@ export function ErrorView({ error, onRetry, children }: { error: unknown; onRetr
   if (error instanceof SupersededError) {
     // Normally retried at once; shown only if the retry was superseded too.
     return (
-      <div role="alert" className="rounded-md border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm">
+      <div role="alert" className="rounded-md border border-line bg-subtle px-4 py-3 text-sm">
         <p>This response arrived after you started over and was discarded.</p>
-        {onRetry && <button type="button" onClick={onRetry} className="mt-2 rounded border border-neutral-300 bg-white px-2 py-1 hover:bg-neutral-100">Load again</button>}
+        {onRetry && <button type="button" onClick={onRetry} className="mt-2 rounded border border-line bg-white px-2 py-1 hover:bg-neutral-100">Load again</button>}
       </div>
     );
   }

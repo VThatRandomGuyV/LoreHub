@@ -1,1 +1,31 @@
 @import "tailwindcss";
+
+/* A GitHub-like palette and type scale (layout conventions only; no external assets). */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --color-fg: #1f2328;
+  --color-muted: #59636e;
+  --color-line: #d1d9e0;
+  --color-subtle: #f6f8fa;
+  --color-hover: #eff2f5;
+  --color-link: #0969da;
+  --color-topbar: #1f2328;
+  --color-tab: #fd8c73;
+  --color-add: #1a7f37;
+  --color-add-bg: #dafbe1;
+  --color-add-soft: #e6ffec;
+  --color-del: #d1242f;
+  --color-del-bg: #ffebe9;
+  --color-del-soft: #ffeef0;
+  --color-chg: #9a6700;
+  --color-chg-soft: #fff8c5;
+  --color-mov: #8250df;
+  --color-mov-soft: #fbefff;
+  --color-hunk: #ddf4ff;
+}
+
+body {
+  font-size: 14px;
+  overflow-x: clip;
+}

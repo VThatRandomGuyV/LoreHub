@@ -18,8 +18,8 @@ export function LineNumberedText({ text }: { text: string }) {
   const lines = useMemo(() => splitLines(text), [text]);
   const numbers = useMemo(() => lines.map((_, i) => i + 1).join("\n"), [lines]);
   return (
-    <div className="flex overflow-x-auto rounded-md border border-neutral-200 font-mono text-[13px] leading-5">
-      <pre aria-hidden="true" className="sticky left-0 shrink-0 bg-neutral-50 px-3 py-2 text-right text-neutral-400 select-none">{numbers}</pre>
+    <div className="flex overflow-x-auto rounded-b-md font-mono text-xs leading-5">
+      <pre aria-hidden="true" className="sticky left-0 shrink-0 bg-white px-4 py-2 text-right text-muted/70 select-none">{numbers}</pre>
       <pre className="grow px-3 py-2 whitespace-pre">{lines.join("\n")}</pre>
     </div>
   );
@@ -39,5 +39,5 @@ export function DownloadBytes({ bytes, fileName, className }: { bytes: Uint8Arra
   }, [bytes, fileName]);
   const current = linkFor(link, bytes, fileName);
   if (!current) return null;
-  return <a href={current.url} download={current.fileName} className={className ?? "text-blue-700 hover:underline"}>Download</a>;
+  return <a href={current.url} download={current.fileName} className={className ?? "text-link hover:underline"}>Download</a>;
 }
