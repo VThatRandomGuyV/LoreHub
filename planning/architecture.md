@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `7f6f2ff` at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `99d4540` (PR #29). No open PRs at inspection.
 
 ## Active architecture and scope — 2026-12-06
 
@@ -189,3 +189,6 @@ Head e0f1b93 resolves GUID-based own default identity, array lifecycle wording a
 
 ## PR #29 — Final review (2026-12-07)
 Head 7f6f2ff restores the root failed-CDO guard before direct diffEntries invocation. F069–F072 resolved at source/test level; recommend owner merge. No architecture or protocol changes. Next proposed work is item 4 minimal operational readiness on existing single-host topology; optional remote host remains later. Preserve API ownership, read-only Lore and safe publication; no operational authorization inferred.
+
+## Branch/ref navigation proposal (2026-12-07)
+PR #29 merged as 99d4540; tree identical to reviewed 7f6f2ff. Proposed item 3a is web-only: explicit branch versus pinned ref, known non-head banner, branch-head Commits entry, immutable head/cursor pagination. Preserve deliberate pinned routes and repository/revision validation. Branch provenance is context, not a license to silently change snapshot identity; do not invent branch context or head. Reuse /resolve and existing branch Files behavior; report insufficiency before API scope expansion. No topology/store/runner/report change. See roadmap item 3a.

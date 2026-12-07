@@ -1,5 +1,5 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-12-07 local. Merged baseline: `6dcd66b` (PR #28). Open PR #29 `7f6f2ff` at inspection. Historical entries describe state at review time.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-07 local. Merged baseline: `99d4540` (PR #29). No open PRs at inspection. Historical entries describe state at review time.
 
 ## PR #26 — Sandbox pilot review (2026-12-06 local)
 
@@ -337,3 +337,6 @@ Main 6dcd66b unchanged; sole open #29 head e0f1b937451554b1d7dc955d1b830b166f4f8
 
 ## PR #29 — Third/final review (2026-12-07)
 Main 6dcd66b unchanged; sole open #29 head 7f6f2ff25f6eac578abac5bc7d6bb9c839d8e1d5, mergeable, not merged. Corrective commit from e0f1b93 changes only diff.ts and diff.test.ts. F072 resolved: root failed(a.defaults)/failed(b.defaults) guard wraps direct diffEntries invocation, preserving omission of unreadable CDO. Regression sets own Speed, bool and parent defaults on one side and $error plus snapshot error on other, expects partial and no changes. F069–F071 unchanged/resolved. No new material findings. Recommend owner merge without additional review/testing. Implementer reports 64/64 differ tests, typecheck pass, regression fails against e0f1b93; prior 1070 pass/0 fail/32 skip at 980aca0 and prior pilot evidence reused, not rerun. No workflow runs returned; reviewer inspected source/patch/test, did not execute tests. Web/Linux/live tests not rerun, stored reports not regenerated. No formal GitHub review, implementation edit, merge or deployment. Recommend acceptance of decisions including explicitly inferred numeric/string zero values as known limitation; owner decides. Next proposed assignment item 4 minimal operational readiness, conditional on owner authorization after merge, no remote runner or real data/exposure yet.
+
+## PR #29 merge reconciliation and owner-reported pilot navigation defect (2026-12-07)
+Main 99d454002b21e1b85680de5aaf93662c761dcfa7, PR #29 closed/merged; source tree a344bca98da25f7723396db75cdaa3da61345184 exactly matches reviewed head 7f6f2ff. No open PRs at inspection. F069–F072 closed; no retrospective tests requested. Owner reports deployed pilot at 99d4540 has ambiguous branch/pinned state and Commits from r3 hides r4/r5 on main. Owner report not independently reproduced. Promoted existing branch-head Commits debt to proposed item 3a; reviewer recommends separate PR before operational readiness. No implementation, testing, deployment or merge performed; no authorization inferred. See roadmap for acceptance.

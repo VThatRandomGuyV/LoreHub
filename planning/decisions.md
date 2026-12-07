@@ -193,3 +193,6 @@ Recommend accepting unknown-origin wording/omitted unknown event side and conser
 
 ## PR #29 — Final decision recommendations (2026-12-07)
 Recommend owner accept disclosed original/revised decisions, including documented numeric/string zero-value inference as a scoped unverified limitation (revisit on actual contradictory evidence), conservative ambiguous-name handling and unknown-origin wording. F072 correction adds no decisions. All review findings resolved; recommend owner merge exact head 7f6f2ff. Owner approval and next milestone authorization remain separate; no deployment or real-data approval.
+
+## Proposed ref visibility and Commits navigation decision (2026-12-07)
+Owner requests planning of item 3a following reported pilot usability defect at 99d4540. Proposed scope and minimum acceptance in roadmap; reviewer recommends separate web PR before item 4, but owner decides before/alongside and must explicitly authorize implementation. D028/D030 apply: focused pure route/ref tests, typecheck/build and short authorized manual pilot check, component suite remains suspended. Preserve pinned identities and existing API; report /resolve insufficiency before expanding scope. No deployment or operational authorization. PR #29 merge observed, not performed by reviewer.

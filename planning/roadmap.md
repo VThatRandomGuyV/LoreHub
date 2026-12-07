@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `7f6f2ff` at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `99d4540` (PR #29). No open PRs at inspection.
 
 ## Active roadmap — small-team MVP reset (2026-12-06)
 
@@ -9,7 +9,8 @@ This section supersedes conflicting historical sequence and verification gates b
 |---|---|---|---|
 | 1 | Stage 5 / PR #24 — merged | F063–F065 resolved; merged edb7cbc. | Complete |
 | 2 | Stage 7a: local automatic discovery — merged in #25 (cb78ebc) | Configured repo/branch scope, supported Lore SDK reads, bounded periodic discovery if no suitable event mechanism, immutable revision/baseline keys and existing deduplication; detect multiple pushes between scans within documented scope; no silent loss at scan limit; ordinary restart/retry and repository ID changes safe. Demonstrate owner-authorized scratch push -> queue -> runner -> readable report without manual generation; duplicate scan and ordinary failure/restart. No historical backfill, new broker or generic webhook service. | 2–3 |
-| 3 | Private single-host sandbox pilot — merged #26; parser follow-up #29 open | 5/5 jobs on target Linux; real partial Blueprint/Blackboard diffs, restart/retry and browsing under load demonstrated by implementer. Minor UI findings F066/F067. No real project data yet. | Pilot complete; #29 ready to merge |
+| 3 | Private single-host sandbox pilot — merged #26; parser follow-up #29 merged | 5/5 jobs on target Linux; real partial Blueprint/Blackboard diffs, restart/retry and browsing under load demonstrated by implementer. Minor UI findings F066/F067. No real project data yet. | Complete; #29 merged 99d4540 |
+| 3a (proposed) | Ref visibility and branch-head Commits | Explicit branch/pinned indicator and branch list; stale pinned banner + View latest; current branch head on Commits entry, stable pinned pagination and links; existing identity checks. See item 3a below. | 1 (owner estimate) |
 | 4 | Minimal operational readiness / first real team use | PD-10 download budget; reasonable host memory/disk/concurrency limits, separate service user and containment; least-privilege authenticated Lore, protected UI/admin/runner access, TLS on network-facing connections, backup/restore and representative target-host smoke. No public deployment. | 1–2 |
 | 5 | Stage 6: optional second-host runner | Existing protocol over authenticated TLS with scoped/revocable runner credential and runner-local Lore credentials. One remote job and ordinary disconnect/reconnect or lease retry; verify browsing remains usable. Document service setup. No new scheduler, HA or distributed DB. | 1–2 |
 | 6 | Stage 7b and polish | Backfill, retention automation, advanced reconciliation, previews, packaging and wider parser support as actual use warrants. | Unscheduled |
@@ -20,9 +21,25 @@ Use §17 discovery outline only as a starting point; verify upstream capabilitie
 
 Owner must authorize each implementation assignment and merge. This policy alone does not authorize scratch pushes, criterion 28, persistent-server upgrade, real-data access, external exposure or deployment. Obtain authorization for scratch validation and report blockers; fake-only tests are not live integration evidence.
 
-Current recommendation: owner merge PR #29 (F069–F072 resolved), then explicitly authorize item 4 before real team use. #26–#28 merged; optional remote runner remains later. No new assignment or merge authorized.
+Current recommendation: #29 merged (F069–F072 resolved). Owner requested proposed item 3a; reviewer recommends it as a separate web PR before item 4, owner may choose before/alongside item 4. Both require explicit assignment; operational readiness remains mandatory before real team use. Optional remote runner remains later. No new assignment or deployment authorized.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
+
+## Item 3a — Revision visibility and branch-head Commits (proposed, owner request 2026-12-07)
+
+Owner reports a basic usability defect on the deployed pilot at 99d4540: from r3 reached via main, Commits uses /history/:rev and lists only r1–r3 although main is at r5. The small grey revision/branch line does not make the historical snapshot unmistakable. This promotes the existing branch-head Commits technical debt into a scoped proposal.
+
+Scope (web only, Primer, GitHub conventions):
+- Ref indicator on Code and Commits: branch icon and branch name when following a branch; commit icon, short hash and revision number when pinned (e.g. 7efab1f · r3). Open a branch list for one-click return to a branch.
+- On a pinned revision that is not the known branch head, show a conspicuous banner: “You're viewing r3 (7efab1f), not the latest on main”, with working View latest navigation.
+- Branch-based Commits route resolves current branch head on each visit, like the existing Files branch route. From any page reached via a branch, the Commits tab follows that branch, even if the Code page is pinned to an older snapshot. Pagination remains pinned to the resolved immutable head and cursor, so pushes cannot shift pages. Deliberate /history/:rev links remain pinned and show the appropriate banner.
+- Preserve existing revision, tree, blob and pinned history/cursor link meanings, repository/revision identity validation and explicit branch provenance. Reviewer clarification: do not guess a branch or assert stale/latest if branch context or head cannot be established; show the pinned identity regardless.
+
+Minimum acceptance: every Code/Commits view indicates branch-following versus pinned state; branch-context Commits starts at current branch head; a known non-head pinned snapshot shows the banner and View latest works; existing pinned links and pagination remain stable. No API changes unless existing /resolve is demonstrably insufficient; report that blocker before expanding scope.
+
+Validation under D028/D030: focused pure web src/lib route/ref-state tests (including stable pagination), typecheck and web build; short owner-authorized pilot manual check of branch → Commits, pinned r3 → banner → View latest, and paging. Component suite stays suspended under D030; preserve existing tests and identity checks. No full-suite rerun or platform matrix solely for this UI correction.
+
+Out of scope: other UI redesign, dark mode, branch creation/management, tags, API/report changes. Estimate: one focused implementation session (owner proposal, not a commitment). Reviewer recommends a separate PR before item 4; before or alongside item 4 is owner’s sequencing choice. Not authorized for implementation or deployment. Operational safety gates unchanged.
 
 ## Mission
 Make a game commit as readable as a web-app commit. LoreHub is an unofficial, open-source, self-hosted web UI for Epic Games' Lore version control, with meaningful binary change summaries. Initial audience: small Unreal teams, students and indies. Prioritize readable changes over general GitHub parity.
