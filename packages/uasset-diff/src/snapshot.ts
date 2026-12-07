@@ -76,8 +76,13 @@ export interface BlackboardKey {
   props?: Props;
 }
 
+/** A property value the decoder could not read (props.ts): kept as its type, size and hash. */
+export type Undecoded = { $unparsed: string; bytes: number; hash: string };
+
 export interface Variable {
-  id: string; name: string; type: string; category: string; defaultValue: string;
+  id: string; name: string; type: string; defaultValue: string;
+  /** The category (an FText), or the undecoded value when it could not be read: never shown as empty. */
+  category: string | Undecoded;
   /** The full pin type (object paths, container, reference and const flags). */
   pinType?: PinType;
   props?: Props;
@@ -312,7 +317,7 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
       name: str(v.VarName),
       type: pinType ? typeLabel(pinType) : "?",
       ...(pinType && { pinType }),
-      category: str(v.Category),
+      category: isUnparsed(v.Category) ? (v.Category as Undecoded) : str(v.Category),
       defaultValue: str(v.DefaultValue),
       props: without(v, ["VarName", "VarGuid", "VarType", "Category", "DefaultValue", "FriendlyName"]),
     };

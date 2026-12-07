@@ -20,7 +20,7 @@
  * reported, as a "property" change, instead of being missed.
  */
 import type { PinType, Props, Value } from "./uasset/props.ts";
-import { TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot } from "./snapshot.ts";
+import { TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot, type Variable } from "./snapshot.ts";
 import type { Change, ChangeEvent, Endpoint, FieldEvent, GraphRef, Owner, PropertyEvent } from "./events.ts";
 import { describe } from "./format.ts";
 
@@ -84,56 +84,107 @@ function same(a: Value | undefined, b: Value | undefined): boolean {
   return false;
 }
 
-interface PropScope { kind: "default" | "property"; owner?: Owner; graph?: GraphRef }
+type VariableOrigin = NonNullable<PropertyEvent["variable"]>;
+
+interface PropScope {
+  kind: "default" | "property";
+  owner?: Owner;
+  graph?: GraphRef;
+  /** Class defaults: whether a top-level property is one of the Blueprint's own variables (see PropertyEvent.variable). */
+  variable?: (name: string) => VariableOrigin | undefined;
+}
 
 /**
  * Compare two property trees. A property saved on one side only was not saved
  * on the other because it equalled the inherited value; for a bool that value
  * is still known (it's the opposite one). Array elements that exist on one
- * side only were added or removed.
+ * side only were added or removed. A class default that belongs to a variable
+ * added or removed in this change is itself added or removed: there was no
+ * inherited value.
  */
 function diffProps(out: ChangeEvent[], scope: PropScope, a: Props | undefined, b: Props | undefined): void {
   const base = { kind: scope.kind, ...(scope.owner && { owner: scope.owner }), ...(scope.graph && { graph: scope.graph }) };
   const emit = (op: PropertyEvent["op"], name: string, rest: Partial<PropertyEvent>) => out.push({ op, ...base, name, ...rest } as PropertyEvent);
 
-  const walk = (path: string, x: Value | undefined, y: Value | undefined, inArray: boolean): void => {
+  const walk = (path: string, x: Value | undefined, y: Value | undefined, inArray: boolean, variable?: VariableOrigin): void => {
     if (same(x, y) || failed(x) || failed(y)) return;
+    const origin = variable ? { variable } : {};
     if (path === "$native" || path.endsWith(".$native")) {
-      emit("changed", path, { before: x, after: y });
+      emit("changed", path, { before: x, after: y, ...origin });
+      return;
+    }
+    if (x === undefined && variable === "added") {
+      emit("added", path, { after: y, ...origin });
+      return;
+    }
+    if (y === undefined && variable === "removed") {
+      emit("removed", path, { before: x, ...origin });
       return;
     }
     if (x === undefined || y === undefined) {
       if (inArray) {
-        if (x === undefined) emit("added", path, { after: y });
-        else emit("removed", path, { before: x });
+        if (x === undefined) emit("added", path, { after: y, ...origin });
+        else emit("removed", path, { before: x, ...origin });
         return;
       }
+      // A saved bool differs from the value it was compared with, so the unsaved side is its opposite.
       if (x === undefined) {
-        if (typeof y === "boolean") emit("changed", path, { before: !y, after: y, inherited: "before" });
-        else emit("changed", path, { after: y, inherited: "before" });
+        if (typeof y === "boolean") emit("changed", path, { before: !y, after: y, inherited: "before", ...origin });
+        else emit("changed", path, { after: y, inherited: "before", ...origin });
       } else {
-        if (typeof x === "boolean") emit("changed", path, { before: x, after: !x, inherited: "after" });
-        else emit("changed", path, { before: x, inherited: "after" });
+        if (typeof x === "boolean") emit("changed", path, { before: x, after: !x, inherited: "after", ...origin });
+        else emit("changed", path, { before: x, inherited: "after", ...origin });
       }
       return;
     }
     if (isUnparsed(x) || isUnparsed(y)) {
-      emit("changed", path, { before: x, after: y });
+      emit("changed", path, { before: x, after: y, ...origin });
       return;
     }
     if (isObj(x) && isObj(y)) {
       for (const k of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort()) {
-        walk(path ? `${path}.${k}` : k, x[k], y[k], false);
+        walk(path ? `${path}.${k}` : k, x[k], y[k], false, path ? variable : scope.variable?.(k));
       }
       return;
     }
     if (Array.isArray(x) && Array.isArray(y)) {
-      for (let i = 0; i < Math.max(x.length, y.length); i++) walk(`${path}[${i}]`, x[i], y[i], true);
+      for (let i = 0; i < Math.max(x.length, y.length); i++) walk(`${path}[${i}]`, x[i], y[i], true, variable);
       return;
     }
-    emit("changed", path, { before: x, after: y });
+    emit("changed", path, { before: x, after: y, ...origin });
   };
   walk("", a ?? {}, b ?? {}, false);
+}
+
+/**
+ * Class defaults: the CDO saves a variable's default under the variable's name. Renamed
+ * variables' defaults are moved to the new name (as graphs are, so a rename is one line),
+ * and each top-level property is classified for PropertyEvent.variable.
+ */
+function variableDefaults(
+  a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Snapshot["blueprint"]>,
+  vars: Matched<Variable>, variablesIncomplete: boolean,
+): { before: Props; classify: (name: string) => VariableOrigin | undefined } {
+  const renamed = new Map(vars.pairs.filter(([x, y]) => x.name !== y.name).map(([x, y]) => [x.name, y.name]));
+  const before: Props = {};
+  for (const [k, v] of Object.entries(a.defaults)) {
+    const to = renamed.get(k);
+    before[to !== undefined && !Object.hasOwn(a.defaults, to) ? to : k] = v;
+  }
+  const namesBefore = new Set(a.variables.map(v => renamed.get(v.name) ?? v.name));
+  const namesAfter = new Set(b.variables.map(v => v.name));
+  const added = new Set(vars.added.map(v => v.name)), removed = new Set(vars.removed.map(v => renamed.get(v.name) ?? v.name));
+  const classify = (name: string): VariableOrigin | undefined => {
+    const inBefore = namesBefore.has(name), inAfter = namesAfter.has(name);
+    if (inBefore && inAfter) return "own";
+    if (!variablesIncomplete && inAfter && added.has(name)) return "added";
+    if (!variablesIncomplete && inBefore && removed.has(name)) return "removed";
+    // Undecoded or duplicate-id variables are not in the lists, so a name found on one side
+    // only, or on neither while some are missing, may still be a variable.
+    if (variablesIncomplete || inBefore || inAfter) return "unknown";
+    return undefined;
+  };
+  return { before, classify };
 }
 
 // ── Blackboard ─────────────────────────────────────────────────────────────
@@ -339,7 +390,7 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
     if (x.name !== y.name) out.push({ op: "renamed", ...who, before: x.name, after: y.name });
     const t = typeChange(x.type, y.type, x.pinType, y.pinType);
     if (t) field(out, who, "type", t[0], t[1]);
-    field(out, who, "category", x.category, y.category);
+    if (!same(x.category, y.category)) field(out, who, "category", x.category, y.category);
     if (!sameDefault(y.type, x.defaultValue, y.defaultValue)) field(out, who, "default", x.defaultValue, y.defaultValue);
     diffProps(out, { kind: "property", owner: { kind: "variable", id: y.id, name: y.name } }, x.props, y.props);
   }
@@ -367,7 +418,8 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
     diffGraph(renameVariables(x, renamed), y, out, incomplete(`nodes:${y.id}`));
   }
 
-  diffProps(out, { kind: "default" }, a.defaults, b.defaults);
+  const defaults = variableDefaults(a, b, vars, incomplete("variables"));
+  diffProps(out, { kind: "default", variable: defaults.classify }, defaults.before, b.defaults);
   diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } }, a.props, b.props);
 }
 

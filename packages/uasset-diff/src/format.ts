@@ -2,7 +2,7 @@
  * Text rendering of change events: one line per event. Presentation only;
  * nothing here decides what changed.
  */
-import type { ChangeEvent, Endpoint, Kind, Owner } from "./events.ts";
+import type { ChangeEvent, Endpoint, Kind, Owner, PropertyEvent } from "./events.ts";
 import type { Value } from "./uasset/props.ts";
 
 const LABEL: Partial<Record<Kind, string>> = {
@@ -14,7 +14,7 @@ const q = (s: unknown) => JSON.stringify(s);
 const isObj = (v: unknown): v is Record<string, Value> => !!v && typeof v === "object" && !Array.isArray(v);
 const isUnparsed = (v: unknown) => isObj(v) && "$unparsed" in v;
 const show = (v: unknown): string => (isUnparsed(v) ? "(undecoded)" : typeof v === "string" ? v : JSON.stringify(v));
-const none = (v: unknown) => (v === null || v === undefined || v === "" ? "(none)" : typeof v === "string" ? v : JSON.stringify(v));
+const none = (v: unknown) => (isUnparsed(v) ? "(undecoded)" : v === null || v === undefined || v === "" ? "(none)" : typeof v === "string" ? v : JSON.stringify(v));
 
 /** Object paths inside a value, e.g. "/Script/Engine.Actor" or "/Game/AI/BP_Foo.BP_Foo_C". */
 const OBJECT_PATH = /\/[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)*\.[A-Za-z0-9_]+(?:[.:][A-Za-z0-9_]+)*/g;
@@ -92,6 +92,10 @@ function describeProperty(e: Extract<ChangeEvent, { kind: "property" | "default"
     const at = path === "$native" ? "" : `${path.slice(0, -".$native".length)} `;
     return `${head}${at}undecoded native data changed`;
   }
+  if (defaults && e.variable) {
+    const text = describeVariableDefault(e, path);
+    if (text) return text;
+  }
   if (e.op === "added") return defaults ? `Default added: ${path} = ${show(e.after)}` : `${head}${path} added: ${show(e.after)}`;
   if (e.op === "removed") return defaults ? `Default removed: ${path} (was ${show(e.before)})` : `${head}${path} removed (was ${show(e.before)})`;
   if (e.inherited === "before") {
@@ -104,4 +108,27 @@ function describeProperty(e: Extract<ChangeEvent, { kind: "property" | "default"
   }
   if (isUnparsed(e.before) || isUnparsed(e.after)) return `${head}${path} changed (undecoded value)`;
   return `${head}${path} ${show(e.before)} → ${show(e.after)}`;
+}
+
+/**
+ * A class default of one of the Blueprint's own variables (PropertyEvent.variable), or
+ * null to use the ordinary wording. Such a default is never "the parent class value": the
+ * parent does not have the property. Unsaved means the type's zero value for the variable
+ * itself, or the struct's default for a member inside it.
+ */
+function describeVariableDefault(e: PropertyEvent, path: string): string | null {
+  if (e.op === "added") return `Default added: ${path} = ${show(e.after)} (new variable)`;
+  if (e.op === "removed") return `Default removed: ${path} (was ${show(e.before)}; variable removed)`;
+  if (!e.inherited) return null;
+  const bool = typeof e.before === "boolean" && typeof e.after === "boolean";
+  if (bool) return `Default changed: ${path} ${e.before} → ${e.after}`;
+  if (e.variable === "unknown") {
+    return e.inherited === "before"
+      ? `Default set: ${path} = ${show(e.after)} (was not saved)`
+      : `Default reset: ${path} (was ${show(e.before)}; now not saved)`;
+  }
+  const unsaved = /[.[]/.test(path) ? "the default" : "the zero value";
+  return e.inherited === "before"
+    ? `Default set: ${path} = ${show(e.after)} (was ${unsaved})`
+    : `Default reset to ${unsaved}: ${path} (was ${show(e.before)})`;
 }

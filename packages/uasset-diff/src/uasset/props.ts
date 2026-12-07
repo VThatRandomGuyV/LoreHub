@@ -24,6 +24,28 @@ export interface DecodeContext {
   ref(index: number): string;
   /** The package's soft object path table (UE5 stores soft paths as an index into it). */
   softPaths: string[];
+  /**
+   * Whether an FText Base history carries a trailing DevNotes FString: true when the
+   * package's FFortniteMainBranchObjectVersion is AddDevNotesToFText (260) or later
+   * (UE 5.8) and editor-only data is not filtered out. See {@link textHasDevNotes}.
+   */
+  textDevNotes: boolean;
+}
+
+/** FFortniteMainBranchObjectVersion::GUID, as the vendored parser prints custom version GUIDs. */
+const FORTNITE_MAIN_BRANCH_GUID = "601D1886-AC644F84-AA16D3DE-0DEAC7D6";
+/** FFortniteMainBranchObjectVersion::AddDevNotesToFText. */
+const ADD_DEV_NOTES_TO_FTEXT = 260;
+
+/**
+ * Whether the package's FText Base histories end with a DevNotes FString
+ * (FTextHistory_Base::Serialize writes it when the archive's FortniteMain version
+ * is >= AddDevNotesToFText and editor-only data is kept). Editor-filtered packages
+ * are refused before decoding, so only the version decides here.
+ */
+export function textHasDevNotes(customVersions: { name: string; version: number }[]): boolean {
+  const v = customVersions.find(c => c.name.toUpperCase() === FORTNITE_MAIN_BRANCH_GUID)?.version ?? -1;
+  return v >= ADD_DEV_NOTES_TO_FTEXT;
 }
 
 const UE5_ADD_SOFTOBJECTPATH_LIST = 1008;
@@ -193,27 +215,84 @@ function readSoftPath(c: Cursor, ctx: DecodeContext): string {
   return path;
 }
 
+/** Nesting limit for formatted texts (a format argument may itself be formatted text). */
+const MAX_TEXT_DEPTH = 8;
+
 /**
- * FText: uint32 flags, int8 history type, then history data. Only None (-1)
- * and Base (0) are decoded. In 5.8 a Base history is followed by a uint32 we
- * don't interpret; it was 0 in every sample, so anything else is treated as
- * an unknown layout.
+ * FText (FText::SerializeText): uint32 flags, int8 history type, then the
+ * history's data. Decoded histories:
+ *
+ * - None (-1): bool32 bHasCultureInvariantString, [FString].
+ * - Base (0): FString namespace, key, source string, then FString DevNotes
+ *   when `ctx.textDevNotes` (UE 5.8+). The value is the source string.
+ * - NamedFormat (1) and OrderedFormat (2): FText format pattern, then the
+ *   arguments: TMap<FString, FFormatArgumentValue> or
+ *   TArray<FFormatArgumentValue>. The value is the pattern followed by the
+ *   arguments, e.g. `{PinDisplayName} {ProtoPinDisplayName} [PinDisplayName="Action
+ *   Value", ProtoPinDisplayName="X"]` (an Enhanced Input node's split pin): exactly
+ *   what is saved, not the text the editor would display (that depends on the
+ *   culture and on format modifiers this decoder does not evaluate).
+ *
+ * Every other history (ArgumentFormat, AsNumber, AsDate, Transform,
+ * StringTableEntry, ...) throws, so the property or pin is reported as not
+ * decoded rather than given a made-up value.
+ *
+ * Layout reference: CUE4Parse (Apache-2.0), CUE4Parse/UE4/Objects/Core/i18N/FText.cs,
+ * checked against Epic's UE 5.6.0 and 5.8.4 template Blueprints (see docs/format-support.md).
  */
-export function readText(c: Cursor): string {
+export function readText(c: Cursor, ctx: DecodeContext, depth = 0): string {
+  if (depth > MAX_TEXT_DEPTH) throw new Error("FText nested too deeply");
   c.u32(); // flags
   const history = c.i8();
-  if (history === -1) {
-    // FArchive serializes bool as 4 bytes.
-    return c.u32() ? c.fstring() : "";
+  switch (history) {
+    case -1:
+      return readBool32(c) ? c.fstring() : "";
+    case 0: {
+      c.fstring(); // namespace
+      c.fstring(); // key
+      const source = c.fstring();
+      if (ctx.textDevNotes) c.fstring(); // DevNotes (translator context; not part of the value)
+      return source;
+    }
+    case 1: {
+      const pattern = readText(c, ctx, depth + 1);
+      const n = c.i32();
+      if (n < 0 || n > 1000) throw new Error(`bad FText argument count ${n}`);
+      const args: string[] = [];
+      for (let i = 0; i < n; i++) {
+        const name = c.fstring();
+        args.push(`${name}=${readFormatArgument(c, ctx, depth)}`);
+      }
+      return `${pattern} [${args.join(", ")}]`;
+    }
+    case 2: {
+      const pattern = readText(c, ctx, depth + 1);
+      const n = c.i32();
+      if (n < 0 || n > 1000) throw new Error(`bad FText argument count ${n}`);
+      const args: string[] = [];
+      for (let i = 0; i < n; i++) args.push(`${i}=${readFormatArgument(c, ctx, depth)}`);
+      return `${pattern} [${args.join(", ")}]`;
+    }
+    default:
+      throw new Error(`FText history ${history} not decoded`);
   }
-  if (history === 0) {
-    c.fstring(); // namespace
-    c.fstring(); // key
-    const source = c.fstring();
-    if (c.u32() !== 0) throw new Error("unexpected data after FText Base history");
-    return source;
+}
+
+/**
+ * FFormatArgumentValue: int8 type, then int64 (Int), uint64 (UInt), float,
+ * double or FText. Gender (5) is not decoded. Text arguments are quoted so an
+ * argument can't be confused with the pattern around it.
+ */
+function readFormatArgument(c: Cursor, ctx: DecodeContext, depth: number): string {
+  const type = c.i8();
+  switch (type) {
+    case 0: return String(c.i64());
+    case 1: return String(c.u64());
+    case 2: return String(c.f32());
+    case 3: return String(c.f64());
+    case 4: return JSON.stringify(readText(c, ctx, depth + 1));
+    default: throw new Error(`FText format argument type ${type} not decoded`);
   }
-  throw new Error(`FText history ${history} not decoded`);
 }
 
 /**
@@ -235,7 +314,7 @@ function readValue(c: Cursor, ctx: DecodeContext, t: TypeName, end: number, nati
     case "DoubleProperty":  return c.f64();
     case "StrProperty":     return c.fstring();
     case "NameProperty":    return readFName(c, ctx);
-    case "TextProperty":    return readText(c);
+    case "TextProperty":    return readText(c, ctx);
 
     case "ByteProperty":
       // A byte that names an enum value is stored as an FName in a tag.
