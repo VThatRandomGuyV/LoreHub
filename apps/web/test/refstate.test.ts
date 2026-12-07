@@ -16,22 +16,26 @@ test("a branch route follows its branch: the head it just resolved, no second lo
   assert.equal(needsHeadLookup("main", true), false);
 });
 
-test("a pinned page with branch context follows the branch only when it shows the head resolved on this visit", () => {
+test("a hash-pinned route never follows a branch: at the known head it stays pinned, without a banner (F080)", () => {
   assert.equal(needsHeadLookup("main", false), true);
-  // The lookup answered with the branch's own spelling; that is what is shown.
-  assert.deepEqual(refState(r5, "MAIN", { resolved: { branch: "main", revision: r5 } }), { kind: "branch", branch: "main", revision: r5 });
-  // A known non-head revision: the banner's state, with the head View latest leads to.
-  assert.deepEqual(refState(r3, "main", { resolved: { branch: "main", revision: r5 } }), { kind: "behind", branch: "main", revision: r3, head: r5 });
+  // Its hash is the head resolved on this visit: still the pinned identity, no historical claim.
+  assert.deepEqual(refState(r5, "main", { resolved: { branch: "main", revision: r5 } }), { kind: "pinned", revision: r5, branch: "main", atHead: true });
+  // A known non-head revision: the banner's state, with the branch's own spelling and the head.
+  assert.deepEqual(refState(r3, "MAIN", { resolved: { branch: "main", revision: r5 } }), { kind: "behind", branch: "main", revision: r3, head: r5 });
+  // Only a branch route follows, and a branch route needs a branch.
+  assert.equal(refState(r5, "main", { resolved: { branch: "main", revision: r5 } }, false).kind, "pinned");
+  assert.equal(refState(r5, null, {}, true).kind, "pinned");
 });
 
 test("nothing is guessed: no branch context, or a head not (yet) known, is pinned without a banner", () => {
   assert.equal(needsHeadLookup(null, false), false);
-  assert.deepEqual(refState(r3, null, {}), { kind: "pinned", revision: r3, branch: null });
-  // Even a resolved head of some branch doesn't make a context-free page "behind".
-  assert.deepEqual(refState(r3, null, { resolved: { branch: "main", revision: r5 } }), { kind: "pinned", revision: r3, branch: null });
+  assert.deepEqual(refState(r3, null, {}), { kind: "pinned", revision: r3, branch: null, atHead: false });
+  // Even a resolved head of some branch doesn't make a context-free page "behind" or "at head".
+  assert.deepEqual(refState(r3, null, { resolved: { branch: "main", revision: r5 } }), { kind: "pinned", revision: r3, branch: null, atHead: false });
+  assert.deepEqual(refState(r5, null, { resolved: { branch: "main", revision: r5 } }), { kind: "pinned", revision: r5, branch: null, atHead: false });
   // Still resolving, or the lookup failed (branch_not_found, network): pinned, branch kept as context.
-  assert.deepEqual(refState(r3, "main", {}), { kind: "pinned", revision: r3, branch: "main" });
-  assert.deepEqual(refState(r3, "main", { resolved: undefined }), { kind: "pinned", revision: r3, branch: "main" });
+  assert.deepEqual(refState(r3, "main", {}), { kind: "pinned", revision: r3, branch: "main", atHead: false });
+  assert.deepEqual(refState(r3, "main", { resolved: undefined }), { kind: "pinned", revision: r3, branch: "main", atHead: false });
 });
 
 test("pinned label and banner text show the revision number when known, the short hash always", () => {

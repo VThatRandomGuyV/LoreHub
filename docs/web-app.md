@@ -111,15 +111,17 @@ What this means for navigation:
   branch main", "latest on main"); nothing is read by it. Pinned Code and
   Commits pages fetch the branch list for the selector only.
 - **Ref state (item 3a, `src/lib/refstate.ts`, `src/components/RefBar.tsx`).**
-  The selector button on Code and Commits pages says what the page shows. On a
-  branch route it shows the branch icon and name. On a pinned page with branch
-  context, the branch is resolved once per visit (`/resolve`): if its head is
-  the revision shown, the page shows the branch; if not, the selector shows
-  the commit icon with the short hash and revision number, and a warning
-  banner says "You're viewing r3 (…), not the latest on main" with **View
-  latest** (the branch's Files or Commits route). Without branch context, or
-  while the head is unknown (resolving, or the lookup failed), the page shows
-  the pinned identity only: no banner, no claim about the branch. The revision
+  The selector button on Code and Commits pages says what the page shows. Only
+  a branch route shows the branch icon and name. A hash-pinned route always
+  shows the commit icon with the short hash and revision number, even when the
+  hash is the branch's current head (F080): its address keeps reading that hash
+  after the branch moves. On a pinned page with branch context, the branch is
+  resolved once per visit (`/resolve`): if its head is another revision, a
+  warning banner says "You're viewing r3 (…), not the latest on main" with
+  **View latest** (the branch's Files or Commits route); if it is the revision
+  shown, there is no banner. Without branch context, or while the head is
+  unknown (resolving, or the lookup failed), the page shows the pinned
+  identity only: no banner, no claim about the branch. The revision
   number comes from the revision's first history page (revision data, shared
   with the Commits page). Choosing a branch in the selector opens its latest
   Files (on Code pages) or Commits (on Commits pages).

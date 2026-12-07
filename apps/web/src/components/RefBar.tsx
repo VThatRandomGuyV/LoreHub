@@ -2,10 +2,12 @@
  * The ref bar of Code and Commits pages (roadmap item 3a): GitHub's branch picker, which also
  * says what the page shows, and the banner of a revision that is known not to be the latest.
  *
- * - Following a branch: branch icon and branch name.
- * - Pinned: commit icon, short hash and revision number ("7efab1f · r3").
- * - Pinned, with branch context whose head was resolved on this visit and is another revision:
- *   also a warning banner, "You're viewing r3 (7efab1f), not the latest on main", with View latest.
+ * - A branch route (following a branch): branch icon and branch name.
+ * - A hash-pinned route: commit icon, short hash and revision number ("7efab1f · r3"), even
+ *   when the hash is the branch's current head (F080).
+ * - A hash-pinned route with branch context whose head was resolved on this visit and is
+ *   another revision: also a warning banner, "You're viewing r3 (7efab1f), not the latest on
+ *   main", with View latest.
  *
  * The head comes from `/resolve`, once per visit, only on a pinned page with branch context;
  * a branch route has just resolved it. The branch list (`/branches`) only fills the menu (F051).
@@ -21,14 +23,15 @@ import { useBranches, useHistory, useResolvedBranch, useVisit } from "../queries
 import { BranchIcon, CommitIcon } from "./Icons.tsx";
 
 /**
- * The page's ref state and the shown revision's number. The number is the first entry of the
- * revision's own history page, the query the Commits page reads too (revision data, cached).
+ * The page's ref state and the shown revision's number (pinned routes only). The number is the
+ * first entry of the revision's own history page, the query the Commits page reads too
+ * (revision data, cached).
  */
 export function usePageRef(server: string, repo: string, rev: string, branch: string | null, following: boolean): { state: RefState; number: number | undefined } {
   const visit = useVisit();
   const lookup = useResolvedBranch(server, repo, branch ?? "", visit, needsHeadLookup(branch, following));
   const state = refState(rev, branch, { resolved: lookup.data }, following);
-  const history = useHistory(server, repo, rev, null, state.kind !== "branch" && !lookup.isLoading);
+  const history = useHistory(server, repo, rev, null, !following);
   const first = history.data?.revisions[0];
   return { state, number: first?.revision === rev ? first.number : undefined };
 }
