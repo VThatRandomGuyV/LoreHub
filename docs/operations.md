@@ -16,11 +16,12 @@ Tunnel + Access with per-repository grants is a separate follow-up within item 4
 |---|---|---|
 | Checkout (read-only to the services) | `/opt/lorehub/app` | root, 0755 |
 | Node 22.x (22.23.5 tested) | `/opt/lorehub/node` | root, 0755 |
+| API configuration directory | `/etc/lorehub` | root, 0711 (the runner's user reads `lore-ca.pem` by name, lists nothing) |
 | API configuration | `/etc/lorehub/lorehub.config.json` | root:lorehub, 0640 |
 | API's Lore token | `/etc/lorehub/lore.token` | lorehub, 0600 |
 | Private CA of the Lore server (public) | `/etc/lorehub/lore-ca.pem` | root, 0644 |
 | API state: job store, browser clones, admin token, reports | `/var/lib/lorehub/{data,reports}` | lorehub, 0700 |
-| Runner configuration and tokens | `/etc/lorehub-runner/{runner.config.json,runner.token,lore.token}` | lorehub-runner, 0600 (directory 0700) |
+| Runner configuration and tokens | `/etc/lorehub-runner/{runner.config.json,runner.token,lore.token}` | directory root:lorehub-runner 0750; configuration root:lorehub-runner 0640; tokens lorehub-runner 0600 |
 | Runner work root | `/var/lib/lorehub-runner/work` | lorehub-runner, 0700 |
 | Issuer private key | `/etc/lore-issuer/issuer-key.pem` | root, 0600 |
 | Issuer public keys | `/etc/lore-issuer/public/` | root, 0755 |
