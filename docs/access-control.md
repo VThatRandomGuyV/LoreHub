@@ -133,32 +133,84 @@ Community users get the same read-only routes and nothing more: no jobs, no admi
 Running an actual community deployment is a separate decision and is not authorized by this
 document (D031).
 
-## Setting up Cloudflare (owner, not yet done)
+## Setting up Cloudflare
 
-These steps follow Cloudflare's documented model. They have **not** been carried out or
-verified against a real Cloudflare account. The tests use synthetic tokens from their own key
-pair.
+These steps follow Cloudflare's documentation (checked 2026-12-07; dashboard menus move, so
+follow the names rather than the exact paths). They need the owner's Cloudflare and Google
+accounts and root on the host, and have **not yet been carried out**. What has been verified is
+listed under [Verification](#verification).
 
-1. **Zero Trust → Settings → Authentication:** add Google as a login method.
-2. **Access → Applications:** add a self-hosted application for the LoreHub hostname, with a
-   policy that allows only the team (for example, a list of emails). Note the application's
-   **AUD tag** and the **team domain**.
-3. **Tunnel:** run `cloudflared` on the LoreHub host with an ingress rule to the browser listener
-   only:
+**Before you start:** a domain on Cloudflare (the tunnel publishes a hostname under it), a
+Cloudflare Zero Trust organization (its **team name** gives the team domain
+`https://<team>.cloudflareaccess.com`), and a check that the plan's terms cover this use.
+
+1. **Google sign-in.**
+   - In Google Cloud Console: create a project, configure the OAuth consent screen (audience
+     External), then create an OAuth client of type **Web application** with authorized
+     JavaScript origin `https://<team>.cloudflareaccess.com` and authorized redirect URI
+     `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`. Copy the client id and
+     secret.
+   - In Zero Trust → Integrations → Identity providers → Add new → Google: paste the client id
+     (the "App ID" field) and the secret, save, and use **Test**.
+2. **Access application.** Zero Trust → Access → Applications → Add → **Self-hosted**, for the
+   hostname LoreHub will have (for example `lorehub.<your domain>`). Identity provider: Google
+   only. Policy: **Allow** only the team, for example an explicit list of emails. Do not add a
+   Bypass or "Everyone" rule. Note the **Application Audience (AUD) Tag** (the application's
+   settings).
+3. **Tunnel.** Networks → Tunnels → Create a tunnel (cloudflared) → choose Debian/Ubuntu and run
+   the install command the dashboard shows on the LoreHub host (it installs `cloudflared` as a
+   systemd service holding the tunnel token; it is a credential: root-only). Then add one
+   **published application** route:
+   - hostname: the Access application's hostname;
+   - service: `http://127.0.0.1:4300` (the browser listener, nothing else);
+   - additional settings → HTTP → **HTTP Host Header**: `127.0.0.1:4300` (the API answers only
+     its loopback Host);
+   - additional settings → Access → **Protect with Access**: on, with the team name and the AUD
+     tag. `cloudflared` then refuses requests without a valid Access token before they reach the
+     host's port: a second check in front of the API's own.
+
+   Never route the runner (4301) or admin (4302) ports, the Lore ports or SSH through the tunnel,
+   and add no other hostname for this tunnel. A locally managed tunnel's `config.yml` has the
+   same settings:
    ```yaml
    ingress:
      - hostname: lorehub.example.com
        service: http://127.0.0.1:4300
        originRequest:
-         httpHostHeader: 127.0.0.1:4300   # the API answers only its loopback Host
+         httpHostHeader: 127.0.0.1:4300
+         access:
+           required: true
+           teamName: <team>
+           audTag: [<AUD tag>]
      - service: http_status:404
    ```
-   Never route the runner (4301) or admin (4302) ports through the tunnel.
-4. Set `auth` to `cloudflare-access` with the team domain and AUD tag, then restart the API. The
-   API's unit allows outbound IPv4 and IPv6, which the key fetch needs.
-5. Check that the configured ingress can't be bypassed before real use (D031). Every LoreHub
-   listener still binds loopback, and a request without a valid token is 401 even from the
-   host itself.
+4. **LoreHub.** Set `auth` to
+   `{ "mode": "cloudflare-access", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>", "community": false }`
+   and restart the API. Its unit allows the outbound HTTPS the key fetch needs.
+5. **First sign-in and grants.** Each person opens the hostname, signs in with Google, and sees
+   an empty LoreHub (recorded, no access). The administrator then grants repositories
+   ([Admin operations](#admin-operations)). Give no grants to anyone you have not checked.
+6. **Check the ingress before anyone else uses it** (below).
+
+### Checking that the origin cannot be bypassed
+
+Run these after step 4, before granting anyone but yourself. Expected results in brackets.
+
+| # | Where | Check |
+|---|---|---|
+| 1 | host | `ss -ltnp` shows 4300, 4301 and 4302 on `127.0.0.1` only [no `0.0.0.0` or LAN address] |
+| 2 | another machine on the LAN | `curl -m 5 http://<host LAN address>:4300/api/health` [connection refused] |
+| 3 | host | `curl -s http://127.0.0.1:4300/api/servers` [401 `unauthenticated`]; also with `-H 'Cf-Access-Authenticated-User-Email: you@…'` [401] |
+| 4 | outside, private window | `https://lorehub.<domain>/` [Cloudflare sign-in page, never LoreHub without signing in]; `curl -sI https://lorehub.<domain>/api/servers` [a redirect to `<team>.cloudflareaccess.com`, not a LoreHub answer] |
+| 5 | outside, signed in as yourself | `/api/me` shows the issuer `https://<team>.cloudflareaccess.com` and your Cloudflare subject; the repository list shows only what you were granted |
+| 6 | outside, signed in as a second Google account allowed by the policy but without grants | an empty list; a direct `/api/repos/<server>/<repo>/tree/<rev>` URL copied from the first account [404 `repository_not_found` or `unknown_server`] |
+| 7 | outside, a Google account the policy does not allow | Cloudflare refuses it; LoreHub never sees the request |
+| 8 | host | revoke the second account's grant: its next request [404]; `journalctl -u lorehub-api` shows the grant and revoke lines and no token |
+| 9 | Zero Trust | the tunnel has exactly one route; no Access application or policy uses Bypass for this hostname |
+
+Checks 5 and 6 are the live proof of the API's token verification against Cloudflare's published
+keys (signature, issuer, audience, expiry); everything before them was verified with a stand-in
+issuer only.
 
 ## Backup and restore
 
@@ -167,11 +219,39 @@ online backup (`scripts/ops/backup.sh`, `lorehub-jobs backup`) copies them, and 
 restore (`scripts/ops/restore.sh`) brings them back. There is nothing extra to back up. See
 [operations.md](operations.md#backup-and-restore).
 
+## Verification
+
+**Target host, stand-in issuer (2026-12-07, main 39cee8a, Ubuntu, Node 22.23.5).** An isolated
+second API (its own state directory and loopback ports, no runner, no discovery) in
+`cloudflare-access` mode, reading the live Lore server's existing test repositories with the
+API's read token. The team domain was a name that cannot resolve; a scratch preload sent only
+that origin's key fetch to a loopback https stand-in serving an RS256 key set, so jose's
+verification, the key fetch over TLS and everything after it ran as in production. 37 of 37
+checks passed:
+- identity: no token, the email header alone, another key's signature, wrong audience, wrong
+  issuer, expired, and the web app without a token are all 401; a valid token is the principal;
+- private by default: a new principal sees no servers and no repositories;
+- an explicit grant shows that repository only, with tree, blob and history readable;
+- the ungranted repository is 404 on every direct route (repository, branches, resolve, history,
+  revision, tree, blob, report, processing by id), as for a principal with no grants;
+- roles: an Access token is refused on the admin and runner listeners, the admin token on the
+  browser and runner listeners and as an Access header; the browser listener has no admin or
+  job routes;
+- a repository marked community stays private while `auth.community` is false;
+- a revoked grant refuses the same, still valid token on its next request;
+- the Lore service token does not appear in the API's log.
+
+Grants survive the existing `backup.sh` → `restore.sh` path (checked in the restored job store).
+
+**Not yet verified:** a real Cloudflare team (its published keys and token claims), the tunnel,
+the `httpHostHeader` rewrite, `cloudflared`'s Access check, and the bypass checks above. They
+need the owner's accounts.
+
 ## Limitations and risks
 
-- **Not verified with a real Cloudflare account.** Token verification is tested with a synthetic
-  issuer that has its own RS256 keys and Access-shaped claims. The live key fetch from
-  `cloudflareaccess.com`, the tunnel, and the `httpHostHeader` rewrite are unverified.
+- **Not yet verified with a real Cloudflare account** (see [Verification](#verification)). The
+  live key fetch from `cloudflareaccess.com`, real Access tokens, the tunnel and the
+  `httpHostHeader` rewrite are unverified until the checks above are run.
 - **Token lifetime.** An Access token stays valid until it expires, even after the person is
   removed from the Access policy. To cut access at once, revoke the LoreHub grant, which is
   checked on every request.
