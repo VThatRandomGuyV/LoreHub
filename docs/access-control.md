@@ -59,11 +59,11 @@ after the existing loopback and Host checks:
 |---|---|
 | `GET /api/servers` | Only servers where the principal can read at least one repository. |
 | `GET /api/servers/{s}/repositories` | Filtered to readable repositories. A server with none answers like an unconfigured one (404 `unknown_server`). |
-| `GET /api/repos/{s}/{repo}`, `/branches`, `/resolve`, `/history/{rev}`, `/revisions/{rev}`, `/tree/{rev}`, `/blob/{rev}` | Before anything of the repository is read: the id its name maps to (lore-client's name map; no clone is touched) must be readable. After the read: the id the answer carries must be readable too. If the name came to mean another repository during the read, nothing is sent. An unreadable repository answers exactly like a missing one (404 `repository_not_found`, same message). |
+| `GET /api/repos/{s}/{repo}`, `/branches`, `/resolve`, `/history/{rev}`, `/revisions/{rev}`, `/tree/{rev}`, `/blob/{rev}` | The route hands lore-client a guard. lore-client calls it with every repository id it resolves the name to, the id of a retry included (when a name turns out to belong to another repository), **before** that repository's clone is opened or made. A refused id ends the operation at once, so nothing of that repository is read and none of its errors (sizes, counts, branch or path existence) reach the answer (F078). After the read, the id the answer carries is checked again (defence in depth). An unreadable repository answers exactly like a missing one (404 `repository_not_found`, same message). |
 | `GET /api/repos/{s}/{repo}/revisions/{rev}/report` | Authorized by the repository id the lookup itself resolved, **before** the job store, the report store or the report cache is read. A cached report is never served without that check. |
 | `GET /api/repos/{s}/{repo}/revisions/{rev}/processing?repositoryId=` | The given repository id must be readable before the job store is read. |
 | `GET /api/me` | The principal itself (issuer, subject, email), or `principal: null` in development mode. |
-| `GET /api/health` | Any authenticated principal (Lore call counts only). |
+| `GET /api/health` | Any authenticated principal: `{ "ok": true }` only (F079). The instance's Lore call counts appear only in development mode, and always in the admin listener's `status` (`loreCalls`). |
 
 Nothing on the browser listener starts, changes or cancels a job, whoever asks. Jobs come from
 discovery and from the admin listener.
@@ -91,7 +91,11 @@ name.
   it:** new id, no grants.
 - **Server URL changed in the configuration:** new server key, so the old grants no longer
   apply. Grant again.
-- **Revocation** deletes the grant. The next request is refused.
+- **Revocation** deletes the grant. The next request is refused, unless the repository is
+  also a community repository and community visibility is on: that access is independent of
+  grants. To cut it, unmark the repository (`access community ... off`) or turn
+  `auth.community` off. To cut a person off entirely, also remove them from the Access policy
+  (their current token stays valid until it expires).
 
 ### Admin operations
 
@@ -174,14 +178,14 @@ restore (`scripts/ops/restore.sh`) brings them back. There is nothing extra to b
 - **Subject stability.** Principals are keyed by Cloudflare's `sub`. If Cloudflare issues a new
   subject (for example, after the user is removed and added again), the old grants don't carry
   over. Grant again.
-- **A read of another repository can happen before it is refused.** If a repository's name comes
-  to mean another repository between the check and the read, lore-client may clone and read
-  that repository. The answer is then refused and nothing of it is sent.
+- **A clone of a replacement may be fetched, never read.** Lore clones by name. If a name is
+  re-pointed at another repository after lore-client resolved its id, but before the clone is
+  made, Lore fetches the replacement. The existing identity check then refuses that clone and
+  deletes it, and the guard refuses the retry's id before anything is opened or read. A clone
+  that already exists is never opened for an id the guard refused.
 - **Timing.** An unreadable repository and a missing one give the same answer, but they may take
   different times (a missing name refreshes the repository list). That could reveal whether a
   name exists.
-- **`/api/health`** shows Lore call counts to any signed-in principal, including one with no
-  grants.
 - **No groups, roles or audit trail** beyond the grant and revoke log lines. The administrator is
   whoever can use the admin token on the host.
 - **Development mode** is guarded only by the configuration, a start-up warning and the loopback

@@ -95,7 +95,12 @@ export interface TreeEntry { name: string; path: string; kind: EntryKind; size: 
 /** Directories first, then by name. */
 export interface TreeListing { repositoryId: string; revision: string; path: string; entries: TreeEntry[] }
 
-export interface Health { ok: true; loreCallsRunning: number; loreCallsQueued: number; timedOutStillRunning: number }
+/**
+ * `GET /api/health`: liveness. The instance's Lore activity (the three counts) only in development
+ * mode; with sign-in, a person gets `{ ok: true }` alone (item 4, F079). The admin listener's
+ * status reports the counts in every mode.
+ */
+export interface Health { ok: true; loreCallsRunning?: number; loreCallsQueued?: number; timedOutStillRunning?: number }
 
 /**
  * `GET /api/me` (item 4): who the API takes the request to be from. `principal` is the verified

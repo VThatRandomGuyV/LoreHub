@@ -426,7 +426,7 @@ Every admin route needs `Authorization: Bearer <admin.token>`. The admin CLI tal
 | `POST /admin/v1/jobs` `{ server, repository, revision }` | Enqueue. The repository id comes from a fresh Lore listing, the baseline from `browser.revision`. A changed identity answers 409 `identity_changed`. 201 new, 200 existing (T2). |
 | `GET /admin/v1/jobs?state&limit`, `GET /admin/v1/jobs/:id` | Jobs; one job with its attempts and history (never token hashes). |
 | `POST /admin/v1/jobs/:id/cancel`, `/retry`, `/replace` | Lifecycle requests. Replace of an invalid report: 409 `report_invalid` **[4a]**. |
-| `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics; `supervisedRunner` (below). |
+| `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics; `supervisedRunner` (below); `loreCalls` (the browser's Lore operations running, queued and timed out, item 4). |
 | `POST /admin/v1/runners` `{ name, servers, repositories? }` | Adds a runner. Its token is in the answer, once. |
 | `GET /admin/v1/runners`, `POST /admin/v1/runners/:name/revoke` | List, revoke. |
 | `GET /admin/v1/access`, `POST /admin/v1/access/grant`, `/revoke`, `/community` | Item 4: principals and repository grants, community marks ([access-control.md](access-control.md)). |

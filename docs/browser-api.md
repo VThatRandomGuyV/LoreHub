@@ -107,7 +107,7 @@ parameter may be given once.
 
 | Endpoint | Response (`@lorehub/api-types`) |
 |---|---|
-| `GET /health` | `Health`: Lore operations running, queued, and timed out but still running |
+| `GET /health` | `Health`: `{ ok: true }`; in development mode also Lore operations running, queued, and timed out but still running (with sign-in these are on the admin status only, F079) |
 | `GET /servers` | `ServerSummary[]` |
 | `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name |
 | `GET /repos/{server}/{repo}` | `RepositoryDetail` |

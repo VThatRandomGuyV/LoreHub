@@ -568,3 +568,48 @@ test("a clone creation outlives its requester's timeout: it completes, the slot 
   assert.equal(branches[0].name, "main");
   assert.equal(clones, 1, "the completed clone is reused");
 });
+
+// F078 (item 4): the API's authorization runs on every id an operation resolves a name to.
+const onlyA = (seen: string[]) => (id: string) => {
+  seen.push(id);
+  if (id !== ID_A) throw new BrowseError("repository_not_found", "repository not found");
+};
+
+test("F078: a guard refusing the id a retry resolves to ends the operation before the replacement is cloned or read", async t => {
+  let current: FakeRepo = { ...staleListRepo(), id: ID_A };
+  let listedId = ID_A;
+  const cloned: string[] = [];
+  const { browser, fake } = setup(t, {
+    repo: () => current,
+    lister: async () => [{ id: listedId, name: "game" }],
+    cloner: async (_url, path) => { cloned.push(current.id); mkdirSync(path, { recursive: true }); return { repositoryId: current.id }; },
+    limits: { repositoryMapTtlMs: 60_000 },
+  });
+  const seen: string[] = [];
+  assert.equal((await browser.resolveBranch("local", "game", "main", onlyA(seen))).revision, h(5));
+  // The name now belongs to another repository; the existing clone and the name map are still ID_A's.
+  current = { id: ID_B, name: "game", remote: [branch("main", h(7))] };
+  listedId = ID_B;
+  fake.calls.length = 0;
+  await rejectsWith(browser.resolveBranch("local", "game", "main", onlyA(seen)), "repository_not_found");
+  assert.deepEqual(seen, [ID_A, ID_A, ID_B], "the retry's id was checked");
+  assert.deepEqual(cloned, [ID_A], "the replacement was never cloned");
+  assert.deepEqual(fake.calls.filter(c => c.startsWith("storage")), ["storage open", "storage close"], "only ID_A's clone was opened");
+});
+
+test("F078: an unauthorized id is refused before any clone or read, so its errors (here too_large with its size) never surface", async t => {
+  const cloned: string[] = [];
+  const { browser, fake } = setup(t, {
+    lister: async () => [{ id: ID_B, name: "game" }],
+    cloner: async (_url, path) => { cloned.push("game"); mkdirSync(path, { recursive: true }); return { repositoryId: ID_B }; },
+    limits: { maxTreeEntries: 1 },
+  });
+  const seen: string[] = [];
+  for (const read of [() => browser.tree("local", "game", h(3), "", onlyA(seen)), () => browser.blob("local", "game", h(3), "Content/big.bin", onlyA(seen))]) {
+    await assert.rejects(read(), (e: unknown) => e instanceof BrowseError && e.code === "repository_not_found" && e.message === "repository not found");
+  }
+  assert.deepEqual(seen, [ID_B, ID_B]);
+  assert.deepEqual([cloned, fake.calls], [[], []], "nothing cloned, opened or read");
+  // Without a guard (development mode), the same read answers as before.
+  await rejectsWith(browser.tree("local", "game", h(3)), "too_large");
+});

@@ -8,9 +8,10 @@
  *   loopback checks, every request (web app files and unknown routes too) is authenticated by
  *   `options.access`. In cloudflare-access mode, a request without a valid Access token is 401
  *   and nothing else runs. Each repository route then authorizes the repository by its id
- *   before it reads anything of it (an unreadable repository answers exactly like a missing one,
- *   and a server with nothing readable like an unknown one), and again by the id the answer was
- *   read from, so a name that comes to name another repository meanwhile returns nothing.
+ *   before it reads anything of it: lore-client calls the route's guard with every id it
+ *   resolves the name to, retries included, before opening that repository (F078). An unreadable
+ *   repository answers exactly like a missing one, and a server with nothing readable like an
+ *   unknown one. The answer's id is checked again after the read (defence in depth).
  *   Listings are filtered. Grants are read from the job store per request: revocation applies
  *   to the next one. Reports are authorized before the report cache is consulted.
  * - Loopback only. Every request, including unknown routes, must come from a
@@ -40,26 +41,28 @@ import type {
   ApiError, BranchList, BranchSummary, ErrorCode, Health, HistoryPage, Me, ProcessingLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader,
   RepositorySummary, ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
 } from "@lorehub/api-types";
-import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode } from "@lorehub/lore-client";
+import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode, type RepositoryGuard } from "@lorehub/lore-client";
 import { ACCESS_JWT_HEADER, AccessError, type Access, type Viewer } from "./access.ts";
 import type { ConfiguredServer } from "./config.ts";
 import { BROWSER_TIMEOUTS, serverFactory, type ListenerTimeouts } from "./http-server.ts";
 import type { ReportLookups } from "./reports.ts";
 import { resolveWebRequest, WEB_CSP, type WebApp } from "./web.ts";
 
-/** What the API needs from Lore. lore-client's LoreBrowser implements it. */
+/**
+ * What the API needs from Lore. lore-client's LoreBrowser implements it. `guard` (item 4, F078):
+ * called with every repository id the operation resolves the name to, retries included, before
+ * that repository is opened or read; its throw ends the operation.
+ */
 export interface RepositoryBrowser {
   stats(): { running: number; queued: number; timedOutStillRunning: number };
   repositories(server: string): Promise<RepositorySummary[]>;
-  /** The id a repository name maps to, without touching a clone (LoreBrowser). Without it, a listing is used. */
-  repositoryId?(server: string, name: string): Promise<string>;
-  repository(server: string, name: string): Promise<RepositoryDetail>;
-  branches(server: string, name: string): Promise<BranchList>;
-  resolveBranch(server: string, name: string, branch: string): Promise<ResolvedBranch>;
-  history(server: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number }): Promise<HistoryPage>;
-  revision(server: string, name: string, revision: string): Promise<RevisionDetail>;
-  tree(server: string, name: string, revision: string, path: string): Promise<TreeListing>;
-  blob(server: string, name: string, revision: string, path: string): Promise<{ repositoryId: string; size: number; bytes: Uint8Array }>;
+  repository(server: string, name: string, guard?: RepositoryGuard): Promise<RepositoryDetail>;
+  branches(server: string, name: string, guard?: RepositoryGuard): Promise<BranchList>;
+  resolveBranch(server: string, name: string, branch: string, guard?: RepositoryGuard): Promise<ResolvedBranch>;
+  history(server: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number }, guard?: RepositoryGuard): Promise<HistoryPage>;
+  revision(server: string, name: string, revision: string, guard?: RepositoryGuard): Promise<RevisionDetail>;
+  tree(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<TreeListing>;
+  blob(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<{ repositoryId: string; size: number; bytes: Uint8Array }>;
 }
 
 export interface ServerOptions {
@@ -191,8 +194,11 @@ export function rfc8187(name: string): string {
 
 // ---------------------------------------------------------------- server
 
-/** What an unreadable repository answers: the same as a missing one (lore-client's wording). */
-const NO_REPOSITORY = () => new HttpError("repository_not_found", "repository not found");
+/**
+ * What an unreadable repository answers: the same as a missing one (lore-client's code and
+ * wording). A BrowseError, so that it passes through lore-client unchanged when a guard throws it.
+ */
+const NO_REPOSITORY = () => new BrowseError("repository_not_found", "repository not found");
 /** What a server with nothing readable answers: the same as an unconfigured one. */
 const NO_SERVER = () => new HttpError("unknown_server", "no server is configured with this id");
 
@@ -234,28 +240,23 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (!viewer) throw new Error("a request reached a route without an identity"); // unreachable: the hook sets one or answers
     return viewer;
   };
-  const idOf = async (server: string, name: string): Promise<string> => {
-    if (browser.repositoryId) return browser.repositoryId(server, name);
-    const named = (await browser.repositories(server)).filter(r => r.name === name);
-    if (named.length !== 1) throw NO_REPOSITORY();
-    return named[0]!.id;
-  };
   /**
-   * Before a repository route reads anything of the repository: the id its name maps to must be
-   * readable. Returns that id (null: development mode, no check).
+   * For a repository route: refuses a server with nothing readable at once, and returns the guard
+   * lore-client calls with every id it resolves the name to (retries included) before it opens or
+   * reads that repository (F078). Undefined in development mode: no check.
    */
-  const authorize = async (req: FastifyRequest, server: string, name: string): Promise<string | null> => {
+  const authorize = (req: FastifyRequest, server: string): RepositoryGuard | undefined => {
     const viewer = viewerOf(req);
     const readable = access.readableIds(viewer, server);
-    if (readable === null) return null;
+    if (readable === null) return undefined;
     if (readable.size === 0) throw NO_SERVER();
-    const id = await idOf(server, name);
-    if (!readable.has(id)) throw NO_REPOSITORY();
-    return id;
+    return repositoryId => {
+      if (!access.canRead(viewer, server, repositoryId)) throw NO_REPOSITORY();
+    };
   };
-  /** After the read: the answer's repository id must be readable too (the name may name another repository by now). */
-  const answered = <T>(req: FastifyRequest, server: string, authorized: string | null, repositoryId: string, answer: T): T => {
-    if (authorized !== null && repositoryId !== authorized && !access.canRead(viewerOf(req), server, repositoryId)) throw NO_REPOSITORY();
+  /** After the read, as defence in depth: the id the answer came from must be readable too. */
+  const answered = <T>(guard: RepositoryGuard | undefined, repositoryId: string, answer: T): T => {
+    guard?.(repositoryId);
     return answer;
   };
 
@@ -286,7 +287,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return sendError(reply, "internal_error", "unexpected server error");
   });
 
-  app.get("/api/health", async (): Promise<Health> => {
+  // Liveness for a signed-in person; the instance's Lore activity only in development mode (F079).
+  // The admin listener's status carries it in every mode.
+  app.get("/api/health", async (req): Promise<Health> => {
+    if (viewerOf(req).kind !== "development") return { ok: true };
     const s = browser.stats();
     return { ok: true, loreCallsRunning: s.running, loreCallsQueued: s.queued, timedOutStillRunning: s.timedOutStillRunning };
   });
@@ -311,24 +315,24 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/api/repos/:server/:repo", async (req): Promise<RepositoryDetail> => {
     const { server, repo } = params(req);
-    const id = await authorize(req, server, repo);
-    const detail = await browser.repository(server, repo);
-    return answered(req, server, id, detail.id, detail);
+    const guard = authorize(req, server);
+    const detail = await browser.repository(server, repo, guard);
+    return answered(guard, detail.id, detail);
   });
 
   app.get("/api/repos/:server/:repo/branches", async (req): Promise<BranchList> => {
     const { server, repo } = params(req);
-    const id = await authorize(req, server, repo);
-    const list = await browser.branches(server, repo);
-    return answered(req, server, id, list.repositoryId, list);
+    const guard = authorize(req, server);
+    const list = await browser.branches(server, repo, guard);
+    return answered(guard, list.repositoryId, list);
   });
 
   app.get("/api/repos/:server/:repo/resolve", async (req): Promise<ResolvedBranch> => {
     const branch = stringParam(query(req).branch, "branch");
     const { server, repo } = params(req);
-    const id = await authorize(req, server, repo);
-    const resolved = await browser.resolveBranch(server, repo, branch);
-    return answered(req, server, id, resolved.repositoryId, resolved);
+    const guard = authorize(req, server);
+    const resolved = await browser.resolveBranch(server, repo, branch, guard);
+    return answered(guard, resolved.repositoryId, resolved);
   });
 
   app.get("/api/repos/:server/:repo/history/:rev", async (req): Promise<HistoryPage> => {
@@ -337,17 +341,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const cursor = cursorValue === undefined ? null : hashParam(cursorValue, "cursor");
     const limit = limitQuery(query(req).limit);
     const { server, repo } = params(req);
-    const id = await authorize(req, server, repo);
-    const page = await browser.history(server, repo, rev, { cursor, limit });
-    return answered(req, server, id, page.repositoryId, page);
+    const guard = authorize(req, server);
+    const page = await browser.history(server, repo, rev, { cursor, limit }, guard);
+    return answered(guard, page.repositoryId, page);
   });
 
   app.get("/api/repos/:server/:repo/revisions/:rev", async (req): Promise<RevisionDetail> => {
     const rev = hashParam(params(req).rev, "revision");
     const { server, repo } = params(req);
-    const id = await authorize(req, server, repo);
-    const detail = await browser.revision(server, repo, rev);
-    return answered(req, server, id, detail.repositoryId, detail);
+    const guard = authorize(req, server);
+    const detail = await browser.revision(server, repo, rev, guard);
+    return answered(guard, detail.repositoryId, detail);
   });
 
   const reports = options.reports ?? null;
@@ -387,18 +391,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const rev = hashParam(params(req).rev, "revision");
     const path = pathQuery(query(req).path, true);
     const { server, repo } = params(req);
-    const id = await authorize(req, server, repo);
-    const listing = await browser.tree(server, repo, rev, path);
-    return answered(req, server, id, listing.repositoryId, listing);
+    const guard = authorize(req, server);
+    const listing = await browser.tree(server, repo, rev, path, guard);
+    return answered(guard, listing.repositoryId, listing);
   });
 
   app.get("/api/repos/:server/:repo/blob/:rev", async (req, reply) => {
     const rev = hashParam(params(req).rev, "revision");
     const path = pathQuery(query(req).path, false);
     const { server, repo } = params(req);
-    const id = await authorize(req, server, repo);
-    const read = await browser.blob(server, repo, rev, path);
-    const blob = answered(req, server, id, read.repositoryId, read);
+    const guard = authorize(req, server);
+    const read = await browser.blob(server, repo, rev, path, guard);
+    const blob = answered(guard, read.repositoryId, read);
     // Repository content is untrusted: never let a browser interpret it.
     reply.header("content-security-policy", "default-src 'none'; sandbox");
     reply.header("content-disposition", `attachment; filename*=${rfc8187(fileName(path))}`);

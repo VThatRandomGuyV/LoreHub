@@ -14,6 +14,10 @@ test("human, admin and runner credentials stay separate; an admin grant and its 
   const browse = (path: string, headers: Record<string, string>) => call(h.api.url, "GET", path, { headers });
   const page = `/api/repos/local/game/revisions/${REV}`;
 
+  // The instance's Lore activity is for the admin (F079), not on a person's health.
+  assert.deepEqual((await browse("/api/health", human)).body, { ok: true });
+  assert.deepEqual(Object.keys((await h.admin.status()).loreCalls).sort(), ["queued", "running", "timedOutStillRunning"]);
+
   // Alice signs in once: recorded, with no access.
   assert.equal((await browse("/api/me", human)).body.principal.subject, "alice");
   assert.equal((await browse(page, human)).status, 404);

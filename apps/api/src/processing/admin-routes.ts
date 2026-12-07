@@ -34,7 +34,7 @@ const SERVER_KEY = /^[0-9a-f]{16}$/;
 export interface AdminListenerOptions {
   port: number;
   /** Resolves repositories and revisions for enqueue (the API's LoreBrowser). */
-  browser: Pick<RepositoryBrowser, "repositories" | "revision">;
+  browser: Pick<RepositoryBrowser, "repositories" | "revision" | "stats">;
   logger?: FastifyServerOptions["logger"];
   timeouts?: ListenerTimeouts;
   /**
@@ -228,6 +228,8 @@ export function buildAdminListener(processing: Processing, options: AdminListene
       spool: { files: spoolFiles, bytes: spoolBytes },
       supervisedRunner: options.supervisedRunner ? supervisedRunnerHealth(options.supervisedRunnerName ?? "supervised", options.supervisedRunner()) : null,
       discovery: options.discovery ? options.discovery() : null,
+      // The browser's Lore activity (item 4, F079: no longer on the browser listener's health with sign-in).
+      loreCalls: (({ running, queued, timedOutStillRunning }) => ({ running, queued, timedOutStillRunning }))(options.browser.stats()),
       ...processing.stats(),
     });
   });

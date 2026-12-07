@@ -7,7 +7,8 @@ import { join } from "node:path";
 import type { InjectOptions } from "fastify";
 import { FakeClock } from "@lorehub/jobs";
 import { SqliteJobStore } from "@lorehub/jobs-sqlite";
-import { BrowseError, serverKey } from "@lorehub/lore-client";
+import { BrowseError, serverKey, type RepositoryGuard } from "@lorehub/lore-client";
+import { errors, type JWTVerifyGetKey } from "jose";
 import { Access } from "../src/access.ts";
 import type { AuthConfig } from "../src/config.ts";
 import type { RepositoryBrowser } from "../src/server.ts";
@@ -20,7 +21,11 @@ const SECRET = { server: SERVER, repositoryId: OTHER_ID, repositoryName: "secret
 const ALICE = { issuer: TEAM_DOMAIN, subject: "alice" };
 const BOB = { issuer: TEAM_DOMAIN, subject: "bob" };
 
-/** A fake Lore with repositories by name; `answerId` makes every answer claim another repository id. */
+/**
+ * A fake Lore with repositories by name. Like LoreBrowser, each read calls the route's guard with
+ * the id the name resolves to before reading (the real resolver's retries are tested in
+ * lore-client's browse.test.ts, F078). `answerId` makes every answer claim another repository id.
+ */
 function fakeLore() {
   const names = new Map([["game", ID], ["secret", OTHER_ID]]);
   const state = { names, reads: [] as string[], answerId: null as string | null };
@@ -29,33 +34,33 @@ function fakeLore() {
     if (!id) throw new BrowseError("repository_not_found", "repository not found");
     return id;
   };
-  const read = (op: string, name: string) => {
+  const read = (op: string, name: string, guard?: RepositoryGuard) => {
+    guard?.(idFor(name));
     state.reads.push(`${op} ${name}`);
     return state.answerId ?? idFor(name);
   };
   const browser: RepositoryBrowser = {
     stats: () => ({ running: 0, queued: 0, timedOutStillRunning: 0 }),
     repositories: async server => [...names].map(([name, id]) => ({ server, name, id })),
-    repositoryId: async (_server, name) => idFor(name),
-    repository: async (server, name) => ({ server, name, id: read("repository", name), description: "", defaultBranch: "main", createdAt: null }),
-    branches: async (_s, name) => ({ repositoryId: read("branches", name), branches: [] }),
-    resolveBranch: async (_s, name, branch) => ({ repositoryId: read("resolve", name), branch, revision: REV }),
-    history: async (_s, name, anchor) => ({ repositoryId: read("history", name), anchor, revisions: [], nextCursor: null }),
-    revision: async (_s, name, revision) => ({
-      revision, number: 1, parents: [], message: "m", timestamp: 0, author: null, repositoryId: read("revision", name), base: null, changes: [], warnings: [], incomplete: false,
+    repository: async (server, name, guard) => ({ server, name, id: read("repository", name, guard), description: "", defaultBranch: "main", createdAt: null }),
+    branches: async (_s, name, guard) => ({ repositoryId: read("branches", name, guard), branches: [] }),
+    resolveBranch: async (_s, name, branch, guard) => ({ repositoryId: read("resolve", name, guard), branch, revision: REV }),
+    history: async (_s, name, anchor, _page, guard) => ({ repositoryId: read("history", name, guard), anchor, revisions: [], nextCursor: null }),
+    revision: async (_s, name, revision, guard) => ({
+      revision, number: 1, parents: [], message: "m", timestamp: 0, author: null, repositoryId: read("revision", name, guard), base: null, changes: [], warnings: [], incomplete: false,
     }),
-    tree: async (_s, name, revision, path) => ({ repositoryId: read("tree", name), revision, path, entries: [] }),
-    blob: async (_s, name) => ({ repositoryId: read("blob", name), size: 6, bytes: Buffer.from("SECRET") }),
+    tree: async (_s, name, revision, path, guard) => ({ repositoryId: read("tree", name, guard), revision, path, entries: [] }),
+    blob: async (_s, name, _r, _p, guard) => ({ repositoryId: read("blob", name, guard), size: 6, bytes: Buffer.from("SECRET") }),
   };
   return { browser, state };
 }
 
-async function world(t: { after(fn: () => unknown): void }, auth: Partial<Extract<AuthConfig, { mode: "cloudflare-access" }>> = {}) {
+async function world(t: { after(fn: () => unknown): void }, auth: Partial<Extract<AuthConfig, { mode: "cloudflare-access" }>> = {}, keys?: JWTVerifyGetKey) {
   const issuer: TestIssuer = await testIssuer();
   const lore = fakeLore();
   const holder: { store?: SqliteJobStore } = {};
   const access = new Access({ mode: "cloudflare-access", teamDomain: TEAM_DOMAIN, audience: AUDIENCE, community: false, ...auth }, {
-    serverKeys: new Map([["local", SERVER]]), store: () => holder.store!, keys: issuer.keys,
+    serverKeys: new Map([["local", SERVER]]), store: () => holder.store!, keys: keys ?? issuer.keys,
   });
   const h = setup(t, { browser: lore.browser, access, processingStatus: () => null });
   const store = new SqliteJobStore({ path: join(h.dir, "jobs.db"), clock: new FakeClock(Date.now()) });
@@ -106,7 +111,7 @@ test("a valid identity without grants is recorded with no access and sees nothin
   assert.deepEqual(me.json(), { mode: "cloudflare-access", principal: { issuer: TEAM_DOMAIN, subject: "bob", email: "bob@example.com" } });
   assert.deepEqual(w.store.principals().map(p => [p.subject, p.grants.length]), [["bob", 0]]);
   assert.deepEqual((await w.get("/api/servers", w.bob)).json(), []);
-  assert.equal((await w.get("/api/health", w.bob)).statusCode, 200);
+  assert.deepEqual((await w.get("/api/health", w.bob)).json(), { ok: true }, "liveness only: no instance-wide Lore activity (F079)");
   for (const url of ["/api/servers/local/repositories", ...repositoryRoutes("game"), `/api/repos/local/game/revisions/${REV}/processing?repositoryId=${ID}`]) {
     const r = await w.get(url, w.bob);
     assert.equal(r.statusCode, 404, url);
@@ -192,5 +197,33 @@ test("development mode needs no token and reads everything (explicitly configure
   assert.deepEqual(me.json(), { mode: "development", principal: null });
   for (const url of repositoryRoutes("secret").filter(u => !u.endsWith("/report"))) {
     assert.equal((await h.app.inject({ method: "GET", url, headers: { host: `127.0.0.1:${PORT}` } })).statusCode, 200, url);
+  }
+});
+
+test("F079: a signed-in person's health is liveness only, granted or not; development mode keeps the Lore counts", async t => {
+  const w = await world(t);
+  w.store.grantRepository(ALICE, GAME);
+  for (const token of [w.alice, w.bob]) assert.deepEqual((await w.get("/api/health", token)).json(), { ok: true });
+  const dev = setup(t, { browser: fakeLore().browser, access: new Access({ mode: "development" }, { serverKeys: new Map([["local", SERVER]]), store: () => { throw new Error("no store"); } }) });
+  const health = await dev.app.inject({ method: "GET", url: "/api/health", headers: { host: `127.0.0.1:${PORT}` } });
+  assert.deepEqual(health.json(), { ok: true, loreCallsRunning: 0, loreCallsQueued: 0, timedOutStillRunning: 0 });
+});
+
+test("the identity provider's keys unavailable (network failure, timeout): 503, nothing read, no principal recorded", async t => {
+  const failures: Array<[string, () => Error]> = [
+    ["network", () => new TypeError("fetch failed")],
+    ["timeout", () => new errors.JWKSTimeout()],
+    ["bad key set", () => new errors.JWKSInvalid("not a key set")],
+  ];
+  for (const [what, failure] of failures) {
+    const w = await world(t, {}, async () => { throw failure(); });
+    w.store.grantRepository(ALICE, GAME);
+    for (const url of ["/api/servers", "/", ...repositoryRoutes("game")]) {
+      const r = await w.get(url, w.alice);
+      assert.equal(r.statusCode, 503, `${what}: ${url}`);
+      assert.deepEqual([r.json().error.code, r.headers["retry-after"]], ["identity_unavailable", "1"], what);
+    }
+    assert.deepEqual(w.lore.state.reads, [], `${what}: nothing read`);
+    assert.deepEqual(w.store.principals().map(p => p.lastSeenAt), [null], `${what}: no principal recorded`);
   }
 });
