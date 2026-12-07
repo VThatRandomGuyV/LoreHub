@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-06 local · Merged baseline: `cb78ebc` (PR #25). Open PR #26 `22abc5f` at inspection.
+Last reviewed: 2026-12-06 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `980aca0` at inspection.
 
 ## Active architecture and scope — 2026-12-06
 
@@ -180,3 +180,6 @@ Accept attempt-scoped signals, conservative non-revivable lease, claim-send mono
 ## PR #23 — Third architecture review (2026-12-06)
 
 Accept F060 best-effort forced-stop verification for Profile A private sandbox: retained observed identities, three-way observations, stopped-state confirmation and bounded iterative discovery, signal error accounting, held on uncertainty, Windows successful taskkill plus runner exit, parent pipe closure on held, no automatic lock removal. Not atomic process containment: prior escaped children and read-to-signal races remain disclosed; use Profile B separate user/systemd cgroup for operational Linux. No generalized containment framework or new services required. F057 application receipt/definitive rejection clarification preserves API ownership and conservative lease. All prior Stage 4b architecture corrections accepted; no later-stage authorization.
+
+## PR #29 — Semantic differ follow-up (2026-12-06)
+Main 6dcd66b includes merged pilot #26 (2295905), UI fixes #27 (1e8d675) and Primer/tree #28 (6dcd66b). #29 head 980aca0 is confined to differ and docs; no topology, API ownership or runner change. FText custom-version gate and unsupported status fit existing boundaries. Preserve GUID identity and explicit uncertainty in class defaults; F069–F071 require local corrections. No new infrastructure or operational authorization.

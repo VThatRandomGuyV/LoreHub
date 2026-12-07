@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-06 local · Merged baseline: `cb78ebc` (PR #25). Open PR #26 `22abc5f` at inspection.
+Last reviewed: 2026-12-06 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `980aca0` at inspection.
 
 ## Active debt triage — 2026-12-06
 
@@ -184,3 +184,6 @@ F058/F059/F061/F062 resolved at source/test level; F060 open residual verificati
 ## PR #23 — Third review (2026-12-06)
 
 F058–F062 resolved at source/test level for agreed sandbox scope; F060 residual closed, retained best-effort process discovery limitations (prior escaped descendants, non-atomic /proc and read-to-signal identity race, hidepid restrictions, Windows OS job object dependency, no /proc held). Profile B native systemd cgroup validation remains before operational use. Held runner admin status, compiled test seams, admin pagination, freePort race and cold lookup A35.7 remain. PD-10 download budget absent; recommend owner defer only to before target gate. Existing Lore ENOTEMPTY live test remains (one failure); separate bounded test cleanup retry and diagnostics recommended. Criterion7 EBUSY corrected; monitor. Windows A35.4 x3 +25% remains, historical unclean workstation measurements not repeated; no thresholds relaxed. Revised live sandbox small 9-file partial report only; no auth/TLS, large assets, native target hardware or independent repo test/CI. Minor coverage debt combined definitive malformed response after deadline; existing classifier and deadline tests remain.
+
+## PR #29 — Active semantic debt (2026-12-06)
+F069–F071 open: array lifecycle wording, GUID-safe default matching under name reuse, unknown bool inference. FText gate and format refusal improve pilot coverage as reported but branch unmerged. Remaining: real fixtures absent from clean checkout (T006), RigVM, opaque histories/native types, pin-name rewiring noise, unverified 5.4/5.5/5.7, numeric/string zero inference, flattened formatted text equality (type/history collisions). F066/F067 follow-up merged #27; F068 correction merged #28 per merge metadata. D030 exception remains; operational debt unchanged. Do not expand #29 into broad parser/UI work.
