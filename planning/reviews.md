@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-12-06 local. Merged baseline: main `a30ece0` (PR #23). Open PR #24 `95a76f8` at inspection. Historical entries describe state at review time.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-06 local. Merged baseline: main `a30ece0` (PR #23). Open PR #24 `21a8cbb` at inspection. Historical entries describe state at review time.
+
+## PR #24 — Third review and proof-of-concept policy (2026-12-06)
+
+Main a30ece0 unchanged; sole open #24 head 21a8cbb, mergeable; one corrective commit since 95a76f8, six changed files, limited to polling, focused tests/helpers and docs. **Recommend owner merge Stage 5; no further changes, test runs or review round requested.** F063 resolved: monotonic sequence separate from current request, per-request controller, response guards, performance.now elapsed time, overall/error deadline checks before accepting answers. New regression releases old request while new request pending and checks state, timer and lookup count; both active/terminal cases. F064/F065 unchanged and resolved. No new material findings. Decision 19 reasonable; recommend acceptance of all disclosed decisions. No architecture expansion.
+
+Implementer reports exact head 34/34 focused tests, web 116/116, typecheck/build pass, normal Windows Node 22.23.5 full suite 1052 pass/0 fail/32 skip; four WSL2 configurations run before policy change, zero reported failures, not required. Disclosed one unidentified parallel web failure (three reruns passed) and four node failures due to concurrent web build replacing artifacts (clean rerun); no need for repeated validation, avoid concurrent build/test artifact mutation. Prior port race remains debt, no product change warranted. No independently run tests; CI status evidence: 0 workflow runs and 0 combined statuses returned. Prior live/performance evidence remains from earlier head; no claim of actual Ubuntu deployment. No formal GitHub review, merge or deployment performed.
+
+Owner explicitly approved D028 strict debugging stop rules: targeted test reruns only, no routine platform matrix, no repeat green-run proofs, no hypothetical test expansion, report/stop at 30 minutes for nonessential testing. Owner clarified private proof of concept and six-to-eight-hour daily test loops. Next assignment after owner merge: Stage 7a automatic local revision discovery; no remote work yet. No scratch push, criterion 28, real-data or deployment authorization inferred.
 
 ## Current review reconciliation and policy reset (2026-12-06)
 

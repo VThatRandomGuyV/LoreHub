@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-06 local · Merged baseline: `a30ece0` (PR #23). Open PR #24 `95a76f8` at inspection.
+Last reviewed: 2026-12-06 local · Merged baseline: `a30ece0` (PR #23). Open PR #24 `21a8cbb` at inspection.
 
 ## Active architecture and scope — 2026-12-06
 
@@ -16,7 +16,7 @@ Browser -> LoreHub API -> SQLite jobs + filesystem reports
            isolated worker -> independent semantic differ
 ```
 
-Main a30ece0 includes local runner Stage 4b; Stage 5 is open in #24. One primary host, one runner; optional second machine without changing storage ownership. SQLite/file reports remain sufficient until real use demonstrates otherwise. No rewrite just because previous testing was excessive.
+Main a30ece0 includes local runner Stage 4b; Stage 5 is open in #24 at 21a8cbb, review complete, awaiting owner merge. Ubuntu is the intended deployment platform; Windows is a development environment, not a promised deployment target. No enterprise availability or recovery SLA; ordinary retry and safe manual intervention are acceptable. One primary host, one runner; optional second machine without changing storage ownership. SQLite/file reports remain sufficient until real use demonstrates otherwise. No rewrite just because previous testing was excessive.
 
 Preserve original Lore read-only access, correct immutable identities/baselines, explicit unsupported/partial results, durable API-owned jobs and fenced publication, safe replacement, bounded heavy work outside interactive requests, ordinary restart/retry, scoped credentials and private listeners. Before real use retain least privilege, authenticated Lore, protected UI/admin access, verified TLS on network-facing connections, host resource limits and backup/restore. Profile A remains sandbox-only; use separate service user/OS containment for operation.
 

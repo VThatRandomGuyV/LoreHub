@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-06 local · Merged baseline: `a30ece0` (PR #23). Open PR #24 `95a76f8` at inspection.
+Last reviewed: 2026-12-06 local · Merged baseline: `a30ece0` (PR #23). Open PR #24 `21a8cbb` at inspection.
 
 ## Active roadmap — small-team MVP reset (2026-12-06)
 
@@ -7,14 +7,14 @@ This section supersedes conflicting historical sequence and verification gates b
 
 | Order | Work | Minimum acceptance | Estimated focused implementation sessions |
 |---|---|---|---|
-| 1 | Finish Stage 5 / PR #24 | Correct reused polling request ID; one regression, relevant web checks, one normal full suite before owner merge. F064/F065 resolved at source level. No new matrix or load benchmark. | 1 |
+| 1 | Stage 5 / PR #24 — review complete, awaiting owner merge | F063–F065 resolved at source/test level on 21a8cbb; relevant web checks and normal full suite reported green. No additional test run or correction requested. | 0 implementation sessions remaining |
 | 2 | Stage 7a: local automatic discovery, BEFORE Stage 6 | Configured repo/branch scope, supported Lore SDK reads, bounded periodic discovery if no suitable event mechanism, immutable revision/baseline keys and existing deduplication; detect multiple pushes between scans within documented scope; no silent loss at scan limit; ordinary restart/retry and repository ID changes safe. Demonstrate owner-authorized scratch push -> queue -> runner -> readable report without manual generation; duplicate scan and ordinary failure/restart. No historical backfill, new broker or generic webhook service. | 2–3 |
 | 3 | Private single-host sandbox pilot | Run on intended Linux host with approved nonprivate Unreal assets; verify real readable diffs, ordinary restart/retry and browsing during one job. Fix demonstrated correctness/usability/resource problems only. No real project data yet. | 1–2 |
 | 4 | Minimal operational readiness / first real team use | PD-10 download budget; reasonable host memory/disk/concurrency limits, separate service user and containment; least-privilege authenticated Lore, protected UI/admin/runner access, TLS on network-facing connections, backup/restore and representative target-host smoke. No public deployment. | 1–2 |
 | 5 | Stage 6: optional second-host runner | Existing protocol over authenticated TLS with scoped/revocable runner credential and runner-local Lore credentials. One remote job and ordinary disconnect/reconnect or lease retry; verify browsing remains usable. Document service setup. No new scheduler, HA or distributed DB. | 1–2 |
 | 6 | Stage 7b and polish | Backfill, retention automation, advanced reconciliation, previews, packaging and wider parser support as actual use warrants. | Unscheduled |
 
-Forecast: local automatic workflow in 3–4 focused sessions including #24; private sandbox pilot in 4–6; first real team use in 5–8; optional second host in 6–10 cumulative sessions. At one session per active development day, roughly 1–2 working weeks through the optional runner. Estimates depend on developer availability, SDK behavior and access to host/credentials, not commitments. No new milestone assigned automatically. Stage labels are historical identifiers, not a mandatory order. Stage 7a before Stage 6 replaces PD-14's remaining sequence. Local automatic processing is the first functional MVP; optional remote processing is not its prerequisite.
+Forecast after owner merges #24: local automatic workflow in 2–3 focused sessions; private sandbox pilot in 3–5; first real team use in 4–7; optional second host in 5–9 cumulative sessions. At one session per active development day, roughly 1–2 working weeks through the optional runner. D028's 30-minute routine test/debug stop rule now applies. This is a private proof of concept, not a commercial release; prioritize the demo workflow. Estimates depend on developer availability, SDK behavior and access to host/credentials, not commitments. No new milestone assigned automatically. Stage labels are historical identifiers, not a mandatory order. Stage 7a before Stage 6 replaces PD-14's remaining sequence. Local automatic processing is the first functional MVP; optional remote processing is not its prerequisite.
 
 Use §17 discovery outline only as a starting point; verify upstream capabilities, do not invent webhooks. Prefer existing store, API and runner; bounded history traversal needs a continuation/checkpoint or equivalent to avoid silently missing revisions. No speculative redesign.
 
