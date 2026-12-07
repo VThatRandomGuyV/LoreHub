@@ -313,8 +313,21 @@ export function groupWarnings(warnings: string[]): WarningGroup[] {
   return [...groups.values()].map(g => ({ message: g.message, objects: g.objects.size, sides: [...g.sides].sort((a, b) => (a === "before" ? -1 : b === "before" ? 1 : 0)) }));
 }
 
-/** All change events of a report, for its headline. */
-export const totalEvents = (r: RevisionReport): number => r.files.reduce((n, f) => n + (f.semantic?.eventCount ?? 0), 0);
+/**
+ * The headline's counts: change events of the entries used for this revision's changed paths,
+ * and how many of those files have any. Unmatched and disagreeing entries are not used, and
+ * files without events (not compared, added, unchanged) are not counted as changed.
+ */
+export function usedChanges(r: Extract<Reconciled, { state: "available" }>, changes: ChangedPath[]): { events: number; files: number } {
+  let events = 0, files = 0;
+  for (const c of changes) {
+    const e = r.entry(c);
+    const n = e.state === "matched" ? e.file.semantic?.eventCount ?? 0 : 0;
+    events += n;
+    if (n > 0) files++;
+  }
+  return { events, files };
+}
 
 // ---------------------------------------------------------------- text diffs
 

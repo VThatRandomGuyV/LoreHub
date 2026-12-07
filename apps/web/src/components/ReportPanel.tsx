@@ -11,7 +11,7 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, totalEvents, type Reconciled } from "../lib/report.ts";
+import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, usedChanges, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
@@ -217,13 +217,13 @@ function AvailableReport({ reconciled, detail, action }: { reconciled: Available
   const { report, unmatched, disagreeing, absent } = reconciled;
   const { processor } = report;
   const mismatched = unmatched.length + disagreeing.length + absent.length > 0;
-  const changes = totalEvents(report);
+  const changes = usedChanges(reconciled, detail.changes);
   return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-2 text-base">
-            <span className="font-medium">{changes > 0 ? `${plural(changes, "change")} in ${plural(report.files.length, "file")}` : plural(report.files.length, "file")}</span>
+            <span className="font-medium">{changes.events > 0 ? `${plural(changes.events, "change")} in ${plural(changes.files, "file")}` : "No changes listed"}</span>
             {report.status === "partial" && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-950">Partial</span>}
           </p>
           {report.files.length > 0 && <p className="mt-0.5 text-muted">{coverageParts(report.coverage).join(" · ")}</p>}

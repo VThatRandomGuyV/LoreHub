@@ -18,7 +18,7 @@ import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading } from "../
 import { TextDiffToggle } from "../components/TextDiff.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
-import { ABSENT, DISAGREES, entryKey, outcome, reconcile, type Reconciled } from "../lib/report.ts";
+import { ABSENT, DISAGREES, entryKey, outcome, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
 import { useEntry, useIdentityAgreement, useReport, useRevision } from "../queries.ts";
@@ -134,7 +134,8 @@ function ChangeBox({ server, repo, branch, detail, change, reconciled }: {
   const matched = available && entry?.state === "matched" ? entry.file : null;
   const label2 = matched ? outcome(matched) : entry?.state === "absent" ? ABSENT : entry?.state === "disagrees" ? DISAGREES : null;
   const details = matched !== null && hasDetails(matched);
-  const textDiff = !BINARY.test(change.path);
+  // Same condition as TextDiffToggle: an addition, removal or unchanged relocation has nothing to compare.
+  const textDiff = !BINARY.test(change.path) && textDiffSides(change, detail.base, detail.revision) !== null;
   const body = details || textDiff;
   return (
     <li className="mb-4 rounded-md border border-line">
