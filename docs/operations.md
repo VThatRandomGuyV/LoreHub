@@ -279,9 +279,32 @@ include the Lore server's data, configuration or keys.
    all of this passes;
 4. moves the current `jobs.db` (with `-wal` and `-shm`) and `reports/` into a new, uniquely
    named `pre-restore-<time>-<random>` directory, then renames the staged files in;
-5. if step 4 fails, puts the originals back. If even that fails, it says where they are.
+5. if step 4 fails, puts the originals back. If even that fails, it keeps everything and stops
+   (below).
 
-Delete the `pre-restore-…` directory once the restore is confirmed. Then start the API. Start-up recovery ends every lease the backup held, and reconciliation
+Delete the `pre-restore-…` directory once the restore is confirmed. Then start the API.
+
+**If the restore says the originals "could not all be put back"**, the state directory is
+inconsistent. The restore keeps three things, and the message names them:
+- the `pre-restore-…` rollback directory, with the originals it could not put back;
+- the `.restore-staging-…` directory, with the checked backup;
+- the data directory's lock, `data/lorehub.lock`, so the API (and another restore) refuses to
+  start.
+
+To recover, as `lorehub`:
+1. Fix the cause the message names (a full disk, permissions, something in the way).
+2. Move the originals back by hand: `data/jobs.db` with its `-wal` and `-shm` (always
+   together), and `reports/`. First move whatever of the backup was already put in place into
+   the staging directory.
+3. Check the result before going on:
+   - `data/` and `reports/` are as they were;
+   - `lorehub-jobs backup --db data/jobs.db --out <scratch file>` succeeds (it checks
+     integrity and schema without changing the store).
+4. Only then delete `data/lorehub.lock`. Then either run the restore again or start the API.
+   Delete the staging directory once you no longer need it.
+
+Never delete the lock to "get the API going" before step 3: it would start on a mixed job store
+and report store. Start-up recovery ends every lease the backup held, and reconciliation
 repairs differences between the job store and the report store. A cancellation committed after
 the backup was taken is lost (docs/jobs-sqlite.md).
 

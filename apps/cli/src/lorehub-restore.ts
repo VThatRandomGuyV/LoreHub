@@ -21,7 +21,9 @@
  *      uniquely named rollback directory (`pre-restore-<UTC time>-<random>`, created
  *      exclusively), then renames the staged files into place. Renames only: one filesystem.
  *   5. On any failure in 4, puts the originals back and removes what was installed. If even
- *      that fails, the error names the rollback directory, which still holds them.
+ *      that fails (F077), it keeps the staging directory, the rollback directory and the lock,
+ *      and the error names all three: the API cannot start until an operator has repaired the
+ *      state and deleted the lock by hand.
  *
  * The rollback directory is kept on success (delete it once the restore is confirmed). Start
  * the API afterwards: start-up recovery (R0) ends every lease the backup held and
@@ -193,6 +195,10 @@ export function restoreState(options: RestoreOptions): RestoreResult {
   } catch (e) {
     throw new RestoreError(`refused: the data directory is in use. ${(e as Error).message}`);
   }
+  // F077: set when the originals could not all be put back. The state is then inconsistent, so
+  // the staging directory, the rollback directory and the lock are all kept: no API can start on
+  // it until an operator has repaired it and removed the lock by hand (docs/operations.md).
+  let incomplete = false;
   try {
     if (POSIX) chmodSync(dataDir, 0o700);
 
@@ -255,7 +261,11 @@ export function restoreState(options: RestoreOptions): RestoreResult {
           try { renameSync(join(rollback!, f), join(state, f)); } catch (u) { problems.push(`could not put back ${f}: ${(u as Error).message}`); }
         }
         if (problems.length) {
-          throw new RestoreError(`the restore failed (${(e as Error).message}) and the originals could not all be put back: ${problems.join("; ")}. They are in ${rollback}; the staged backup is in ${staging}. Do not start the API until this is repaired.`);
+          incomplete = true;
+          throw new RestoreError(`the restore failed (${(e as Error).message}) and the originals could not all be put back: ${problems.join("; ")}. `
+            + `The originals still missing are in ${rollback}; the staged backup is in ${staging}. Both are kept, and so is the data directory's lock `
+            + `(${join(dataDir, "lorehub.lock")}), so the API cannot start. Put the originals back by hand, check them, then delete the lock `
+            + `(docs/operations.md, "Backup and restore").`);
         }
         if (rollback) rmSync(rollback, { recursive: true, force: true });
         throw new RestoreError(`the restore failed and nothing was changed (the originals are back in place): ${(e as Error).message}`);
@@ -266,10 +276,10 @@ export function restoreState(options: RestoreOptions): RestoreResult {
       publisherNote(state, dataDir, log);
       return { rollback, jobs: counts.jobs, reportFiles };
     } finally {
-      rmSync(staging, { recursive: true, force: true });
+      if (!incomplete) rmSync(staging, { recursive: true, force: true });
     }
   } finally {
-    lock.release();
+    if (!incomplete) lock.release();
   }
 }
 

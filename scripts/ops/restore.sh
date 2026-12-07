@@ -7,7 +7,9 @@
 #   - it stages and checks the backup (checksums, job store integrity and schema, archive
 #     members) before it touches anything current;
 #   - it moves the current job store and report store into a new pre-restore-<time>-<random>
-#     directory, and puts them back if the restore fails.
+#     directory, and puts them back if the restore fails. If even that fails, it keeps the
+#     rollback directory, the staging directory and the lock, so the API cannot start until an
+#     operator has repaired the state by hand (docs/operations.md, "Backup and restore").
 # Then start the API: start-up recovery (R0) ends every lease the backup held, and
 # reconciliation repairs job/report drift.
 #

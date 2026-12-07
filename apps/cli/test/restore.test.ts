@@ -99,6 +99,31 @@ test("F075: while the data directory's lock is held (a running API, or a stale l
   }
 });
 
+test("F077: when the originals cannot all be put back, the staging and rollback directories and the lock are kept; the lock can't be taken again", t => {
+  const { backup, target } = setup(t);
+  // The swap fails after the originals were moved aside, and something now occupies reports/,
+  // so putting the original report store back fails too.
+  const blockRollback = () => {
+    mkdirSync(join(target, "reports"));
+    writeFileSync(join(target, "reports", "in-the-way"), "x");
+    throw new Error("injected");
+  };
+  assert.throws(
+    () => restoreState({ backup, state: target, log: () => {}, afterMoveAside: blockRollback }),
+    (e: Error) => e instanceof RestoreError && /could not all be put back/.test(e.message) && /lorehub\.lock/.test(e.message),
+  );
+  const names = readdirSync(target);
+  const rollback = names.find(n => n.startsWith("pre-restore-"));
+  const staging = names.find(n => n.startsWith(".restore-staging-"));
+  assert.ok(rollback, "the rollback directory is kept");
+  assert.deepEqual(readdirSync(join(target, rollback, "reports", "shard")), ["original.json"], "it still holds the original report store");
+  assert.ok(staging, "the staging directory is kept");
+  assert.ok(existsSync(join(target, staging, "data", "jobs.db")), "it still holds the staged job store");
+  assert.ok(existsSync(join(target, "data", "lorehub.lock")), "the lock is kept");
+  assert.throws(() => DataDirLock.acquire(join(target, "data")), /lorehub\.lock|in use|held/i, "an API cannot take the data directory");
+  assert.throws(() => restoreState({ backup, state: target, log: () => {} }), (e: Error) => e instanceof RestoreError && /in use/.test(e.message), "nor can another restore");
+});
+
 test("F075: a failure after the originals were moved aside puts them back; a damaged backup or a wrong directory is refused first", t => {
   const { root, backup, target } = setup(t);
   const before = snapshot(target);
