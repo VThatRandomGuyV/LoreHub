@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-06 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `980aca0` at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `e0f1b93` at inspection.
 
 ## Active roadmap — small-team MVP reset (2026-12-06)
 
@@ -9,7 +9,7 @@ This section supersedes conflicting historical sequence and verification gates b
 |---|---|---|---|
 | 1 | Stage 5 / PR #24 — merged | F063–F065 resolved; merged edb7cbc. | Complete |
 | 2 | Stage 7a: local automatic discovery — merged in #25 (cb78ebc) | Configured repo/branch scope, supported Lore SDK reads, bounded periodic discovery if no suitable event mechanism, immutable revision/baseline keys and existing deduplication; detect multiple pushes between scans within documented scope; no silent loss at scan limit; ordinary restart/retry and repository ID changes safe. Demonstrate owner-authorized scratch push -> queue -> runner -> readable report without manual generation; duplicate scan and ordinary failure/restart. No historical backfill, new broker or generic webhook service. | 2–3 |
-| 3 | Private single-host sandbox pilot — merged #26; parser follow-up #29 open | 5/5 jobs on target Linux; real partial Blueprint/Blackboard diffs, restart/retry and browsing under load demonstrated by implementer. Minor UI findings F066/F067. No real project data yet. | Pilot complete; F069–F071 open |
+| 3 | Private single-host sandbox pilot — merged #26; parser follow-up #29 open | 5/5 jobs on target Linux; real partial Blueprint/Blackboard diffs, restart/retry and browsing under load demonstrated by implementer. Minor UI findings F066/F067. No real project data yet. | Pilot complete; F072 open |
 | 4 | Minimal operational readiness / first real team use | PD-10 download budget; reasonable host memory/disk/concurrency limits, separate service user and containment; least-privilege authenticated Lore, protected UI/admin/runner access, TLS on network-facing connections, backup/restore and representative target-host smoke. No public deployment. | 1–2 |
 | 5 | Stage 6: optional second-host runner | Existing protocol over authenticated TLS with scoped/revocable runner credential and runner-local Lore credentials. One remote job and ordinary disconnect/reconnect or lease retry; verify browsing remains usable. Document service setup. No new scheduler, HA or distributed DB. | 1–2 |
 | 6 | Stage 7b and polish | Backfill, retention automation, advanced reconciliation, previews, packaging and wider parser support as actual use warrants. | Unscheduled |
@@ -20,7 +20,7 @@ Use §17 discovery outline only as a starting point; verify upstream capabilitie
 
 Owner must authorize each implementation assignment and merge. This policy alone does not authorize scratch pushes, criterion 28, persistent-server upgrade, real-data access, external exposure or deployment. Obtain authorization for scratch validation and report blockers; fake-only tests are not live integration evidence.
 
-Current recommendation: correct PR #29 findings F069–F071 before merge, then item 4 before real team use. #26–#28 merged; optional remote runner remains later. No new assignment or merge authorized.
+Current recommendation: correct PR #29 finding F072 before merge (F069–F071 resolved), then item 4 before real team use. #26–#28 merged; optional remote runner remains later. No new assignment or merge authorized.
 
 This is a reviewer-maintained working plan, not release documentation. See architecture.md, decisions.md, technical-debt.md and reviews.md. The owner approves scope and decisions. Implementation agents read but do not edit this branch.
 
@@ -177,3 +177,6 @@ Head `905766d`, main `fe15a9a`. F058–F062 all technically resolved within Stag
 
 ## PR #29 — Current gate (2026-12-06)
 Pilot #26 merged; #27 UI corrections and #28 Primer/tree merged. #29 parser/product follow-up open, changes requested F069–F071. Correct locally, targeted tests/typecheck under D028; no new feature assignment. After owner acceptance/merge, minimal operational readiness before real project use remains next recommendation; remote host optional later. No pilot report replacement, real-data use or deployment authorized.
+
+## PR #29 — Second review gate (2026-12-07)
+F069–F071 resolved at e0f1b93; only F072 remains: preserve root CDO decode-error guard. One focused test and typecheck, no repeated full-suite gate. After owner acceptance/merge, minimal operational readiness remains next proposed assignment. No new milestone authorized.

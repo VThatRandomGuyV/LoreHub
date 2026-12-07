@@ -1,5 +1,5 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-06 (local).
+Last reviewed: 2026-12-07 (local).
 
 ## Owner-directed small-team delivery policy (2026-12-06)
 
@@ -187,3 +187,6 @@ Recommend owner acceptance of decisions 1–43, including 36–43: conservative 
 
 ## PR #29 — Decision recommendations (2026-12-06)
 Recommend accepting disclosed decisions 1 (known format refusal unsupported), 2 (saved FText pattern/arguments rather than rendered text), 5 (Gender opaque), 6 (bool range check), 7 (additive fields) in principle; 3 (zero-value inference) only where justified, retain unknown otherwise; 4 (rename continuity) only by GUID with collision/replacement handling. F069–F071 require correction. Owner retains decision authority. #26 merged with reported D030 exception; #27 headline wording merged; #28 owner design direction reported and Primer/tree merged. No new owner approval inferred.
+
+## PR #29 — Second-review recommendations (2026-12-07)
+Recommend accepting unknown-origin wording/omitted unknown event side and conservative ambiguous-name fallback; GUID-based rename continuity now correct. Earlier decisions 1,2,5–7 remain recommended. Zero-value inference for numeric/string values explicitly documented as inferred, not observed; recommend owner accept as a scoped limitation or later choose conservative wording; no additional merge blocker on this point under D028. F072 root CDO failed-object guard required. No owner acceptance, merge or next assignment inferred.

@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-06 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `980aca0` at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `e0f1b93` at inspection.
 
 ## Active architecture and scope — 2026-12-06
 
@@ -183,3 +183,6 @@ Accept F060 best-effort forced-stop verification for Profile A private sandbox: 
 
 ## PR #29 — Semantic differ follow-up (2026-12-06)
 Main 6dcd66b includes merged pilot #26 (2295905), UI fixes #27 (1e8d675) and Primer/tree #28 (6dcd66b). #29 head 980aca0 is confined to differ and docs; no topology, API ownership or runner change. FText custom-version gate and unsupported status fit existing boundaries. Preserve GUID identity and explicit uncertainty in class defaults; F069–F071 require local corrections. No new infrastructure or operational authorization.
+
+## PR #29 — Second review (2026-12-07)
+Head e0f1b93 resolves GUID-based own default identity, array lifecycle wording and unknown boolean inference (F069–F071). No topology or protocol change. F072: direct diffEntries call bypasses root failed-object guard for CDO defaults; restore existing fail-closed behavior locally. No architecture expansion.

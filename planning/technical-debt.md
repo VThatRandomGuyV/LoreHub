@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-06 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `980aca0` at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `e0f1b93` at inspection.
 
 ## Active debt triage — 2026-12-06
 
@@ -187,3 +187,6 @@ F058–F062 resolved at source/test level for agreed sandbox scope; F060 residua
 
 ## PR #29 — Active semantic debt (2026-12-06)
 F069–F071 open: array lifecycle wording, GUID-safe default matching under name reuse, unknown bool inference. FText gate and format refusal improve pilot coverage as reported but branch unmerged. Remaining: real fixtures absent from clean checkout (T006), RigVM, opaque histories/native types, pin-name rewiring noise, unverified 5.4/5.5/5.7, numeric/string zero inference, flattened formatted text equality (type/history collisions). F066/F067 follow-up merged #27; F068 correction merged #28 per merge metadata. D030 exception remains; operational debt unchanged. Do not expand #29 into broad parser/UI work.
+
+## PR #29 — Second review debt (2026-12-07)
+F069–F071 resolved at source/test level; F072 open: failed CDO defaults must be omitted from comparison rather than treated as unsaved properties. Numeric/string zero inference documented but not observed; owner decision/revisit as actual evidence warrants. Other parser/fixture/UI and operational debt unchanged. Do not broaden scope.
