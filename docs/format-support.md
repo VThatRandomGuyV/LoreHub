@@ -7,13 +7,17 @@ answers stop. Design notes and the snapshot schema are in
 
 ## Input files
 
-| Accepted | Refused (status `error`, with the reason) |
+| Accepted | Refused (status `unsupported`, with the side and the reason; exit code 3) |
 |---|---|
 | A single editor-saved `.uasset` package: header and export data in one file, properties written as tagged (versioned) properties. | **Cooked packages**: `PKG_FilterEditorOnly` set (editor-only data such as graphs is stripped), or `PKG_UnversionedProperties` set (properties have no tags). Split `.uasset`/`.uexp` files, `.pak` and IoStore (`.utoc`/`.ucas`) containers are cooked formats and are not read. |
 | `FileVersionUE5` from **1012** to **1018**. | Older than 1012: UE 5.3 and earlier use a different property-tag layout. Newer than 1018: not verified, so not decoded on a guess. |
 
 The range lives in `SUPPORTED_UE5_VERSIONS` (`packages/uasset-diff/src/uasset/package.ts`) and is
-checked before anything is decoded.
+checked before anything is decoded. A refused format is a known limit, not a failure: the result is
+`unsupported` with `reason` (e.g. "before: package format UE5 1004 (UE 5.0.2) is older than UE 5.4
+(1012) and not supported"), and `before`/`after` name the asset where the package tables do. Status
+`error` is kept for files that cannot be read at all (not a package, truncated, corrupt), or whose
+asset object fails to decode.
 
 ### Version assumptions
 
@@ -24,12 +28,14 @@ checked before anything is decoded.
 | 1008+ (`ADD_SOFTOBJECTPATH_LIST`): soft object paths in property data are int32 indices into the package's soft-path table. | Soft references | 5.8.4 |
 | 1010+ (`SCRIPT_SERIALIZATION_OFFSET`): exports record where their tagged properties end, so the native data after them can be found. | Graph-node pins; native data hashes | 5.8.4 |
 | Graph-node pins follow the properties in the `UEdGraphPin::SerializeAsOwningNode` layout of 5.8 (PinId, name, friendly name, source index, tooltip, direction, `FEdGraphPinType`, defaults, links, sub-pins, parent, pass-through, persistent GUID, bit field). | Nodes, pins, links (`packages/uasset-diff/src/uasset/pins.ts`) | Every node in the 5.8.4 samples parses to its last byte. |
-| A Base-history `FText` ends with an extra uint32 (0 in every sample). | Text properties | 5.8.4 |
+| `FText` (`FText::SerializeText`): uint32 flags, int8 history type, history data. A Base history (namespace, key, source string) ends with a DevNotes `FString` when the package's `FFortniteMainBranchObjectVersion` is `AddDevNotesToFText` (260) or later and editor-only data is kept; earlier packages have none. Layout and version gate from CUE4Parse's `FText.cs` and `FFortniteMainBranchObjectVersion.cs` (Apache-2.0; the enum's 261st entry, 260), confirmed on real assets. | Text properties, pin friendly names and default texts | 5.6.0 (FortniteMain 207, no DevNotes) and 5.8.4 (268, DevNotes) template Blueprints |
+| `NamedFormat` (1) and `OrderedFormat` (2) histories: a format-pattern `FText`, then the arguments (`TMap<FString, FFormatArgumentValue>` or `TArray<...>`; each an int8 type, then int64, uint64, float, double or `FText`). | Formatted texts, e.g. split-struct pin names on Enhanced Input nodes | 5.6.0 and 5.8.4 |
 | FName instance numbers are kept on exports, so `BlackboardKeyType_Bool_0` and `_1` are different objects. | Blackboard key identity | vendored parser patch, see `packages/uasset-diff/vendor/uassets/README.md` |
 
 Files from UE 5.4 to 5.7 fall in the accepted range and use the same
-property-tag format, but no sample from those versions has been tested.
-Treat their output as unverified.
+property-tag format. Epic's UE 5.6.0 template Blueprints (from the sandbox
+pilot) decode fully; no 5.4, 5.5 or 5.7 sample has been tested. Treat their
+output as unverified.
 
 ## Asset classes
 
@@ -58,7 +64,22 @@ Treat their output as unverified.
   links are reported only between nodes matched and decoded on both sides.
 - **Unparsed values are still compared.** A property the decoder can't read is
   kept as its byte hash (`$unparsed`), so a change to it is reported as
-  "changed (undecoded value)" and is never silently equal.
+  "changed (undecoded value)" and is never silently equal. A named field built
+  from one (a variable's category) shows "(undecoded)", never "(none)".
+- **Class defaults say what an unsaved value is.** A default saved on one side
+  only is the parent class value on the other side for a parent class
+  property, but the type's zero value for one of the Blueprint's own
+  variables ("Default set: Speed = 600 (was the zero value)"). A variable's
+  default is matched across versions by the variable's GUID, so it follows a
+  rename, a swap of two names or a rename onto a freed name. The default of a
+  variable added or removed in the same change (including one deleted and
+  recreated under the same name) is "Default added: X = v (new variable)" or
+  "Default removed: X (was v; variable removed)"; an element added to or
+  removed from an existing array variable is an ordinary change. If the
+  variables could not all be decoded, or a name can't be tied to one variable,
+  the unsaved side is left out and the text says so ("Default set: X = true
+  (previous value unknown)"), even for a bool. The zero value is observed for
+  bools and object references; for numbers and strings it is inferred.
 - **"No changes" is qualified when it has to be.** With status `partial`, the
   text is "Partial diff: no changes found, but ...". With status `unsupported`,
   the text says whether the bytes differ. Plain "No changes" means status `ok`:
@@ -96,9 +117,19 @@ Treat their output as unverified.
 - **Duplicated Blueprints share VarGuids.** Within one file this is handled
   (only self-context references follow a rename); across files nothing is
   matched.
-- **Not decoded, compared as opaque values:** `FText` histories other than None
-  and Base (e.g. string-table and formatted text), native data after the
-  properties of objects other than graph nodes.
+- **Not decoded, compared as opaque values:** `FText` histories other than
+  None, Base, NamedFormat and OrderedFormat (ArgumentFormat, AsNumber,
+  AsPercent, AsCurrency, AsDate, AsTime, AsDateTime, Transform,
+  StringTableEntry, TextGenerator), and Gender format arguments; native data
+  after the properties of objects other than graph nodes. A formatted text's
+  value is its pattern and arguments as saved, e.g. `{0} items [0=3]`, not the
+  text the editor would display (that depends on culture and format modifiers).
+- **Control Rig (RigVM) graphs are not read.** Their model objects (`RigVMLink`,
+  unit, variable and comment nodes) sit under a graph but are not `UEdGraphNode`s
+  with pins, so they fail as "pins: ..." and the result is `partial`.
+- **Pins are matched by name.** An engine resave that renames a pin (e.g. a
+  cast node's output after the class's display name changed) shows that pin's
+  links as rewired.
 - **Unverified layouts:** map-typed pins and variables (value-type layout from
   engine source, no sample), and every engine version other than 5.8.4.
 - **Text output is not a stable interface.** The change events and their JSON

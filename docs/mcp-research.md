@@ -259,7 +259,7 @@ references, so two classes with the same name in different packages differ.
 | Pin | direction + pin name, within its node. Not `PinId`: one pin got a new `PinId` between the two sample saves. | n/a |
 | Link | (node GUID, pin name) at both ends | n/a |
 | Blackboard key | key-type subobject name (e.g. `BlackboardKeyType_Bool_0`). A rename keeps it; a key deleted and re-added gets a new one (`_Object_1` → `_Object_2` in the `BB_Exp-ReplaceLast` experiment). | n/a. An earlier "same index and same `keyType`" fallback turned exactly that delete + add into a false rename, and no real rename ever needed it. |
-| Class default | property path on the CDO. Unreal saves a default only when it differs from the parent class's value, so a property can vanish when it's set back to match the parent. For a bool the new value is then known (the opposite of the old one); for other types it's reported as "reset to the parent class value". | n/a |
+| Class default | property path on the CDO. Unreal saves a default only when it differs from the value it is compared with, so a property can vanish when it's set back to that value. For a parent class property that value is the parent class's; for one of the Blueprint's own variables (the parent does not have the property) it is the type's zero value (false, 0, empty, None; structs are always saved). A variable's default is saved under the variable's name and matched across versions by the variable's GUID, so it follows a rename, and the default of a variable added or removed in the change is reported as added or removed (`variable` on the event), never as a parent class value. For a bool the unsaved value is known (the opposite of the saved one). | n/a |
 
 The diff matches by `id` only. A matched pair whose name differs is a
 **rename**. Only unmatched items are reported as added or removed. Links on
@@ -338,8 +338,8 @@ with their `text` rendering attached:
   `packages/uasset-diff/src/events.ts` (entity added/removed, rename, field change, property,
   pin, link).
 - `id` is the match key from §3, and `name` is the name after the change.
-- `graph`, `owner`, `field`, `before`/`after` and `inherited` appear where
-  they apply. Links have `from`/`to` endpoints; a rewire's `end` says which
+- `graph`, `owner`, `field`, `before`/`after`, `inherited` and (class
+  defaults) `variable` appear where they apply. Links have `from`/`to` endpoints; a rewire's `end` says which
   end moved and `before` is where it was.
 - Reference fields (class, parent, base class, enum, type) carry full object
   paths in `before`/`after`; the text shows short names unless that would

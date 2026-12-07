@@ -80,6 +80,22 @@ export interface PropertyEvent extends Base {
   before?: Value;
   after?: Value;
   inherited?: "before" | "after";
+  /**
+   * Class defaults only, set when the property is (or may be) one of this Blueprint's own
+   * variables rather than a property of the parent class:
+   * - "added" / "removed": the variable itself (matched by GUID) was added or removed in
+   *   this change. Only the variable's own default is op "added" / "removed" with this
+   *   origin; elements and members inside a default are ordinary changes.
+   * - "own": the variable exists on both sides (same GUID; its default is compared under
+   *   each side's name, so it follows a rename). It is not a parent class property: a side
+   *   where its value was not saved holds the type's zero value (false, 0, empty, None).
+   * - "unknown": the property can't be attributed (the variables could not all be decoded,
+   *   or its name belongs to a variable that can't be matched by GUID), so what an unsaved
+   *   side holds, or whether the property existed there, is not known. That side is left
+   *   out of the event (no `before` / `after`), even for a bool.
+   * Absent: a property declared by a parent class; an unsaved side holds the parent class value.
+   */
+  variable?: "added" | "removed" | "own" | "unknown";
 }
 
 export interface PinEvent extends Base {

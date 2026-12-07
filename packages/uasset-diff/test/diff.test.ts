@@ -8,6 +8,8 @@ import { compareSnapshots, diffFiles, formatText, snapshotFile } from "../src/fi
 import { diffEvents, diffSnapshots } from "../src/diff.ts";
 import { describe as describeEvent } from "../src/format.ts";
 import { checkFormat, SUPPORTED_UE5_VERSIONS } from "../src/uasset/package.ts";
+import { readText, textHasDevNotes, type DecodeContext } from "../src/uasset/props.ts";
+import { Cursor } from "../src/uasset/cursor.ts";
 import { uassetHandler } from "../src/handler.ts";
 import type { Component, GraphNode, Snapshot } from "../src/snapshot.ts";
 import type { Change, Kind } from "../src/events.ts";
@@ -135,6 +137,20 @@ sampleTest("experiment: renaming a variable is one line, not Get/Set node, pin a
   // Renamed in My Blueprint (F2). The Get and Set nodes' titles and value pins follow the
   // variable's name, and the editor also wrote the unset default as "0.000000".
   expectLines("BP_Exp", "RenameVar", ["Variable renamed: Health → HitPoints (float)"]);
+});
+
+sampleTest("pilot: UE 5.6 template resaved in 5.8 with a new variable is a complete diff", pair("BP_FirstPersonCharacter", "UE56"), () => {
+  // Before: Epic's template as shipped (UE 5.6, FText Base without DevNotes). After: resaved
+  // in 5.8.4 with a DoubleJump variable (default true), a Print String node and two movement
+  // defaults. The 5.6 side used to be partial ("unexpected data after FText Base history", text
+  // categories undecoded) and the new variable's default read "false → true (was the parent class value)".
+  expectLines("BP_FirstPersonCharacter", "UE56", [
+    "Variable added: DoubleJump (bool)",
+    "Node added: PrintString (EventGraph, 1 link)",
+    "Default set: CharacterMovement.JumpZVelocity = 500 (was the parent class value)",
+    "Default set: CharacterMovement.MaxWalkSpeed = 1000 (was the parent class value)",
+    "Default added: DoubleJump = true (new variable)",
+  ]);
 });
 
 sampleTest("experiment: a deleted and recreated variable is removed + added (new VarGuid)", pair("BP_Exp", "RecreateVar"), () => {
@@ -317,6 +333,82 @@ test("class defaults: only a vanished bool can be resolved; other types say pare
   });
 });
 
+test("class defaults of the Blueprint's own variables are never called parent class values", () => {
+  const v = (id: string, name: string, type: string) => ({ id, name, type, category: "", defaultValue: "" });
+  const a = blueprint({
+    variables: [v("V1", "Health", "float"), v("V2", "Old", "bool"), v("V3", "Gone", "int"), v("V6", "Flag", "bool")],
+    defaults: { Health: 100, Old: true, Gone: 5, Flag: true, JumpZVelocity: 420 },
+  });
+  const b = blueprint({
+    variables: [v("V1", "Health", "float"), v("V2", "Renamed", "bool"), v("V4", "DoubleJump", "bool"), v("V5", "Speed", "float"), v("V6", "Flag", "bool")],
+    defaults: { Renamed: true, DoubleJump: true, Speed: 600, JumpZVelocity: 500 },
+  });
+  const changes = diffSnapshots(a, b);
+  assert.deepEqual(texts({ changes }).filter(t => t.startsWith("Default")), [
+    "Default added: DoubleJump = true (new variable)",
+    "Default changed: Flag true → false",                   // own bool: false is not saved
+    "Default removed: Gone (was 5; variable removed)",
+    "Default reset to the zero value: Health (was 100)",
+    "Default changed: JumpZVelocity 420 → 500",              // a parent class property, saved on both sides
+    "Default added: Speed = 600 (new variable)",
+    // Renamed (was Old): the default moved with the rename and did not change, so no line.
+  ]);
+  assert.deepEqual(changes.find(c => c.name === "DoubleJump" && c.kind === "default"), {
+    op: "added", kind: "default", name: "DoubleJump", after: true, variable: "added", text: "Default added: DoubleJump = true (new variable)",
+  });
+});
+
+const variable = (id: string, name: string, type = "int") => ({ id, name, type, category: "", defaultValue: "" });
+
+test("F069: an element added to or removed from an existing array variable's default is not a variable lifecycle", () => {
+  const vars = [variable("V1", "Items", "array<int>"), variable("V2", "Spawns", "array<int>")];
+  const changes = diffSnapshots(
+    blueprint({ variables: vars, defaults: { Items: [1], Spawns: [5, 6] } }),
+    blueprint({ variables: vars, defaults: { Items: [1, 2], Spawns: [5] } }),
+  );
+  assert.deepEqual(texts({ changes }), ["Default added: Items[1] = 2", "Default removed: Spawns[1] (was 6)"]);
+  assert.deepEqual(changes.map(c => [c.op, (c as { variable?: string }).variable]), [["added", "own"], ["removed", "own"]]);
+});
+
+test("F070: class defaults follow the variable's GUID through occupied renames, name swaps and recreation", () => {
+  const a = blueprint({
+    variables: [variable("V1", "Health"), variable("V2", "HP"), variable("V3", "A"), variable("V4", "B"), variable("V5", "Ammo")],
+    defaults: { Health: 100, HP: 5, A: 1, B: 2, Ammo: 10 },
+  });
+  const b = blueprint({
+    // V1 renamed onto HP, which V2 gave up (V2 removed); V3 and V4 swapped names; Ammo deleted and recreated (new GUID).
+    variables: [variable("V1", "HP"), variable("V3", "B"), variable("V4", "A"), variable("V9", "Ammo")],
+    defaults: { HP: 100, B: 1, A: 2, Ammo: 30 },
+  });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }).filter(t => t.startsWith("Default")), [
+    "Default removed: Ammo (was 10; variable removed)",
+    "Default added: Ammo = 30 (new variable)",
+    "Default removed: HP (was 5; variable removed)",
+  ]);
+});
+
+test("F071: with variables not fully decoded, an unsaved side is not inferred, even for a bool", () => {
+  const a = blueprint({ defaults: { bOld: true } });
+  const b = blueprint({ defaults: { bFlag: true } });
+  b.incomplete = ["variables"];
+  const changes = diffSnapshots(a, b);
+  assert.deepEqual(changes, [
+    { op: "changed", kind: "default", name: "bFlag", after: true, inherited: "before", variable: "unknown",
+      text: "Default set: bFlag = true (previous value unknown)" },
+    { op: "changed", kind: "default", name: "bOld", before: true, inherited: "after", variable: "unknown",
+      text: "Default no longer saved: bOld (was true; new value unknown)" },
+  ]);
+});
+
+test("an undecoded variable category is shown as undecoded, not as no category", () => {
+  const undecoded = { $unparsed: "TextProperty", bytes: 46, hash: "80b22b20" };
+  const v = (category: string | typeof undecoded) => ({ id: "V1", name: "Target", type: "bool", category, defaultValue: "" });
+  assert.deepEqual(texts({ changes: diffSnapshots(blueprint({ variables: [v(undecoded)] }), blueprint({ variables: [v("Default")] })) }), [
+    "Variable Target: category (undecoded) → Default",
+  ]);
+  assert.deepEqual(diffSnapshots(blueprint({ variables: [v(undecoded)] }), blueprint({ variables: [v({ ...undecoded })] })), []);
+});
+
 test("component and graph renames, pin defaults and links", () => {
   const a = blueprint({
     components: [{ id: "C1", name: "Mesh", class: "StaticMeshComponent", parent: null }],
@@ -393,6 +485,16 @@ test("objects that failed to decode are left out, not reported as changed", () =
   const a = blueprint({ components: [component({ Speed: 1 })] });
   const b = blueprint({ components: [component({ $error: "bad tag" })] });
   b.errors.push("SightPerception_GEN_VARIABLE: bad tag");
+  const r = compareSnapshots(a, b, false);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(r.changes, []);
+});
+
+test("F072: a class default object that failed to decode is left out, not read as all defaults reset", () => {
+  const vars = [variable("V1", "Speed", "float")];
+  const a = blueprint({ variables: vars, defaults: { Speed: 600, bCanFly: true, JumpZVelocity: 500 } });
+  const b = blueprint({ variables: vars, defaults: { $error: "bad tag" } });
+  b.errors.push("Default__BP_Test_C: bad tag");
   const r = compareSnapshots(a, b, false);
   assert.equal(r.status, "partial");
   assert.deepEqual(r.changes, []);
@@ -578,14 +680,19 @@ test("only editor-saved, versioned packages in the verified version range are de
   assert.throws(() => checkFormat({ ...ok, packageFlags: 0x2000 }), /unversioned properties/);
 });
 
-sampleTest("a package newer than the verified format is status error, not a guess", BP, () => {
+sampleTest("a package outside the verified formats is status unsupported with the reason, not a guess or a read failure", BP, () => {
+  // Pilot: three UE 5.0 template assets were reported as "could not be read" (status error).
   const bytes = readFileSync(sample("BP_AIBaseController-Before.uasset"));
   bytes.writeInt32LE(SUPPORTED_UE5_VERSIONS.max + 1, 16); // FileVersionUE5 (after tag, legacy, UE3 and UE4 versions)
   const path = join(scratch, "newer.uasset");
   writeFileSync(path, bytes);
   const r = diffFiles(sample("BP_AIBaseController-Before.uasset"), path);
-  assert.equal(r.status, "error");
-  assert.match(r.error!, /^after: not a readable \.uasset \(package format UE5 1019 is newer than the newest verified format/);
+  assert.equal(r.status, "unsupported");
+  assert.deepEqual(r.changes, []);
+  assert.equal(r.identical, false);
+  assert.match(r.reason!, /^after: package format UE5 1019 \(UE 5\.8\.4\) is newer than the newest verified format/);
+  assert.equal(r.after?.class, "Blueprint"); // named from the package tables
+  assert.match(formatText(r)[0], /^Unsupported package format \(after: .*\): files differ, no readable diff$/);
 });
 
 // ── Full references ────────────────────────────────────────────────────────
@@ -663,4 +770,47 @@ test("uassetHandler reports unreadable content as status error, without throwing
   const out = await uassetHandler.diff(new TextEncoder().encode("not a package"), new TextEncoder().encode("nor this"), "x.uasset");
   assert.equal(out.status, "error");
   assert.match(out.summary[0], /^Error: before: not a readable \.uasset/);
+});
+
+// ── FText ──────────────────────────────────────────────────────────────────
+
+/** FText bytes, little-endian, as FText::SerializeText writes them. */
+const fstr = (s: string) => {
+  if (s === "") return [0, 0, 0, 0];
+  const b = Buffer.alloc(4 + s.length + 1);
+  b.writeInt32LE(s.length + 1, 0);
+  b.write(s, 4, "latin1");
+  return [...b];
+};
+const i32 = (n: number) => { const b = Buffer.alloc(4); b.writeInt32LE(n, 0); return [...b]; };
+const i64 = (n: number) => { const b = Buffer.alloc(8); b.writeBigInt64LE(BigInt(n), 0); return [...b]; };
+const base = (source: string, devNotes?: string) =>
+  [...i32(0), 0, ...fstr("ns"), ...fstr("KEY"), ...fstr(source), ...(devNotes === undefined ? [] : fstr(devNotes))];
+const textCtx = (textDevNotes: boolean): DecodeContext => ({ names: [], fileVersionUE5: 1018, ref: () => "None", softPaths: [], textDevNotes });
+const readAll = (bytes: number[], devNotes: boolean) => {
+  const c = new Cursor(new Uint8Array([...bytes, ...i32(77)]));
+  const text = readText(c, textCtx(devNotes));
+  assert.equal(c.pos, bytes.length, "the text ends exactly where the next field starts");
+  return text;
+};
+
+test("FText Base history has DevNotes only from FortniteMain AddDevNotesToFText (260, UE 5.8)", () => {
+  // Pilot: UE 5.6 texts have no DevNotes; reading one anyway gave "unexpected data after FText
+  // Base history" and lost the pins of 13 nodes. A 5.8 text with a non-empty note also failed.
+  assert.equal(readAll(base("Default"), false), "Default");
+  assert.equal(readAll(base("Default", ""), true), "Default");
+  assert.equal(readAll(base("Default", "note for translators"), true), "Default");
+  const fm = (version: number) => [{ name: "601D1886-AC644F84-AA16D3DE-0DEAC7D6", version }];
+  assert.deepEqual([textHasDevNotes(fm(207)), textHasDevNotes(fm(259)), textHasDevNotes(fm(260)), textHasDevNotes([])], [false, false, true, false]);
+});
+
+test("FText NamedFormat and OrderedFormat histories decode to their pattern and arguments; others stay undecoded", () => {
+  // As on an Enhanced Input node's split "Action Value X" pin (pilot: "FText history 1 not decoded").
+  const named = [...i32(0), 1, ...base("{PinDisplayName} {ProtoPinDisplayName}", ""), ...i32(2),
+    ...fstr("PinDisplayName"), 4, ...base("Action Value", ""), ...fstr("ProtoPinDisplayName"), 4, ...base("X", "")];
+  assert.equal(readAll(named, true), '{PinDisplayName} {ProtoPinDisplayName} [PinDisplayName="Action Value", ProtoPinDisplayName="X"]');
+  const ordered = [...i32(0), 2, ...base("{0} items"), ...i32(1), 0, ...i64(3)];
+  assert.equal(readAll(ordered, false), "{0} items [0=3]");
+  assert.throws(() => readAll([...i32(0), 3, ...base("x")], false), /FText history 3 not decoded/);
+  assert.throws(() => readAll([...i32(0), 2, ...base("{0}"), ...i32(1), 5, 0], false), /format argument type 5 not decoded/);
 });
