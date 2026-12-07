@@ -191,3 +191,22 @@ test("onProgress (stage 5): 0 of n before the first file, then once per processe
   assert.deepEqual(seen.at(-1), [0, 0]);
   await assert.rejects(buildCommitReport(input(files), [text], { onProgress: 1 as never }), TypeError);
 });
+
+test("PD-10: maxDownloadBytes stops reading a file whose sides don't fit, and later files that fit are still compared", async () => {
+  const a = [counted("a.txt", "aaaa"), counted("a.txt", "aaaa")]; // 8 bytes
+  const b = [counted("b.txt", "bbbbbbbb"), counted("b.txt", "bbbbbbbb")]; // 16 bytes: over what is left
+  const c = [counted("c.txt", "c"), counted("c.txt", "cc")]; // 3 bytes: fits
+  const r = await buildCommitReport(input([
+    modified("c.txt", c[0].version, c[1].version),
+    modified("b.txt", b[0].version, b[1].version),
+    modified("a.txt", a[0].version, a[1].version),
+  ]), [text], { maxDownloadBytes: 12 });
+  assert.deepEqual(outcome(r), [["a.txt", "diffed", null], ["b.txt", "error", "download_limit"], ["c.txt", "diffed", null]]);
+  assert.equal(b[0].calls.reads + b[1].calls.reads, 0);
+  assert.equal(r.status, "partial");
+  assert.equal(PROCESSING_CODES.download_limit, "error");
+  const unknown = counted("d.txt", "d", "none");
+  const r2 = await buildCommitReport(input([modified("d.txt", unknown.version, counted("d.txt", "d").version)]), [text], { maxDownloadBytes: 12 });
+  assert.deepEqual(outcome(r2), [["d.txt", "error", "size_unknown"]]);
+  await assert.rejects(buildCommitReport(input([]), [text], { maxDownloadBytes: -1 }), RangeError);
+});

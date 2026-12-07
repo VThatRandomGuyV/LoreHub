@@ -156,7 +156,7 @@ function treeEntry(v: unknown): TreeEntry {
 const PROCESSING_OF: Record<ProcessingCode, Exclude<ProcessingStatus, "diffed">> = {
   added: "skipped", removed: "skipped", unchanged: "skipped",
   no_handler: "unsupported", handler_unsupported: "unsupported",
-  no_content: "error", read_failed: "error", file_limit: "error", size_limit: "error", size_unknown: "error",
+  no_content: "error", read_failed: "error", file_limit: "error", size_limit: "error", size_unknown: "error", download_limit: "error",
   handler_threw: "error", handler_error: "error", malformed_output: "error",
 };
 const CODES = Object.keys(PROCESSING_OF) as ProcessingCode[];

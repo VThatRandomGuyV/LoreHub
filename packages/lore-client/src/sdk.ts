@@ -16,13 +16,18 @@ import { lore, LoreError } from "@lore-vcs/sdk";
 import { LoreEventTag, LoreSharedStoreMode } from "@lore-vcs/sdk/types/enums";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import type { LoreGlobalArgs } from "@lore-vcs/sdk/types/args";
+import { redactSecret } from "./credentials.ts";
 
 export class LoreCallError extends Error {
   readonly operation: string;
   readonly code: number;
-  /** Lore's own message, without the operation; may contain local paths, so keep it out of client-facing text. */
+  /**
+   * Lore's own message, without the operation; may contain local paths, so keep it out of
+   * client-facing text. This process's access token, if it appears, is redacted (F073).
+   */
   readonly detail: string;
-  constructor(operation: string, code: number, detail: string) {
+  constructor(operation: string, code: number, rawDetail: string) {
+    const detail = redactLoreToken(rawDetail);
     super(`lore ${operation} failed (code ${code})${detail ? `: ${detail}` : ""}`);
     this.operation = operation;
     this.code = code;
@@ -185,9 +190,31 @@ export function revisionsWithMetadata(events: LoreEvent[], tag: LoreEventTag.REV
   return out;
 }
 
+/** The access token every SDK call in this process sends (credentials.ts), or none. */
+let accessToken: string | null = null;
+
+/**
+ * Sets the Lore access token for every later SDK call of this process (`accessToken` global:
+ * no exchange with an auth service). Null: calls send none. The caller has checked that its
+ * servers are `lores://` or loopback (credentials.ts `checkTokenServers`).
+ */
+export function useLoreAccessToken(token: string | null): void {
+  accessToken = token;
+}
+
+/**
+ * `text` without this process's access token (F073): for anything that may carry Lore's or the
+ * SDK's diagnostics into a log. LoreCallError messages are already redacted.
+ */
+export function redactLoreToken(text: string): string {
+  return redactSecret(text, accessToken);
+}
+
+const auth = (globals: LoreGlobalArgs): LoreGlobalArgs => (accessToken === null ? globals : { ...globals, accessToken });
+
 /** `lore_repository_list`: the repositories on a server. Needs no local instance; `workingDirectory` is any existing directory. */
 export async function listRepositories(url: string, workingDirectory: string, guard?: () => void): Promise<RepositoryListing[]> {
-  const events = await call("repository list", () => lore.repositoryList({ workingDirectory }, { url }), guard);
+  const events = await call("repository list", () => lore.repositoryList(auth({ workingDirectory }), { url }), guard);
   return ofTag(events, LoreEventTag.REPOSITORY_LIST_ENTRY).map(({ data: d }) => ({ id: String(d.id), name: d.name }));
 }
 
@@ -202,7 +229,7 @@ export interface CloneOptions {
 /** A session on one local repository instance. */
 export class LoreSession {
   readonly instancePath: string;
-  private readonly globals: LoreGlobalArgs;
+  private readonly baseGlobals: LoreGlobalArgs;
   private readonly guard?: () => void;
   private nextId = 1;
 
@@ -211,7 +238,12 @@ export class LoreSession {
     this.instancePath = instancePath;
     this.guard = guard;
     // Relative paths in a call resolve against workingDirectory, not this process's directory.
-    this.globals = { repositoryPath: instancePath, workingDirectory: instancePath };
+    this.baseGlobals = { repositoryPath: instancePath, workingDirectory: instancePath };
+  }
+
+  /** The globals of a call: the instance, plus the process's access token if one is set. */
+  private get globals(): LoreGlobalArgs {
+    return auth(this.baseGlobals);
   }
 
   /** The same instance, with a guard checked before every call except closes. */
@@ -225,7 +257,7 @@ export class LoreSession {
 
   /** Clone `url` into `path` (an empty directory); `bare` fetches no file content. */
   static async clone(url: string, path: string, bare: boolean, options: CloneOptions = {}, guard?: () => void): Promise<LoreSession> {
-    await call("repository clone", () => lore.repositoryClone({ repositoryPath: path, workingDirectory: path }, {
+    await call("repository clone", () => lore.repositoryClone(auth({ repositoryPath: path, workingDirectory: path }), {
       repositoryUrl: url, bare, ...(options.ownStore && { useSharedStore: LoreSharedStoreMode.DISABLED }),
     }), guard);
     return new LoreSession(path);

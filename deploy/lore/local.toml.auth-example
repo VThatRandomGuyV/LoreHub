@@ -1,0 +1,31 @@
+# Additions to a Lore 0.15 server's local.toml for an authenticated, TLS-only server
+# (docs/operations.md, "Lore authentication" and "TLS"). Verified on a disposable Lore 0.15.0
+# server; see the operations document for what each line does and what was observed.
+
+# Verified TLS on QUIC and gRPC. Clients use lores://host:41337 and trust the private CA
+# (SSL_CERT_FILE). With [server.grpc.certificate] set, plain lore:// clients can no longer connect.
+[server.quic.certificate]
+cert_file = "/opt/loreserver/certs/server-chain.pem"
+pkey_file = "/opt/loreserver/certs/server-key.pem"
+
+[server.grpc.certificate]
+cert_file = "/opt/loreserver/certs/server-chain.pem"
+pkey_file = "/opt/loreserver/certs/server-key.pem"
+
+# Every call needs a JWT from the issuer below; actions come only from the token's claim.
+[server.auth]
+jwt_issuer = "http://127.0.0.1:41340"
+jwt_audience = ["lore"]
+permission_claim = "lore_actions"
+# Nothing is granted to every authenticated caller (the default would be ["write"]).
+implicit_actions = []
+# Callers with a valid token can list repositories (LoreHub's repository page needs it).
+baseline_access = "reachable"
+
+# Lore 0.15 refuses [server.auth] without an OIDC section; nobody logs in through it here
+# (tokens are handed out by lore-token.ts), but the server reads the issuer's discovery document.
+[server.auth.oidc]
+client_id = "lore-cli"
+
+[server.auth.jwk]
+endpoint = "http://127.0.0.1:41340/jwks.json"

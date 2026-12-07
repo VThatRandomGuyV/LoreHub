@@ -2,8 +2,8 @@
 // token; it never opens the job store. Loopback http URLs only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { EXIT, main, type Io } from "../src/lorehub-admin.ts";
 import { REV, harness } from "../../api/test/processing/harness.ts";
 
@@ -49,6 +49,12 @@ test("lorehub-admin: the URL and token file come from LOREHUB_CONFIG; non-loopba
   writeFileSync(configPath, JSON.stringify({ dataDir: "data", servers: [], processing: { admin: { port: h.config.processing!.admin.port } } }));
   const viaConfig = io({ LOREHUB_CONFIG: configPath });
   assert.equal(await main(["status"], viaConfig.io), EXIT.ok, viaConfig.err.join("\n"));
+  // An absolute dataDir, as in the operational layout (/etc/lorehub/… with /var/lib/lorehub/data).
+  mkdirSync(join(h.dir, "etc"));
+  const absolutePath = join(h.dir, "etc", "lorehub.config.json");
+  writeFileSync(absolutePath, JSON.stringify({ dataDir: dirname(h.api.processing!.adminTokenPath), servers: [], processing: { admin: { port: h.config.processing!.admin.port } } }));
+  const viaAbsolute = io({ LOREHUB_CONFIG: absolutePath });
+  assert.equal(await main(["status"], viaAbsolute.io), EXIT.ok, viaAbsolute.err.join("\n"));
 
   for (const url of ["http://example.test:4302", "https://127.0.0.1:4302", "http://127.0.0.1:4302/admin", "http://192.0.2.1:4302"]) {
     const r = io();

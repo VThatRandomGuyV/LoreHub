@@ -40,7 +40,7 @@ export function report(base: string | null, files: ReportFile[], extra: Partial<
   const coverage = { diffed: 0, partial: 0, skipped: 0, unsupported: 0, error: 0, limited: 0 };
   for (const f of files) {
     if (f.processing === "diffed") coverage[f.semantic?.status === "partial" ? "partial" : "diffed"]++;
-    else if (f.code === "file_limit" || f.code === "size_limit") coverage.limited++;
+    else if (f.code === "file_limit" || f.code === "size_limit" || f.code === "download_limit") coverage.limited++;
     else coverage[f.processing]++;
   }
   return {

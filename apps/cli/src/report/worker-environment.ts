@@ -9,10 +9,11 @@
  *
  * The list is what Node, the OS and the Lore SDK need to run: the program search path, the
  * Windows system root (Winsock and other system DLLs), the temporary and home directories,
- * and the locale. On Windows names are compared case-insensitively (the OS does) and keep
- * the parent's spelling (`Path`, for example).
+ * and the locale, plus `SSL_CERT_FILE`: the CA file the Lore SDK trusts for a `lores://`
+ * server with a private certificate (a path, not a secret; docs/operations.md). On Windows names
+ * are compared case-insensitively (the OS does) and keep the parent's spelling (`Path`, for example).
  */
-export const WORKER_ENVIRONMENT = ["PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG"] as const;
+export const WORKER_ENVIRONMENT = ["PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "SSL_CERT_FILE"] as const;
 
 /**
  * On Windows, libuv (under Node's child_process) adds these to every child's environment,

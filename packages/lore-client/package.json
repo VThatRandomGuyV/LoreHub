@@ -7,7 +7,8 @@
   "license": "AGPL-3.0-only",
   "exports": {
     ".": "./src/index.ts",
-    "./server-url": "./src/server-url.ts"
+    "./server-url": "./src/server-url.ts",
+    "./credentials": "./src/credentials.ts"
   },
   "dependencies": {
     "@lore-vcs/sdk": "0.15.0",

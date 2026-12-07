@@ -46,7 +46,7 @@ import { chmodSync, closeSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstat
 import { basename, dirname, join, resolve } from "node:path";
 import { checkSqliteVersion, loadSqlite, setBusyTimeout, type Database } from "./driver.ts";
 import { backupFaults, type BackupStep } from "./internal.ts";
-import { inspectSchema, SchemaError } from "./schema.ts";
+import { inspectSchema, MIGRATIONS, SchemaError } from "./schema.ts";
 
 export interface BackupResult {
   /** The backup file (absolute). It exists under this name whenever a result is returned. */
@@ -94,7 +94,8 @@ function fsyncPath(path: string, flags: string): void {
 
 const message = (error: unknown) => (error as Error)?.message ?? String(error);
 
-interface Counts { schemaVersion: number; jobs: number; attempts: number; events: number }
+export interface JobStoreCounts { schemaVersion: number; jobs: number; attempts: number; events: number }
+type Counts = JobStoreCounts;
 
 function counts(db: Database): Counts {
   const recorded = inspectSchema(db);
@@ -103,23 +104,40 @@ function counts(db: Database): Counts {
   return { schemaVersion: recorded.length, jobs: n("jobs"), attempts: n("job_attempts"), events: n("job_events") };
 }
 
-/** Opens a finished copy and checks it before it is trusted. */
-function verify(path: string, expectedVersion: number): Counts {
+/** Opens a file and checks it: integrity, foreign keys, the complete LoreHub schema. `what` names it in errors. */
+function check(path: string, what: string): Counts {
   const { DatabaseSync } = loadSqlite();
   const db = new DatabaseSync(path, { enableForeignKeyConstraints: true });
   try {
     const integrity = db.prepare("PRAGMA integrity_check").all() as { integrity_check: string }[];
     if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") {
-      throw new BackupError(`the copy failed integrity_check: ${integrity.map(r => r.integrity_check).join("; ")}`);
+      throw new BackupError(`${what} failed integrity_check: ${integrity.map(r => r.integrity_check).join("; ")}`);
     }
     const fk = db.prepare("PRAGMA foreign_key_check").all();
-    if (fk.length > 0) throw new BackupError(`the copy failed foreign_key_check (${fk.length} rows)`);
-    const c = counts(db);
-    if (c.schemaVersion !== expectedVersion) throw new BackupError(`the copy has schema version ${c.schemaVersion}, the source ${expectedVersion}`);
-    return c;
+    if (fk.length > 0) throw new BackupError(`${what} failed foreign_key_check (${fk.length} rows)`);
+    return counts(db);
   } finally {
     db.close();
   }
+}
+
+/** Opens a finished copy and checks it before it is trusted. */
+function verify(path: string, expectedVersion: number): Counts {
+  const c = check(path, "the copy");
+  if (c.schemaVersion !== expectedVersion) throw new BackupError(`the copy has schema version ${c.schemaVersion}, the source ${expectedVersion}`);
+  return c;
+}
+
+/**
+ * Checks a job store file that is about to be restored (lorehub-restore): integrity, foreign
+ * keys, the complete LoreHub schema, and a schema version this code can open (older ones are
+ * migrated by the API at start). Run it on a private staged copy: opening may create -wal/-shm
+ * files beside it, which SQLite removes again on close.
+ */
+export function checkJobStoreFile(path: string): JobStoreCounts {
+  const c = check(path, "the backup's job store");
+  if (c.schemaVersion > MIGRATIONS.length) throw new BackupError(`the backup's job store has schema version ${c.schemaVersion}, newer than this LoreHub (${MIGRATIONS.length})`);
+  return c;
 }
 
 /**

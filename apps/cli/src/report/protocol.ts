@@ -25,6 +25,10 @@ export interface WorkerJob {
   maxFileBytes: number;
   /** The worker refuses to write a report.json larger than this. */
   maxStoredBytes: number;
+  /** The job's download budget in bytes (PD-10). Unset: none. */
+  maxDownloadBytes?: number;
+  /** The Lore access token for the SDK calls. Only in this IPC message; never logged or written. */
+  accessToken?: string;
 }
 
 export const REPORT_FILE = "report.json";
@@ -49,5 +53,7 @@ export function isWorkerJob(v: unknown): v is WorkerJob {
   if (!v || typeof v !== "object") return false;
   const j = v as Record<string, unknown>;
   return ["url", "repositoryId", "revision", "workDir"].every(f => typeof j[f] === "string")
-    && ["maxHandledFiles", "maxFileBytes", "maxStoredBytes"].every(f => Number.isSafeInteger(j[f]) && (j[f] as number) >= 0);
+    && ["maxHandledFiles", "maxFileBytes", "maxStoredBytes"].every(f => Number.isSafeInteger(j[f]) && (j[f] as number) >= 0)
+    && (j.maxDownloadBytes === undefined || (Number.isSafeInteger(j.maxDownloadBytes) && (j.maxDownloadBytes as number) >= 0))
+    && (j.accessToken === undefined || (typeof j.accessToken === "string" && j.accessToken !== ""));
 }

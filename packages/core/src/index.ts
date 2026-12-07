@@ -99,19 +99,21 @@ export type ProcessingStatus = "diffed" | "skipped" | "unsupported" | "error";
  * error:       no_content (the source gave no content for a side), read_failed (reading
  *              failed), file_limit (over `maxHandledFiles`; not read), size_limit (over
  *              `maxFileBytes`; not read into memory), size_unknown (a size limit is set but
- *              the size could not be determined from metadata; not read), handler_threw,
+ *              the size could not be determined from metadata; not read), download_limit
+ *              (the job's `maxDownloadBytes` budget left is smaller than both sides; not
+ *              read), handler_threw,
  *              handler_error (the handler returned status error)
  */
 export type ProcessingCode =
   | "added" | "removed" | "unchanged"
   | "no_handler" | "handler_unsupported"
-  | "no_content" | "read_failed" | "file_limit" | "size_limit" | "size_unknown" | "handler_threw" | "handler_error";
+  | "no_content" | "read_failed" | "file_limit" | "size_limit" | "size_unknown" | "download_limit" | "handler_threw" | "handler_error";
 
 /** Every processing code, with the status it goes with. */
 export const PROCESSING_CODES: Readonly<Record<ProcessingCode, Exclude<ProcessingStatus, "diffed">>> = {
   added: "skipped", removed: "skipped", unchanged: "skipped",
   no_handler: "unsupported", handler_unsupported: "unsupported",
-  no_content: "error", read_failed: "error", file_limit: "error", size_limit: "error", size_unknown: "error",
+  no_content: "error", read_failed: "error", file_limit: "error", size_limit: "error", size_unknown: "error", download_limit: "error",
   handler_threw: "error", handler_error: "error",
 };
 
@@ -130,6 +132,14 @@ export interface ReportOptions {
    * read is checked again.
    */
   maxFileBytes?: number;
+  /**
+   * The most bytes read for the whole report (PD-10), counted from metadata sizes before each
+   * file is read: a file whose two sides together exceed what is left is `error`/`download_limit`
+   * and nothing of it is read; files after it are still compared while they fit (path order).
+   * As with `maxFileBytes`, a side whose size is unknown is `error`/`size_unknown`. A budget
+   * on what is asked for, not a hard network or disk bound.
+   */
+  maxDownloadBytes?: number;
   /**
    * Called with the number of changed files processed so far and their total: once before the
    * first file (0 of n), then after each file. Synchronous and best effort: it must return
@@ -190,7 +200,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 type Processing = FileReport["processing"];
 
 function checkOptions(options: ReportOptions): void {
-  for (const name of ["maxHandledFiles", "maxFileBytes"] as const) {
+  for (const name of ["maxHandledFiles", "maxFileBytes", "maxDownloadBytes"] as const) {
     const v = options[name];
     if (v !== undefined && !(Number.isSafeInteger(v) && v >= 0)) throw new RangeError(`${name} must be a non-negative integer`);
   }
@@ -209,14 +219,22 @@ async function sizeOf(version: FileVersion): Promise<number | string> {
   return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : `the source gave an invalid size (${String(size)})`;
 }
 
-/** Counts the files compared against `maxHandledFiles`. `take` uses one slot; false once none is left. */
-interface FileBudget { take(): boolean }
-function fileBudget(max: number | undefined): FileBudget {
-  let used = 0;
+/**
+ * The report's budgets: `take` uses one slot of `maxHandledFiles` (false once none is left);
+ * `download` reserves bytes of `maxDownloadBytes` (false, reserving nothing, when they don't fit).
+ */
+interface FileBudget { take(): boolean; download(bytes: number): boolean }
+function fileBudget(max: number | undefined, maxBytes: number | undefined): FileBudget {
+  let used = 0, bytesUsed = 0;
   return {
     take() {
       if (max !== undefined && used >= max) return false;
       used++;
+      return true;
+    },
+    download(bytes) {
+      if (maxBytes !== undefined && bytesUsed + bytes > maxBytes) return false;
+      bytesUsed += bytes;
       return true;
     },
   };
@@ -239,12 +257,15 @@ async function processChange(change: FileChange, handlers: FileHandler[], option
   if (!budget.take()) return fail("file_limit", `not compared: more than ${options.maxHandledFiles} files to compare`);
   const max = options.maxFileBytes;
   const sides = [["previous", change.before], ["current", change.after]] as const;
-  if (max !== undefined) {
+  if (max !== undefined || options.maxDownloadBytes !== undefined) {
+    let total = 0;
     for (const [side, version] of sides) {
       const size = await sizeOf(version);
       if (typeof size === "string") return fail("size_unknown", `not compared: the ${side} version's size is unknown: ${size}`);
-      if (size > max) return fail("size_limit", `not compared: the ${side} version is ${size} bytes, more than the limit of ${max}`);
+      if (max !== undefined && size > max) return fail("size_limit", `not compared: the ${side} version is ${size} bytes, more than the limit of ${max}`);
+      total += size;
     }
+    if (!budget.download(total)) return fail("download_limit", `not compared: its ${total} bytes are more than is left of the report's download budget of ${options.maxDownloadBytes}`);
   }
 
   const content: Uint8Array[] = [];
@@ -276,7 +297,7 @@ async function processChange(change: FileChange, handlers: FileHandler[], option
  */
 export async function buildCommitReport(input: RevisionChanges, handlers: FileHandler[], options: ReportOptions = {}): Promise<CommitReport> {
   checkOptions(options);
-  const budget = fileBudget(options.maxHandledFiles);
+  const budget = fileBudget(options.maxHandledFiles, options.maxDownloadBytes);
   const files: FileReport[] = [];
   const changes = [...input.changes].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const progress = (filesDone: number) => {

@@ -63,7 +63,7 @@ The token is never taken from argv or the environment (A36.2).
   "tokenFile": "runner.token",
   "workRoot": "runner-work",
   "servers": [{ "url": "lore://127.0.0.1:41337" }],
-  "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "heapMiB": 1024, "minFreeMiB": 2048 }
+  "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "maxDownloadMiB": 2048, "heapMiB": 1024, "minFreeMiB": 2048 }
 }
 ```
 
@@ -72,8 +72,9 @@ The token is never taken from argv or the environment (A36.2).
 | `api` | Standalone only. The runner listener: `http`, a loopback address, a port, nothing else (TLS and remote runners are stage 6). |
 | `tokenFile` | Standalone only. 64 hex characters. Not a link; on POSIX, 0600 (no group or other bits) and owned by the runner's user. |
 | `workRoot` | The runner's own directory for work directories (created 0700). One runner per work root. |
-| `servers` | The Lore servers this runner reads, each `{ "url": "lore://host:port" }`. The API sends server keys only, never a Lore URL or credential (§12); the runner maps each key to a URL given here and claims only jobs of these servers. |
-| `limits` | `maxHandledFiles`, `maxFileMiB` (the stage 1 core pre-checks), `heapMiB` (the worker's `--max-old-space-size`), `minFreeMiB` (no claim with less free disk on the work root, §11). |
+| `loreAccessTokenFile` | Optional. The Lore access token (operations.md). |
+| `servers` | The Lore servers this runner reads, each `{ "url": "lore://host:port" }` or `lores://` (verified TLS). The API sends server keys only, never a Lore URL or credential (§12); the runner maps each key to a URL given here and claims only jobs of these servers. |
+| `limits` | `maxHandledFiles`, `maxFileMiB` (the stage 1 core pre-checks), `maxDownloadMiB` (PD-10 download budget per job, default 2048), `heapMiB` (the worker's `--max-old-space-size`), `minFreeMiB` (no claim with less free disk on the work root, §11). |
 
 Relative paths are relative to the configuration file. A supervised runner's configuration must not contain `api` or `tokenFile` **[4b]**: the API gives both on stdin.
 
@@ -91,7 +92,8 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 - **The worker's output** goes into a 64 KiB ring. Its last 8 KiB is logged when an attempt fails **[4b]**.
 - **Before each claim**, the runner checks free disk on the work root.
 - **Progress** (stage 5). The worker writes `progress.json` in the attempt's work directory: `cloning`, then `comparing` with its file counts. At each heartbeat the runner reads it boundedly (a regular file, not a link, at most 256 bytes, exactly one of the two shapes, else nothing) and sends it as `progress`. The heartbeat cadence is unchanged, so the page's count is up to 15 s old. See [processing.md](processing.md#status-and-progress-for-the-page-stage-5).
-- **The 2 GiB download budget per job** (PD-10) is not implemented. It is listed as debt.
+- **The download budget per job** (PD-10, `limits.maxDownloadMiB`, default 2048): the worker stops reading once the job's files would exceed it, file by file from metadata sizes; a file that does not fit is `download_limit` (operational readiness; [operations.md](operations.md#limits)).
+- **Lore access token** (`loreAccessTokenFile`, optional): read at start (a regular 0600 file of this user holding a JWT) and given to each worker in its IPC job message only. Allowed only when every server is `lores://` or a loopback `lore://` ([operations.md](operations.md#lore-authentication)).
 
 **Claim answers:**
 - 204: claim again.
@@ -329,7 +331,6 @@ The same file also covers these cases, plus `/proc` stat parsing and `descendant
 
 - **Loopback only.** No TLS or remote runner (stage 6), no discovery (stage 7).
 - **Windows runners have no memory bound** (PD-11). Only the JS heap limit applies.
-- **No download budget per job** (PD-10, 2 GiB). The file count and file size pre-checks apply.
 - **A stopped attempt is not reported.** Its job waits for the lease (60 s) or the API's next start.
 - **A runner killed outright** (SIGKILL, TerminateProcess, power loss) leaves `runner.lock`. Its next start is refused (exit 3) until an operator deletes it. Its leftovers are then judged as above.
 - **A held supervised runner** (exit 2, 3 or 4, or a forced stop that left a process or couldn't be verified) stays held until the API is restarted. It is visible in the admin status (`supervisedRunner`) and the API's log; nothing notifies an operator.

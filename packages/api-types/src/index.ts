@@ -115,7 +115,7 @@ export type ProcessingStatus = "diffed" | "skipped" | "unsupported" | "error";
 /** Why a file was not diffed. The client words outcomes from this; no free-text reason is sent. */
 export type ProcessingCode =
   | "added" | "removed" | "unchanged" | "no_handler" | "handler_unsupported"
-  | "no_content" | "read_failed" | "file_limit" | "size_limit" | "size_unknown" | "handler_threw" | "handler_error"
+  | "no_content" | "read_failed" | "file_limit" | "size_limit" | "size_unknown" | "download_limit" | "handler_threw" | "handler_error"
   /** Set by the API only: the stored handler output for this file failed validation. */
   | "malformed_output";
 
@@ -219,7 +219,7 @@ export interface ReportCoverage {
   unsupported: number;
   /** Errors other than `limited`, including `malformed_output` and `size_unknown`. */
   error: number;
-  /** `file_limit` and `size_limit`: not compared because of the report's own limits. */
+  /** `file_limit`, `size_limit` and `download_limit`: not compared because of the report's own limits. */
   limited: number;
 }
 

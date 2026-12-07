@@ -1,0 +1,64 @@
+# LoreHub API: browsing, reports, the job queue and discovery (docs/operations.md).
+# Loopback listeners only (4300 browser/API, 4301 runner, 4302 admin). People reach the UI over
+# SSH port forwarding until managed access (Cloudflare Access + repository grants) exists.
+# Paths are this repository's documented layout; adjust them, not the hardening.
+[Unit]
+Description=LoreHub API
+After=network-online.target loreserver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lorehub
+Group=lorehub
+UMask=0077
+StateDirectory=lorehub
+StateDirectoryMode=0700
+WorkingDirectory=/opt/lorehub/app
+Environment=HOME=/var/lib/lorehub
+Environment=LOREHUB_CONFIG=/etc/lorehub/lorehub.config.json
+# The private CA of a lores:// Lore server (docs/operations.md). Remove for a public certificate.
+Environment=SSL_CERT_FILE=/etc/lorehub/lore-ca.pem
+# Test fault injection (apps/api/src/processing/faults.ts) is for development only (F076).
+# systemd applies UnsetEnvironment last, after Environment=, EnvironmentFile= and drop-ins, so
+# this installation never arms it. Keep this line.
+UnsetEnvironment=LOREHUB_TEST_FAULT
+ExecStart=/opt/lorehub/node/bin/node --experimental-strip-types --no-warnings apps/api/src/main.ts
+KillSignal=SIGTERM
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=5
+# Exit 2: configuration refused. Needs an operator, not a restart loop.
+RestartPreventExitStatus=2
+
+# Resources (8-core / 11 GiB pilot host; see docs/operations.md "Limits").
+MemoryHigh=768M
+MemoryMax=1G
+TasksMax=256
+LimitNOFILE=4096
+CPUWeight=100
+
+# Containment.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/lorehub
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Not MemoryDenyWriteExecute: V8's JIT needs writable executable memory.
+
+[Install]
+WantedBy=multi-user.target

@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { BrowseLimits, ServerTarget } from "@lorehub/lore-client";
+import { checkTokenServers } from "@lorehub/lore-client/credentials";
 import { MIN_REPORT_LIMITS, REPORT_LIMITS, type ReportLimits } from "./reports.ts";
 
 /** The only hosts the API may listen on. There is no authentication in this milestone. */
@@ -42,6 +43,11 @@ export interface ApiConfig {
    * the job store and the publisher. Null (the key absent): the API browses only, as before.
    */
   processing: ProcessingConfig | null;
+  /**
+   * The Lore access token file (docs/operations.md): the API's browsing and discovery send this
+   * token to Lore. Every server must then be loopback (lore:// has no TLS). Null: no token.
+   */
+  loreAccessTokenFile: string | null;
 }
 
 /** The two processing listeners. Loopback only: TLS for a remote runner listener is stage 6. */
@@ -129,7 +135,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -183,6 +189,16 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
 
   const processing = parseProcessing(field(json, "processing", ""), port as number, baseDir, servers);
 
+  const tokenFile = field(json, "loreAccessTokenFile", "");
+  if (tokenFile !== undefined) {
+    if (typeof tokenFile !== "string" || tokenFile.trim() === "") throw new ConfigError("loreAccessTokenFile must be a non-empty path");
+    try {
+      checkTokenServers(servers.map(s => s.url), "loreAccessTokenFile");
+    } catch (e) {
+      throw new ConfigError((e as Error).message);
+    }
+  }
+
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },
     dataDir: resolve(baseDir, dataDir),
@@ -192,6 +208,7 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     reportsDir: resolve(baseDir, reportsDir),
     reportLimits: reportLimits as Partial<ReportLimits>,
     processing,
+    loreAccessTokenFile: tokenFile === undefined ? null : resolve(baseDir, tokenFile as string),
   };
 }
 

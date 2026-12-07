@@ -24,7 +24,7 @@
  * 2 usage or configuration; 3 the API could not be reached.
  */
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const EXIT = { ok: 0, refused: 1, usage: 2, unreachable: 3 } as const;
@@ -78,7 +78,8 @@ function target(flags: Map<string, string>, env: NodeJS.ProcessEnv): { url: URL;
     if (!config.processing) throw new Usage("the configuration has no processing section");
     const host = config.processing.admin?.host ?? "127.0.0.1";
     url ??= `http://${host === "::1" ? "[::1]" : host}:${config.processing.admin?.port ?? 4302}`;
-    tokenFile ??= join(join(env.LOREHUB_CONFIG, ".."), config.dataDir ?? ".lorehub-data", "admin.token");
+    // As the API resolves it (config.ts): relative to the file's directory, or absolute as given.
+    tokenFile ??= resolve(dirname(env.LOREHUB_CONFIG), config.dataDir ?? ".lorehub-data", "admin.token");
   }
   if (!url || !tokenFile) throw new Usage("give --url and --token-file, or set LOREHUB_CONFIG");
   let parsed: URL;

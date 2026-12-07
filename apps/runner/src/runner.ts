@@ -87,7 +87,7 @@ export const RUNNER_EXIT = {
 export interface RunnerOutcome { code: typeof RUNNER_EXIT[keyof typeof RUNNER_EXIT]; reason: string }
 
 /** Defaults are the production values; tests change them. */
-export interface RunnerOptions extends Pick<ProduceOptions, "workerScript" | "workerEnv" | "killWaitMs" | "killTree"> {
+export interface RunnerOptions extends Pick<ProduceOptions, "workerScript" | "workerEnv" | "killWaitMs" | "killTree" | "loreAccessToken"> {
   /** Operator messages (one line each, never a token). Default: stderr. */
   log?: (line: string) => void;
   /** Default HEARTBEAT_MS (15 s). */
@@ -483,8 +483,10 @@ export class Runner {
         timeoutMs: Math.max(1, Math.ceil(attempt.deadline - this.#now())), heapMiB: this.#config.limits.heapMiB,
       },
       maxStoredBytes: job.maxReportBytes,
+      maxDownloadBytes: this.#config.limits.maxDownloadBytes,
       privateDirectories: [this.#work.root, this.#config.dir],
     }, {
+      ...(this.#options.loreAccessToken !== undefined && { loreAccessToken: this.#options.loreAccessToken }),
       log: line => this.#log(`runner: job ${job.jobId}: ${line}`),
       signal: attempt.workSignal,
       workerOutput: chunk => { ring.push(chunk); },

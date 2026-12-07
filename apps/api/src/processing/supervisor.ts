@@ -77,7 +77,7 @@ export const RUNNER_MAIN = fileURLToPath(new URL("../../../runner/src/main.ts", 
  * and the path of the runner's configuration. The same list as the worker's allow-list
  * (apps/cli/src/report/worker-environment.ts) plus `LOREHUB_RUNNER_CONFIG`; a test keeps them equal.
  */
-export const RUNNER_ENVIRONMENT = ["PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG"] as const;
+export const RUNNER_ENVIRONMENT = ["PATH", "SystemRoot", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "SSL_CERT_FILE"] as const;
 export const RUNNER_CONFIG_ENV = "LOREHUB_RUNNER_CONFIG";
 
 /** The runner child's environment: the allow-listed variables of `parent`, plus the configuration path. Never `NODE_OPTIONS`. */

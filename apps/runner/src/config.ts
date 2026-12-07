@@ -8,7 +8,8 @@
  *     "tokenFile": "runner.token",             standalone only: the runner token, 0600
  *     "workRoot": "runner-work",               work directories, owned by this runner alone
  *     "servers": [{ "url": "lore://127.0.0.1:41337" }],
- *     "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "heapMiB": 1024, "minFreeMiB": 2048 }
+ *     "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "maxDownloadMiB": 2048, "heapMiB": 1024, "minFreeMiB": 2048 },
+ *     "loreAccessTokenFile": "lore.token"    optional: a Lore access token (JWT), 0600; loopback servers only
  *   }
  *
  * Supervised (profile A, section 13.2): the API starts the runner and writes the API's address and
@@ -18,6 +19,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { canonicalServerUrl, serverKey } from "@lorehub/lore-client/server-url";
+import { checkTokenServers } from "@lorehub/lore-client/credentials";
 
 export class RunnerConfigError extends Error {
   constructor(message: string) {
@@ -36,6 +38,8 @@ export interface RunnerServer {
 export interface RunnerLimits {
   maxHandledFiles: number;
   maxFileBytes: number;
+  /** The download budget per job (PD-10), in bytes. */
+  maxDownloadBytes: number;
   heapMiB: number;
   /** A claim is made only with at least this much free disk on the work root (section 11). */
   minFreeBytes: number;
@@ -51,10 +55,12 @@ export interface RunnerConfig {
   workRoot: string;
   servers: RunnerServer[];
   limits: RunnerLimits;
+  /** The Lore access token file (docs/operations.md), or null: the workers send no token. */
+  loreAccessTokenFile: string | null;
 }
 
 export const DEFAULT_RUNNER_LIMITS: RunnerLimits = Object.freeze({
-  maxHandledFiles: 500, maxFileBytes: 64 * 1024 * 1024, heapMiB: 1024, minFreeBytes: 2 * 1024 * 1024 * 1024,
+  maxHandledFiles: 500, maxFileBytes: 64 * 1024 * 1024, maxDownloadBytes: 2 * 1024 * 1024 * 1024, heapMiB: 1024, minFreeBytes: 2 * 1024 * 1024 * 1024,
 });
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
@@ -89,7 +95,7 @@ function integer(v: unknown, where: string, min: number, max: number): number {
 /** Parses a configuration object; `dir` resolves relative paths. `supervised`: the API gives the address and token. */
 export function parseRunnerConfig(json: unknown, dir: string, supervised: boolean): RunnerConfig {
   if (!isObject(json)) throw new RunnerConfigError("the runner configuration must be a JSON object");
-  onlyKeys(json, ["api", "tokenFile", "workRoot", "servers", "limits"], "");
+  onlyKeys(json, ["api", "tokenFile", "workRoot", "servers", "limits", "loreAccessTokenFile"], "");
   const path = (v: unknown, where: string) => {
     if (typeof v !== "string" || v.length === 0) throw new RunnerConfigError(`${where} must be a path`);
     return isAbsolute(v) ? v : resolve(dir, v);
@@ -124,14 +130,24 @@ export function parseRunnerConfig(json: unknown, dir: string, supervised: boolea
 
   const l = json.limits ?? {};
   if (!isObject(l)) throw new RunnerConfigError("limits must be an object");
-  onlyKeys(l, ["maxHandledFiles", "maxFileMiB", "heapMiB", "minFreeMiB"], "limits.");
+  onlyKeys(l, ["maxHandledFiles", "maxFileMiB", "maxDownloadMiB", "heapMiB", "minFreeMiB"], "limits.");
   const limits: RunnerLimits = {
     maxHandledFiles: l.maxHandledFiles === undefined ? DEFAULT_RUNNER_LIMITS.maxHandledFiles : integer(l.maxHandledFiles, "limits.maxHandledFiles", 1, 100_000),
     maxFileBytes: l.maxFileMiB === undefined ? DEFAULT_RUNNER_LIMITS.maxFileBytes : integer(l.maxFileMiB, "limits.maxFileMiB", 1, 4096) * 1024 * 1024,
+    maxDownloadBytes: l.maxDownloadMiB === undefined ? DEFAULT_RUNNER_LIMITS.maxDownloadBytes : integer(l.maxDownloadMiB, "limits.maxDownloadMiB", 1, 1_048_576) * 1024 * 1024,
     heapMiB: l.heapMiB === undefined ? DEFAULT_RUNNER_LIMITS.heapMiB : integer(l.heapMiB, "limits.heapMiB", 64, 65_536),
     minFreeBytes: l.minFreeMiB === undefined ? DEFAULT_RUNNER_LIMITS.minFreeBytes : integer(l.minFreeMiB, "limits.minFreeMiB", 0, 1_048_576) * 1024 * 1024,
   };
-  return { dir, api, tokenFile, workRoot, servers, limits };
+  let loreAccessTokenFile: string | null = null;
+  if (json.loreAccessTokenFile !== undefined) {
+    loreAccessTokenFile = path(json.loreAccessTokenFile, "loreAccessTokenFile");
+    try {
+      checkTokenServers(servers.map(s => s.url), "loreAccessTokenFile");
+    } catch (e) {
+      throw new RunnerConfigError((e as Error).message);
+    }
+  }
+  return { dir, api, tokenFile, workRoot, servers, limits, loreAccessTokenFile };
 }
 
 export function loadRunnerConfig(file: string, supervised: boolean): RunnerConfig {

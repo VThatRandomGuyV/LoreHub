@@ -5,5 +5,5 @@
   "servers": [
     { "url": "lore://127.0.0.1:41337" }
   ],
-  "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "heapMiB": 1024, "minFreeMiB": 2048 }
+  "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "maxDownloadMiB": 2048, "heapMiB": 1024, "minFreeMiB": 2048 }
 }
