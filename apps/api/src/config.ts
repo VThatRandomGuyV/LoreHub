@@ -48,7 +48,27 @@ export interface ApiConfig {
 export interface ProcessingConfig {
   runner: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number; supervise: SuperviseConfig | null };
   admin: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number };
+  /** Stage 7a (docs/discovery.md): enqueue report jobs for new revisions of these branches. Null: none. */
+  discovery: DiscoveryConfig | null;
 }
+
+/** One monitored repository: a configured server id, the repository's name, the branches to follow. */
+export interface DiscoveryTarget { server: string; repository: string; branches: string[] }
+
+export interface DiscoveryConfig {
+  /** Pause between the end of one pass and the start of the next. */
+  intervalMs: number;
+  /** The most jobs one pass enqueues for one branch; the rest follow in later passes, oldest first. */
+  revisionsPerPass: number;
+  /** How many revisions a pass reads back from a branch's head looking for its checkpoint before it reports the branch as stalled. */
+  historyLimit: number;
+  targets: DiscoveryTarget[];
+}
+
+export const DISCOVERY_DEFAULTS = { intervalSeconds: 60, revisionsPerPass: 20, historyLimit: 1000 } as const;
+const DISCOVERY_RANGES = { intervalSeconds: [5, 3600], revisionsPerPass: [1, 100], historyLimit: [10, 100_000] } as const;
+export const MAX_DISCOVERY_TARGETS = 100;
+export const MAX_DISCOVERY_BRANCHES = 50;
 
 /**
  * Profile A (stage 4b, docs/runner.md): the API starts one runner child with this runner
@@ -161,7 +181,7 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     }
   }
 
-  const processing = parseProcessing(field(json, "processing", ""), port as number, baseDir);
+  const processing = parseProcessing(field(json, "processing", ""), port as number, baseDir, servers);
 
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },
@@ -202,10 +222,47 @@ function parseSupervise(value: unknown, baseDir: string): SuperviseConfig | null
   return { config: resolve(baseDir, config), name };
 }
 
-function parseProcessing(value: unknown, browserPort: number, baseDir: string): ProcessingConfig | null {
+function parseDiscovery(value: unknown, servers: ConfiguredServer[]): DiscoveryConfig | null {
+  if (value === undefined) return null;
+  const where = "processing.discovery";
+  if (!isObject(value)) throw new ConfigError(`${where} must be an object`);
+  onlyKeys(value, ["intervalSeconds", "revisionsPerPass", "historyLimit", "targets"], where);
+  const integer = (name: keyof typeof DISCOVERY_RANGES) => {
+    const v = field(value, name, `${where}.`) ?? DISCOVERY_DEFAULTS[name];
+    const [min, max] = DISCOVERY_RANGES[name];
+    if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) throw new ConfigError(`${where}.${name} must be an integer from ${min} to ${max}`);
+    return v as number;
+  };
+  const targets = value.targets;
+  if (!Array.isArray(targets) || targets.length === 0 || targets.length > MAX_DISCOVERY_TARGETS) {
+    throw new ConfigError(`${where}.targets must list 1 to ${MAX_DISCOVERY_TARGETS} repositories to monitor`);
+  }
+  const seen = new Set<string>();
+  const parsed = targets.map((t: unknown, i: number): DiscoveryTarget => {
+    const at = `${where}.targets[${i}]`;
+    if (!isObject(t)) throw new ConfigError(`${at} must be an object`);
+    onlyKeys(t, ["server", "repository", "branches"], at);
+    if (typeof t.server !== "string" || !servers.some(s => s.id === t.server)) throw new ConfigError(`${at}.server must be the id of a configured server`);
+    if (typeof t.repository !== "string" || t.repository.length < 1 || t.repository.length > 255) throw new ConfigError(`${at}.repository must be a repository name (1 to 255 characters)`);
+    const branches = t.branches;
+    if (!Array.isArray(branches) || branches.length === 0 || branches.length > MAX_DISCOVERY_BRANCHES
+      || !branches.every(b => typeof b === "string" && b.length >= 1 && b.length <= 255)) {
+      throw new ConfigError(`${at}.branches must list 1 to ${MAX_DISCOVERY_BRANCHES} branch names`);
+    }
+    // Lore compares branch names regardless of case.
+    if (new Set(branches.map(b => (b as string).toLowerCase())).size !== branches.length) throw new ConfigError(`${at}.branches names a branch twice`);
+    const id = JSON.stringify([t.server, t.repository]);
+    if (seen.has(id)) throw new ConfigError(`${at} repeats a repository: list all its branches in one entry`);
+    seen.add(id);
+    return { server: t.server, repository: t.repository, branches: branches as string[] };
+  });
+  return { intervalMs: integer("intervalSeconds") * 1000, revisionsPerPass: integer("revisionsPerPass"), historyLimit: integer("historyLimit"), targets: parsed };
+}
+
+function parseProcessing(value: unknown, browserPort: number, baseDir: string, servers: ConfiguredServer[]): ProcessingConfig | null {
   if (value === undefined) return null;
   if (!isObject(value)) throw new ConfigError("processing must be an object");
-  onlyKeys(value, ["runner", "admin"], "processing");
+  onlyKeys(value, ["runner", "admin", "discovery"], "processing");
   const runnerValue = field(value, "runner", "processing.");
   const runner = {
     ...parseListener(runnerValue, "runner", DEFAULT_RUNNER_PORT),
@@ -215,5 +272,5 @@ function parseProcessing(value: unknown, browserPort: number, baseDir: string): 
   if (new Set([browserPort, runner.port, admin.port]).size !== 3) {
     throw new ConfigError("listen.port, processing.runner.port and processing.admin.port must be three different ports: each listener serves only its own routes");
   }
-  return { runner, admin };
+  return { runner, admin, discovery: parseDiscovery(field(value, "discovery", "processing."), servers) };
 }

@@ -9,7 +9,7 @@ The API side of the report pipeline in
 - start-up recovery and reconciliation of the two stores (10.3);
 - the `lorehub-admin` CLI (13.4).
 
-The runner itself (`apps/runner`), the API's supervision of it (profile A) and profile B are stage 4b: [runner.md](runner.md). The stage 4a tests drive the protocol with a scripted fake runner; the stage 4b tests use the real one.
+The runner itself (`apps/runner`), the API's supervision of it (profile A) and profile B are stage 4b: [runner.md](runner.md). Automatic enqueueing of new revisions (`processing.discovery`) is stage 7a: [discovery.md](discovery.md). The stage 4a tests drive the protocol with a scripted fake runner; the stage 4b tests use the real one.
 
 Section numbers (§) refer to the design document. Decisions taken here without an owner decision are marked **[4a]** and listed in the PR.
 

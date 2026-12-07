@@ -71,6 +71,22 @@ export class RunnerExistsError extends Error {
 
 export const RUNNER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+/** A monitored branch (migration 3): server key, repository id, the branch's name as Lore spells it. */
+export interface CheckpointRef { server: string; repositoryId: string; branch: string }
+
+/** A branch's discovery checkpoint: the newest revision of it whose job discovery has enqueued. */
+export interface DiscoveryCheckpoint extends CheckpointRef { revision: string; updatedAt: number }
+
+function checkCheckpointRef(at: CheckpointRef): void {
+  if (typeof at?.server !== "string" || !/^[0-9a-f]{16}$/.test(at.server)) throw new TypeError("server must be a server key (16 hex)");
+  if (typeof at.repositoryId !== "string" || !/^[0-9a-f]{32}$/.test(at.repositoryId)) throw new TypeError("repositoryId must be 32 hex");
+  if (typeof at.branch !== "string" || at.branch.length < 1 || at.branch.length > 255) throw new TypeError("branch must be 1 to 255 characters");
+}
+
+function checkRepositoryName(name: unknown): void {
+  if (name !== undefined && (typeof name !== "string" || name.length < 1 || name.length > 255)) throw new TypeError("repositoryName must be 1 to 255 characters");
+}
+
 /** A concurrent writer changed a row this transaction had loaded (should not happen under BEGIN IMMEDIATE). */
 export class ConcurrentUpdateError extends Error {
   constructor(jobId: string) {
@@ -134,25 +150,58 @@ export class SqliteJobStore implements JobStore {
   enqueue(key: JobKey, hint: { repositoryName?: string } = {}): EnqueueResult {
     checkJobKey(key);
     const name = hint.repositoryName;
-    if (name !== undefined && (typeof name !== "string" || name.length < 1 || name.length > 255)) throw new TypeError("repositoryName must be 1 to 255 characters");
+    checkRepositoryName(name);
+    return this.#write(now => this.#enqueueIn(now, key, name));
+  }
+
+  #enqueueIn(now: number, key: JobKey, name: string | undefined): EnqueueResult {
+    const existing = this.#loadByKey(key);
+    let out: EnqueueResult;
+    if (existing) {
+      const result = transition(existing.job, { kind: "enqueue" }, now);
+      this.#save(existing, result);
+      out = { job: result.job, created: false, answer: result.answer! };
+    } else {
+      const seq = this.#sql("SELECT seq FROM sqlite_sequence WHERE name = 'jobs'").get() as { seq: number } | undefined;
+      const result = createJob(String((seq?.seq ?? 0) + 1), key, now);
+      this.#save(null, result);
+      out = { job: result.job, created: true, answer: result.answer! };
+    }
+    if (name !== undefined) {
+      this.#sql("INSERT INTO job_hints (job_id, repository_name) VALUES (?, ?) ON CONFLICT (job_id) DO UPDATE SET repository_name = excluded.repository_name")
+        .run(jobRowId(out.job.id)!, name);
+    }
+    return out;
+  }
+
+  // ----- discovery checkpoints (migration 3, stage 7a) -----
+
+  /** The checkpoint of one monitored branch: the newest revision discovery has enqueued; null if none yet. */
+  discoveryCheckpoint(at: CheckpointRef): DiscoveryCheckpoint | null {
+    checkCheckpointRef(at);
+    return this.#read(() => {
+      const row = this.#sql("SELECT revision, updated_at FROM discovery_checkpoints WHERE server = ? AND repository_id = ? AND branch = ?")
+        .get(at.server, at.repositoryId, at.branch) as { revision: string; updated_at: number } | undefined;
+      return row ? deepFreeze({ ...at, revision: row.revision, updatedAt: row.updated_at }) : null;
+    });
+  }
+
+  /**
+   * Enqueues discovered revisions (oldest first, each like `enqueue`) and moves the branch's
+   * checkpoint to `checkpoint`, in one transaction: either all of it is recorded or none.
+   */
+  recordDiscovery(input: { keys: readonly JobKey[]; repositoryName: string; checkpoint: CheckpointRef & { revision: string } }): EnqueueResult[] {
+    input.keys.forEach(checkJobKey);
+    checkRepositoryName(input.repositoryName);
+    checkCheckpointRef(input.checkpoint);
+    if (!/^[0-9a-f]{64}$/.test(input.checkpoint.revision)) throw new TypeError("the checkpoint revision must be 64 hex");
     return this.#write(now => {
-      const existing = this.#loadByKey(key);
-      let out: EnqueueResult;
-      if (existing) {
-        const result = transition(existing.job, { kind: "enqueue" }, now);
-        this.#save(existing, result);
-        out = { job: result.job, created: false, answer: result.answer! };
-      } else {
-        const seq = this.#sql("SELECT seq FROM sqlite_sequence WHERE name = 'jobs'").get() as { seq: number } | undefined;
-        const result = createJob(String((seq?.seq ?? 0) + 1), key, now);
-        this.#save(null, result);
-        out = { job: result.job, created: true, answer: result.answer! };
-      }
-      if (name !== undefined) {
-        this.#sql("INSERT INTO job_hints (job_id, repository_name) VALUES (?, ?) ON CONFLICT (job_id) DO UPDATE SET repository_name = excluded.repository_name")
-          .run(jobRowId(out.job.id)!, name);
-      }
-      return out;
+      const results = input.keys.map(key => this.#enqueueIn(now, key, input.repositoryName));
+      const c = input.checkpoint;
+      this.#sql(`INSERT INTO discovery_checkpoints (server, repository_id, branch, revision, updated_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (server, repository_id, branch) DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at`)
+        .run(c.server, c.repositoryId, c.branch, c.revision, now);
+      return results;
     });
   }
 

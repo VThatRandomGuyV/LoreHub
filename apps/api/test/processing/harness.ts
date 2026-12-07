@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { RevisionDetail } from "@lorehub/api-types";
 import { BrowseError, serverKey, type LoreBrowser } from "@lorehub/lore-client";
 import type { StoredReport } from "@lorehub/report-store";
-import { parseConfig, type ApiConfig } from "../../src/config.ts";
+import { parseConfig, type ApiConfig, type DiscoveryConfig } from "../../src/config.ts";
 import { startApi, type RunningApi, type StartOptions } from "../../src/main.ts";
 import type { RepositoryBrowser } from "../../src/server.ts";
 import { cleanupStack } from "../cleanup.ts";
@@ -72,6 +72,8 @@ export interface HarnessOptions extends StartOptions {
   logLevel?: string;
   /** Stage 4b: a supervised runner (profile A) with this runner configuration file. */
   supervise?: { config: string; name?: string };
+  /** Stage 7a: automatic discovery with this configuration. */
+  discovery?: DiscoveryConfig;
 }
 
 /** A temporary directory with a configuration that enables processing on three free ports. */
@@ -94,6 +96,7 @@ export async function harness(t: { after(fn: () => unknown): void }, options: Ha
   }
   const config = await makeConfig(dir);
   if (options.supervise) config.processing!.runner.supervise = { config: options.supervise.config, name: options.supervise.name ?? "supervised" };
+  if (options.discovery) config.processing!.discovery = options.discovery;
   const lore: FakeLore = { repositoryId: ID, base: BASE, calls: 0 };
   const start = async (o: StartOptions) => {
     const api = await startApi(config, options.logLevel ?? "silent", { browser: opened => fakeBrowser(opened, lore), ...o });

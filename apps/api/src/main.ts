@@ -28,6 +28,7 @@ import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
+import { Discovery } from "./processing/discovery.ts";
 import type { CapacityLimits } from "./processing/capacity.ts";
 import type { ListenerTimeouts } from "./http-server.ts";
 import type { ProcessingHooks } from "./processing/processing.ts";
@@ -58,6 +59,8 @@ export interface RunningApi {
   processing: Processing | null;
   /** The supervised runner (profile A, stage 4b), when configured. */
   supervisor: RunnerSupervisor | null;
+  /** Automatic revision discovery (stage 7a), when `processing.discovery` is configured. */
+  discovery: Discovery | null;
   /** Whether the web app is served (false: API only, the build was not found). */
   servesWebApp: boolean;
   browser: LoreBrowser;
@@ -127,13 +130,16 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let adminApp: FastifyInstance | undefined;
   let processing: Processing | null = null;
   let supervisor: RunnerSupervisor | null = null;
+  let discovery: Discovery | null = null;
   let supervisedToken: string | null = null;
   let stopping: Promise<void> | null = null;
   let restoreObserver: (() => void) | null = null;
   const stop = () => {
     stopping ??= (async () => {
       try {
-        // The supervised runner first, while its API still answers: it ends its attempt and exits.
+        // Discovery first (no new jobs), then the supervised runner, while its API still answers:
+        // it ends its attempt and exits.
+        await discovery?.stop();
         await supervisor?.stop();
         await Promise.all([server?.close(), runnerApp?.close(), adminApp?.close()]);
       } finally {
@@ -206,6 +212,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         port: p.admin.port, browser, logger: { level: logLevel }, timeouts: knobs.timeouts,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
+        ...(p.discovery && { discovery: () => discovery?.status() ?? null }),
       });
     }
 
@@ -219,7 +226,17 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       });
       supervisor.start();
     }
-    return { url, runnerUrl, adminUrl, processing, supervisor, servesWebApp: web !== null, browser: loreBrowser, stop };
+    // Stage 7a: discovery last, once everything that processes its jobs is up.
+    if (p?.discovery && processing) {
+      const opened = processing;
+      discovery = new Discovery({
+        config: p.discovery, browser, store: opened.jobs,
+        serverKeyOf: id => opened.serverKeyOf(id), notifyClaimable: () => opened.notifyClaimable(),
+        log: (level, fields, message) => built.log[level](fields, message),
+      });
+      discovery.start();
+    }
+    return { url, runnerUrl, adminUrl, processing, supervisor, discovery, servesWebApp: web !== null, browser: loreBrowser, stop };
   } catch (e) {
     await stop();
     throw e;
@@ -249,6 +266,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   console.log(`LoreHub API listening on ${api.url}`);
   if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
+  if (api.discovery) {
+    const d = api.discovery.status();
+    console.log(`discovering new revisions of ${d.targets.reduce((n, t) => n + t.branches.length, 0)} branches every ${d.intervalMs / 1000} s (docs/discovery.md)`);
+  }
   if (api.supervisor) console.log(`supervising a runner (profile A: same OS user, development and private sandbox only; docs/runner.md), pid ${api.supervisor.stats().pid ?? "starting"}`);
   console.log(api.servesWebApp ? `LoreHub web app at ${api.url}/` : "web app not built (npm run web:build): serving the API only");
 
