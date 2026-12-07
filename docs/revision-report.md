@@ -134,7 +134,10 @@ are separate. The panel shows the report as before, and the job beside it
 - On a terminal state it stops and makes **one** report lookup. If that lookup
   shows a job active again, polling starts again from it.
 - Each request gets at most 10 s. Then it is aborted and counts as a failure,
-  and an answer that still comes is ignored.
+  and an answer that still comes is ignored. Every request has its own number,
+  never reused while the page polls; only the request in flight is answered
+  to. A late answer to an earlier request, even one that comes while the next
+  is in flight, can't change the state shown, the timer or the lookup.
 - It stops when the page is left (the request in flight is aborted and its
   answer ignored), when a new lookup arrives (it starts over from that one), on
   an identity conflict or a start-over, 30 minutes after it started ("Still not
@@ -144,7 +147,11 @@ are separate. The panel shows the report as before, and the job beside it
 - **The deadlines are kept by the clock, not by answers** (F063). The poller
   has one timer, for the next request or for the end of the one in flight, and
   never sets it past the earlier deadline. A stalled request is aborted at a
-  deadline, so it can't keep the page asking.
+  deadline, so it can't keep the page asking. Every answer is checked against
+  both deadlines before it is accepted: a timer can run late (browsers throttle
+  background tabs), and an answer after a deadline stops the polling instead.
+  The time is the browser's monotonic clock (`performance.now()`), so a change
+  of the computer's clock moves no deadline.
 - A failure in between says "The status could not be checked just now. Trying
   again…" and keeps the last state known.
 - **Only a lookup confirms the report** (F065). When polling sees the job end,
@@ -274,7 +281,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
 | `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |
 | `test/ui/text-diff.test.tsx` | Criterion 26, in the rendered app |
-| `test/ui/processing.test.tsx` | Stage 5, A38.2 to A38.5: every state and the 16.2 table, polling through publishing, one lookup after each terminal state, leaving the page, a late answer after leaving and after a newer lookup, an identity change, the 30-minute and 2-minute bounds with the back-off, recovery, progress, retries, every code's words, a malformed job state. F063: a stalled request ended at 10 s with its late answer ignored; requests that all stall stopping exactly 2 minutes after the first failure; the error window and the 30-minute deadline each ending a request in flight. F065: a succeeded job and a job no longer listed, each followed by a lookup that fails, with and without an earlier report; a lookup that confirms the report is gone. A manual clock drives the polling |
+| `test/ui/processing.test.tsx` | Stage 5, A38.2 to A38.5: every state and the 16.2 table, polling through publishing, one lookup after each terminal state, leaving the page, a late answer after leaving and after a newer lookup, an identity change, the 30-minute and 2-minute bounds with the back-off, recovery, progress, retries, every code's words, a malformed job state. F063: a stalled request ended at 10 s with its late answer ignored; requests that all stall stopping exactly 2 minutes after the first failure; the error window and the 30-minute deadline each ending a request in flight; a timed-out request answering while the next is in flight (a terminal and an active answer) changes neither the state, the timer nor the lookups; an answer after either deadline, its timer late, is not accepted; the system clock is monotonic. F065: a succeeded job and a job no longer listed, each followed by a lookup that fails, with and without an earlier report; a lookup that confirms the report is gone. A manual clock drives the polling |
 | `scripts/report-browser-check.ts` | Criterion 27, in a real browser, against a Lore server. Not part of `npm test` |
 
 ## Known limits

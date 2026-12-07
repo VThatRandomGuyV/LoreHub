@@ -125,15 +125,21 @@ export class FakeLoreHub {
   /**
    * Holds every request whose URL matches until `release`. The answer reflects the state at
    * release time, or with `atRequest` the state when the request arrived (a response that was
-   * produced, then delayed in transit).
+   * produced, then delayed in transit). `releaseOldest` answers only the request held longest
+   * and keeps holding the others.
    */
-  hold(match: (url: URL) => boolean, { atRequest = false } = {}): { release: () => void; readonly waiting: number } {
+  hold(match: (url: URL) => boolean, { atRequest = false } = {}): { release: () => void; releaseOldest: () => void; readonly waiting: number } {
     const hold: Hold = { match, atRequest, pending: [] };
     this.#holds.push(hold);
     return {
       release: () => {
         this.#holds.splice(this.#holds.indexOf(hold), 1);
         for (const answer of hold.pending.splice(0)) answer();
+      },
+      releaseOldest: () => {
+        const answer = hold.pending.shift();
+        if (!answer) throw new Error("no request is held");
+        answer();
       },
       get waiting() { return hold.pending.length; },
     };

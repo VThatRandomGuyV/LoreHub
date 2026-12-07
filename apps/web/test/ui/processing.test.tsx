@@ -1,10 +1,10 @@
 // Stage 5: the report's job on the revision page (docs/design/report-processing-pipeline.md,
 // section 16; A38.2 to A38.5). The fake API holds the job; a manual clock drives the polling.
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { JobCode, ReportProcessing } from "@lorehub/api-types";
 import { formatTime } from "../../src/lib/format.ts";
-import { JOB_CODE_WORDING } from "../../src/lib/processing.ts";
+import { JOB_CODE_WORDING, systemClock } from "../../src/lib/processing.ts";
 import { diffed, event, gen, report } from "../report-data.ts";
 import { FakeLoreHub, NEW_ID } from "./fake-api.ts";
 import { ManualClock, renderApp, settle, unmountAll } from "./harness.tsx";
@@ -419,6 +419,85 @@ describe("bounds and failures (A38.2)", () => {
     stalled.release();
     await settle();
     expect(s.lookups()).toBe(1);
+  });
+
+  for (const late of ["succeeded", "publishing"] as const) {
+    test(`F063: a timed-out request that answers '${late}' while the next one is in flight changes nothing`, async () => {
+      const s = sandbox(job("running"));
+      renderApp(s.fake, s.page, { clock: s.clock });
+      const p = await panel();
+      await within(p).findByText("A report is being made");
+      const held = s.fake.hold(url => url.pathname.endsWith("/processing"));
+      await s.clock.advance(3000); // request 1, at 3 s
+      await s.clock.advance(10_000); // ended at 13 s: the 1st failure
+      expect(s.clock.pending).toEqual([3000]);
+      await s.clock.advance(3000); // request 2, at 16 s: held too
+      expect([held.waiting, s.clock.pending]).toEqual([2, [10_000]]);
+      if (late === "succeeded") s.publish(G2);
+      s.set(job(late));
+      held.releaseOldest(); // request 1 answers now, while request 2 is in flight
+      await settle();
+      // No lookup, the displayed state unchanged, request 2's end still set.
+      expect([s.lookups(), s.clock.pending]).toEqual([1, [10_000]]);
+      expect(p.textContent).toContain("Being generated.");
+      expect(p.textContent).toContain("Trying again");
+      expect(p.textContent).not.toContain("Being published.");
+      expect(p.textContent).not.toContain("Loading it");
+      held.release(); // request 2 answers: it is the one that counts
+      if (late === "succeeded") {
+        await within(p).findByText("A report is now available.");
+        expect([s.statusCalls(), s.lookups(), s.clock.pending]).toEqual([2, 2, []]);
+      } else {
+        await within(p).findByText("Being published.");
+        expect(p.textContent).not.toContain("Trying again");
+        expect([s.statusCalls(), s.lookups(), s.clock.pending]).toEqual([2, 1, [3000]]);
+      }
+    });
+  }
+
+  test("F063: an answer that comes after the error window, while its timer is late, is not accepted", async () => {
+    const s = sandbox(job("running"));
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText("A report is being made");
+    s.fake.setProcessing("game", s.rev, { error: [503, "busy"] });
+    for (let i = 0; i < 6; i++) await s.clock.advance(s.clock.pending[0]!); // the window ends 120 s after the first failure
+    const held = s.fake.hold(url => url.pathname.endsWith("/processing"));
+    await s.clock.advance(30_000); // the 7th request, at 111 s, is held
+    expect([held.waiting, s.clock.pending]).toEqual([1, [9000]]);
+    await s.clock.skip(12_000); // 123 s: the window has ended, but its timer has not run
+    s.publish(G2);
+    s.set(job("succeeded"));
+    held.release(); // a good answer, after the deadline
+    await within(p).findByText("The status can't be checked at the moment, so this page has stopped checking.");
+    expect([s.lookups(), s.clock.pending]).toEqual([1, []]); // no lookup; the late timer is cleared
+  });
+
+  test("F063: an answer that comes after 30 minutes, while the timer is late, is not accepted", { timeout: 60_000 }, async () => {
+    const s = sandbox(job("queued"));
+    renderApp(s.fake, s.page, { clock: s.clock });
+    const p = await panel();
+    await within(p).findByText("A report is being made");
+    await s.clock.advance(30 * 60_000 - 6000);
+    const held = s.fake.hold(url => url.pathname.endsWith("/processing"));
+    await s.clock.advance(3000); // asked at 1797 s
+    expect([held.waiting, s.clock.pending]).toEqual([1, [3000]]);
+    await s.clock.skip(5000); // 1802 s: past the deadline, its timer not run
+    s.set(job("running"));
+    held.release();
+    await within(p).findByText("Still not finished after 30 minutes, so this page has stopped checking.");
+    expect([s.lookups(), s.clock.pending]).toEqual([1, []]);
+    expect(p.textContent).not.toContain("Being generated.");
+  });
+
+  test("F063: the system clock is monotonic: a change of the wall clock does not move it back", () => {
+    const before = systemClock.now();
+    const wall = vi.spyOn(Date, "now").mockReturnValue(0);
+    try {
+      expect(systemClock.now()).toBeGreaterThanOrEqual(before);
+    } finally {
+      wall.mockRestore();
+    }
   });
 
   test("a malformed job state is an error, not a guess", async () => {

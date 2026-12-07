@@ -137,7 +137,9 @@ export interface ProcessingView {
  * with the repository id that lookup carried, and
  * - asks every 3 s, one request at a time, while the state is in the shared ACTIVE set;
  * - gives each request at most POLL.requestTimeoutMs: then it is aborted, counts as a failure,
- *   and its answer, if one still comes, is ignored;
+ *   and its answer, if one still comes, is ignored. Every request has its own number, never
+ *   reused, and only the request in flight is answered to: a late answer to an earlier one
+ *   can't touch the state, the timer or the lookup (F063);
  * - on a terminal state stops and calls `onTerminal` once, for one report lookup; that lookup's
  *   answer starts it again only if a job is active again;
  * - stops when the component unmounts (the visit ends) or a new lookup arrives: the request in
@@ -147,7 +149,9 @@ export interface ProcessingView {
  *   3 → 6 → 12 → 30 s), and says so.
  * The deadlines are kept by the clock, not by answers: its one timer is never set past the
  * earlier deadline, whether it waits for the next request or for the one in flight, so a
- * stalled request can't keep the page asking. A new lookup ("Check again") starts afresh.
+ * stalled request can't keep the page asking. An answer is checked against both deadlines
+ * before it is accepted, so one that comes after a late timer is not. The clock is monotonic
+ * (PollClock). A new lookup ("Check again") starts afresh.
  */
 export function useProcessingStatus(server: string, repo: string, rev: string, lookup: ReportLookup | undefined, stamp: number, onTerminal: () => void): ProcessingView {
   const { api, clock } = useServices();
@@ -167,8 +171,10 @@ export function useProcessingStatus(server: string, repo: string, rev: string, l
     /** The one timer: the next request, or the end of the one in flight. Both stop at a deadline. */
     let timer: unknown = null;
     let controller: AbortController | null = null;
-    /** Identifies the request in flight; an answer to any other is ignored. */
-    let asked = 0;
+    /** Numbers every request; never reset, so no two requests of a poller share a number. */
+    let sequence = 0;
+    /** The number of the request in flight, or null; an answer to any other is ignored. */
+    let current: number | null = null;
     let status: ReportProcessing = seed;
     let errorDeadline: number | null = null;
     let failures = 0;
@@ -182,8 +188,10 @@ export function useProcessingStatus(server: string, repo: string, rev: string, l
       const now = clock.now();
       const stopped = now >= deadline ? "timeout" : errorDeadline !== null && now >= errorDeadline ? "errors" : null;
       if (stopped === null) return false;
-      asked = 0;
+      current = null;
       controller?.abort();
+      if (timer !== null) clock.clearTimeout(timer);
+      timer = null;
       show({ status, failing: false, stopped });
       return true;
     };
@@ -197,19 +205,23 @@ export function useProcessingStatus(server: string, repo: string, rev: string, l
 
     async function ask() {
       if (pastDeadline()) return;
-      const id = ++asked;
-      controller = new AbortController();
+      const id = ++sequence;
+      const mine = new AbortController();
+      current = id;
+      controller = mine;
       // The request's own end: a timeout counts as a failure; a deadline ends the polling.
       wake(POLL.requestTimeoutMs, () => {
-        if (asked !== id || pastDeadline()) return;
-        asked = 0;
-        controller?.abort();
+        if (current !== id || pastDeadline()) return;
+        current = null;
+        mine.abort();
         failed();
       });
       try {
-        const answer = await api.processing(server, repo, rev, repositoryId, controller.signal);
-        if (!live || asked !== id) return;
-        asked = 0;
+        const answer = await api.processing(server, repo, rev, repositoryId, mine.signal);
+        if (!live || current !== id) return;
+        // A timer can fire late (a throttled tab): an answer after a deadline is not accepted.
+        if (pastDeadline()) return;
+        current = null;
         clock.clearTimeout(timer);
         timer = null;
         errorDeadline = null;
@@ -224,8 +236,8 @@ export function useProcessingStatus(server: string, repo: string, rev: string, l
         show({ status, failing: false, stopped: null });
         wake(POLL.intervalMs, () => void ask());
       } catch (e) {
-        if (!live || asked !== id) return;
-        asked = 0;
+        if (!live || current !== id) return;
+        current = null;
         clock.clearTimeout(timer);
         timer = null;
         // Another repository under the name, or a start-over: the page is replaced; nothing to poll.
@@ -237,7 +249,7 @@ export function useProcessingStatus(server: string, repo: string, rev: string, l
     wake(POLL.intervalMs, () => void ask());
     return () => {
       live = false;
-      asked = 0;
+      current = null;
       if (timer !== null) clock.clearTimeout(timer);
       controller?.abort();
     };

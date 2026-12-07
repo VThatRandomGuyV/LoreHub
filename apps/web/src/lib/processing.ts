@@ -28,13 +28,14 @@ export const isActiveState = (state: ReportProcessing["state"]): boolean => (ACT
 
 /** Timers the poller uses: the browser's, or a test's. */
 export interface PollClock {
+  /** Milliseconds on a monotonic clock: elapsed time, never moved back by a change of the wall clock. */
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
 }
 
 export const systemClock: PollClock = {
-  now: () => Date.now(),
+  now: () => performance.now(),
   setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
   clearTimeout: handle => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
 };

@@ -104,6 +104,15 @@ export class ManualClock implements PollClock {
     return [...this.#timers.values()].map(t => t.at - this.#now).sort((a, b) => a - b);
   }
 
+  /**
+   * Moves the time forward by `ms` without running any timer: they are late, as in a throttled
+   * background tab, and run at the next `advance`.
+   */
+  async skip(ms: number): Promise<void> {
+    this.#now += ms;
+    await settle(5);
+  }
+
   /** Moves the time forward by `ms`, running every timer due on the way. */
   async advance(ms: number): Promise<void> {
     const end = this.#now + ms;
