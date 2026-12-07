@@ -190,3 +190,6 @@ Recommend accepting disclosed decisions 1 (known format refusal unsupported), 2 
 
 ## PR #29 — Second-review recommendations (2026-12-07)
 Recommend accepting unknown-origin wording/omitted unknown event side and conservative ambiguous-name fallback; GUID-based rename continuity now correct. Earlier decisions 1,2,5–7 remain recommended. Zero-value inference for numeric/string values explicitly documented as inferred, not observed; recommend owner accept as a scoped limitation or later choose conservative wording; no additional merge blocker on this point under D028. F072 root CDO failed-object guard required. No owner acceptance, merge or next assignment inferred.
+
+## PR #29 — Final decision recommendations (2026-12-07)
+Recommend owner accept disclosed original/revised decisions, including documented numeric/string zero-value inference as a scoped unverified limitation (revisit on actual contradictory evidence), conservative ambiguous-name handling and unknown-origin wording. F072 correction adds no decisions. All review findings resolved; recommend owner merge exact head 7f6f2ff. Owner approval and next milestone authorization remain separate; no deployment or real-data approval.

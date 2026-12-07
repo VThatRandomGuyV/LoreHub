@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `e0f1b93` at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `7f6f2ff` at inspection.
 
 ## Active debt triage — 2026-12-06
 
@@ -190,3 +190,6 @@ F069–F071 open: array lifecycle wording, GUID-safe default matching under name
 
 ## PR #29 — Second review debt (2026-12-07)
 F069–F071 resolved at source/test level; F072 open: failed CDO defaults must be omitted from comparison rather than treated as unsaved properties. Numeric/string zero inference documented but not observed; owner decision/revisit as actual evidence warrants. Other parser/fixture/UI and operational debt unchanged. Do not broaden scope.
+
+## PR #29 — Final debt disposition (2026-12-07)
+F069–F072 resolved at source/test level. PR recommended merge, not merged. Pilot improvements remain implementation-reported; stored pilot reports still old. Retain documented numeric/string zero inference, FText flattening, RigVM/opaque types, unverified engine versions, missing redistributable fixtures, UI test exception and operational debt. No additional parser work required for this PR. Prioritize PD-10, access, containment and restore before real use; no broad test expansion.

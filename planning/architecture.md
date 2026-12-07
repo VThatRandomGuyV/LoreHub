@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `e0f1b93` at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `6dcd66b` (PR #28). Open PR #29 `7f6f2ff` at inspection.
 
 ## Active architecture and scope — 2026-12-06
 
@@ -186,3 +186,6 @@ Main 6dcd66b includes merged pilot #26 (2295905), UI fixes #27 (1e8d675) and Pri
 
 ## PR #29 — Second review (2026-12-07)
 Head e0f1b93 resolves GUID-based own default identity, array lifecycle wording and unknown boolean inference (F069–F071). No topology or protocol change. F072: direct diffEntries call bypasses root failed-object guard for CDO defaults; restore existing fail-closed behavior locally. No architecture expansion.
+
+## PR #29 — Final review (2026-12-07)
+Head 7f6f2ff restores the root failed-CDO guard before direct diffEntries invocation. F069–F072 resolved at source/test level; recommend owner merge. No architecture or protocol changes. Next proposed work is item 4 minimal operational readiness on existing single-host topology; optional remote host remains later. Preserve API ownership, read-only Lore and safe publication; no operational authorization inferred.
