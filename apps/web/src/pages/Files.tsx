@@ -19,7 +19,8 @@
 import { useNavigate, useParams, useSearchParams, Link } from "react-router";
 import type { BranchSummary, TreeEntry } from "@lorehub/api-types";
 import { BidiWarning } from "../components/FileText.tsx";
-import { Breadcrumbs, PinNotice, RepoHeader, Section } from "../components/Layout.tsx";
+import { BranchIcon, ClockIcon, FileIcon, FolderIcon, LinkIcon } from "../components/Icons.tsx";
+import { Box, Breadcrumbs, btn, PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import { IdentityMismatchError } from "../lib/identity.ts";
@@ -57,7 +58,7 @@ export function FilesAtBranch() {
     const shown = visibleName(name!);
     // A branch can be created or receive its first revision at any moment: let the user ask again.
     const again = (
-      <button type="button" onClick={() => resolved.refetch()} disabled={resolved.isFetching} className="mt-2 text-xs text-blue-700 hover:underline disabled:text-neutral-400">
+      <button type="button" onClick={() => resolved.refetch()} disabled={resolved.isFetching} className="mt-2 text-xs text-link hover:underline disabled:text-muted">
         {resolved.isFetching ? "Checking…" : "Check again"}
       </button>
     );
@@ -136,38 +137,43 @@ function FilesView({ server, repo, rev, path, branch, branches, currentExists, b
   return (
     <>
       <RepoHeader server={server} repo={repo} active="files" rev={rev} branch={branch} repositoryId={tree.data?.repositoryId} />
-      {description && <p className="mb-3 text-sm text-neutral-700 break-words">{visibleName(description)}</p>}
-      <div className="mb-2 flex flex-wrap items-center gap-3">
+      {description && <p className="mb-4 text-base text-fg break-words">{visibleName(description)}</p>}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         {branches && <BranchSelect server={server} repo={repo} branches={branches} current={branch} currentExists={currentExists} />}
         {branchesError != null && (
-          <span role="alert" className="text-xs text-red-800">
+          <span role="alert" className="text-xs text-del">
             Branches could not be listed{branchesError instanceof ApiFailure ? ` (${branchesError.message})` : ""}.{" "}
             {onRetryBranches && <button type="button" onClick={onRetryBranches} className="underline">Try again</button>}
           </span>
         )}
+        <div className="grow"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
         {onRefresh && (
-          <button type="button" onClick={onRefresh} disabled={refreshing} className="text-xs text-blue-700 hover:underline disabled:text-neutral-400">
+          <button type="button" onClick={onRefresh} disabled={refreshing} className={btn}>
             {refreshing ? "Checking…" : "Check for newer revisions"}
           </button>
         )}
-        <Link to={routes.history(server, repo, rev, null, branch)} className="text-xs text-blue-700 hover:underline">History from this revision</Link>
       </div>
-      <PinNotice server={server} repo={repo} rev={rev} branch={branch} latest={latest} />
-      <Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} />
 
-      {tree.isPending ? (
-        <Loading label="Listing the folder…" />
-      ) : tree.isError ? (
-        <ErrorView error={tree.error} onRetry={() => tree.refetch()}>
-          {tree.error instanceof ApiFailure && tree.error.code === "not_a_directory" && (
-            <p className="mt-1"><Link to={routes.blob(server, repo, rev, path, branch)} className="underline">Open it as a file</Link></p>
-          )}
-        </ErrorView>
-      ) : tree.data.entries.length === 0 ? (
-        <Empty>This folder is empty.</Empty>
-      ) : (
-        <EntryTable server={server} repo={repo} rev={rev} branch={branch} entries={tree.data.entries} />
-      )}
+      <Box
+        header={<PinNotice server={server} repo={repo} rev={rev} branch={branch} latest={latest} />}
+        actions={<Link to={routes.history(server, repo, rev, null, branch)} className="flex items-center gap-1.5 text-sm font-semibold text-fg hover:text-link"><ClockIcon className="text-muted" />History</Link>}
+      >
+        {tree.isPending ? (
+          <div className="px-4"><Loading label="Listing the folder…" /></div>
+        ) : tree.isError ? (
+          <div className="p-4">
+            <ErrorView error={tree.error} onRetry={() => tree.refetch()}>
+              {tree.error instanceof ApiFailure && tree.error.code === "not_a_directory" && (
+                <p className="mt-1"><Link to={routes.blob(server, repo, rev, path, branch)} className="underline">Open it as a file</Link></p>
+              )}
+            </ErrorView>
+          </div>
+        ) : tree.data.entries.length === 0 ? (
+          <p className="px-4 py-6 text-center text-muted">This folder is empty.</p>
+        ) : (
+          <EntryTable server={server} repo={repo} rev={rev} branch={branch} entries={tree.data.entries} />
+        )}
+      </Box>
 
       {readme && <Readme server={server} repo={repo} rev={rev} branch={branch} entry={readme} />}
     </>
@@ -181,44 +187,45 @@ function BranchSelect({ server, repo, branches, current, currentExists }: {
   const listed = current !== null && branches.some(b => b.name === current);
   const known = listed || (current !== null && currentExists === true);
   return (
-    <label className="flex items-center gap-2 text-sm">
-      <span className="text-neutral-600">Branch</span>
+    <label className={`${btn} relative pr-2`}>
+      <BranchIcon className="text-muted" />
+      <span className="sr-only">Branch</span>
       <select
         value={known ? current! : ""}
         onChange={e => navigate(routes.files(server, repo, e.target.value))}
-        className="max-w-64 rounded border border-neutral-300 bg-white px-2 py-1"
+        className="max-w-56 cursor-pointer appearance-none bg-transparent pr-4 font-semibold outline-none"
       >
         {!known && <option value="" disabled>Choose a branch</option>}
         {branches.map(b => <option key={b.id} value={b.name}>{visibleName(b.name)}{b.isDefault ? " (default)" : ""}</option>)}
         {known && !listed && <option value={current!}>{visibleName(current!)}</option>}
       </select>
+      <span aria-hidden="true" className="pointer-events-none absolute right-2 text-xs text-muted">▾</span>
     </label>
   );
 }
 
 function EntryTable({ server, repo, rev, branch, entries }: { server: string; repo: string; rev: string; branch: string | null; entries: TreeEntry[] }) {
   return (
-    <table className="w-full table-fixed overflow-hidden rounded-md border border-neutral-200 text-sm">
-      <thead className="bg-neutral-50 text-left text-xs text-neutral-500">
-        <tr>
-          <th className="px-3 py-2 font-medium">Name</th>
-          <th className="w-28 px-3 py-2 text-right font-medium">Size</th>
-        </tr>
+    <table className="w-full table-fixed text-sm">
+      <thead className="sr-only">
+        <tr><th>Name</th><th>Size</th></tr>
       </thead>
-      <tbody className="divide-y divide-neutral-200">
+      <tbody className="divide-y divide-line">
         {entries.map(e => (
-          <tr key={e.path}>
-            <td className="px-3 py-1.5 break-all">
-              <span className="mr-2 inline-block w-4 text-center text-neutral-400" aria-hidden="true">{e.kind === "directory" ? "▸" : e.kind === "link" ? "↪" : "·"}</span>
-              {e.kind === "directory" ? (
-                <Link to={routes.tree(server, repo, rev, e.path, branch)} className="font-medium text-blue-700 hover:underline">{visibleName(e.name)}/</Link>
-              ) : e.kind === "file" ? (
-                <Link to={routes.blob(server, repo, rev, e.path, branch)} className="text-blue-700 hover:underline">{visibleName(e.name)}</Link>
-              ) : (
-                <span title="A Lore link entry; LoreHub does not follow links">{visibleName(e.name)} <span className="text-xs text-neutral-500">(link)</span></span>
-              )}
+          <tr key={e.path} className="hover:bg-subtle">
+            <td className="px-4 py-2 break-all">
+              <span className="flex items-center gap-3">
+                {e.kind === "directory" ? <FolderIcon /> : e.kind === "link" ? <LinkIcon className="text-muted" /> : <FileIcon className="text-muted" />}
+                {e.kind === "directory" ? (
+                  <Link to={routes.tree(server, repo, rev, e.path, branch)} className="hover:text-link hover:underline">{visibleName(e.name)}</Link>
+                ) : e.kind === "file" ? (
+                  <Link to={routes.blob(server, repo, rev, e.path, branch)} className="hover:text-link hover:underline">{visibleName(e.name)}</Link>
+                ) : (
+                  <span title="A Lore link entry; LoreHub does not follow links">{visibleName(e.name)} <span className="text-xs text-muted">(link)</span></span>
+                )}
+              </span>
             </td>
-            <td className="px-3 py-1.5 text-right text-neutral-500 tabular-nums">{e.kind === "file" ? formatSize(e.size) : ""}</td>
+            <td className="w-28 px-4 py-2 text-right text-muted tabular-nums">{e.kind === "file" ? formatSize(e.size) : ""}</td>
           </tr>
         ))}
       </tbody>
@@ -229,22 +236,22 @@ function EntryTable({ server, repo, rev, branch, entries }: { server: string; re
 function Readme({ server, repo, rev, branch, entry }: { server: string; repo: string; rev: string; branch: string | null; entry: TreeEntry }) {
   const inline = entry.size <= README_INLINE_MAX;
   const blob = useBlob(server, repo, rev, entry.path, inline);
-  const link = <Link to={routes.blob(server, repo, rev, entry.path, branch)} className="text-xs text-blue-700 hover:underline">Open file</Link>;
+  const link = <Link to={routes.blob(server, repo, rev, entry.path, branch)} className={btn}>Open file</Link>;
   let body;
-  if (!inline) body = <Empty>{visibleName(entry.name)} is {formatSize(entry.size)}, too large to show here.</Empty>;
-  else if (blob.isPending) body = <Loading label={`Reading ${visibleName(entry.name)}…`} />;
-  else if (blob.isError) body = <ErrorView error={blob.error} onRetry={() => blob.refetch()} />;
+  if (!inline) body = <p className="p-4 text-muted">{visibleName(entry.name)} is {formatSize(entry.size)}, too large to show here.</p>;
+  else if (blob.isPending) body = <div className="px-4"><Loading label={`Reading ${visibleName(entry.name)}…`} /></div>;
+  else if (blob.isError) body = <div className="p-4"><ErrorView error={blob.error} onRetry={() => blob.refetch()} /></div>;
   else {
     const decoded = decodeText(blob.data.bytes);
     body = decoded.kind === "text" ? (
       // Plain text: repository content is never interpreted as HTML or Markdown here.
-      <>
+      <div className="p-6">
         <BidiWarning text={decoded.text} />
-        <pre className="overflow-x-auto rounded-md border border-neutral-200 bg-neutral-50 p-4 text-sm whitespace-pre-wrap break-words">{decoded.text}</pre>
-      </>
+        <pre className="overflow-x-auto text-sm whitespace-pre-wrap break-words">{decoded.text}</pre>
+      </div>
     ) : (
-      <Empty>{visibleName(entry.name)} is not UTF-8 text.</Empty>
+      <p className="p-4 text-muted">{visibleName(entry.name)} is not UTF-8 text.</p>
     );
   }
-  return <div className="mt-6"><Section title={visibleName(entry.name)} actions={link}>{body}</Section></div>;
+  return <Box header={<h2 className="flex items-center gap-2 text-sm font-semibold"><FileIcon className="text-muted" />{visibleName(entry.name)}</h2>} actions={link}>{body}</Box>;
 }

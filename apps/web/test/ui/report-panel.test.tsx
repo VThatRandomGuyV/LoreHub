@@ -44,15 +44,16 @@ describe("panel states (criterion 21)", () => {
 
   test("available: processor, time, generation, coverage, warnings, reload", async () => {
     const { fake, page } = sandbox(
-      [diffed("a.uasset"), coded("b.txt", "no_handler"), coded("c.uasset", "file_limit"), coded("d.uasset", "size_limit")],
+      [diffed("a.uasset", { events: [event(1)] }), coded("b.txt", "no_handler"), coded("c.uasset", "file_limit"), coded("d.uasset", "size_limit")],
       { generation: gen(0xabc), warnings: ["merge revision", "<b>bold</b>"] },
     );
     renderApp(fake, page);
     const p = await panel();
     await within(p).findByText(/generated/);
-    expect(p.textContent).toContain("Semantic report · processor v1 · generated " + new Date(1_700_000_000_000).toLocaleString());
+    expect(p.textContent).toContain("1 change in 4 files");
+    expect(p.textContent).toContain("processor v1 · generated " + new Date(1_700_000_000_000).toLocaleString());
     expect(within(p).getByTitle(`Generation ${gen(0xabc)}`).textContent).toBe("00000000");
-    expect(p.textContent).toContain("4 files: 1 compared · 1 not supported · 2 not compared because of limits");
+    expect(p.textContent).toContain("1 compared · 1 not supported · 2 not compared because of limits");
     expect(p.textContent).toContain("2 files were not compared because of this report's limits (500 files, 64 MiB per file)");
     expect(within(p).getByText("Partial")).not.toBeNull();
     expect(p.textContent).toContain("A short list is not proof that nothing changed.");
@@ -209,8 +210,8 @@ describe("per-file summaries (criterion 21)", () => {
       ["01", "changes", "2 changes"],
       ["02", "none", "No semantic changes (bytes differ in data LoreHub does not compare)"],
       ["03", "none", "No changes"],
-      ["04", "partial", "Partial: 1 change found; some data could not be decoded"],
-      ["05", "partial", "Partial: 0 changes found; some data could not be decoded"],
+      ["04", "partial", "1 change · incomplete"],
+      ["05", "partial", "0 changes · incomplete"],
       ["06", "not-compared", "Not compared: no semantic diff for this file type"],
       ["07", "not-compared", "Not supported: Material (the bytes differ)"],
       ["08", "not-compared", "Not compared: over this report's file limit"],
@@ -282,23 +283,38 @@ describe("events (criterion 24)", () => {
   const node = (n: number, id: string, name: string) => event(n, { kind: "node", graph: { id, name }, text: `Node added: V${n} (${name})` });
   const open = async (path: string) => {
     await screen.findByRole("link", { name: path });
-    fireEvent.click(await within(row(path)).findByRole("button", { name: /Show details/ }));
+    await within(await panel()).findByText(/generated/);
     return row(path);
   };
 
-  test("the first three changes are on the page; the rest only after opening", async () => {
-    const { fake, page } = sandbox([diffed("a.uasset", { events: Array.from({ length: 10 }, (_, i) => event(i)) })]);
+  test("the first ten changes are on the page; the rest after 'Show all'", async () => {
+    const { fake, page } = sandbox([diffed("a.uasset", { events: Array.from({ length: 15 }, (_, i) => event(i)) })]);
     renderApp(fake, page);
-    await screen.findByText("Variable added: V2");
-    expect(screen.queryByText("Variable added: V3")).toBeNull();
-    expect(row("a.uasset").textContent).toContain("and 7 more changes");
-    const r = await open("a.uasset");
-    expect(within(r).getAllByText(/Variable added/).length).toBe(10);
-    const toggle = button(r, /Hide details/);
+    await screen.findByText("Variable added: V9");
+    expect(screen.queryByText("Variable added: V10")).toBeNull();
+    const r = row("a.uasset");
+    const more = button(r, /Show all 15 changes/);
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(more);
+    expect(within(r).getAllByText(/Variable added/).length).toBe(15);
+    const toggle = button(r, /Show fewer changes/);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(document.getElementById(toggle.getAttribute("aria-controls")!)!.textContent).toContain("V9");
+    expect(document.getElementById(toggle.getAttribute("aria-controls")!)!.textContent).toContain("V14");
     fireEvent.click(toggle);
-    expect(within(r).getAllByText(/Variable added/).length).toBe(3);
+    expect(within(r).getAllByText(/Variable added/).length).toBe(10);
+  });
+
+  test("warnings come after the changes, grouped by message, with every note on request", async () => {
+    const warnings = ["before: A.N1: pins: x not decoded", "before: A.N2: pins: x not decoded", "after: A.N1: pins: x not decoded", "a whole-file note"];
+    const { fake, page } = sandbox([diffed("a.uasset", { status: "partial", events: [event(1)], warnings })]);
+    renderApp(fake, page);
+    const r = await open("a.uasset");
+    const text = r.textContent!;
+    expect(text.indexOf("Variable added: V1")).toBeLessThan(text.indexOf("Parts of this asset could not be read"));
+    expect(text).toContain("4 notes");
+    expect(text).toContain("pins: x not decoded · 2 objects, before and after");
+    expect(text).toContain("a whole-file note");
+    for (const w of warnings) expect(text).toContain(w); // the full list stays reachable
   });
 
   test("two graphs with the same name are separate groups, told apart by a short id", async () => {
@@ -320,20 +336,18 @@ describe("events (criterion 24)", () => {
     expect(within(r).getByRole("region", { name: "Other changes" }).textContent).toContain("T5");
   });
 
-  test("200 of N at first, then all; what the page did not receive is said", async () => {
+  test("ten of N at first, then all; what the page did not receive is said", async () => {
     const events = Array.from({ length: 350 }, (_, i) => event(i, i % 2 ? {} : { kind: "node", graph: { id: G1, name: "G" } }));
     const { fake, page } = sandbox([diffed("a.uasset", { events, eventCount: 5000, graphIds: [G1, G2] })], { limited: true });
     renderApp(fake, page);
     await within(await panel()).findByText(/generated/);
     expect(row("a.uasset").querySelector("[data-tone]")!.textContent).toBe("5,000 changes");
     const r = await open("a.uasset");
-    expect(within(r).getAllByText(/Variable added/).length).toBe(200);
-    expect(r.textContent).toContain("Showing 200 of 350.");
+    expect(within(r).getAllByText(/Variable added|Node added/).length).toBe(10);
     expect(r.textContent).toContain("The page received 350 of 5000 events; the stored report has 5000.");
     expect(r.textContent).toContain("1 more graph has changes that are not shown here.");
-    fireEvent.click(button(r, "Show all"));
-    expect(within(r).getAllByText(/Variable added/).length).toBe(350);
-    expect(r.textContent).not.toContain("Showing 200");
+    fireEvent.click(button(r, /Show all 350 changes/));
+    expect(within(r).getAllByText(/Variable added|Node added/).length).toBe(350);
     expect(r.textContent).toContain("The page received 350 of 5000 events");
   });
 
@@ -375,15 +389,15 @@ describe("events (criterion 24)", () => {
     for (const el of document.querySelectorAll("[title],[aria-label]")) expect(`${el.getAttribute("title")}${el.getAttribute("aria-label")}`).not.toMatch(new RegExp(`[${rlo}${zw}]`));
   });
 
-  test("a large report: 2,000 files, and only three events of each on the page", async () => {
+  test("a large report: 2,000 files, and only ten events of each on the page", async () => {
     const files = Array.from({ length: 2000 }, (_, i) => diffed(`Content/${String(i).padStart(4, "0")}.uasset`, { events: Array.from({ length: 20 }, (_, n) => event(n)) }));
     const { fake, page } = sandbox(files);
     renderApp(fake, page);
     await screen.findByText(/generated/, {}, { timeout: 15_000 });
     expect(screen.getByText("Changed paths (2000)")).not.toBeNull();
     expect(document.querySelectorAll("[data-tone=changes]").length).toBe(2000);
-    expect(screen.getAllByText("Variable added: V2").length).toBe(2000);
-    expect(screen.queryByText("Variable added: V3")).toBeNull();
+    expect(screen.getAllByText("Variable added: V9").length).toBe(2000);
+    expect(screen.queryByText("Variable added: V10")).toBeNull();
   }, 30_000);
 });
 
@@ -444,25 +458,26 @@ describe("visits and reloads (criterion 22)", () => {
   });
 
   test("'Reload report' shows a replaced report under its new generation, and says what happened", async () => {
-    const { fake, page, api, rev, base } = sandbox(FILES);
+    const many = (from: number) => Array.from({ length: 12 }, (_, i) => event(from + i));
+    const { fake, page, api, rev, base } = sandbox([diffed("a.uasset", { events: many(1) })]);
     renderApp(fake, page);
     const p = await panel();
     await within(p).findByTitle(`Generation ${gen(1)}`);
-    fireEvent.click(button(row("a.uasset"), /Show details/));
+    fireEvent.click(button(row("a.uasset"), /Show all 12 changes/));
 
     fireEvent.click(button(p, "Reload report"));
     await within(p).findByText("Reloaded: this is still the current report.");
-    expect(button(row("a.uasset"), /Hide details/)).not.toBeNull(); // the same report: what was open stays open
+    expect(button(row("a.uasset"), /Show fewer changes/)).not.toBeNull(); // the same report: what was open stays open
 
     const second = "f00dbabe" + gen(0).slice(8);
-    fake.setReport("game", rev, report(base, [diffed("a.uasset", { events: [event(8), event(9)] })], { generation: second }));
+    fake.setReport("game", rev, report(base, [diffed("a.uasset", { events: many(20) })], { generation: second }));
     expect(p.textContent).not.toContain("f00dbabe"); // nothing polls
     fireEvent.click(button(p, "Reload report"));
     await within(p).findByText("This report was replaced: generation 00000000 → f00dbabe.");
     expect(within(p).getByTitle(`Generation ${second}`)).not.toBeNull();
-    await within(row("a.uasset")).findByText("2 changes");
+    await within(row("a.uasset")).findByText("12 changes");
     expect(screen.queryByText("Variable added: V1")).toBeNull(); // nothing of the old one
-    expect(button(row("a.uasset"), /Show details/)).not.toBeNull();
+    expect(button(row("a.uasset"), /Show all 12 changes/)).not.toBeNull(); // a replaced report starts closed
     expect(fake.count(api)).toBe(3);
 
     fake.setReport("game", rev, null);

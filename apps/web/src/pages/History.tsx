@@ -1,17 +1,33 @@
 /**
- * `/:server/:repo/history/:rev?cursor=&branch=`: history from a revision, newest first.
- * Pages are fetched by hash: the first from `rev`, older ones from the API's `nextCursor`,
- * so a page never shifts when someone pushes. Revision numbers repeat across branches and
- * are shown for orientation only; links use the full hash.
+ * `/:server/:repo/history/:rev?cursor=&branch=`: history from a revision, newest first, grouped
+ * by day. Pages are fetched by hash: the first from `rev`, older ones from the API's
+ * `nextCursor`, so a page never shifts when someone pushes. Revision numbers repeat across
+ * branches and are shown for orientation only; links use the full hash.
  */
 import { Link, useParams, useSearchParams } from "react-router";
-import { PinNotice, RepoHeader } from "../components/Layout.tsx";
+import type { RevisionSummary } from "@lorehub/api-types";
+import { CodeIcon, CommitIcon } from "../components/Icons.tsx";
+import { btn, PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage } from "../lib/text.ts";
 import { useHistory } from "../queries.ts";
+
+const day = (ms: number | null) => ms === null ? "an unknown date" : new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+
+/** Consecutive revisions of the same day, in the given order. */
+function byDay(revisions: RevisionSummary[]): Array<{ day: string; revisions: RevisionSummary[] }> {
+  const groups: Array<{ day: string; revisions: RevisionSummary[] }> = [];
+  for (const r of revisions) {
+    const d = day(r.timestamp);
+    const last = groups.at(-1);
+    if (last && last.day === d) last.revisions.push(r);
+    else groups.push({ day: d, revisions: [r] });
+  }
+  return groups;
+}
 
 export function HistoryPage() {
   const { server, repo, rev } = useParams() as { server: string; repo: string; rev: string };
@@ -29,39 +45,46 @@ export function HistoryPage() {
   else if (history.isError) body = <ErrorView error={history.error} onRetry={() => history.refetch()} />;
   else if (history.data.revisions.length === 0) body = <Empty>No revisions.</Empty>;
   else {
-    body = (
-      <ol className="divide-y divide-neutral-200 rounded-md border border-neutral-200">
-        {history.data.revisions.map(r => (
-          <li key={r.revision} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-2.5">
-            <div className="min-w-0 grow">
-              <Link to={routes.revision(server, repo, r.revision, branch)} className="font-medium break-words hover:underline">
-                {r.message === null ? <span className="text-neutral-500 italic">No message</span> : visibleMessage(firstLine(r.message)) || <span className="text-neutral-500 italic">Empty message</span>}
-              </Link>
-              <p className="mt-0.5 text-xs text-neutral-500">
-                #{r.number} · {formatTime(r.timestamp)} · {AUTHOR_NOT_RECORDED}{r.parents.length > 1 ? " · merge" : ""}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-baseline gap-3 text-xs">
-              <Link to={routes.tree(server, repo, r.revision, "", branch)} className="text-blue-700 hover:underline">Browse files</Link>
-              <Link to={routes.revision(server, repo, r.revision, branch)} className="font-mono text-neutral-600 hover:underline" title={r.revision}>{shortHash(r.revision)}</Link>
-            </div>
-          </li>
-        ))}
-      </ol>
-    );
+    body = byDay(history.data.revisions).map(g => (
+      <div key={g.day} className="relative mb-2 pb-4 pl-7">
+        <span aria-hidden="true" className="absolute top-6 bottom-0 left-[7px] w-0.5 bg-line" />
+        <h2 className="mb-2 flex items-center gap-2 text-sm text-muted">
+          <CommitIcon className="absolute left-0 bg-white text-muted" />
+          Commits on {g.day}
+        </h2>
+        <ol className="divide-y divide-line rounded-md border border-line">
+          {g.revisions.map(r => (
+            <li key={r.revision} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 hover:bg-subtle">
+              <div className="min-w-0 grow">
+                <Link to={routes.revision(server, repo, r.revision, branch)} className="text-base font-semibold break-words hover:text-link hover:underline">
+                  {r.message === null ? <span className="font-normal text-muted italic">No message</span> : visibleMessage(firstLine(r.message)) || <span className="font-normal text-muted italic">Empty message</span>}
+                </Link>
+                <p className="mt-1 text-xs text-muted">
+                  {AUTHOR_NOT_RECORDED} · committed {formatTime(r.timestamp)} · #{r.number}{r.parents.length > 1 ? " · merge" : ""}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Link to={routes.revision(server, repo, r.revision, branch)} className={`${btn} font-mono text-xs`} title={r.revision}>{shortHash(r.revision)}</Link>
+                <Link to={routes.tree(server, repo, r.revision, "", branch)} className={`${btn} px-2`} title="Browse files at this revision" aria-label="Browse files">
+                  <CodeIcon />
+                </Link>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+    ));
   }
 
   return (
     <>
       {header}
-      <PinNotice server={server} repo={repo} rev={rev} branch={branch} />
-      {cursor && <p className="mb-3 text-xs text-neutral-600">Older revisions, from <span className="font-mono" title={cursor}>{shortHash(cursor)}</span>.</p>}
+      <div className="mb-4"><PinNotice server={server} repo={repo} rev={rev} branch={branch} /></div>
+      {cursor && <p className="mb-3 text-sm text-muted">Older revisions, from <span className="font-mono" title={cursor}>{shortHash(cursor)}</span>.</p>}
       {body}
-      <nav className="mt-4 flex gap-4 text-sm" aria-label="History pages">
-        {cursor && <Link to={routes.history(server, repo, rev, null, branch)} className="text-blue-700 hover:underline">← Newest</Link>}
-        {history.data?.nextCursor && (
-          <Link to={routes.history(server, repo, rev, history.data.nextCursor, branch)} className="text-blue-700 hover:underline">Older →</Link>
-        )}
+      <nav className="mt-2 flex justify-center gap-2" aria-label="History pages">
+        {cursor && <Link to={routes.history(server, repo, rev, null, branch)} className={btn}>← Newer</Link>}
+        {history.data?.nextCursor && <Link to={routes.history(server, repo, rev, history.data.nextCursor, branch)} className={btn}>Older →</Link>}
       </nav>
     </>
   );

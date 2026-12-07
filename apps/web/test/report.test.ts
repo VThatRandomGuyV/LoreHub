@@ -214,8 +214,8 @@ test("every outcome is worded by its code", () => {
   assert.equal(text(diffed("a")), "No semantic changes (bytes differ in data LoreHub does not compare)");
   assert.equal(text(diffed("a", { identical: true })), "No changes");
   assert.equal(text(diffed("a", { identical: null })), "Compared; no change events were recorded");
-  assert.equal(text(diffed("a", { status: "partial" })), "Partial: 0 changes found; some data could not be decoded");
-  assert.equal(text(diffed("a", { status: "partial", events: one, identical: true })), "Partial: 1 change found; some data could not be decoded");
+  assert.equal(text(diffed("a", { status: "partial" })), "0 changes · incomplete");
+  assert.equal(text(diffed("a", { status: "partial", events: one, identical: true })), "1 change · incomplete");
   const expected: Record<ProcessingCode, string> = {
     added: "Added",
     removed: "Removed",
@@ -292,7 +292,7 @@ test("Blueprint events are grouped by kind and by graph, in the differ's order",
     event(11, { kind: "graph" }), event(12, { kind: "object" }), event(13, { kind: "brand new kind" }), event(14, { kind: "variable" }), event(15, { kind: "__proto__" }),
   ];
   assert.deepEqual(shape(semantic({ events })), [
-    ["Class", ["V1", "V6", "V7", "V8", "V9"]], ["Variables", ["V3", "V14"]], ["Components", ["V4"]], ["Graphs", ["V11"]],
+    ["Class and defaults", ["V1", "V6", "V7", "V8", "V9"]], ["Variables", ["V3", "V14"]], ["Components", ["V4"]], ["Graphs", ["V11"]],
     ["Graph Func", ["V2", "V10"]], ["Graph EventGraph", ["V5"]], ["Other changes", ["V12", "V13", "V15"]],
   ]);
   const total = groupEvents(semantic({ events }), 1000).reduce((n, g) => n + g.events.length, 0);

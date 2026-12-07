@@ -11,11 +11,11 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, type Reconciled } from "../lib/report.ts";
+import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, totalEvents, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
-import { Section } from "./Layout.tsx";
+import { Box, btn } from "./Layout.tsx";
 import { CappedList } from "./SemanticDetails.tsx";
 import { ErrorView, Loading } from "./States.tsx";
 
@@ -78,7 +78,7 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
   const reloadButton = (label: string) => (
     <button
       type="button" onClick={() => void reload()} aria-disabled={report.isFetching}
-      className="shrink-0 rounded border border-neutral-300 bg-white px-2 py-1 hover:bg-neutral-100 aria-disabled:cursor-default aria-disabled:text-neutral-400"
+      className={`${btn} shrink-0`}
     >
       {report.isFetching ? "Loading…" : label}
     </button>
@@ -86,14 +86,14 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
 
   if (!reconciled) {
     return (
-      <Section title="Semantic report">
-        {report.isError ? <ErrorView error={report.error} onRetry={() => void reload()} /> : <Loading label="Looking for a semantic report…" />}
-      </Section>
+      <Box title="Semantic report">
+        <div className="px-4">{report.isError ? <div className="py-4"><ErrorView error={report.error} onRetry={() => void reload()} /></div> : <Loading label="Looking for a semantic report…" />}</div>
+      </Box>
     );
   }
   return (
-    <Section title="Semantic report">
-      <div className="rounded-md border border-neutral-200 p-4 text-sm">
+    <Box title="Semantic report">
+      <div className="p-4 text-sm">
         {report.isError && (
           // A reload failed. What was loaded before may be out of date.
           <div className="mb-3">
@@ -126,7 +126,7 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
             : RELOADED[reloaded.kind])}
         </p>
       </div>
-    </Section>
+    </Box>
   );
 }
 
@@ -217,26 +217,29 @@ function AvailableReport({ reconciled, detail, action }: { reconciled: Available
   const { report, unmatched, disagreeing, absent } = reconciled;
   const { processor } = report;
   const mismatched = unmatched.length + disagreeing.length + absent.length > 0;
+  const changes = totalEvents(report);
   return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <p>
-            <span className="font-medium">Semantic report</span>
-            {" · "}processor v{visibleName(processor.version)}
+          <p className="flex flex-wrap items-center gap-2 text-base">
+            <span className="font-medium">{changes > 0 ? `${plural(changes, "change")} in ${plural(report.files.length, "file")}` : plural(report.files.length, "file")}</span>
+            {report.status === "partial" && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-950">Partial</span>}
+          </p>
+          {report.files.length > 0 && <p className="mt-0.5 text-muted">{coverageParts(report.coverage).join(" · ")}</p>}
+          <p className="mt-1 text-xs text-muted">
+            processor v{visibleName(processor.version)}
             {" · "}generated {formatTime(processor.generatedAt)}
             {" · "}<span className="font-mono" title={`Generation ${report.generation}`}>{shortGeneration(report.generation)}</span>
-            {report.status === "partial" && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-950">Partial</span>}
-          </p>
-          <p className="mt-1 text-neutral-700">
-            {plural(report.files.length, "file")}
-            {report.files.length > 0 && <>: {coverageParts(report.coverage).join(" · ")}</>}
           </p>
         </div>
         {action}
       </div>
       {(coverageIncomplete(report) || detail.incomplete || mismatched) && (
-        <p className="mt-2 text-amber-950">Not everything could be compared. A short list is not proof that nothing changed.</p>
+        <p className="mt-3 flex items-start gap-2 text-amber-950">
+          <span aria-hidden="true" className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+          <span>Not everything could be compared, so some changes may be missing. A short list is not proof that nothing changed.</span>
+        </p>
       )}
       {report.coverage.limited > 0 && <p className="mt-1 text-amber-950">{limitsText(report)}.</p>}
       {report.limited && <p className="mt-1 text-amber-950">The report was too long to send whole. Some details are left out or shortened. Every file is still listed.</p>}
@@ -293,13 +296,13 @@ function MissingReport({ server, repo, detail, others, generating, action }: {
         {action}
       </div>
       {!generating && <details className="mt-2">
-        <summary className="cursor-pointer text-blue-700">How to generate one</summary>
+        <summary className="cursor-pointer text-link">How to generate one</summary>
         <p className="mt-2">
           Run this in the LoreHub folder, on the machine that runs LoreHub. Replace the parts in {"<…>"}: the address of Lore server “{visibleName(server)}”, and the folder the API reads reports from.
           {nameLeftOut && <> Also fill in the repository's name, “{visibleName(repo)}”, quoted for your shell.</>}
         </p>
-        <pre tabIndex={0} aria-label="Command that generates the report" className="mt-2 rounded-md border border-neutral-200 bg-neutral-50 p-3 font-mono text-xs break-all whitespace-pre-wrap">{command}</pre>
-        <p className="mt-2 text-neutral-600">Nothing on this page starts it. The report will be for revision {shortHash(detail.revision)} only. When it is done, choose “Check again”.</p>
+        <pre tabIndex={0} aria-label="Command that generates the report" className="mt-2 rounded-md border border-line bg-subtle p-3 font-mono text-xs break-all whitespace-pre-wrap">{command}</pre>
+        <p className="mt-2 text-muted">Nothing on this page starts it. The report will be for revision {shortHash(detail.revision)} only. When it is done, choose “Check again”.</p>
       </details>}
     </>
   );

@@ -29,7 +29,7 @@ export function TextDiffToggle({ change, base, revision, ...context }: Context &
   if (!sides) return null;
   return (
     <div className="mt-1 font-sans text-sm">
-      <button type="button" aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)} className="rounded text-xs text-blue-700 hover:underline">
+      <button type="button" aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)} className="rounded text-xs text-link hover:underline">
         {open ? "Hide text diff" : "Show text diff"}{" "}<span className="sr-only">of {context.label}</span>
       </button>
       <div id={panel}>{open && <FileTextDiff {...sides} {...context} />}</div>
@@ -46,7 +46,7 @@ function FileTextDiff({ server, repo, branch, repositoryId, label, before, after
   const conflict = oldConflict ?? newConflict;
   if (conflict) return <ErrorView error={conflict} />;
 
-  const link = (side: Side, text: string) => <Link to={routes.blob(server, repo, side.rev, side.path, branch)} className="text-blue-700 hover:underline">{text}</Link>;
+  const link = (side: Side, text: string) => <Link to={routes.blob(server, repo, side.rev, side.path, branch)} className="text-link hover:underline">{text}</Link>;
   const links = <p className="mt-1 text-xs">Open {link(before, "the version before")} or {link(after, "the version after")}.</p>;
   const failed = oldBlob.isError ? oldBlob : newBlob.isError ? newBlob : null;
   if (failed) return <div className="mt-2"><ErrorView error={failed.error} onRetry={() => void failed.refetch()} />{links}</div>;
@@ -72,7 +72,7 @@ function DiffOfBytes({ before, after, label }: { before: Uint8Array; after: Uint
   }
 }
 
-const Note = ({ children }: { children: ReactNode }) => <p className="rounded-md border border-dashed border-neutral-300 px-3 py-2 text-neutral-600">{children}</p>;
+const Note = ({ children }: { children: ReactNode }) => <p className="rounded-md border border-dashed border-line px-3 py-2 text-muted">{children}</p>;
 
 type Shown = Extract<TextDiff, { kind: "diff" }>;
 
@@ -114,15 +114,15 @@ function ShownDiff({ diff, label }: { diff: Shown; label: string }) {
       )}
       {hunks.length > 0 && (
         <>
-          <p className="mb-1 text-xs text-neutral-600">{plural(diff.addedLines, "line")} added, {plural(diff.removedLines, "line")} removed</p>
-          <div tabIndex={0} role="region" aria-label={`Text diff of ${label}`} className="overflow-x-auto rounded-md border border-neutral-200">
+          <p className="mb-1 text-xs text-muted">{plural(diff.addedLines, "line")} added, {plural(diff.removedLines, "line")} removed</p>
+          <div tabIndex={0} role="region" aria-label={`Text diff of ${label}`} className="overflow-x-auto rounded-md border border-line">
             <table className="w-full border-collapse font-mono text-[13px] leading-5">
               <thead className="sr-only"><tr><th>Line before</th><th>Line after</th><th>Change</th><th>Text</th></tr></thead>
               <tbody>{hunks.map(({ hunk, rows }, i) => <HunkRows key={i} hunk={hunk} rows={rows} />)}</tbody>
             </table>
           </div>
           {limit < diff.shownRows && (
-            <p className="mt-1">Showing {limit} of {diff.shownRows} diff lines. <button type="button" onClick={() => setAll(true)} className="rounded text-blue-700 hover:underline">Show all</button></p>
+            <p className="mt-1">Showing {limit} of {diff.shownRows} diff lines. <button type="button" onClick={() => setAll(true)} className="rounded text-link hover:underline">Show all</button></p>
           )}
           {diff.shownRows < diff.totalRows && <p className="mt-1 text-amber-950">The diff is cut: it has {diff.totalRows} lines, and only the first {diff.shownRows} can be shown.</p>}
         </>
@@ -137,12 +137,12 @@ const ROW: Record<DiffRow["type"], { marker: string; word: string; className: st
   added: { marker: "+", word: "added", className: "bg-green-50" },
 };
 
-const lineNumber = "w-px px-2 text-right align-top text-neutral-500 select-none";
+const lineNumber = "w-px px-2 text-right align-top text-muted select-none";
 
 function HunkRows({ hunk, rows }: { hunk: Hunk; rows: DiffRow[] }) {
   return (
     <>
-      <tr className="bg-neutral-50 text-neutral-600">
+      <tr className="bg-subtle text-muted">
         <td colSpan={4} className="px-3 py-0.5">{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`}</td>
       </tr>
       {rows.map((r, i) => {
@@ -154,13 +154,13 @@ function HunkRows({ hunk, rows }: { hunk: Hunk; rows: DiffRow[] }) {
               <td className={lineNumber}>{r.newLine}</td>
               <td className="w-px px-1 align-top"><span aria-hidden="true">{marker}</span><span className="sr-only">{word}</span></td>
               <td dir="ltr" className="pr-3 whitespace-pre">
-                {visibleMessage(r.text)}{r.cutChars > 0 && <span className="text-neutral-500">… ({plural(r.cutChars, "more character")})</span>}
+                {visibleMessage(r.text)}{r.cutChars > 0 && <span className="text-muted">… ({plural(r.cutChars, "more character")})</span>}
               </td>
             </tr>
             {r.noNewline && (
               <tr className={className}>
                 <td colSpan={3} />
-                <td className="pr-3 text-neutral-600">\ No newline at end of file</td>
+                <td className="pr-3 text-muted">\ No newline at end of file</td>
               </tr>
             )}
           </Fragment>

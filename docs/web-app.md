@@ -250,10 +250,32 @@ configured `webDir`.
 
 `src/lib` has no React or DOM dependency, so `node --test` can test it.
 
+## Known UI issues (sandbox pilot, 2026-12-06)
+
+The web app was restyled after GitHub/GitLab conventions during the sandbox
+pilot, at the owner's direction, as an interim look; a design that fits game
+development may follow. Open issues:
+
+- **The Commits tab stays on the revision it was opened from.** Every page is
+  pinned to a revision hash (see below), and the tab links to the history from
+  the page's own revision. Opened from an older revision page, it lists history
+  from that revision, and a reload reads from the same hash again, so newer
+  pushes don't appear until "latest on <branch>" is followed. Users expect it
+  to follow the branch head, as GitHub's does. A fix needs a branch-based
+  history route resolved through `/resolve`, like the Files view.
+- **Large commits bury the compared files**: an engine re-save of 253 assets
+  listed 197 "not supported" files before and around the 53 compared ones.
+- **Level edits show World Partition external actor file names**
+  (`__ExternalActors__/…/<random>.uasset`), not the actor and level.
+
 ## Tests
 
-`npm test` runs two suites, both reproducible from the repository with no
-server or browser:
+**The component tests are switched off for now.** The owner deferred frontend
+tests until the UI settles: `npm test` runs `test:node` only. `npm run
+test:web` still runs Vitest, but `test/ui` still expects the layout before the
+pilot restyle and fails on it; update or replace it once the UI is settled.
+
+The suites, both reproducible from the repository with no server or browser:
 
 - `npm run test:node`: `node --test` over every package, including
   `apps/web/test/*.test.ts`, the web app's `src/lib` without a DOM.

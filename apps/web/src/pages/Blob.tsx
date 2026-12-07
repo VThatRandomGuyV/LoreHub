@@ -4,13 +4,13 @@
  * The API refuses files over its size limit before reading them (too_large).
  */
 import { Link, useParams, useSearchParams } from "react-router";
-import { Breadcrumbs, PinNotice, RepoHeader } from "../components/Layout.tsx";
+import { Box, Breadcrumbs, btn, PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { BidiWarning, DownloadBytes, LineNumberedText } from "../components/FileText.tsx";
-import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
+import { ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import { formatSize } from "../lib/format.ts";
 import { baseName, isValidPath, parentPath, routes } from "../lib/routes.ts";
-import { decodeText, visibleName } from "../lib/text.ts";
+import { decodeText, splitLines, visibleName } from "../lib/text.ts";
 import { useBlob } from "../queries.ts";
 
 export function BlobPage() {
@@ -47,34 +47,32 @@ export function BlobPage() {
   } else {
     const { bytes } = blob.data;
     const decoded = decodeText(bytes);
-    const toolbar = (
-      <div className="mb-2 flex items-center justify-between text-xs text-neutral-600">
-        <span>{formatSize(bytes.byteLength)}{decoded.kind === "text" ? " · UTF-8 text" : ""}</span>
-        {/* Keyed by file: a new file gets a new component, never the previous file's link. */}
-        <DownloadBytes key={JSON.stringify([rev, path])} bytes={bytes} fileName={name} />
-      </div>
-    );
-    body = decoded.kind === "text" ? (
-      <>
-        {toolbar}
-        <BidiWarning text={decoded.text} />
-        {decoded.text === "" ? <Empty>This file is empty.</Empty> : <LineNumberedText text={decoded.text} />}
-      </>
-    ) : (
-      <>
-        {toolbar}
-        <Empty>
-          Binary file ({decoded.reason === "nul" ? "it contains NUL bytes" : "it is not valid UTF-8"}), {formatSize(bytes.byteLength)}. Download it to view it.
-        </Empty>
-      </>
+    const lines = decoded.kind === "text" && decoded.text !== "" ? splitLines(decoded.text).length : 0;
+    body = (
+      <Box
+        header={<span className="text-sm text-muted">{decoded.kind === "text" ? `${lines} lines · ` : "Binary · "}{formatSize(bytes.byteLength)}</span>}
+        // Keyed by file: a new file gets a new component, never the previous file's link.
+        actions={<DownloadBytes key={JSON.stringify([rev, path])} bytes={bytes} fileName={name} className={btn} />}
+      >
+        {decoded.kind === "text" ? (
+          <>
+            <div className="px-4 pt-3 empty:hidden"><BidiWarning text={decoded.text} /></div>
+            {decoded.text === "" ? <p className="px-4 py-6 text-center text-muted">This file is empty.</p> : <LineNumberedText text={decoded.text} />}
+          </>
+        ) : (
+          <p className="px-4 py-8 text-center text-muted">
+            Binary file ({decoded.reason === "nul" ? "it contains NUL bytes" : "it is not valid UTF-8"}), {formatSize(bytes.byteLength)}. Download it to view it.
+          </p>
+        )}
+      </Box>
     );
   }
 
   return (
     <>
       <RepoHeader server={server} repo={repo} active="file" rev={rev} branch={branch} repositoryId={blob.data?.repositoryId} />
-      <PinNotice server={server} repo={repo} rev={rev} branch={branch} />
-      <Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} />
+      <div className="mb-3"><PinNotice server={server} repo={repo} rev={rev} branch={branch} /></div>
+      <div className="mb-3"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
       {body}
     </>
   );
