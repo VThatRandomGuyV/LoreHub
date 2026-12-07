@@ -161,10 +161,28 @@ CREATE TABLE job_hints (
 ) STRICT;
 `;
 
+/**
+ * Version 3 (stage 7a, docs/discovery.md): automatic discovery's checkpoint per monitored branch,
+ * the newest revision of the branch whose job has been enqueued (oldest first, so every older new
+ * revision has one too). Keyed by the repository id, never its name: a repository replaced under
+ * the same name starts with no checkpoint. `branch` is the branch's name as Lore spells it.
+ */
+const V3 = `
+CREATE TABLE discovery_checkpoints (
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  repository_id TEXT NOT NULL CHECK ${hex("repository_id", 32)},
+  branch TEXT NOT NULL CHECK (length(branch) BETWEEN 1 AND 255),
+  revision TEXT NOT NULL CHECK ${hex("revision", 64)},
+  updated_at INTEGER NOT NULL CHECK (updated_at >= 0),
+  PRIMARY KEY (server, repository_id, branch)
+) STRICT;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
   Object.freeze({ version: 2, name: "runners and job hints", sql: V2 }),
+  Object.freeze({ version: 3, name: "discovery checkpoints", sql: V3 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

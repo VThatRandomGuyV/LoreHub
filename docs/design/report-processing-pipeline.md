@@ -1109,6 +1109,8 @@ intact.
 
 ## 17. Later: automatic discovery, backfill, reconciliation (outline)
 
+> Discovery is implemented in stage 7a, more simply than outlined here: per-branch checkpoints, oldest first, no priority, and no `repository_not_found` stop for the old id's jobs. See [discovery.md](../discovery.md). Backfill, retention and reconciliation remain later work.
+
 - **Discovery** runs in the API process with the existing `LoreBrowser`
   limiter: for repositories marked for processing, every 60 s list branches
   (30–45 ms measured, M§3); for each moved head, walk history back to the

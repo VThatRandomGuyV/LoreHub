@@ -4,7 +4,7 @@
  * reports stay in the file report store.
  */
 export { SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, RUNNER_NAME } from "./sqlite-store.ts";
-export type { SqliteJobStoreOptions, RunnerRecord } from "./sqlite-store.ts";
+export type { SqliteJobStoreOptions, RunnerRecord, CheckpointRef, DiscoveryCheckpoint } from "./sqlite-store.ts";
 export { backupJobStore, BackupError } from "./backup.ts";
 export type { BackupResult } from "./backup.ts";
 export { MIGRATIONS, SCHEMA_VERSION, APPLICATION_ID, SchemaError, schemaVersion } from "./schema.ts";

@@ -15,6 +15,7 @@ import { PROCESSOR_VERSION } from "@lorehub/report-store";
 import type { RepositoryBrowser } from "../server.ts";
 import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
 import { jobView, replyOf, type Processing } from "./processing.ts";
+import type { DiscoveryStatus } from "./discovery.ts";
 import type { SupervisorStats } from "./supervisor.ts";
 
 export const MAX_ADMIN_BODY_BYTES = 4096;
@@ -36,6 +37,8 @@ export interface AdminListenerOptions {
   supervisedRunner?: (() => SupervisorStats | null) | null;
   /** The supervised runner's record name (shown before the supervisor exists). */
   supervisedRunnerName?: string;
+  /** Stage 7a: automatic discovery's status, when configured (null until it has been created). */
+  discovery?: (() => DiscoveryStatus | null) | null;
 }
 
 /**
@@ -215,6 +218,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
       },
       spool: { files: spoolFiles, bytes: spoolBytes },
       supervisedRunner: options.supervisedRunner ? supervisedRunnerHealth(options.supervisedRunnerName ?? "supervised", options.supervisedRunner()) : null,
+      discovery: options.discovery ? options.discovery() : null,
       ...processing.stats(),
     });
   });

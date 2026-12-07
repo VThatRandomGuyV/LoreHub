@@ -27,10 +27,10 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
 test("stage 4a: processing is off unless configured; its listeners default to loopback 4301 and 4302", () => {
   assert.equal(parseConfig(minimal, base).processing, null);
   assert.deepEqual(parseConfig({ ...minimal, processing: {} }, base).processing, {
-    runner: { host: "127.0.0.1", port: 4301, supervise: null }, admin: { host: "127.0.0.1", port: 4302 },
+    runner: { host: "127.0.0.1", port: 4301, supervise: null }, admin: { host: "127.0.0.1", port: 4302 }, discovery: null,
   });
   assert.deepEqual(parseConfig({ ...minimal, processing: { runner: { host: "::1", port: 5001 }, admin: { host: "localhost", port: 5002 } } }, base).processing, {
-    runner: { host: "::1", port: 5001, supervise: null }, admin: { host: "localhost", port: 5002 },
+    runner: { host: "::1", port: 5001, supervise: null }, admin: { host: "localhost", port: 5002 }, discovery: null,
   });
 });
 
@@ -59,6 +59,22 @@ test("stage 4b: processing.runner.supervise: config resolved against the file's 
   assert.throws(() => parse(null), /must not be null/);
   assert.throws(() => parse("r.json"), /supervise must be an object/);
   assert.throws(() => parseConfig({ ...minimal, processing: { admin: { supervise: { config: "r.json" } } } }, base), /unknown key "supervise" in processing.admin/);
+});
+
+test("stage 7a: processing.discovery: defaults, configured servers only, each repository once, each branch once", () => {
+  const parse = (discovery: unknown) => parseConfig({ ...minimal, processing: { discovery } }, base).processing!.discovery;
+  const target = { server: "local", repository: "game", branches: ["main"] };
+  assert.deepEqual(parse({ targets: [target] }), { intervalMs: 60_000, revisionsPerPass: 20, historyLimit: 1000, targets: [target] });
+  assert.deepEqual(parse({ intervalSeconds: 5, revisionsPerPass: 1, historyLimit: 10, targets: [target] }), { intervalMs: 5000, revisionsPerPass: 1, historyLimit: 10, targets: [target] });
+  assert.throws(() => parse({ targets: [] }), /targets must list 1 to 100/);
+  assert.throws(() => parse({ targets: [{ ...target, server: "other" }] }), /server must be the id of a configured server/);
+  assert.throws(() => parse({ targets: [{ ...target, branches: [] }] }), /branches must list 1 to 50/);
+  assert.throws(() => parse({ targets: [{ ...target, branches: ["main", "Main"] }] }), /names a branch twice/);
+  assert.throws(() => parse({ targets: [target, { ...target, branches: ["dev"] }] }), /repeats a repository/);
+  assert.throws(() => parse({ intervalSeconds: 1, targets: [target] }), /intervalSeconds must be an integer from 5 to 3600/);
+  assert.throws(() => parse({ revisionsPerPass: 0, targets: [target] }), /revisionsPerPass must be an integer from 1 to 100/);
+  assert.throws(() => parse({ targets: [{ ...target, branch: "main" }] }), /unknown key "branch"/);
+  assert.throws(() => parse(null), /must not be null/);
 });
 
 test("webDir is resolved against the configuration file's directory", () => {
