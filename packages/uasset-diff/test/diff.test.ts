@@ -490,6 +490,16 @@ test("objects that failed to decode are left out, not reported as changed", () =
   assert.deepEqual(r.changes, []);
 });
 
+test("F072: a class default object that failed to decode is left out, not read as all defaults reset", () => {
+  const vars = [variable("V1", "Speed", "float")];
+  const a = blueprint({ variables: vars, defaults: { Speed: 600, bCanFly: true, JumpZVelocity: 500 } });
+  const b = blueprint({ variables: vars, defaults: { $error: "bad tag" } });
+  b.errors.push("Default__BP_Test_C: bad tag");
+  const r = compareSnapshots(a, b, false);
+  assert.equal(r.status, "partial");
+  assert.deepEqual(r.changes, []);
+});
+
 test("an asset class without snapshot support is status unsupported, never 'No changes'", () => {
   const mesh = (): Snapshot => ({ asset: { path: "/Game/SM_Rock", class: "StaticMesh", engine: "5.8.4" }, errors: [], warnings: [] });
   const differ = compareSnapshots(mesh(), mesh(), false);

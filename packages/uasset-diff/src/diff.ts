@@ -444,7 +444,10 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
     diffGraph(renameVariables(x, renamed), y, out, incomplete(`nodes:${y.id}`));
   }
 
-  diffEntries(out, { kind: "default" }, defaultEntries(a, b, vars, incomplete("variables")));
+  // A CDO that failed to decode ($error) is left out, as diffProps does for any object.
+  if (!failed(a.defaults) && !failed(b.defaults)) {
+    diffEntries(out, { kind: "default" }, defaultEntries(a, b, vars, incomplete("variables")));
+  }
   diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } }, a.props, b.props);
 }
 
