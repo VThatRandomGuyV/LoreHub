@@ -7,6 +7,7 @@
  *   /:server/:repo?branch=&path=         files of a branch, resolved (/resolve) to its current head on every visit
  *   /:server/:repo/tree/:rev?path=       files pinned to a revision (added in step 4 so folder links stay pinned)
  *   /:server/:repo/blob/:rev?path=       one file
+ *   /:server/:repo/history?branch=       commits of a branch, resolved (/resolve) to its current head on every visit
  *   /:server/:repo/history/:rev?cursor=  history from a revision
  *   /:server/:repo/revision/:rev         one revision and its changed paths
  * `branch` on a pinned route is context only. Every repository route is wrapped in RepoGuard,
@@ -17,7 +18,7 @@ import { Layout } from "./components/Layout.tsx";
 import { RepoGuard } from "./components/RepoGuard.tsx";
 import { BlobPage } from "./pages/Blob.tsx";
 import { FilesAtBranch, FilesAtRevision } from "./pages/Files.tsx";
-import { HistoryPage } from "./pages/History.tsx";
+import { HistoryAtBranch, HistoryPage } from "./pages/History.tsx";
 import { Home } from "./pages/Home.tsx";
 import { RevisionPage } from "./pages/Revision.tsx";
 
@@ -39,6 +40,7 @@ export function AppRoutes() {
           <Route index element={<FilesAtBranch />} />
           <Route path="tree/:rev" element={<FilesAtRevision />} />
           <Route path="blob/:rev" element={<BlobPage />} />
+          <Route path="history" element={<HistoryAtBranch />} />
           <Route path="history/:rev" element={<HistoryPage />} />
           <Route path="revision/:rev" element={<RevisionPage />} />
         </Route>

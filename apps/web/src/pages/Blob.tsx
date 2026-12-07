@@ -6,6 +6,7 @@
 import { Link, useParams, useSearchParams } from "react-router";
 import { Box, Breadcrumbs, PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { BidiWarning, DownloadBytes, LineNumberedText } from "../components/FileText.tsx";
+import { RefBar } from "../components/RefBar.tsx";
 import { ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import { formatSize } from "../lib/format.ts";
@@ -71,8 +72,10 @@ export function BlobPage() {
   return (
     <>
       <RepoHeader server={server} repo={repo} active="file" rev={rev} branch={branch} repositoryId={blob.data?.repositoryId} />
+      <RefBar server={server} repo={repo} rev={rev} branch={branch} area="code">
+        <div className="grow"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
+      </RefBar>
       <div className="mb-3"><PinNotice server={server} repo={repo} rev={rev} branch={branch} /></div>
-      <div className="mb-3"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
       {body}
     </>
   );

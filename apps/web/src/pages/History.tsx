@@ -1,17 +1,28 @@
 /**
- * `/:server/:repo/history/:rev?cursor=&branch=`: history from a revision, newest first, grouped
- * by day. Pages are fetched by hash: the first from `rev`, older ones from the API's
- * `nextCursor`, so a page never shifts when someone pushes. Revision numbers repeat across
- * branches and are shown for orientation only; links use the full hash.
+ * Commits: history from a revision, newest first, grouped by day.
+ *
+ * - `/:server/:repo/history?branch=`: the Commits of a branch (the default branch when none is
+ *   given). Its head is resolved through `/resolve` on every visit, like the Files branch view,
+ *   so the Commits tab of a page reached from a branch starts at the branch's current head even
+ *   when that page shows an older snapshot.
+ * - `/:server/:repo/history/:rev?cursor=&branch=`: history from a revision; `branch` is context.
+ *
+ * Pages are fetched by hash: the first from the anchor (`rev`, or the resolved head), older
+ * ones from the API's `nextCursor`. Newer/Older always link to the pinned route with that
+ * anchor and cursor, so a page never shifts when someone pushes. Revision numbers repeat
+ * across branches and are shown for orientation only; links use the full hash.
  */
 import { Link, useParams, useSearchParams } from "react-router";
 import type { RevisionSummary } from "@lorehub/api-types";
+import { branchHeadProblem, useBranchHead } from "../components/BranchHead.tsx";
 import { CodeIcon, CommitIcon } from "../components/Icons.tsx";
 import { Button, ButtonGroup, IconButton } from "@primer/react";
 import { PinNotice, RepoHeader } from "../components/Layout.tsx";
+import { RefBar } from "../components/RefBar.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
+import { historyPager } from "../lib/refstate.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage } from "../lib/text.ts";
 import { useHistory } from "../queries.ts";
@@ -30,16 +41,39 @@ function byDay(revisions: RevisionSummary[]): Array<{ day: string; revisions: Re
   return groups;
 }
 
+/** `/:server/:repo/history?branch=`: the branch's current head, resolved on this visit. */
+export function HistoryAtBranch() {
+  const { server, repo } = useParams() as { server: string; repo: string };
+  const head = useBranchHead(server, repo);
+  const header = <RepoHeader server={server} repo={repo} active="history" branch={head.branchParam} branchRoute repositoryId={head.detail.data?.id} />;
+  const problem = branchHeadProblem(server, repo, "commits", head, header);
+  if (problem !== null || !head.resolved.data) return problem;
+  return <HistoryView server={server} repo={repo} rev={head.resolved.data.revision} cursor={null} branch={head.resolved.data.branch} following />;
+}
+
+/** `/:server/:repo/history/:rev?cursor=&branch=`: pinned to `rev`. */
 export function HistoryPage() {
   const { server, repo, rev } = useParams() as { server: string; repo: string; rev: string };
   const [search] = useSearchParams();
   const branch = search.get("branch");
   const cursor = search.get("cursor");
   const valid = isRevisionHash(rev) && (cursor === null || isRevisionHash(cursor));
-  const history = useHistory(server, repo, rev, cursor, valid);
+  if (!valid) {
+    return (
+      <>
+        <RepoHeader server={server} repo={repo} active="history" branch={branch} />
+        <ErrorView error={invalidAddress("A revision and a history cursor must be full 64-character lower-case hashes.")} />
+      </>
+    );
+  }
+  return <HistoryView server={server} repo={repo} rev={rev} cursor={cursor} branch={branch} />;
+}
 
-  const header = <RepoHeader server={server} repo={repo} active="history" rev={valid ? rev : undefined} branch={branch} repositoryId={history.data?.repositoryId} />;
-  if (!valid) return <>{header}<ErrorView error={invalidAddress("A revision and a history cursor must be full 64-character lower-case hashes.")} /></>;
+function HistoryView({ server, repo, rev, cursor, branch, following = false }: {
+  server: string; repo: string; rev: string; cursor: string | null; branch: string | null; following?: boolean;
+}) {
+  const history = useHistory(server, repo, rev, cursor);
+  const pages = historyPager(server, repo, rev, cursor, history.data?.nextCursor, branch);
 
   let body;
   if (history.isPending) body = <Loading label="Loading history…" />;
@@ -77,14 +111,16 @@ export function HistoryPage() {
 
   return (
     <>
-      {header}
-      <div className="mb-4"><PinNotice server={server} repo={repo} rev={rev} branch={branch} /></div>
+      <RepoHeader server={server} repo={repo} active="history" rev={rev} branch={branch} repositoryId={history.data?.repositoryId} />
+      <RefBar server={server} repo={repo} rev={rev} branch={branch} following={following} area="commits">
+        <PinNotice server={server} repo={repo} rev={rev} branch={branch} latest={following} />
+      </RefBar>
       {cursor && <p className="mb-3 text-sm text-muted">Older revisions, from <span className="font-mono" title={cursor}>{shortHash(cursor)}</span>.</p>}
       {body}
       <nav className="mt-2 flex justify-center" aria-label="History pages">
         <ButtonGroup>
-          {cursor && <Button as={Link} to={routes.history(server, repo, rev, null, branch)}>Newer</Button>}
-          {history.data?.nextCursor && <Button as={Link} to={routes.history(server, repo, rev, history.data.nextCursor, branch)}>Older</Button>}
+          {pages.newer && <Button as={Link} to={pages.newer}>Newer</Button>}
+          {pages.older && <Button as={Link} to={pages.older}>Older</Button>}
         </ButtonGroup>
       </nav>
     </>

@@ -55,9 +55,10 @@ There is no authentication, so both servers serve this machine only:
 |---|---|---|
 | `/` | Servers and their repositories | `/servers`, `/servers/{s}/repositories` per server |
 | `/{server}/{repo}?branch=&path=` | Files of a branch (default branch when none) | `/repos/…`, `/branches`, `/tree/{hash}`, the README's `/blob/{hash}` at the root |
-| `/{server}/{repo}/tree/{rev}?path=&branch=` | Files pinned to a revision | `/branches` (for the selector), `/tree/{rev}`, the root README |
-| `/{server}/{repo}/blob/{rev}?path=&branch=` | One file | `/blob/{rev}` |
-| `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=` |
+| `/{server}/{repo}/tree/{rev}?path=&branch=` | Files pinned to a revision | `/branches` (for the selector), `/tree/{rev}`, the root README; with `branch`, `/resolve` (ref state) and `/history/{rev}` (revision number) |
+| `/{server}/{repo}/blob/{rev}?path=&branch=` | One file | `/blob/{rev}`, `/branches`; with `branch`, as above |
+| `/{server}/{repo}/history?branch=` | Commits of a branch (default branch when none), from its current head | `/repos/…`, `/resolve`, `/branches`, `/history/{hash}` |
+| `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve` |
 | `/{server}/{repo}/revision/{rev}?branch=` | A revision, its changed paths and its semantic report | `/revisions/{rev}`, `/revisions/{rev}/report`; `/blob` twice per opened text diff |
 
 The `/tree/{rev}` route is an addition to the design's table. It keeps folder
@@ -100,15 +101,35 @@ What this means for navigation:
   user chooses "Check for newer revisions", the only explicit refresh. It
   resolves the branch again (and refreshes the selector's list beside it).
 - **Every link the view renders carries the resolved hash:** folders, files,
-  history, the revision, and the Files/History tabs. So navigation from a
-  branch view stays revision-pinned.
+  history, the revision, and the Code tab. So navigation from a branch view
+  stays revision-pinned. The exception is the **Commits tab**: from any page
+  with branch context it opens `/history?branch=`, which resolves the branch's
+  current head on arrival, even when the page shows an older snapshot (item 3a).
+  Without branch context it opens the pinned revision's history.
 - **Pinned pages.** Every other page is addressed by a full 64-character
   hash. A `branch` parameter on those pages is only context ("reached from
-  branch main", "latest on main"); nothing is read by it. The pinned files
-  view fetches the branch list for its selector only.
+  branch main", "latest on main"); nothing is read by it. Pinned Code and
+  Commits pages fetch the branch list for the selector only.
+- **Ref state (item 3a, `src/lib/refstate.ts`, `src/components/RefBar.tsx`).**
+  The selector button on Code and Commits pages says what the page shows. Only
+  a branch route shows the branch icon and name. A hash-pinned route always
+  shows the commit icon with the short hash and revision number, even when the
+  hash is the branch's current head (F080): its address keeps reading that hash
+  after the branch moves. On a pinned page with branch context, the branch is
+  resolved once per visit (`/resolve`): if its head is another revision, a
+  warning banner says "You're viewing r3 (…), not the latest on main" with
+  **View latest** (the branch's Files or Commits route); if it is the revision
+  shown, there is no banner. Without branch context, or while the head is
+  unknown (resolving, or the lookup failed), the page shows the pinned
+  identity only: no banner, no claim about the branch. The revision
+  number comes from the revision's first history page (revision data, shared
+  with the Commits page). Choosing a branch in the selector opens its latest
+  Files (on Code pages) or Commits (on Commits pages).
 - **History pages.** Each page is fetched by hash. "Older" follows the API's
   `nextCursor`, which goes into the URL, so a page of history is itself a
-  stable address.
+  stable address. On the branch Commits route the first page is read at the
+  head resolved on that visit, and Newer/Older link to the pinned
+  `/history/{head}?cursor=` route, so a push can't shift the pages being read.
 - **Invalid addresses.** A hash, cursor or path that isn't valid is reported
   before any request is made.
 
@@ -248,11 +269,12 @@ configured `webDir`.
 | `src/lib/identity.ts` | `RepositoryIdentities` (expected ids, conflicts, epochs, subscriptions), `IdentityMismatchError`, `SupersededError`. |
 | `src/lib/text.ts` | UTF-8 or binary decisions, line splitting, invisible-character display, bidi detection. |
 | `src/lib/routes.ts` | The app's URLs and the API's path rules. |
+| `src/lib/refstate.ts` | Branch-following versus pinned ref state, the historical banner text, the Commits tab and history page links (item 3a). |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
 | `src/lib/filetree.ts` | The changed-files tree of the revision page. |
 | `src/index.css` | Primer tokens and Tailwind; the CSS layer order (see "Look and known UI issues"). |
 | `src/components/` | Layout, repository header and tabs, breadcrumbs, states, file text, and the revision page's parts ([revision-report.md](revision-report.md)). |
-| `src/pages/` | Home, Files (branch and pinned), Blob, History, Revision. |
+| `src/pages/` | Home, Files (branch and pinned), Blob, History (branch and pinned), Revision. |
 | `dev-loopback.ts`, `vite.config.ts` | Loopback enforcement and the dev proxy. |
 
 `src/lib` has no React or DOM dependency, so `node --test` can test it.
@@ -289,13 +311,9 @@ revision's order.
 
 Open issues:
 
-- **The Commits tab stays on the revision it was opened from.** Every page is
-  pinned to a revision hash (see below), and the tab links to the history from
-  the page's own revision. Opened from an older revision page, it lists history
-  from that revision, and a reload reads from the same hash again, so newer
-  pushes don't appear until "latest on <branch>" is followed. Users expect it
-  to follow the branch head, as GitHub's does. A fix needs a branch-based
-  history route resolved through `/resolve`, like the Files view.
+- **Resolved (item 3a): the Commits tab now follows the branch head** when the
+  page has branch context; see "Immutable revision navigation and branch
+  freshness".
 - **Large commits still list every file**: an engine re-save of 253 assets
   lists 197 "not supported" files around the 53 compared ones. The file tree
   and the "With semantic changes" filter (32 files for that commit) make this
