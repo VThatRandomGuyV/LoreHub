@@ -185,9 +185,23 @@ export function revisionsWithMetadata(events: LoreEvent[], tag: LoreEventTag.REV
   return out;
 }
 
+/** The access token every SDK call in this process sends (credentials.ts), or none. */
+let accessToken: string | null = null;
+
+/**
+ * Sets the Lore access token for every later SDK call of this process (`accessToken` global:
+ * no exchange with an auth service). Null: calls send none. The caller has checked that its
+ * servers are loopback (credentials.ts `checkTokenServers`).
+ */
+export function useLoreAccessToken(token: string | null): void {
+  accessToken = token;
+}
+
+const auth = (globals: LoreGlobalArgs): LoreGlobalArgs => (accessToken === null ? globals : { ...globals, accessToken });
+
 /** `lore_repository_list`: the repositories on a server. Needs no local instance; `workingDirectory` is any existing directory. */
 export async function listRepositories(url: string, workingDirectory: string, guard?: () => void): Promise<RepositoryListing[]> {
-  const events = await call("repository list", () => lore.repositoryList({ workingDirectory }, { url }), guard);
+  const events = await call("repository list", () => lore.repositoryList(auth({ workingDirectory }), { url }), guard);
   return ofTag(events, LoreEventTag.REPOSITORY_LIST_ENTRY).map(({ data: d }) => ({ id: String(d.id), name: d.name }));
 }
 
@@ -202,7 +216,7 @@ export interface CloneOptions {
 /** A session on one local repository instance. */
 export class LoreSession {
   readonly instancePath: string;
-  private readonly globals: LoreGlobalArgs;
+  private readonly baseGlobals: LoreGlobalArgs;
   private readonly guard?: () => void;
   private nextId = 1;
 
@@ -211,7 +225,12 @@ export class LoreSession {
     this.instancePath = instancePath;
     this.guard = guard;
     // Relative paths in a call resolve against workingDirectory, not this process's directory.
-    this.globals = { repositoryPath: instancePath, workingDirectory: instancePath };
+    this.baseGlobals = { repositoryPath: instancePath, workingDirectory: instancePath };
+  }
+
+  /** The globals of a call: the instance, plus the process's access token if one is set. */
+  private get globals(): LoreGlobalArgs {
+    return auth(this.baseGlobals);
   }
 
   /** The same instance, with a guard checked before every call except closes. */
@@ -225,7 +244,7 @@ export class LoreSession {
 
   /** Clone `url` into `path` (an empty directory); `bare` fetches no file content. */
   static async clone(url: string, path: string, bare: boolean, options: CloneOptions = {}, guard?: () => void): Promise<LoreSession> {
-    await call("repository clone", () => lore.repositoryClone({ repositoryPath: path, workingDirectory: path }, {
+    await call("repository clone", () => lore.repositoryClone(auth({ repositoryPath: path, workingDirectory: path }), {
       repositoryUrl: url, bare, ...(options.ownStore && { useSharedStore: LoreSharedStoreMode.DISABLED }),
     }), guard);
     return new LoreSession(path);

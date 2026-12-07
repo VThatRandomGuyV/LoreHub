@@ -40,6 +40,8 @@ import { errorText, produceEnvelope, type ProduceOptions } from "./produce.ts";
 export const EXIT = { published: 0, failed: 1, usage: 2, refused: 3, cleanupIncomplete: 4 } as const;
 
 export const DEFAULT_MAX_STORED_BYTES = MAX_STORED_BYTES;
+/** The download budget per report (PD-10): 2 GiB, as the runner's default. */
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 export const DEFAULT_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
 
 export interface GenerateRequest {
@@ -149,7 +151,7 @@ export async function generateReport(request: GenerateRequest, options: Generate
       workDirMade = true;
       unknownWorker = true;
       const production = await produceEnvelope(
-        { url: request.url, key, generation, workDir, limits: request.limits, maxStoredBytes, privateDirectories: [store.root, resolve(request.store)] },
+        { url: request.url, key, generation, workDir, limits: request.limits, maxStoredBytes, maxDownloadBytes: DEFAULT_MAX_DOWNLOAD_BYTES, privateDirectories: [store.root, resolve(request.store)] },
         {
           log, signal: interrupt.signal,
           ...(options.workerScript && { workerScript: options.workerScript }),

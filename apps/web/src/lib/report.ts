@@ -134,6 +134,7 @@ const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
   file_limit: () => ({ tone: "not-compared", text: "Not compared: over this report's file limit" }),
   size_limit: () => ({ tone: "not-compared", text: "Not compared: larger than this report's size limit" }),
   size_unknown: () => ({ tone: "not-compared", text: "Not compared: the file's size could not be determined, so it was not read" }),
+  download_limit: () => ({ tone: "not-compared", text: "Not compared: over this report's download budget" }),
   read_failed: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
   no_content: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
   handler_threw: () => ({ tone: "failed", text: "Failed: the file could not be read as a supported Unreal package" }),

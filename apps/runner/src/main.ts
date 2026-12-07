@@ -18,6 +18,7 @@
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { readLoreAccessTokenFile } from "@lorehub/lore-client/credentials";
 import { RunnerClient } from "./client.ts";
 import { checkApiUrl, loadRunnerConfig, RunnerConfigError, type RunnerConfig } from "./config.ts";
 import { Runner, RUNNER_EXIT, type RunnerOptions } from "./runner.ts";
@@ -127,7 +128,7 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
     runner?.stop(reason);
   };
 
-  let api: string, token: string;
+  let api: string, token: string, loreAccessToken: string | undefined;
   try {
     if (args.supervised) {
       ({ api, token } = await readHandshake(process.stdin, () => stop("the supervising API closed stdin")));
@@ -135,6 +136,7 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
       api = config.api!;
       token = readTokenFile(config.tokenFile!);
     }
+    if (config.loreAccessTokenFile !== null) loreAccessToken = readLoreAccessTokenFile(config.loreAccessTokenFile);
   } catch (e) {
     log(`runner: ${(e as Error).message}`);
     return RUNNER_EXIT.usage;
@@ -157,7 +159,7 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
   try {
-    runner = new Runner(config, new RunnerClient(api, token), work, { ...options, log });
+    runner = new Runner(config, new RunnerClient(api, token), work, { ...options, log, ...(loreAccessToken !== undefined && { loreAccessToken }) });
     if (stopReason !== null) runner.stop(stopReason);
     log(`runner: started (work root ${config.workRoot}; ${config.servers.length} Lore server${config.servers.length === 1 ? "" : "s"}; API ${api}${args.supervised ? ", supervised" : ""})`);
     const outcome = await runner.run();

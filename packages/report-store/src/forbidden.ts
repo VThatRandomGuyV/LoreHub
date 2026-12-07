@@ -16,7 +16,7 @@ export function forbiddenStrings(input: { url: string; serverUrl: string; direct
   };
   add(input.url);
   add(input.serverUrl);
-  add(input.serverUrl.replace(/^lore:\/\//, "")); // host:port
+  add(input.serverUrl.replace(/^lores?:\/\//, "")); // host:port
   for (const dir of input.directories) {
     const trimmed = dir.replace(/[\\/]+$/, "");
     add(trimmed);

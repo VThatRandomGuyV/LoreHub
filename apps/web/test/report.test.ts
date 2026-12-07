@@ -240,6 +240,7 @@ test("every outcome is worded by its code", () => {
     file_limit: "Not compared: over this report's file limit",
     size_limit: "Not compared: larger than this report's size limit",
     size_unknown: "Not compared: the file's size could not be determined, so it was not read",
+    download_limit: "Not compared: over this report's download budget",
     read_failed: "Not compared: the content could not be read when the report was made",
     no_content: "Not compared: the content could not be read when the report was made",
     handler_threw: "Failed: the file could not be read as a supported Unreal package",
@@ -256,14 +257,14 @@ test("every outcome is worded by its code", () => {
 
 test("limits never read as failures; only a complete comparison says that nothing changed", () => {
   const all: ReportFile[] = [
-    ...(["added", "removed", "unchanged", "no_handler", "handler_unsupported", "file_limit", "size_limit", "size_unknown", "read_failed", "no_content", "handler_threw", "handler_error", "malformed_output"] as const).map(c => coded("a", c)),
+    ...(["added", "removed", "unchanged", "no_handler", "handler_unsupported", "file_limit", "size_limit", "size_unknown", "download_limit", "read_failed", "no_content", "handler_threw", "handler_error", "malformed_output"] as const).map(c => coded("a", c)),
     ...([true, false, null].map(identical => diffed("a", { status: "partial", identical }))), diffed("a", { identical: null }),
   ];
   for (const f of all) {
     const { text, tone } = outcome(f);
     assert.notEqual(tone, "none", text);
     assert.doesNotMatch(text, /no (semantic )?changes/i);
-    if (f.code === "file_limit" || f.code === "size_limit" || f.code === "size_unknown") assert.doesNotMatch(text, /fail/i);
+    if (f.code === "file_limit" || f.code === "size_limit" || f.code === "size_unknown" || f.code === "download_limit") assert.doesNotMatch(text, /fail/i);
   }
   assert.deepEqual([outcome(diffed("a")).tone, outcome(diffed("a", { identical: true })).tone], ["none", "none"]);
 });

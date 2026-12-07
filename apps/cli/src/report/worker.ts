@@ -19,7 +19,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCommitReport, type CommitReport } from "@lorehub/core";
-import { LoreCallError, LoreErrorCodes, openRevision, RevisionOpenError } from "@lorehub/lore-client";
+import { LoreCallError, LoreErrorCodes, openRevision, RevisionOpenError, useLoreAccessToken } from "@lorehub/lore-client";
 import { HANDLERS } from "./handlers.ts";
 import { ProgressWriter } from "./progress.ts";
 import { REPORT_FILE, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
@@ -34,11 +34,13 @@ export async function buildJobReport(
 ): Promise<CommitReport> {
   log("worker: cloning the repository and checking its identity");
   progress.cloning(); // progress.json in the work directory, for a runner's heartbeats (stage 5)
+  useLoreAccessToken(job.accessToken ?? null);
   const open = await openRevision({ url: job.url, revision: job.revision }, { workDir: job.workDir, expectedRepositoryId: job.repositoryId, log });
   try {
     log(`worker: ${open.changes.length} changed files listed; comparing`);
     const report = await buildCommitReport(open, HANDLERS, {
       maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes,
+      ...(job.maxDownloadBytes !== undefined && { maxDownloadBytes: job.maxDownloadBytes }),
       onProgress: p => progress.comparing(p.filesDone, p.filesTotal),
     });
     for (const f of report.files) {

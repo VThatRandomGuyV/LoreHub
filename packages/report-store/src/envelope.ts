@@ -47,6 +47,7 @@ export const PROCESSING_MESSAGES: Readonly<Record<ProcessingCode, string>> = {
   file_limit: "Not compared: over this report's file limit.",
   size_limit: "Not compared: larger than this report's size limit.",
   size_unknown: "Not compared: the file's size could not be determined before reading it.",
+  download_limit: "Not compared: over this report's download budget.",
   handler_threw: "The handler failed on this file.",
   handler_error: "The file could not be read by its handler.",
 };

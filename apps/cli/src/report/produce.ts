@@ -59,6 +59,11 @@ export interface ProduceRequest {
   limits: ReportLimits;
   /** Largest worker report and envelope. */
   maxStoredBytes: number;
+  /**
+   * The job's download budget (PD-10; core `maxDownloadBytes`). Not part of the envelope's
+   * `limits`: files over it are coded `download_limit`. Unset: no budget.
+   */
+  maxDownloadBytes?: number;
   /** Local directories that must not appear in the envelope, besides the work directory and the home and temp directories (a report store, for example). */
   privateDirectories?: string[];
 }
@@ -89,6 +94,11 @@ export interface ProduceOptions {
   workerOutput?: (chunk: Buffer) => boolean | void;
   /** The most worker output passed to `workerOutput` in one run; the rest is read and dropped. Default 32 KiB. */
   maxWorkerOutputBytes?: number;
+  /**
+   * The Lore access token the worker sends with its SDK calls (docs/operations.md). Given to the
+   * worker in its IPC job message only: never in its environment, arguments or files. Default: none.
+   */
+  loreAccessToken?: string;
   /** Variables set in the worker's environment besides the allow-list (never NODE_OPTIONS). Default: none. */
   workerEnv?: Readonly<Record<string, string>>;
   /** How long to wait for the worker to exit after killing it. Default 30 s. */
@@ -410,6 +420,8 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
       const job: WorkerJob = {
         url, repositoryId: key.repositoryId, revision: key.revision, workDir,
         maxHandledFiles: limits.maxHandledFiles, maxFileBytes: limits.maxFileBytes, maxStoredBytes,
+        ...(request.maxDownloadBytes !== undefined && { maxDownloadBytes: request.maxDownloadBytes }),
+        ...(options.loreAccessToken !== undefined && { accessToken: options.loreAccessToken }),
       };
       const started = performance.now();
       const policy = options.workerOutput ? { write: options.workerOutput, refused: null } : defaultWorkerOutput();
@@ -472,6 +484,7 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
         return fail(`the stored report would be invalid (${final.ok ? "malformed output" : `${final.reason}: ${final.detail}`})`, "invalid_report");
       }
       const forbidden = forbiddenStrings({ url, serverUrl, directories: [workDir, ...(request.privateDirectories ?? []), homedir(), tmpdir()] });
+      if (options.loreAccessToken !== undefined) forbidden.push(options.loreAccessToken); // never published, whatever a handler wrote
       if (findForbidden(envelope, forbidden) !== null) return fail("the report contains a server URL or a local directory; nothing was published", "forbidden_content");
       const bytes = Buffer.from(JSON.stringify(envelope), "utf8");
       if (bytes.length > maxStoredBytes) return fail(`the stored report would be ${bytes.length} bytes, more than ${maxStoredBytes}`, "report_too_large");

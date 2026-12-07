@@ -1,0 +1,64 @@
+# LoreHub runner, profile B: its own OS user, no access to the API's data or report store
+# (docs/runner.md, docs/operations.md). One job at a time; its workers run inside this unit's
+# cgroup, so MemoryMax bounds the runner and every worker together, and stopping the unit
+# kills the whole tree (KillMode=control-group, the default).
+[Unit]
+Description=LoreHub runner (profile B)
+After=network-online.target lorehub-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lorehub-runner
+Group=lorehub-runner
+UMask=0077
+StateDirectory=lorehub-runner
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/lorehub-runner
+Environment=HOME=/var/lib/lorehub-runner
+Environment=LOREHUB_RUNNER_CONFIG=/etc/lorehub-runner/runner.config.json
+Environment=SSL_CERT_FILE=/etc/lorehub/lore-ca.pem
+ExecStart=/opt/lorehub/node/bin/node --experimental-strip-types --no-warnings /opt/lorehub/app/apps/runner/src/main.ts
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5
+# Exits 2, 3 and 4 need an operator (docs/runner.md), as under the API's supervisor.
+RestartPreventExitStatus=2 3 4
+
+# Resources. The worker's V8 heap is capped at limits.heapMiB (1 GiB); native SDK memory comes on
+# top (pilot: +550 MB RSS on a 253-file job), so the unit allows 2 GiB. Background priority.
+MemoryHigh=1536M
+MemoryMax=2G
+TasksMax=256
+LimitNOFILE=4096
+CPUQuota=400%
+CPUWeight=50
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# Containment: the runner reads Lore and talks to the API's loopback runner listener; it writes
+# only its own work root.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/lorehub-runner
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

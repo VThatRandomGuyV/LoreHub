@@ -478,3 +478,17 @@ test("F040: a sink that fails after the run's outcome is settled is reported, an
   assert.equal(failed, 1, "the sink is not called again after it threw");
   assert.ok(opts.logs.includes("the worker's output could not be passed on after the run had ended (sink gone); the rest was dropped"), opts.logs.join(" | "));
 });
+
+// ---------------------------------------------------------------- operational readiness: Lore token and PD-10
+
+test("the Lore access token and the download budget reach the worker in its IPC job only: never its environment or arguments", async t => {
+  const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsb3JlaHViIn0.c2lnbmF0dXJl";
+  const req = request(t, { maxDownloadBytes: 12345 });
+  const pids = join(req.root, "pids");
+  const production = await produceEnvelope(req, { ...options("inherit"), workerEnv: { LOREHUB_FAKE_WORKER: "inherit", LOREHUB_FAKE_PIDS: pids }, loreAccessToken: token });
+  assert.equal(production.ok, true);
+  if (production.ok) assert.equal(production.bytes.includes(token), false);
+  const seen = JSON.parse(readFileSync(`${pids}.inherit.json`, "utf8")) as { job: { accessToken: string | null; maxDownloadBytes: number | null }; argv: string[]; execArgv: string[]; envValues: string[] };
+  assert.deepEqual(seen.job, { accessToken: token, maxDownloadBytes: 12345 });
+  for (const where of [seen.argv, seen.execArgv, seen.envValues]) assert.equal(where.some(v => v.includes(token)), false);
+});

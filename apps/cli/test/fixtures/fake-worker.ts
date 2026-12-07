@@ -206,6 +206,9 @@ async function run(job: WorkerJob): Promise<void> {
         names: Object.keys(process.env),
         preloaded: (globalThis as { LOREHUB_PRELOADED?: boolean }).LOREHUB_PRELOADED === true,
         stdout: kind(1), stderr: kind(2),
+        // Operational readiness: where the Lore token and the download budget reach the worker.
+        job: { accessToken: job.accessToken ?? null, maxDownloadBytes: job.maxDownloadBytes ?? null },
+        argv: process.argv, execArgv: process.execArgv, envValues: Object.values(process.env),
       }));
       process.stdout.write("fake worker: stdout marker\n");
       process.stderr.write("fake worker: stderr marker\n");

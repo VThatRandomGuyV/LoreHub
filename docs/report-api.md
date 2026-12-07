@@ -123,7 +123,7 @@ file system errors, parse errors.
 | `partial` | Compared, with something left out |
 | `skipped` | Added, removed, or content unchanged |
 | `unsupported` | No handler, or a type the handler can't read |
-| `limited` | `file_limit`, `size_limit` |
+| `limited` | `file_limit`, `size_limit`, `download_limit` (PD-10) |
 | `error` | Every other error, including `size_unknown` and `malformed_output` |
 
 ## Limits

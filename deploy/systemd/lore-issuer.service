@@ -1,0 +1,33 @@
+# Serves the public keys of LoreHub's minimal token issuer (scripts/ops/lore-token.ts) to the
+# local Lore server, on 127.0.0.1:41340 only (docs/operations.md, "Lore authentication").
+# Public files only; the private key stays in /etc/lore-issuer/issuer-key.pem (root, 0600) and is
+# never read by this service. Lore reads the keys at its start, so start this first.
+[Unit]
+Description=Lore token issuer keys (loopback)
+Before=loreserver.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/opt/lorehub/node/bin/node --experimental-strip-types --no-warnings /opt/lorehub/app/scripts/ops/lore-issuer.ts /etc/lore-issuer/public 41340
+Restart=on-failure
+RestartSec=2
+
+MemoryMax=128M
+TasksMax=32
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET
+
+[Install]
+WantedBy=multi-user.target

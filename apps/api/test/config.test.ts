@@ -21,7 +21,14 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
     reportsDir: join(base, ".lorehub-reports"),
     reportLimits: {},
     processing: null,
+    loreAccessTokenFile: null,
   });
+});
+
+test("operational readiness: a Lore access token file is resolved against the file's directory, and only with loopback servers", () => {
+  assert.equal(parseConfig({ ...minimal, loreAccessTokenFile: "secrets/lore.token" }, base).loreAccessTokenFile, join(base, "secrets", "lore.token"));
+  assert.throws(() => parseConfig({ servers: [{ id: "lan", url: "lore://192.0.2.10:41337" }], loreAccessTokenFile: "t" }, base), (e: Error) => e instanceof ConfigError && /loopback/.test(e.message));
+  assert.throws(() => parseConfig({ ...minimal, loreAccessTokenFile: "" }, base), /non-empty path/);
 });
 
 test("stage 4a: processing is off unless configured; its listeners default to loopback 4301 and 4302", () => {

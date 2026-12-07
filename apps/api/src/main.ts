@@ -23,7 +23,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { LoreBrowser, observeLoreCalls, serverKey } from "@lorehub/lore-client";
+import { LoreBrowser, LoreCredentialError, observeLoreCalls, readLoreAccessTokenFile, serverKey, useLoreAccessToken } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
@@ -256,6 +256,15 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     console.error(e instanceof ConfigError ? e.message : String(e));
     return 2;
   }
+  if (config.loreAccessTokenFile !== null) {
+    try {
+      useLoreAccessToken(readLoreAccessTokenFile(config.loreAccessTokenFile));
+    } catch (e) {
+      console.error(e instanceof LoreCredentialError ? e.message : String(e));
+      return 2;
+    }
+  }
+  if (env[FAULT_ENV]) console.error(`WARNING: ${FAULT_ENV} is set: test fault injection is armed. Never set it on an operational installation (docs/operations.md).`);
 
   let api: RunningApi;
   try {

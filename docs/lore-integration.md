@@ -118,8 +118,9 @@ Types are in `packages/core/src/index.ts` (`CommitReport`, schema
   Every outcome except `diffed` also has a `code` (additive in v1; see
   `ProcessingCode` in core): `added`, `removed`, `unchanged`, `no_handler`,
   `handler_unsupported`, `no_content`, `read_failed`, `file_limit`,
-  `size_limit`, `size_unknown`, `handler_threw`, `handler_error`. The last
-  three limit codes appear only when budgets are given (`--store`).
+  `size_limit`, `size_unknown`, `download_limit`, `handler_threw`, `handler_error`.
+  The limit codes appear only when budgets are given (`--store`, the runner;
+  `download_limit` is PD-10's per-job download budget, docs/operations.md).
 - `status`: `ok`; `partial` (any file with status `error`, a handler result
   that is itself partial, or an entry Lore reported that LoreHub could not
   classify); or `error` (the changes could not be listed: unknown revision or

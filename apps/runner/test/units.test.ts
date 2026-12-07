@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkApiUrl, parseRunnerConfig, RunnerConfigError } from "../src/config.ts";
@@ -187,6 +187,15 @@ describe("runner configuration", () => {
     assert.throws(() => parseRunnerConfig({ ...base, servers: [{ url: "lore://a:1" }, { url: "lore://a:1/" }] }, "/cfg", false), /repeats/);
     assert.throws(() => parseRunnerConfig({ ...base, servers: [] }, "/cfg", false), /servers/);
     assert.throws(() => parseRunnerConfig({ ...base, limits: { heapMiB: 1 } }, "/cfg", false), /heapMiB/);
+  });
+  test("operational readiness: the PD-10 download budget defaults to 2 GiB; a Lore token file only with loopback servers", () => {
+    assert.equal(parseRunnerConfig(base, "/cfg", false).limits.maxDownloadBytes, 2 * 1024 ** 3);
+    assert.equal(parseRunnerConfig({ ...base, limits: { maxDownloadMiB: 100 } }, "/cfg", false).limits.maxDownloadBytes, 100 * 1024 ** 2);
+    assert.throws(() => parseRunnerConfig({ ...base, limits: { maxDownloadMiB: 0 } }, "/cfg", false), /maxDownloadMiB/);
+    assert.equal(parseRunnerConfig(base, "/cfg", false).loreAccessTokenFile, null);
+    assert.equal(parseRunnerConfig({ ...base, loreAccessTokenFile: "lore.token" }, "/cfg", false).loreAccessTokenFile, resolve("/cfg", "lore.token"));
+    assert.throws(() => parseRunnerConfig({ ...base, loreAccessTokenFile: "lore.token", servers: [{ url: "lore://192.0.2.10:41337" }] }, "/cfg", false), /loopback/);
+    assert.doesNotThrow(() => parseRunnerConfig({ ...base, loreAccessTokenFile: "lore.token", servers: [{ url: "lores://192.0.2.10:41337" }] }, "/cfg", false));
   });
 });
 
