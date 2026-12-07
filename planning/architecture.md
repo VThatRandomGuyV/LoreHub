@@ -211,3 +211,6 @@ PR #30 merge reconciled at 12b3f7e, identical tree to reviewed 9ee3dd9. PR #31 1
 
 ## PR #31 — Final corrective review (2026-12-07)
 At 4661dcd, F078/F079 resolved: API-supplied repository guard checked on every resolved id before mirror use and again on result; report cache boundary unchanged. Existing name-based bare clone may fetch a replacement before identity check, but mismatched clone never becomes ready or invokes browsing callback; cleanup best effort. Global metrics confined to trusted admin/development. No new service, role, queue or storage architecture. Recommend owner merge; live ingress and operational verification remain separate.
+
+## PR #32 — Item 3a first review (2026-12-07)
+Main b828eb9 reconciles #31 merged tree; #32 f714093 web-only. Branch Commits route uses existing visit-scoped /resolve and immutable history anchor; shared branch error recovery retains F051/F052; RepoGuard and API/authorization unchanged. F080: route mode and head equality are distinct. Branch route follows current head on each entry; hash-pinned tree/blob/history always presents pinned identity, with banner only when a known contextual head differs. No API/schema/cache redesign requested. Additional per-visit resolve/list and first-history-page number lookups disclosed, no unmeasured optimization required. Item 4 operational verification remains separate.
