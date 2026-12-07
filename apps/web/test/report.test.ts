@@ -10,7 +10,7 @@ import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "..
 import { createQueryClient, forgetRepository, queries } from "../src/lib/query-core.ts";
 import {
   coverageIncomplete, coverageParts, entryKey, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, opMarker, outcome, reconcile,
-  textDiffSides, type Reconciled,
+  textDiffSides, usedChanges, type Reconciled,
 } from "../src/lib/report.ts";
 import { available, changeOf, coded, diffed, event, gen, report, semantic } from "./report-data.ts";
 
@@ -196,6 +196,21 @@ test("an entry that contradicts the details, or could be about two of them, is n
   const r = isAvailable(reconcile(detail(changes), available(ID, REV, report(BASE, files))));
   assert.deepEqual(changes.map(c => r.entry(c).state), ["matched", "disagrees", "disagrees", "disagrees"]);
   assert.deepEqual([r.disagreeing.length, r.absent.length, r.unmatched.length], [3, 0, 0]);
+});
+
+test("the headline counts only the changes of entries used for this revision, in files that have any (F066)", () => {
+  const two = { events: [event(1), event(2)] };
+  const files = [
+    diffed("used", two), diffed("used, none"), coded("not compared", "no_handler"), coded("new", "added"),
+    diffed("disagrees", two), diffed("twice", two), diffed("only in the report", two),
+  ];
+  const changes: ChangedPath[] = [
+    ...files.slice(0, 4).map(changeOf), { ...changeOf(files[4]!), contentChanged: false }, changeOf(files[5]!), changeOf(files[5]!),
+    { path: "absent", kind: "modified", contentChanged: true },
+  ];
+  const r = isAvailable(reconcile(detail(changes), available(ID, REV, report(BASE, files))));
+  assert.deepEqual(usedChanges(r, changes), { events: 2, files: 1 });
+  assert.deepEqual(usedChanges(r, []), { events: 0, files: 0 });
 });
 
 test("a report against another baseline is not used at all", () => {

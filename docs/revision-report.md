@@ -58,6 +58,11 @@ Every outcome is worded from its code, never from stored text
 - Limits read as "Not compared", never as "Failed".
 - A file without an entry says "Not in the report".
 
+The headline, "N changes in M files", counts only the changes of entries matched
+to this revision's changed paths, and only files that have any; unmatched and
+disagreeing entries never count (`usedChanges`). With none it reads "No changes
+listed". The coverage line under it still counts every entry of the report.
+
 The first three changes and warnings are on the page right away. "Show details"
 adds the rest, 200 events at first. Changes are grouped for reading:
 
@@ -169,7 +174,8 @@ are separate. The panel shows the report as before, and the job beside it
 "Show text diff" is offered for modified files, and for moved or copied files
 whose content changed. Opening one reads that file's two versions, and nothing
 else. A moved file's old version is read at its previous path. Text diffs work
-without a report.
+without a report. A file box with neither semantic details nor a text diff
+to offer has nothing to expand.
 
 `src/lib/textdiff.ts` makes the diff, in this order:
 
