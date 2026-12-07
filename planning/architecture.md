@@ -214,3 +214,6 @@ At 4661dcd, F078/F079 resolved: API-supplied repository guard checked on every r
 
 ## PR #32 — Item 3a first review (2026-12-07)
 Main b828eb9 reconciles #31 merged tree; #32 f714093 web-only. Branch Commits route uses existing visit-scoped /resolve and immutable history anchor; shared branch error recovery retains F051/F052; RepoGuard and API/authorization unchanged. F080: route mode and head equality are distinct. Branch route follows current head on each entry; hash-pinned tree/blob/history always presents pinned identity, with banner only when a known contextual head differs. No API/schema/cache redesign requested. Additional per-visit resolve/list and first-history-page number lookups disclosed, no unmeasured optimization required. Item 4 operational verification remains separate.
+
+## PR #32 — Final corrective review (2026-12-07)
+At 1a19dbd F080 resolved: actual branch routes alone follow; immutable pinned routes retain hash/number even when equal to current head, banner only for known differing contextual head. RefBar requests number for every pinned route; existing pinned history cache and visit-scoped resolve reused. No API, auth, route, topology, queue or store changes. Recommend owner merge; manual pilot and operational gates remain separate.

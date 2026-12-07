@@ -218,3 +218,6 @@ Recommend owner accept original choices 1–11 and revised five choices: optiona
 
 ## PR #32 — First-review recommendations (2026-12-07)
 Recommend owner accept decisions 1 (branch /history route, cursor not used there; document), 3 (cached first history page for number, hash fallback), 4 (Code tab retains snapshot; Commits follows context), 5 (latest opens area root) and 6 (retain PinNotice; optional future simplification). Reject decision 2: head equality does not change a hash-pinned route into branch-following; F080 requires pinned label with no banner on equality. Twelve-character existing short hash fine. D028/D030 continue. Reviewer recommendation is not owner acceptance. No merge/deployment/next assignment inferred.
+
+## PR #32 — Final review recommendations (2026-12-07)
+F080 correction replaces rejected decision 2 with actual route-mode semantics; no further decision introduced. Recommend accepting revised behavior and original decisions 1,3–6 with disclosed limitations. Recommend owner merge exact 1a19dbdaba44a335080346061aa46f1a2a0a1649. Owner approval/merge and any operational assignment are separate; D028/D030 remain. No deployment, provider configuration, real data or public exposure inferred.
