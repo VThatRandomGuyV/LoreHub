@@ -2,7 +2,8 @@
 import { Link } from "react-router";
 import type { ServerSummary } from "@lorehub/api-types";
 import { RepoIcon } from "../components/Icons.tsx";
-import { Box, btn } from "../components/Layout.tsx";
+import { Button } from "@primer/react";
+import { Box } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
 import { routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
@@ -26,9 +27,9 @@ function ServerRepositories({ server }: { server: ServerSummary }) {
   // A changed identity of any of its repositories, seen on any page, replaces the (possibly cached) list.
   const conflict = useServerConflict(server.id);
   const refresh = (
-    <button type="button" onClick={() => repos.refetch()} disabled={repos.isFetching} className={btn}>
+    <Button size="small" onClick={() => repos.refetch()} disabled={repos.isFetching}>
       {repos.isFetching && !repos.isPending ? "Refreshing…" : "Refresh"}
-    </button>
+    </Button>
   );
   const title = <>{visibleName(server.label)} <span className="font-normal text-muted">({visibleName(server.id)})</span></>;
   return (

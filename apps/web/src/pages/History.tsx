@@ -7,7 +7,8 @@
 import { Link, useParams, useSearchParams } from "react-router";
 import type { RevisionSummary } from "@lorehub/api-types";
 import { CodeIcon, CommitIcon } from "../components/Icons.tsx";
-import { btn, PinNotice, RepoHeader } from "../components/Layout.tsx";
+import { Button, ButtonGroup, IconButton } from "@primer/react";
+import { PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
@@ -49,14 +50,14 @@ export function HistoryPage() {
       <div key={g.day} className="relative mb-2 pb-4 pl-7">
         <span aria-hidden="true" className="absolute top-6 bottom-0 left-[7px] w-0.5 bg-line" />
         <h2 className="mb-2 flex items-center gap-2 text-sm text-muted">
-          <CommitIcon className="absolute left-0 bg-white text-muted" />
+          <CommitIcon className="absolute left-0 bg-canvas text-muted" />
           Commits on {g.day}
         </h2>
         <ol className="divide-y divide-line rounded-md border border-line">
           {g.revisions.map(r => (
             <li key={r.revision} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 hover:bg-subtle">
               <div className="min-w-0 grow">
-                <Link to={routes.revision(server, repo, r.revision, branch)} className="text-base font-semibold break-words hover:text-link hover:underline">
+                <Link to={routes.revision(server, repo, r.revision, branch)} className="text-base font-semibold break-words text-fg hover:text-link hover:underline">
                   {r.message === null ? <span className="font-normal text-muted italic">No message</span> : visibleMessage(firstLine(r.message)) || <span className="font-normal text-muted italic">Empty message</span>}
                 </Link>
                 <p className="mt-1 text-xs text-muted">
@@ -64,10 +65,8 @@ export function HistoryPage() {
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <Link to={routes.revision(server, repo, r.revision, branch)} className={`${btn} font-mono text-xs`} title={r.revision}>{shortHash(r.revision)}</Link>
-                <Link to={routes.tree(server, repo, r.revision, "", branch)} className={`${btn} px-2`} title="Browse files at this revision" aria-label="Browse files">
-                  <CodeIcon />
-                </Link>
+                <Button as={Link} to={routes.revision(server, repo, r.revision, branch)} size="small" className="font-mono" title={r.revision}>{shortHash(r.revision)}</Button>
+                <IconButton as={Link} to={routes.tree(server, repo, r.revision, "", branch)} size="small" icon={CodeIcon} aria-label="Browse files at this revision" />
               </div>
             </li>
           ))}
@@ -82,9 +81,11 @@ export function HistoryPage() {
       <div className="mb-4"><PinNotice server={server} repo={repo} rev={rev} branch={branch} /></div>
       {cursor && <p className="mb-3 text-sm text-muted">Older revisions, from <span className="font-mono" title={cursor}>{shortHash(cursor)}</span>.</p>}
       {body}
-      <nav className="mt-2 flex justify-center gap-2" aria-label="History pages">
-        {cursor && <Link to={routes.history(server, repo, rev, null, branch)} className={btn}>← Newer</Link>}
-        {history.data?.nextCursor && <Link to={routes.history(server, repo, rev, history.data.nextCursor, branch)} className={btn}>Older →</Link>}
+      <nav className="mt-2 flex justify-center" aria-label="History pages">
+        <ButtonGroup>
+          {cursor && <Button as={Link} to={routes.history(server, repo, rev, null, branch)}>Newer</Button>}
+          {history.data?.nextCursor && <Button as={Link} to={routes.history(server, repo, rev, history.data.nextCursor, branch)}>Older</Button>}
+        </ButtonGroup>
       </nav>
     </>
   );

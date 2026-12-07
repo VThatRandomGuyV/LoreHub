@@ -7,28 +7,31 @@
  * adds summaries to the changed paths it agrees with (lib/report.ts). The changed paths never
  * wait for it, and text diffs don't depend on it.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
-import type { ChangeKind, ChangedPath, RevisionDetail } from "@lorehub/api-types";
+import { Button, CounterLabel, LinkButton, SegmentedControl, TreeView } from "@primer/react";
+import { FileAddedIcon, FileDiffIcon, FileMovedIcon, FileRemovedIcon, FoldIcon, UnfoldIcon, type Icon } from "@primer/octicons-react";
+import type { ChangeKind, ChangedPath, ReportFile, RevisionDetail } from "@lorehub/api-types";
 import { CodeIcon, ChevronIcon } from "../components/Icons.tsx";
-import { btn, RepoHeader } from "../components/Layout.tsx";
+import { RepoHeader } from "../components/Layout.tsx";
 import { ReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
 import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading } from "../components/States.tsx";
 import { TextDiffToggle } from "../components/TextDiff.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
+import { fileTree, type TreeNode } from "../lib/filetree.ts";
 import { ABSENT, DISAGREES, entryKey, outcome, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
 import { useEntry, useIdentityAgreement, useReport, useRevision } from "../queries.ts";
 
-const KINDS: Record<ChangeKind, { letter: string; word: string; badge: string }> = {
-  added: { letter: "A", word: "Added", badge: "border-add/30 bg-add-soft text-add" },
-  modified: { letter: "M", word: "Modified", badge: "border-chg/30 bg-chg-soft text-chg" },
-  moved: { letter: "R", word: "Moved", badge: "border-mov/30 bg-mov-soft text-mov" },
-  copied: { letter: "C", word: "Copied", badge: "border-teal-600/30 bg-teal-50 text-teal-700" },
-  removed: { letter: "D", word: "Removed", badge: "border-del/30 bg-del-soft text-del" },
+const KINDS: Record<ChangeKind, { letter: string; word: string; badge: string; icon: Icon; tone: string }> = {
+  added: { letter: "A", word: "Added", badge: "border-add/30 bg-add-soft text-add", icon: FileAddedIcon, tone: "text-add" },
+  modified: { letter: "M", word: "Modified", badge: "border-chg/30 bg-chg-soft text-chg", icon: FileDiffIcon, tone: "text-chg" },
+  moved: { letter: "R", word: "Moved", badge: "border-mov/30 bg-mov-soft text-mov", icon: FileMovedIcon, tone: "text-mov" },
+  copied: { letter: "C", word: "Copied", badge: "border-teal-600/30 bg-teal-50 text-teal-700", icon: FileMovedIcon, tone: "text-teal-700" },
+  removed: { letter: "D", word: "Removed", badge: "border-del/30 bg-del-soft text-del", icon: FileRemovedIcon, tone: "text-del" },
 };
 const ORDER: ChangeKind[] = ["added", "modified", "moved", "copied", "removed"];
 
@@ -71,7 +74,7 @@ export function RevisionPage() {
             </h1>
             {rest && <pre className="mt-2 font-sans text-sm whitespace-pre-wrap break-words text-muted">{rest}</pre>}
           </div>
-          <Link to={routes.tree(server, repo, d.revision, "", branch)} className={btn}><CodeIcon className="text-muted" />Browse files</Link>
+          <LinkButton as={Link} to={routes.tree(server, repo, d.revision, "", branch)} leadingVisual={CodeIcon}>Browse files</LinkButton>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 rounded-b-md border-t border-line bg-subtle px-4 py-2 text-sm text-muted">
           <span>{AUTHOR_NOT_RECORDED} · committed {formatTime(d.timestamp)} · <span title="Revision numbers repeat across branches; for orientation only">#{d.number}</span></span>
@@ -97,33 +100,126 @@ export function RevisionPage() {
       {/* Keyed by entry: messages and opened files of one visit never appear on the next. */}
       <ReportPanel key={`panel:${entry}`} server={server} repo={repo} detail={d} report={report} reconciled={reconciled} />
 
-      <section key={`paths:${entry}`} aria-labelledby="changed-paths">
-        <h2 id="changed-paths" className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <ChangedFiles key={`paths:${entry}`} server={server} repo={repo} branch={branch} detail={d} reconciled={reconciled} counts={counts} />
+    </>
+  );
+}
+
+/** One changed path, with its place in the list and the report entry used for it. */
+interface Row { change: ChangedPath; key: string; id: string; file: ReportFile | null }
+
+const events = (r: Row) => r.file?.semantic?.eventCount ?? 0;
+
+/**
+ * The changed paths: a tree of them beside the file boxes (after GitLab's commit page), a filter
+ * for files with semantic changes, and collapse / expand all. The list keeps the details' order;
+ * the filter only hides boxes, and says how many.
+ */
+function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts }: {
+  server: string; repo: string; branch: string | null; detail: RevisionDetail; reconciled: Reconciled | undefined;
+  counts: Array<{ kind: ChangeKind; n: number }>;
+}) {
+  const [onlyChanges, setOnlyChanges] = useState(false);
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const available = reconciled?.state === "available" ? reconciled : null;
+  const rows: Row[] = useMemo(() => d.changes.map((change, i) => {
+    const e = available?.entry(change);
+    return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file: e?.state === "matched" ? e.file : null };
+  }), [d.changes, available]);
+  const withChanges = rows.filter(r => events(r) > 0).length;
+  const shown = onlyChanges ? rows.filter(r => events(r) > 0) : rows;
+  const toggle = (key: string) => setClosed(c => { const n = new Set(c); if (!n.delete(key)) n.add(key); return n; });
+  const reveal = (r: Row) => {
+    setClosed(c => { const n = new Set(c); n.delete(r.key); return n; });
+    document.getElementById(r.id)?.scrollIntoView({ block: "start" });
+  };
+
+  return (
+    <section aria-labelledby="changed-paths">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 id="changed-paths" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span>Showing <strong>{d.changes.length} changed {d.changes.length === 1 ? "file" : "files"}</strong></span>
           {counts.map(c => <span key={c.kind} className="text-muted">{c.n} {KINDS[c.kind].word.toLowerCase()}</span>)}
           <span className="text-muted">
             {d.base ? <>· compared with <span className="font-mono" title={d.base}>{shortHash(d.base)}</span> (first parent)</> : "· the first revision's own changes"}
           </span>
         </h2>
-        {d.changes.length === 0 ? (
-          <Empty>This revision changed no paths.</Empty>
-        ) : (
-          <ul>
-            {d.changes.map((c, i) => (
-              <ChangeBox key={`${entryKey(c)}:${i}`} server={server} repo={repo} branch={branch} detail={d} change={c} reconciled={reconciled} />
-            ))}
-          </ul>
+        {d.changes.length > 0 && (
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            {available && (
+              <SegmentedControl aria-label="Files shown" size="small" onChange={i => setOnlyChanges(i === 1)}>
+                <SegmentedControl.Button selected={!onlyChanges}>{`All files (${rows.length})`}</SegmentedControl.Button>
+                <SegmentedControl.Button selected={onlyChanges}>{`With semantic changes (${withChanges})`}</SegmentedControl.Button>
+              </SegmentedControl>
+            )}
+            <Button size="small" leadingVisual={FoldIcon} onClick={() => setClosed(new Set(rows.map(r => r.key)))}>Collapse all</Button>
+            <Button size="small" leadingVisual={UnfoldIcon} onClick={() => setClosed(new Set())}>Expand all</Button>
+          </span>
         )}
-      </section>
-    </>
+      </div>
+      {d.changes.length === 0 ? (
+        <Empty>This revision changed no paths.</Empty>
+      ) : (
+        <div className="lg:grid lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-4">
+          <nav aria-label="Changed files" className="mb-4 hidden self-start rounded-md border border-line py-1 lg:sticky lg:top-2 lg:block lg:max-h-[calc(100vh-1rem)] lg:overflow-auto">
+            <TreeView aria-label="Changed files" truncate>
+              <FileTreeNodes nodes={fileTree(shown, r => r.change.path)} onOpen={reveal} />
+            </TreeView>
+          </nav>
+          <div className="min-w-0">
+            {onlyChanges && shown.length < rows.length && (
+              <p className="mb-3 text-sm text-muted">
+                {rows.length - shown.length} of {rows.length} files are hidden: they have no semantic changes in the report, or weren't compared.{" "}
+                <button type="button" onClick={() => setOnlyChanges(false)} className="text-link hover:underline">Show all files</button>
+              </p>
+            )}
+            {shown.length === 0 ? (
+              <Empty>No file in this revision has semantic changes in the report.</Empty>
+            ) : (
+              <ul>
+                {shown.map(r => (
+                  <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled}
+                    open={!closed.has(r.key)} onToggle={() => toggle(r.key)} />
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function FileTreeNodes({ nodes, onOpen }: { nodes: TreeNode<Row>[]; onOpen: (r: Row) => void }): ReactNode {
+  return nodes.map(n => n.kind === "folder" ? (
+    <TreeView.Item key={`d:${n.path}`} id={`tree-d:${n.path}`} defaultExpanded>
+      <TreeView.LeadingVisual><TreeView.DirectoryIcon /></TreeView.LeadingVisual>
+      {visibleName(n.name)}
+      <TreeView.SubTree><FileTreeNodes nodes={n.children} onOpen={onOpen} /></TreeView.SubTree>
+    </TreeView.Item>
+  ) : (
+    <FileTreeItem key={`f:${n.item.key}`} row={n.item} name={n.name} onOpen={onOpen} />
+  ));
+}
+
+function FileTreeItem({ row, name, onOpen }: { row: Row; name: string; onOpen: (r: Row) => void }) {
+  const kind = KINDS[row.change.kind];
+  const KindIcon = kind.icon;
+  const n = events(row);
+  return (
+    <TreeView.Item id={`tree-f:${row.key}`} onSelect={() => onOpen(row)}>
+      <TreeView.LeadingVisual><KindIcon className={kind.tone} aria-label={kind.word} /></TreeView.LeadingVisual>
+      <span title={visibleName(row.change.path)}>{visibleName(name)}</span>
+      {n > 0 && <TreeView.TrailingVisual><CounterLabel aria-label={`${n} semantic changes`}>{n}</CounterLabel></TreeView.TrailingVisual>}
+    </TreeView.Item>
   );
 }
 
 /** One changed path as a file box: header bar with its kind, path and outcome, then the semantic changes and the text diff. */
-function ChangeBox({ server, repo, branch, detail, change, reconciled }: {
-  server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined;
+function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open, onToggle }: {
+  id: string; server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined;
+  open: boolean; onToggle: () => void;
 }) {
-  const [open, setOpen] = useState(true);
   // A removed path exists only in the base revision; everything else in this one.
   const at = change.kind === "removed" ? detail.base : detail.revision;
   const label = visibleName(change.path);
@@ -138,10 +234,10 @@ function ChangeBox({ server, repo, branch, detail, change, reconciled }: {
   const textDiff = !BINARY.test(change.path) && textDiffSides(change, detail.base, detail.revision) !== null;
   const body = details || textDiff;
   return (
-    <li className="mb-4 rounded-md border border-line">
+    <li id={id} className="mb-4 scroll-mt-2 rounded-md border border-line">
       <div className={`sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-t-md bg-subtle px-3 py-2 ${open && body ? "border-b border-line" : "rounded-b-md"}`}>
         {body ? (
-          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="rounded p-0.5 text-muted hover:bg-hover" aria-label={`${open ? "Collapse" : "Expand"} ${label}`}>
+          <button type="button" aria-expanded={open} onClick={onToggle} className="rounded p-0.5 text-muted hover:bg-hover" aria-label={`${open ? "Collapse" : "Expand"} ${label}`}>
             <ChevronIcon open={open} />
           </button>
         ) : <span className="w-5" />}
@@ -157,7 +253,7 @@ function ChangeBox({ server, repo, branch, detail, change, reconciled }: {
         </span>
         <span className="ml-auto flex items-center gap-2">
           {label2 && <OutcomeLabel value={label2} />}
-          {at && <Link to={routes.blob(server, repo, at, change.path, branch)} className={`${btn} px-2 py-0.5 text-xs`}>View file</Link>}
+          {at && <LinkButton as={Link} to={routes.blob(server, repo, at, change.path, branch)} size="small">View file</LinkButton>}
         </span>
       </div>
       {/* Keyed by generation: a replaced report starts closed. */}

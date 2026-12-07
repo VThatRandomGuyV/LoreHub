@@ -352,7 +352,8 @@ the page renders:
 The files page has a `branch` parameter. The pinned tree, history, blob and revision pages
 are pinned to a hash and show which branch they were reached from only as
 context, never as the identifier. Tailwind for styling, with no component
-library unless the owner wants one. Loading, empty and error states are
+library unless the owner wants one. (2026-12-06: the owner chose GitHub's Primer
+components; see `docs/web-app.md`.) Loading, empty and error states are
 designed for every page, using the API's error codes.
 
 Caching (step 4, F011 and F012): data read by hash is cached without expiry and

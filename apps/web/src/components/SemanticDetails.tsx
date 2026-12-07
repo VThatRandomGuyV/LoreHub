@@ -31,12 +31,12 @@ export function CappedList<T>({ items, noun, render, className, initial = INITIA
 
 /** Badge styles per outcome tone; the text always says it too. */
 const TONES: Record<Tone, string> = {
-  changes: "border-link/30 bg-white text-link",
-  none: "border-line bg-white text-muted",
+  changes: "border-link/30 bg-canvas text-link",
+  none: "border-line bg-canvas text-muted",
   partial: "border-chg/30 bg-chg-soft text-chg",
-  "not-compared": "border-line bg-white text-muted",
+  "not-compared": "border-line bg-canvas text-muted",
   failed: "border-del/30 bg-del-bg text-del",
-  neutral: "border-line bg-white text-muted",
+  neutral: "border-line bg-canvas text-muted",
 };
 
 export function OutcomeLabel({ value }: { value: Outcome }) {
@@ -47,13 +47,13 @@ export function OutcomeLabel({ value }: { value: Outcome }) {
 const ROWS: Record<string, { row: string; gutter: string }> = {
   "+": { row: "bg-add-soft", gutter: "bg-add-bg text-add" },
   "−": { row: "bg-del-soft", gutter: "bg-del-bg text-del" },
-  "~": { row: "bg-white", gutter: "bg-chg-soft text-chg" },
-  "→": { row: "bg-white", gutter: "bg-mov-soft text-mov" },
+  "~": { row: "bg-canvas", gutter: "bg-chg-soft text-chg" },
+  "→": { row: "bg-canvas", gutter: "bg-mov-soft text-mov" },
 };
 
 function EventRow({ event }: { event: SemanticEvent }) {
   const { marker, word } = opMarker(event.op);
-  const tone = ROWS[marker] ?? { row: "bg-white", gutter: "bg-subtle text-muted" };
+  const tone = ROWS[marker] ?? { row: "bg-canvas", gutter: "bg-subtle text-muted" };
   return (
     <li className={`flex ${tone.row}`}>
       <span aria-hidden="true" className={`w-10 shrink-0 py-1 text-center font-mono select-none ${tone.gutter}`}>{marker}</span>

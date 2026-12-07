@@ -8,7 +8,12 @@ semantic reports and text diffs ([revision-report.md](revision-report.md)). The
 app has no database, runner, authentication or report generation.
 
 Stack, as approved: React 19, Vite 8, Tailwind CSS 4, TanStack Query 5 and
-React Router 7. React Router 8 needs Node 22.22, and this repository supports
+React Router 7. The look is GitHub's Primer design system, chosen by the owner
+(2026-12-06): `@primer/react` components, `@primer/primitives` design tokens and
+`@primer/octicons-react` icons, all MIT-licensed, which AGPL-3.0 LoreHub can
+include. Tailwind remains for layout; its colour names point at Primer's tokens
+(`src/index.css`). Where Primer has no component, the page follows GitLab: the
+revision page's changed-files tree is modelled on GitLab's commit view. React Router 8 needs Node 22.22, and this repository supports
 22.13 (22.6 before the job store), so version 7 is pinned. Vite 8 needs Node 22.12 to build.
 
 ## Running
@@ -244,17 +249,45 @@ configured `webDir`.
 | `src/lib/text.ts` | UTF-8 or binary decisions, line splitting, invisible-character display, bidi detection. |
 | `src/lib/routes.ts` | The app's URLs and the API's path rules. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
+| `src/lib/filetree.ts` | The changed-files tree of the revision page. |
+| `src/index.css` | Primer tokens and Tailwind; the CSS layer order (see "Look and known UI issues"). |
 | `src/components/` | Layout, repository header and tabs, breadcrumbs, states, file text, and the revision page's parts ([revision-report.md](revision-report.md)). |
 | `src/pages/` | Home, Files (branch and pinned), Blob, History, Revision. |
 | `dev-loopback.ts`, `vite.config.ts` | Loopback enforcement and the dev proxy. |
 
 `src/lib` has no React or DOM dependency, so `node --test` can test it.
 
-## Known UI issues (sandbox pilot, 2026-12-06)
+## Look and known UI issues (2026-12-06)
 
-The web app was restyled after GitHub/GitLab conventions during the sandbox
-pilot, at the owner's direction, as an interim look; a design that fits game
-development may follow. Open issues:
+At the owner's direction the app follows GitHub/GitLab conventions rather than
+an invented design. It started as a hand-made GitHub look in the sandbox pilot
+and now uses Primer itself. A design that fits game development may follow.
+
+Primer notes:
+
+- **CSS layers.** Primer's CSS is unlayered, so Tailwind's utilities are
+  imported unlayered too (theme and preflight stay layered). Otherwise
+  Primer's BaseStyles would beat every utility, colouring every link blue.
+- **Tokens live on ThemeProvider's element**, not `:root`, so the Tailwind
+  theme is `@theme inline`. A plain `@theme` would resolve the tokens on
+  `:root`, where they don't exist.
+- **Content Security Policy.** The build still has no inline style or script,
+  and the app ran under the API's CSP (`style-src 'self'`) with no violation
+  on every page. Primer sets inline styles only through the DOM, which the
+  CSP allows. Its popover polyfill adds a `<style>` element only in browsers
+  without native popovers, where the CSP would block it.
+- **Bundle size.** About 900 KB of JS (217 KB gzipped) and 260 KB of CSS, up
+  from 390 KB of JS: Primer and the full token set. Well within the API's
+  20 MiB build bound; code splitting can come later if it matters.
+
+The revision page lists its changed files in a folder tree beside the file
+boxes, with each file's semantic change count, after GitLab's commit view.
+Choosing a file scrolls to its box and opens it. "With semantic changes" shows
+only files whose report entry has changes, and says how many are hidden.
+"Collapse all" and "Expand all" act on every box. The list keeps the
+revision's order.
+
+Open issues:
 
 - **The Commits tab stays on the revision it was opened from.** Every page is
   pinned to a revision hash (see below), and the tab links to the history from
@@ -263,8 +296,10 @@ development may follow. Open issues:
   pushes don't appear until "latest on <branch>" is followed. Users expect it
   to follow the branch head, as GitHub's does. A fix needs a branch-based
   history route resolved through `/resolve`, like the Files view.
-- **Large commits bury the compared files**: an engine re-save of 253 assets
-  listed 197 "not supported" files before and around the 53 compared ones.
+- **Large commits still list every file**: an engine re-save of 253 assets
+  lists 197 "not supported" files around the 53 compared ones. The file tree
+  and the "With semantic changes" filter (32 files for that commit) make this
+  manageable, but the default view is still the full list.
 - **Level edits show World Partition external actor file names**
   (`__ExternalActors__/…/<random>.uasset`), not the actor and level.
 
@@ -273,7 +308,12 @@ development may follow. Open issues:
 **The component tests are switched off for now.** The owner deferred frontend
 tests until the UI settles: `npm test` runs `test:node` only. `npm run
 test:web` still runs Vitest, but `test/ui` still expects the layout before the
-pilot restyle and fails on it; update or replace it once the UI is settled.
+pilot restyle (and a `<select>` for branches, now a Primer menu) and fails on
+it. With the UI on Primer, it is the next thing to update. `vitest.config.ts`
+already lets Vite process `@primer/react` (its JS imports CSS). On 2026-12-06 the
+suite loaded and failed 116 of 117 tests, mostly with `window.matchMedia is not
+a function`: jsdom needs stubs for the browser APIs Primer uses, then the tests
+need the new markup.
 
 The suites, both reproducible from the repository with no server or browser:
 
@@ -329,6 +369,8 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   files. Each render offers only the displayed file's bytes and name, read
   back from the real `blob:` URL, and previous links are revoked. Also covers
   matching by bytes and name, and the octet-stream type.
+- **`filetree.test.ts`:** the revision page's changed-files tree: folders and
+  files from paths, single-folder chains as one step, folders first.
 - **`text-routes.test.ts`:**
   - text or binary decisions (NUL, invalid UTF-8, UTF-16);
   - line splitting;

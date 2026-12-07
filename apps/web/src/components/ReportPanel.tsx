@@ -15,7 +15,8 @@ import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, li
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
-import { Box, btn } from "./Layout.tsx";
+import { Button, Label } from "@primer/react";
+import { Box } from "./Layout.tsx";
 import { CappedList } from "./SemanticDetails.tsx";
 import { ErrorView, Loading } from "./States.tsx";
 
@@ -76,12 +77,9 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
   const active = job !== null && isActiveState(job.state);
   // aria-disabled, not disabled: the button keeps the keyboard focus while it loads.
   const reloadButton = (label: string) => (
-    <button
-      type="button" onClick={() => void reload()} aria-disabled={report.isFetching}
-      className={`${btn} shrink-0`}
-    >
+    <Button size="small" onClick={() => void reload()} aria-disabled={report.isFetching} className="shrink-0">
       {report.isFetching ? "Loading…" : label}
-    </button>
+    </Button>
   );
 
   if (!reconciled) {
@@ -224,7 +222,7 @@ function AvailableReport({ reconciled, detail, action }: { reconciled: Available
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-2 text-base">
             <span className="font-medium">{changes.events > 0 ? `${plural(changes.events, "change")} in ${plural(changes.files, "file")}` : "No changes listed"}</span>
-            {report.status === "partial" && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-950">Partial</span>}
+            {report.status === "partial" && <Label variant="attention">Partial</Label>}
           </p>
           {report.files.length > 0 && <p className="mt-0.5 text-muted">{coverageParts(report.coverage).join(" · ")}</p>}
           <p className="mt-1 text-xs text-muted">

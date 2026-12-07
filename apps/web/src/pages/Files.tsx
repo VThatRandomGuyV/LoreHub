@@ -20,7 +20,8 @@ import { useNavigate, useParams, useSearchParams, Link } from "react-router";
 import type { BranchSummary, TreeEntry } from "@lorehub/api-types";
 import { BidiWarning } from "../components/FileText.tsx";
 import { BranchIcon, ClockIcon, FileIcon, FolderIcon, LinkIcon } from "../components/Icons.tsx";
-import { Box, Breadcrumbs, btn, PinNotice, RepoHeader } from "../components/Layout.tsx";
+import { ActionList, ActionMenu, Button, Label, LinkButton } from "@primer/react";
+import { Box, Breadcrumbs, PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import { IdentityMismatchError } from "../lib/identity.ts";
@@ -148,9 +149,9 @@ function FilesView({ server, repo, rev, path, branch, branches, currentExists, b
         )}
         <div className="grow"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
         {onRefresh && (
-          <button type="button" onClick={onRefresh} disabled={refreshing} className={btn}>
+          <Button onClick={onRefresh} disabled={refreshing}>
             {refreshing ? "Checking…" : "Check for newer revisions"}
-          </button>
+          </Button>
         )}
       </div>
 
@@ -180,27 +181,32 @@ function FilesView({ server, repo, rev, path, branch, branches, currentExists, b
   );
 }
 
+/** GitHub's branch picker: a menu of the listed branches; choosing one opens its current head. */
 function BranchSelect({ server, repo, branches, current, currentExists }: {
   server: string; repo: string; branches: BranchSummary[]; current: string | null; currentExists?: boolean;
 }) {
   const navigate = useNavigate();
   const listed = current !== null && branches.some(b => b.name === current);
   const known = listed || (current !== null && currentExists === true);
+  const names = known && !listed ? [...branches.map(b => b.name), current!] : branches.map(b => b.name);
+  const isDefault = new Set(branches.filter(b => b.isDefault).map(b => b.name));
   return (
-    <label className={`${btn} relative pr-2`}>
-      <BranchIcon className="text-muted" />
-      <span className="sr-only">Branch</span>
-      <select
-        value={known ? current! : ""}
-        onChange={e => navigate(routes.files(server, repo, e.target.value))}
-        className="max-w-56 cursor-pointer appearance-none bg-transparent pr-4 font-semibold outline-none"
-      >
-        {!known && <option value="" disabled>Choose a branch</option>}
-        {branches.map(b => <option key={b.id} value={b.name}>{visibleName(b.name)}{b.isDefault ? " (default)" : ""}</option>)}
-        {known && !listed && <option value={current!}>{visibleName(current!)}</option>}
-      </select>
-      <span aria-hidden="true" className="pointer-events-none absolute right-2 text-xs text-muted">▾</span>
-    </label>
+    <ActionMenu>
+      <ActionMenu.Button leadingVisual={BranchIcon} aria-label={known ? `Branch: ${visibleName(current!)}` : "Choose a branch"} className="max-w-64">
+        <span className="font-semibold">{known ? visibleName(current!) : "Choose a branch"}</span>
+      </ActionMenu.Button>
+      <ActionMenu.Overlay width="medium">
+        <ActionList selectionVariant="single" aria-label="Branches">
+          <ActionList.GroupHeading>Switch branches</ActionList.GroupHeading>
+          {names.map(name => (
+            <ActionList.Item key={name} selected={known && name === current} onSelect={() => navigate(routes.files(server, repo, name))}>
+              {visibleName(name)}
+              {isDefault.has(name) && <ActionList.TrailingVisual><Label variant="secondary">default</Label></ActionList.TrailingVisual>}
+            </ActionList.Item>
+          ))}
+        </ActionList>
+      </ActionMenu.Overlay>
+    </ActionMenu>
   );
 }
 
@@ -217,9 +223,9 @@ function EntryTable({ server, repo, rev, branch, entries }: { server: string; re
               <span className="flex items-center gap-3">
                 {e.kind === "directory" ? <FolderIcon /> : e.kind === "link" ? <LinkIcon className="text-muted" /> : <FileIcon className="text-muted" />}
                 {e.kind === "directory" ? (
-                  <Link to={routes.tree(server, repo, rev, e.path, branch)} className="hover:text-link hover:underline">{visibleName(e.name)}</Link>
+                  <Link to={routes.tree(server, repo, rev, e.path, branch)} className="text-fg hover:text-link hover:underline">{visibleName(e.name)}</Link>
                 ) : e.kind === "file" ? (
-                  <Link to={routes.blob(server, repo, rev, e.path, branch)} className="hover:text-link hover:underline">{visibleName(e.name)}</Link>
+                  <Link to={routes.blob(server, repo, rev, e.path, branch)} className="text-fg hover:text-link hover:underline">{visibleName(e.name)}</Link>
                 ) : (
                   <span title="A Lore link entry; LoreHub does not follow links">{visibleName(e.name)} <span className="text-xs text-muted">(link)</span></span>
                 )}
@@ -236,7 +242,7 @@ function EntryTable({ server, repo, rev, branch, entries }: { server: string; re
 function Readme({ server, repo, rev, branch, entry }: { server: string; repo: string; rev: string; branch: string | null; entry: TreeEntry }) {
   const inline = entry.size <= README_INLINE_MAX;
   const blob = useBlob(server, repo, rev, entry.path, inline);
-  const link = <Link to={routes.blob(server, repo, rev, entry.path, branch)} className={btn}>Open file</Link>;
+  const link = <LinkButton as={Link} to={routes.blob(server, repo, rev, entry.path, branch)} size="small">Open file</LinkButton>;
   let body;
   if (!inline) body = <p className="p-4 text-muted">{visibleName(entry.name)} is {formatSize(entry.size)}, too large to show here.</p>;
   else if (blob.isPending) body = <div className="px-4"><Loading label={`Reading ${visibleName(entry.name)}…`} /></div>;

@@ -12,5 +12,7 @@ export default defineConfig({
     include: ["test/ui/**/*.test.tsx"],
     restoreMocks: true,
     testTimeout: 10_000,
+    // Primer's JS imports its CSS files, which Node can't load: let Vite process the package.
+    server: { deps: { inline: [/@primer\/react/] } },
   },
 });
