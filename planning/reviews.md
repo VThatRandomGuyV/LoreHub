@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-12-05 local. Merged baseline: main `a63e925` (PR #20). No open PRs at inspection. Historical entries describe state at review time.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-06 local. Merged baseline: main `a30ece0` (PR #23). Open PR #24 `95a76f8` at inspection. Historical entries describe state at review time.
+
+## Current review reconciliation and policy reset (2026-12-06)
+
+Observed main a30ece0 (PR #23), tree 3c04bdb5b0886ba95684b11cb2d31990c2a46c06 identical to reviewed 905766d; Stage 4b merged. Planning prior 45a3e90. Sole open #24 Stage 5, initial e971817 then 95a76f8; not merged. Stage 5 assignment and PD-10 deferral reported by implementer.
+
+First review: F063 high (hung status request defeats deadlines); F064 medium (processing appended beyond report budget); F065 medium (terminal refresh failure misstates availability). Second review: F064 resolved with 512-byte reserve/cache retained, F065 resolved with unconfirmed terminal/no-job status and failed lookup wording. F063 timers fixed in direction but reused request ID allows a timed-out response to pass the guard while a subsequent request is pending. Existing regression releases old answer before next request. Source/test inspection only. Require small unique-ID fix and one focused test; monotonic/after-await precision optional under revised policy. Practical severity downgraded low-to-medium, not high blocker. No new findings. No independently executed tests or GitHub CI statuses. Implementer reports Windows 1052 pass/0 fail/32 skip each Node version; WSL2 root 1042/0/44 each; unprivileged 22.13 1045/0/41, 22.23.5 1044/1/41 EADDRINUSE; web 111/111, typecheck/build pass. Prior live and synthetic performance not repeated. Recurrent free-port race recorded separately.
+
+Owner explicitly requests normal/base cases and small-team scope, no enterprise-scale permutations; estimated testing takes 80% of effort. Active policy in decisions.md and roadmap.md replaces conflicting historical gates. No six-environment validation of this UI correction; targeted web regression/typecheck/build and one normal full suite at milestone merge, not every revision. Next local automatic discovery before optional remote runner, after owner approval/merge and separate assignment. No formal GitHub review submission, merge, product changes, test execution, deployment or scratch access performed for this policy update.
 
 ## PR #1 — Blueprint/Blackboard differ
 - Source review: initial spike separated binary parsing, snapshots and comparison. Extended vendored MIT parser with property and graph pin decoding. Identified false rename risk, loss of pin identity, incomplete decode misleading results, missing structured events and sample fixture gaps.

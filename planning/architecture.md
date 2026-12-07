@@ -1,5 +1,26 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-05 local · Merged baseline: `a63e925` (PR #20). No open PRs at inspection.
+Last reviewed: 2026-12-06 local · Merged baseline: `a30ece0` (PR #23). Open PR #24 `95a76f8` at inspection.
+
+## Active architecture and scope — 2026-12-06
+
+Preserve the current working topology, not every implementation detail:
+
+```text
+Browser -> LoreHub API -> SQLite jobs + filesystem reports
+                  | -> Lore client -> Lore server (read-only browsing/discovery)
+                  |
+           claim / heartbeat / result
+                  |
+           local runner (default) OR optional second host -> Lore client
+                  |
+           isolated worker -> independent semantic differ
+```
+
+Main a30ece0 includes local runner Stage 4b; Stage 5 is open in #24. One primary host, one runner; optional second machine without changing storage ownership. SQLite/file reports remain sufficient until real use demonstrates otherwise. No rewrite just because previous testing was excessive.
+
+Preserve original Lore read-only access, correct immutable identities/baselines, explicit unsupported/partial results, durable API-owned jobs and fenced publication, safe replacement, bounded heavy work outside interactive requests, ordinary restart/retry, scoped credentials and private listeners. Before real use retain least privilege, authenticated Lore, protected UI/admin access, verified TLS on network-facing connections, host resource limits and backup/restore. Profile A remains sandbox-only; use separate service user/OS containment for operation.
+
+Local automatic discovery comes before optional remote processing. Reuse existing API, SDK and store. No HA, distributed DB/broker, generic CI, autoscaling, huge concurrency targets, speculative containment frameworks or exhaustive recovery for every theoretical failure. Tune using real workloads. Active roadmap/decisions supersede conflicting historical sequencing and validation gates, not safety contracts.
 
 ## Existing code boundaries
 - `packages/core`: VCS-independent file changes, handlers and versioned commit report orchestration.

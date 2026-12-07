@@ -1,5 +1,34 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-05 (local).
+Last reviewed: 2026-12-06 (local).
+
+## Owner-directed small-team delivery policy (2026-12-06)
+
+Owner requested base-case testing, no enterprise-scale validation, and formalized roadmap/process reset; subsequently reported an estimated 80% of time spent testing. This policy supersedes earlier blanket matrices, synthetic scale gates and stage order where they conflict. Historical evidence and existing tests remain. Detailed working defaults below are reviewer-selected to implement owner direction, not individually quoted owner decisions.
+
+| ID | Status | Decision |
+|---|---|---|
+| D023 | Owner-directed | Small-team MVP: functionality, semantic correctness, simplicity, ordinary reliability, basic security and realistic performance. No enterprise HA/scale goals or rewrite. |
+| D024 | Owner-directed; reviewer sequencing details | Stage 7a local automatic processing before optional Stage 6; pilot first; defer historical backfill/retention/advanced reconciliation. |
+| D025 | Owner-directed; reviewer working defaults | Risk-based validation and review; normal flow, common failures and meaningful regressions; preserve useful existing tests. |
+| D026 | Reviewer working default | One supported Node 22.x version (prefer currently tested 22.23.5 if available; package minimum remains >=22.13), ordinary developer account. Normal non-root target Linux smoke where relevant. No mandatory minimum/latest/root/unprivileged matrix for every edit. |
+| D027 | Owner-directed; reviewer working defaults | Protect data integrity, basic access and practical resource bounds; defer enterprise hardening and hypothetical failures. No claim of production readiness until operational gate. |
+
+### Routine validation rules (apply immediately, including PR #24)
+
+- Default effort target: approximately 70–80% implementation/product work, 20–30% testing/review for routine changes; not a hard cap on safety work. Record actual time if useful; owner's 80% testing figure is an estimate, not measured telemetry.
+- A correction: run directly affected test(s), typecheck, relevant build only when affected. Prefer one regression for a meaningful defect; no mandatory full suite on every revision. Reuse unchanged prior evidence and identify its head.
+- Feature PR: cover normal path, common meaningful failure/recovery, correctness/security boundaries affected by the change; run one normal full suite on the intended development platform before milestone merge (reuse results on the same relevant code; if changes materially affect shared/core behavior, rerun). Typecheck/build as relevant. Secondary-platform targeted smoke only for platform-sensitive changes. Do not run full matrices just because a reviewer found a UI bug.
+- Release/operational milestone: representative real Lore/assets, target Linux normal user and deployment smoke, basic security and restore; extra platform/version/load checks only for a stated real risk or supported environment. No mandatory 200/1000/5000 pollers, x3 performance thresholds or giant concurrency matrices. Preserve historical measurements/misses; replace A35.4-style blanket synthetic thresholds as merge gates with realistic responsiveness while one job runs (small burst if useful). Investigate observed bottlenecks.
+- Avoid mutation campaigns, repeated green-run proofs, exhaustive timing permutations, artificial crash permutations and large benchmark runs unless needed to establish a meaningful risk. Basic failure handling and publication safety still required. Keep existing tests; do not skip genuine failures or weaken assertions to hide defects. If existing tests are flaky, identify and record them; fix when they materially slow work, with bounded test-only change, no product semantic changes merely for green tests.
+- If routine validation dominates a session, stop expanding coverage and report the actual blocker/cost; ask for direction only if basic safety or correctness cannot be established. Do not spend another session on hypothetical scenarios. Concise PR evidence: changed behavior, tests actually run/results/skips, meaningful risks and decisions; no exhaustive acceptance essay by default.
+
+### Independent review rules
+
+Block only for material correctness/security/data-loss issues, broken core workflow, significant regression or realistic operational failure within current scope. Rare recoverable edge cases, cosmetic/timing precision, speculative scaling and style normally become nonblocking suggestions/debt. Fix trivial concrete defects inline when cheap; no endless review rounds for low-impact findings. Assess impact, likelihood and correction cost. Do not reopen approved architecture for minor issues. Reviewer still records findings, head, evidence, unresolved limits and owner decisions; owner approves merge and next assignment.
+
+PR #24 residual F063 request ID reuse is a concrete small defect worth correcting, downgraded to low-to-medium practical severity due to Fetch cancellation; no longer a high-risk blocker. Request one deterministic stale-response regression; monotonic clock/after-await deadline hardening if straightforward, otherwise defer precision as nonblocking. No six-environment rerun, no new stress benchmark. F064/F065 resolved at source/test level. Owner retains merge decision.
+
+Non-negotiable boundaries: no mutation of original Lore source; correct repository/revision/baseline and semantic output, explicit partial/unsupported; safe report replacement and durable ordinary restart; bounded work and no unsafe access; authenticated/authorized real-use endpoints, scoped credentials, TLS on network connections, backups/restore and actual resource containment before real data. PD-10 stays deferred only until operational readiness. No public exposure, destructive scratch operations or server upgrade without separate approval.
 
 Accepted entries describe existing owner-approved direction or implementation accepted into main. Proposed entries require owner approval; this file is not permission to expand scope.
 

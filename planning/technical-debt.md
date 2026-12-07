@@ -1,5 +1,15 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-05 local · Merged baseline: `a63e925` (PR #20). No open PRs at inspection.
+Last reviewed: 2026-12-06 local · Merged baseline: `a30ece0` (PR #23). Open PR #24 `95a76f8` at inspection.
+
+## Active debt triage — 2026-12-06
+
+Historical debt stays recorded; prioritize actual small-team risk and product delivery rather than treating every entry as a merge gate.
+
+- Immediate: #24 residual F063 reused request ID, one focused correction/regression; F064/F065 resolved at source/test level. Held-runner admin status implemented in open #24.
+- Before real data/operational use: PD-10 2 GiB per-job download budget, least-privilege authenticated Lore and protected UI/admin/runner access, TLS on network connections, verified backup/restore, actual non-root Linux service containment and representative asset smoke; remove or guard compiled fault hooks in operational build. Profile A sandbox-only.
+- Development efficiency: freePorts EADDRINUSE recurred on #24 in two full unprivileged WSL2 runs (crash.test.ts then admission.test.ts); isolated suites pass per implementer. Fix narrowly, preferably separate test-only work if it continues slowing development: bind port 0 in-process, bounded collision retry for child processes only on confirmed EADDRINUSE. Lore SDK ENOTEMPTY flake likewise diagnose separately; do not alter SDK/product semantics for green tests.
+- Measure when actual use warrants: A35.7 cold large-report main-thread pause, admin pagination, aggregate cache/memory, larger assets and native resource behavior. Historical A35.4 Windows miss remains recorded; exact synthetic thresholds/large concurrency no longer mandatory merge gates. Check realistic browsing responsiveness during a job on target host. No fabricated verification.
+- Defer until needed: automated retention/backfill, exotic process-tree/recovery permutations, multi-runner scaling, HA and broad version/platform matrices. Ordinary restart/retry and safe publication remain required. Do not delete existing useful tests; run proportionately. See decisions.md and roadmap.md.
 
 | ID | Priority | Item | Exit criterion |
 |---|---|---|---|
