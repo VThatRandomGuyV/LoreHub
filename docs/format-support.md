@@ -69,10 +69,17 @@ output as unverified.
 - **Class defaults say what an unsaved value is.** A default saved on one side
   only is the parent class value on the other side for a parent class
   property, but the type's zero value for one of the Blueprint's own
-  variables ("Default set: Speed = 600 (was the zero value)"). The default of a
-  variable added or removed in the same change is "Default added: X = v (new
-  variable)" or "Default removed: X (was v; variable removed)". If the
-  variables could not all be decoded, the unsaved value is not named.
+  variables ("Default set: Speed = 600 (was the zero value)"). A variable's
+  default is matched across versions by the variable's GUID, so it follows a
+  rename, a swap of two names or a rename onto a freed name. The default of a
+  variable added or removed in the same change (including one deleted and
+  recreated under the same name) is "Default added: X = v (new variable)" or
+  "Default removed: X (was v; variable removed)"; an element added to or
+  removed from an existing array variable is an ordinary change. If the
+  variables could not all be decoded, or a name can't be tied to one variable,
+  the unsaved side is left out and the text says so ("Default set: X = true
+  (previous value unknown)"), even for a bool. The zero value is observed for
+  bools and object references; for numbers and strings it is inferred.
 - **"No changes" is qualified when it has to be.** With status `partial`, the
   text is "Partial diff: no changes found, but ...". With status `unsupported`,
   the text says whether the bytes differ. Plain "No changes" means status `ok`:

@@ -358,6 +358,48 @@ test("class defaults of the Blueprint's own variables are never called parent cl
   });
 });
 
+const variable = (id: string, name: string, type = "int") => ({ id, name, type, category: "", defaultValue: "" });
+
+test("F069: an element added to or removed from an existing array variable's default is not a variable lifecycle", () => {
+  const vars = [variable("V1", "Items", "array<int>"), variable("V2", "Spawns", "array<int>")];
+  const changes = diffSnapshots(
+    blueprint({ variables: vars, defaults: { Items: [1], Spawns: [5, 6] } }),
+    blueprint({ variables: vars, defaults: { Items: [1, 2], Spawns: [5] } }),
+  );
+  assert.deepEqual(texts({ changes }), ["Default added: Items[1] = 2", "Default removed: Spawns[1] (was 6)"]);
+  assert.deepEqual(changes.map(c => [c.op, (c as { variable?: string }).variable]), [["added", "own"], ["removed", "own"]]);
+});
+
+test("F070: class defaults follow the variable's GUID through occupied renames, name swaps and recreation", () => {
+  const a = blueprint({
+    variables: [variable("V1", "Health"), variable("V2", "HP"), variable("V3", "A"), variable("V4", "B"), variable("V5", "Ammo")],
+    defaults: { Health: 100, HP: 5, A: 1, B: 2, Ammo: 10 },
+  });
+  const b = blueprint({
+    // V1 renamed onto HP, which V2 gave up (V2 removed); V3 and V4 swapped names; Ammo deleted and recreated (new GUID).
+    variables: [variable("V1", "HP"), variable("V3", "B"), variable("V4", "A"), variable("V9", "Ammo")],
+    defaults: { HP: 100, B: 1, A: 2, Ammo: 30 },
+  });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }).filter(t => t.startsWith("Default")), [
+    "Default removed: Ammo (was 10; variable removed)",
+    "Default added: Ammo = 30 (new variable)",
+    "Default removed: HP (was 5; variable removed)",
+  ]);
+});
+
+test("F071: with variables not fully decoded, an unsaved side is not inferred, even for a bool", () => {
+  const a = blueprint({ defaults: { bOld: true } });
+  const b = blueprint({ defaults: { bFlag: true } });
+  b.incomplete = ["variables"];
+  const changes = diffSnapshots(a, b);
+  assert.deepEqual(changes, [
+    { op: "changed", kind: "default", name: "bFlag", after: true, inherited: "before", variable: "unknown",
+      text: "Default set: bFlag = true (previous value unknown)" },
+    { op: "changed", kind: "default", name: "bOld", before: true, inherited: "after", variable: "unknown",
+      text: "Default no longer saved: bOld (was true; new value unknown)" },
+  ]);
+});
+
 test("an undecoded variable category is shown as undecoded, not as no category", () => {
   const undecoded = { $unparsed: "TextProperty", bytes: 46, hash: "80b22b20" };
   const v = (category: string | typeof undecoded) => ({ id: "V1", name: "Target", type: "bool", category, defaultValue: "" });

@@ -117,16 +117,17 @@ function describeProperty(e: Extract<ChangeEvent, { kind: "property" | "default"
  * itself, or the struct's default for a member inside it.
  */
 function describeVariableDefault(e: PropertyEvent, path: string): string | null {
-  if (e.op === "added") return `Default added: ${path} = ${show(e.after)} (new variable)`;
-  if (e.op === "removed") return `Default removed: ${path} (was ${show(e.before)}; variable removed)`;
+  // Lifecycle wording only for the default of a variable added or removed in this change.
+  if (e.op === "added") return e.variable === "added" ? `Default added: ${path} = ${show(e.after)} (new variable)` : null;
+  if (e.op === "removed") return e.variable === "removed" ? `Default removed: ${path} (was ${show(e.before)}; variable removed)` : null;
   if (!e.inherited) return null;
-  const bool = typeof e.before === "boolean" && typeof e.after === "boolean";
-  if (bool) return `Default changed: ${path} ${e.before} → ${e.after}`;
+  // Unknown origin: the unsaved side may be a parent value, a zero value or no property at all.
   if (e.variable === "unknown") {
     return e.inherited === "before"
-      ? `Default set: ${path} = ${show(e.after)} (was not saved)`
-      : `Default reset: ${path} (was ${show(e.before)}; now not saved)`;
+      ? `Default set: ${path} = ${show(e.after)} (previous value unknown)`
+      : `Default no longer saved: ${path} (was ${show(e.before)}; new value unknown)`;
   }
+  if (typeof e.before === "boolean" && typeof e.after === "boolean") return `Default changed: ${path} ${e.before} → ${e.after}`;
   const unsaved = /[.[]/.test(path) ? "the default" : "the zero value";
   return e.inherited === "before"
     ? `Default set: ${path} = ${show(e.after)} (was ${unsaved})`
