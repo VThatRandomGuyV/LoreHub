@@ -9,7 +9,7 @@ import { main } from "../src/main.ts";
 import { MIN_REPORT_LIMITS, REPORT_LIMITS } from "../src/reports.ts";
 
 const base = resolve("/srv/lorehub");
-const minimal = { servers: [{ id: "local", url: "lore://127.0.0.1:41337" }] };
+const minimal = { servers: [{ id: "local", url: "lore://127.0.0.1:41337" }], auth: { mode: "development" } };
 
 test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label = id, no limits, default web app", () => {
   assert.deepEqual(parseConfig(minimal, base), {
@@ -22,6 +22,7 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
     reportLimits: {},
     processing: null,
     loreAccessTokenFile: null,
+    auth: { mode: "development" },
   });
 });
 
@@ -186,9 +187,36 @@ test("main refuses to start without a configuration or with a non-loopback host,
   } finally {
     console.error = original;
   }
-  assert.match(errors[0], /set LOREHUB_CONFIG/);
-  assert.match(errors[1], /listen.host must be one of/);
-  assert.match(errors[2], /maxConcurrentLoreCalls/);
-  assert.match(errors[3], /cannot read the web app build/);
+  // Development mode is said at every start that gets past the configuration (item 4).
+  assert.equal(errors.filter(e => /^WARNING: auth.mode is development/.test(e)).length, 2);
+  const refusals = errors.filter(e => !e.startsWith("WARNING"));
+  assert.match(refusals[0]!, /set LOREHUB_CONFIG/);
+  assert.match(refusals[1]!, /listen.host must be one of/);
+  assert.match(refusals[2]!, /maxConcurrentLoreCalls/);
+  assert.match(refusals[3]!, /cannot read the web app build/);
   assert.throws(() => rmSync(join(dir, "data"), { recursive: false }), /ENOENT/, "no data directory was created");
+});
+
+test("item 4: auth is required and explicit; cloudflare-access takes an https team domain and an audience, and needs processing", () => {
+  const { auth: _, ...noAuth } = minimal;
+  assert.throws(() => parseConfig(noAuth, base), /auth is required/);
+  const cf = { mode: "cloudflare-access", teamDomain: "https://team.cloudflareaccess.com/", audience: "a".repeat(64) };
+  assert.deepEqual(parseConfig({ ...minimal, auth: cf, processing: {} }, base).auth,
+    { mode: "cloudflare-access", teamDomain: "https://team.cloudflareaccess.com", audience: "a".repeat(64), community: false });
+  assert.equal((parseConfig({ ...minimal, auth: { ...cf, community: true }, processing: {} }, base).auth as { community: boolean }).community, true);
+  const bad: Array<[unknown, RegExp]> = [
+    [{ ...cf }, /needs a processing section/],
+    [{ mode: "none" }, /auth.mode must be one of cloudflare-access, development/],
+    [{ mode: "development", community: true }, /unknown key "community" in auth \(development mode\)/],
+    [{ ...cf, teamDomain: "http://team.cloudflareaccess.com" }, /https origin/],
+    [{ ...cf, teamDomain: "https://team.cloudflareaccess.com/path" }, /https origin/],
+    [{ ...cf, audience: "" }, /AUD tag/],
+    [{ ...cf, community: "yes" }, /true or false/],
+    [{ ...cf, header: "x-user" }, /unknown key "header" in auth/],
+    [null, /auth must not be null/],
+  ];
+  for (const [auth, message] of bad) {
+    const processing = (auth as { mode?: string } | null)?.mode === "cloudflare-access" && message.source !== "needs a processing section" ? {} : undefined;
+    assert.throws(() => parseConfig({ ...minimal, auth, ...(processing && { processing }) }, base), (e: unknown) => e instanceof ConfigError && message.test(e.message), message.source);
+  }
 });

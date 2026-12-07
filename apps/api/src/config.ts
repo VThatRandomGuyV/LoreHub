@@ -14,7 +14,7 @@ import type { BrowseLimits, ServerTarget } from "@lorehub/lore-client";
 import { checkTokenServers } from "@lorehub/lore-client/credentials";
 import { MIN_REPORT_LIMITS, REPORT_LIMITS, type ReportLimits } from "./reports.ts";
 
-/** The only hosts the API may listen on. There is no authentication in this milestone. */
+/** The only hosts the API may listen on: people reach it through the managed ingress (docs/access-control.md) or SSH. */
 export const LOOPBACK_LISTEN_HOSTS = ["127.0.0.1", "::1", "localhost"] as const;
 
 /**
@@ -48,7 +48,28 @@ export interface ApiConfig {
    * token to Lore. Every server must then be loopback (lore:// has no TLS). Null: no token.
    */
   loreAccessTokenFile: string | null;
+  /** Who may use the browser listener (item 4, D031; docs/access-control.md). Required: no default. */
+  auth: AuthConfig;
 }
+
+/**
+ * `cloudflare-access`: Cloudflare Access application tokens, verified against the team's keys;
+ * repository grants in the job store (needs `processing`). `development`: no identity, every
+ * configured repository readable; for development and synthetic sandboxes only.
+ */
+export type AuthConfig =
+  | { mode: "development" }
+  | {
+    mode: "cloudflare-access";
+    /** The team domain, e.g. https://example.cloudflareaccess.com: the tokens' issuer; its keys are at /cdn-cgi/access/certs. */
+    teamDomain: string;
+    /** The Access application's AUD tag: the tokens' audience. */
+    audience: string;
+    /** Community visibility: authenticated principals may read the repositories marked community. Default false. */
+    community: boolean;
+  };
+
+export const AUTH_MODES = ["cloudflare-access", "development"] as const;
 
 /** The two processing listeners. Loopback only: TLS for a remote runner listener is stage 6. */
 export interface ProcessingConfig {
@@ -135,7 +156,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile", "auth"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -199,6 +220,8 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     }
   }
 
+  const auth = parseAuth(field(json, "auth", ""), processing !== null);
+
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },
     dataDir: resolve(baseDir, dataDir),
@@ -209,7 +232,36 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     reportLimits: reportLimits as Partial<ReportLimits>,
     processing,
     loreAccessTokenFile: tokenFile === undefined ? null : resolve(baseDir, tokenFile as string),
+    auth,
   };
+}
+
+function parseAuth(value: unknown, hasProcessing: boolean): AuthConfig {
+  if (value === undefined) {
+    throw new ConfigError('auth is required: { "mode": "cloudflare-access", "teamDomain": ..., "audience": ... } for people, or { "mode": "development" } for development and synthetic sandboxes only (docs/access-control.md)');
+  }
+  if (!isObject(value)) throw new ConfigError("auth must be an object");
+  const mode = field(value, "mode", "auth.");
+  if (mode === "development") {
+    onlyKeys(value, ["mode"], "auth (development mode)");
+    return { mode };
+  }
+  if (mode !== "cloudflare-access") throw new ConfigError(`auth.mode must be one of ${AUTH_MODES.join(", ")}`);
+  onlyKeys(value, ["mode", "teamDomain", "audience", "community"], "auth");
+  const domain = field(value, "teamDomain", "auth.");
+  let url: URL | null = null;
+  try {
+    url = typeof domain === "string" ? new URL(domain) : null;
+  } catch { /* refused below */ }
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.port || url.pathname !== "/" || url.search || url.hash) {
+    throw new ConfigError("auth.teamDomain must be the team domain as an https origin with no path, e.g. https://example.cloudflareaccess.com");
+  }
+  const audience = field(value, "audience", "auth.");
+  if (typeof audience !== "string" || !/^[!-~]{1,255}$/.test(audience)) throw new ConfigError("auth.audience must be the Access application's AUD tag");
+  const community = field(value, "community", "auth.") ?? false;
+  if (typeof community !== "boolean") throw new ConfigError("auth.community must be true or false");
+  if (!hasProcessing) throw new ConfigError("auth.mode cloudflare-access needs a processing section: repository grants are kept in the job store and managed through the admin listener");
+  return { mode, teamDomain: url.origin, audience, community };
 }
 
 function parseListener(value: unknown, name: "runner" | "admin", defaultPort: number): ProcessingConfig["admin"] {

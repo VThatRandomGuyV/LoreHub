@@ -74,6 +74,8 @@ export interface HarnessOptions extends StartOptions {
   supervise?: { config: string; name?: string };
   /** Stage 7a: automatic discovery with this configuration. */
   discovery?: DiscoveryConfig;
+  /** Item 4: the browser listener's identity mode (default development). */
+  auth?: ApiConfig["auth"];
 }
 
 /** A temporary directory with a configuration that enables processing on three free ports. */
@@ -81,7 +83,7 @@ export async function makeConfig(dir: string): Promise<ApiConfig> {
   const [browser, runner, admin] = await freePorts(3);
   return parseConfig({
     listen: { host: "127.0.0.1", port: browser }, dataDir: "data", reportsDir: "reports",
-    servers: SERVERS, processing: { runner: { port: runner }, admin: { port: admin } },
+    servers: SERVERS, processing: { runner: { port: runner }, admin: { port: admin } }, auth: { mode: "development" },
   }, dir);
 }
 
@@ -97,6 +99,7 @@ export async function harness(t: { after(fn: () => unknown): void }, options: Ha
   const config = await makeConfig(dir);
   if (options.supervise) config.processing!.runner.supervise = { config: options.supervise.config, name: options.supervise.name ?? "supervised" };
   if (options.discovery) config.processing!.discovery = options.discovery;
+  if (options.auth) config.auth = options.auth;
   const lore: FakeLore = { repositoryId: ID, base: BASE, calls: 0 };
   const start = async (o: StartOptions) => {
     const api = await startApi(config, options.logLevel ?? "silent", { browser: opened => fakeBrowser(opened, lore), ...o });

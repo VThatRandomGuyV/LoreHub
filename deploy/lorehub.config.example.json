@@ -5,6 +5,11 @@
   "webDir": "/opt/lorehub/app/apps/web/dist",
   "servers": [{ "id": "main", "label": "Lore", "url": "lores://127.0.0.1:41337" }],
   "loreAccessTokenFile": "/etc/lorehub/lore.token",
+  "auth": {
+    "mode": "cloudflare-access",
+    "teamDomain": "https://<team>.cloudflareaccess.com",
+    "audience": "<Access application AUD tag>"
+  },
   "processing": {
     "runner": { "port": 4301 },
     "admin": { "port": 4302 },

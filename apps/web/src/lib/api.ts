@@ -41,9 +41,9 @@ export const REVISION_HASH = /^[0-9a-f]{64}$/;
 export const isRevisionHash = (value: string): boolean => REVISION_HASH.test(value);
 
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
-  "bad_request", "forbidden_host", "not_found", "unknown_server", "repository_not_found", "branch_not_found", "branch_empty",
+  "bad_request", "unauthenticated", "forbidden_host", "not_found", "unknown_server", "repository_not_found", "branch_not_found", "branch_empty",
   "revision_not_found", "path_not_found", "not_a_directory", "not_a_file", "too_large",
-  "busy", "lore_unavailable", "lore_error", "timeout", "internal_error",
+  "busy", "identity_unavailable", "lore_unavailable", "lore_error", "timeout", "internal_error",
 ]);
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";

@@ -74,3 +74,29 @@ test("lorehub-admin: the URL and token file come from LOREHUB_CONFIG; non-loopba
   await h.api.stop();
   assert.equal(await main(["--url", `http://127.0.0.1:${port}`, "--token-file", join(h.dataDir, "admin.token"), "status"], io().io), EXIT.unreachable);
 });
+
+test("lorehub-admin access: grant, list, revoke by id, community; a principal must be named", async t => {
+  const h = await harness(t);
+  const flags = ["--url", h.api.adminUrl!, "--token-file", h.api.processing!.adminTokenPath];
+  const run = async (...args: string[]) => {
+    const r = io();
+    const code = await main([...flags, ...args], r.io);
+    return { code, json: r.out.length ? JSON.parse(r.out.join("\n")) : null, err: r.err.join("\n") };
+  };
+  const who = ["--subject", "alice", "--issuer", "https://team.cloudflareaccess.com"];
+  const granted = await run("access", "grant", "local", "game", ...who);
+  assert.equal(granted.code, EXIT.ok, granted.err);
+  const id = granted.json.granted.repositoryId as string;
+  assert.deepEqual((await run("access", "list")).json.principals.map((p: any) => [p.subject, p.grants.map((g: any) => g.repositoryName)]), [["alice", ["game"]]]);
+  assert.equal((await run("access", "revoke", "local", "--repository-id", id, ...who)).code, EXIT.ok);
+  assert.equal((await run("access", "list")).json.principals[0].grants.length, 0);
+  const community = await run("access", "community", "local", "game", "on");
+  assert.deepEqual([community.code, community.json.changed, community.json.visibilityEnabled], [EXIT.ok, true, false]);
+  // Usage: no principal; both a name and an id; an unknown repository is the API's refusal.
+  assert.equal((await run("access", "grant", "local", "game")).code, EXIT.usage);
+  assert.equal((await run("access", "revoke", "local", "game", "--repository-id", id, ...who)).code, EXIT.usage);
+  const missing = await run("access", "grant", "local", "nope", ...who);
+  assert.deepEqual([missing.code, missing.json.code], [EXIT.refused, "repository_not_found"]);
+  const nobody = await run("access", "grant", "local", "game", "--email", "nobody@example.com");
+  assert.deepEqual([nobody.code, nobody.json.code], [EXIT.refused, "principal_not_found"]);
+});

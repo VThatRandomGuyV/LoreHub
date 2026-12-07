@@ -4,7 +4,9 @@ Step 3 of the repository browser milestone (`docs/design/repository-browser.md`,
 section 9): a read-only JSON API over lore-client's `LoreBrowser`
 (`docs/lore-browser-client.md`), and its contract in `packages/api-types`.
 The web app (step 4) is described in `docs/web-app.md`; the API serves its
-build. The browser listener has no authentication. With a `processing` section
+build. Who may read what is decided per request by `auth` (item 4,
+[access-control.md](access-control.md)): Cloudflare Access tokens and repository grants, or an
+explicit development mode with no sign-in. With a `processing` section
 (stage 4a) the same process also opens a job store and two more loopback
 listeners, for runners and for the admin CLI: see [processing.md](processing.md).
 
@@ -26,7 +28,8 @@ find which call is slow (T002) rather than to raise timeouts.
 
 | Key | Default | Rule |
 |---|---|---|
-| `listen.host` | `127.0.0.1` | Only `127.0.0.1`, `::1` or `localhost`: there is no authentication. |
+| `listen.host` | `127.0.0.1` | Only `127.0.0.1`, `::1` or `localhost`: people come through the managed ingress or SSH. |
+| `auth` | (required) | `{ "mode": "cloudflare-access", "teamDomain", "audience", "community"? }` or `{ "mode": "development" }`. See [access-control.md](access-control.md). |
 | `listen.port` | `4300` | 1 to 65535. |
 | `dataDir` | `.lorehub-data` | Relative to the configuration file's directory. Only one process may use it. |
 | `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`; not `api`, `assets`, `runner` or `admin`, which the web app's and the other listeners' URLs use). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
@@ -73,6 +76,11 @@ graceful path (`startApi().stop()`) is covered by tests.
 
   Otherwise the answer is 403 `forbidden_host`, for unknown routes too, before
   anything else runs.
+- **Identity and grants** (item 4): next, every request is authenticated (`auth`); in
+  cloudflare-access mode a missing or invalid Access token is 401 `unauthenticated` before any
+  route runs. Repository routes authorize the repository by id before reading it and again on the
+  answer's id; listings are filtered; an unreadable repository answers like a missing one. See
+  [access-control.md](access-control.md).
 - **Clients never supply URLs or local paths:** they name a configured server
   id. `/api/servers` returns ids and labels only.
 - **File content is untrusted:** `/blob` always sends
@@ -99,7 +107,7 @@ parameter may be given once.
 
 | Endpoint | Response (`@lorehub/api-types`) |
 |---|---|
-| `GET /health` | `Health`: Lore operations running, queued, and timed out but still running |
+| `GET /health` | `Health`: `{ ok: true }`; in development mode also Lore operations running, queued, and timed out but still running (with sign-in these are on the admin status only, F079) |
 | `GET /servers` | `ServerSummary[]` |
 | `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name |
 | `GET /repos/{server}/{repo}` | `RepositoryDetail` |
@@ -156,13 +164,14 @@ repository.
 | HTTP | Code |
 |---|---|
 | 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request |
+| 401 | `unauthenticated`: no valid Access token (cloudflare-access mode) |
 | 403 | `forbidden_host` |
 | 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found` |
 | 409 | `not_a_directory`, `not_a_file` |
 | 413 | `too_large` (folder entries or file size over the limits) |
 | 500 | `internal_error`: a bug, logged with details |
 | 502 | `lore_unavailable` (Lore code 28), `lore_error` (any other Lore failure) |
-| 503 | `busy`, with `Retry-After: 1`: the Lore queue or the report-read queue is full, or the server is shutting down |
+| 503 | `busy`, with `Retry-After: 1`: the Lore queue or the report-read queue is full, or the server is shutting down; `identity_unavailable`, with `Retry-After: 1`: the Access signing keys could not be fetched |
 | 504 | `timeout` |
 
 `not_found` and `internal_error` were added to the proposal's list. The
@@ -224,6 +233,6 @@ lore-client.
 
 ## Known limitations
 
-- No authentication. Loopback only, by design, until the security work of a
-  later milestone.
+- Managed sign-in (Cloudflare Access) is tested with synthetic tokens only; see
+  [access-control.md](access-control.md#limitations-and-risks).
 - Not run on Linux (T004).

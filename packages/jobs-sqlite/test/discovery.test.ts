@@ -60,7 +60,7 @@ test("a version-2 job store is migrated to version 3 in place; it then works as 
   db.close();
   const store = new SqliteJobStore({ path, clock: new FakeClock(T0) });
   closers.push(() => store.close());
-  assert.equal(inspectSchema(connectionOf(store))!.length, 3);
+  assert.equal(inspectSchema(connectionOf(store))!.length, MIGRATIONS.length);
   store.recordDiscovery({ keys: [key(R1, null)], repositoryName: "game", checkpoint: { ...REF, revision: R1 } });
   assert.equal(store.discoveryCheckpoint(REF)!.revision, R1);
 });

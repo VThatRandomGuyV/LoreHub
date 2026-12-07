@@ -268,6 +268,13 @@ class BranchUnresolved extends Error {
   }
 }
 
+/**
+ * Called with the repository id an operation resolved a name to, before that repository's clone is
+ * opened or made, and again for each id a retry resolves to (item 4, F078). Throw to refuse: the
+ * operation ends with that error (throw a BrowseError for a client-safe answer).
+ */
+export type RepositoryGuard = (repositoryId: string) => void;
+
 /** Errors that mean the name no longer maps to the repository id LoreHub had for it (or may). */
 function repositoryGone(e: unknown): boolean {
   if (e instanceof MirrorIdentityError || e instanceof BranchUnresolved) return true;
@@ -357,8 +364,8 @@ export class LoreBrowser {
   }
 
   /** `repositoryInfo` on the clone (made on first use). */
-  async repository(serverId: string, name: string): Promise<RepositoryInfo> {
-    return this.run("repository info", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+  async repository(serverId: string, name: string, guard?: RepositoryGuard): Promise<RepositoryInfo> {
+    return this.run("repository info", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
       const info = await session.repository();
       if (info.id !== repositoryId) throw new MirrorIdentityError(repositoryId, info.id);
       return {
@@ -376,8 +383,8 @@ export class LoreBrowser {
    * just-created branch can be missing: the heads here are not authoritative. Navigation to a
    * branch's head goes through resolveBranch.
    */
-  async branches(serverId: string, name: string): Promise<BranchList> {
-    return this.run("branch list", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+  async branches(serverId: string, name: string, guard?: RepositoryGuard): Promise<BranchList> {
+    return this.run("branch list", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
       const info = await session.repository();
       const branches = (await session.branches())
         .filter(b => b.location === BranchLocation.REMOTE && !b.archived)
@@ -398,9 +405,9 @@ export class LoreBrowser {
    * the repository name is looked up again; if it now maps to another repository, the lookup
    * runs once more against that one (withRepository), otherwise the branch is missing.
    */
-  async resolveBranch(serverId: string, name: string, branch: string): Promise<ResolvedBranch> {
+  async resolveBranch(serverId: string, name: string, branch: string, guard?: RepositoryGuard): Promise<ResolvedBranch> {
     requireName(branch, "branch");
-    return this.run("branch resolve", op => this.withRepository(op, serverId, name, async ({ session, mirror, repositoryId, serverUrl }) => {
+    return this.run("branch resolve", op => this.withRepository(op, serverId, name, guard, async ({ session, mirror, repositoryId, serverUrl }) => {
       const store = await session.storageOpen(serverUrl);
       let found;
       try {
@@ -423,12 +430,12 @@ export class LoreBrowser {
   }
 
   /** `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })`. See HistoryPage for the cursor's meaning. */
-  async history(serverId: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number } = {}): Promise<HistoryPage> {
+  async history(serverId: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number } = {}, guard?: RepositoryGuard): Promise<HistoryPage> {
     requireHash(anchor, "revision");
     const cursor = page.cursor == null ? null : requireHash(page.cursor, "cursor");
     const limit = page.limit ?? DEFAULT_HISTORY_LIMIT;
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HISTORY_LIMIT) throw new BrowseError("bad_request", `limit must be an integer from 1 to ${MAX_HISTORY_LIMIT}`);
-    return this.run("revision history", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+    return this.run("revision history", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
       const entries = await session.history(cursor ?? anchor, limit + 1);
       if (entries.length === 0) throw new BrowseError("revision_not_found", "revision not found");
       return toHistoryPage(repositoryId, anchor, entries, limit);
@@ -439,9 +446,9 @@ export class LoreBrowser {
    * `revisionInfo` with metadata, then the changed paths against the first parent
    * (`revisionDiff`, or `revisionInfo` with delta for a first revision). No content is read.
    */
-  async revision(serverId: string, name: string, revision: string): Promise<RevisionDetail> {
+  async revision(serverId: string, name: string, revision: string, guard?: RepositoryGuard): Promise<RevisionDetail> {
     requireHash(revision, "revision");
-    return this.run("revision detail", op => this.withRepository(op, serverId, name, async ({ session, repositoryId }) => {
+    return this.run("revision detail", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
       const r = await session.revisionWithMetadata(revision);
       if (ZERO_HASH.test(r.revision)) throw new BrowseError("revision_not_found", "revision not found");
       const summary = toRevisionSummary(r);
@@ -459,10 +466,10 @@ export class LoreBrowser {
   }
 
   /** A folder of `revision`: resolve the path, check it is a directory, list its children. "" is the root. */
-  async tree(serverId: string, name: string, revision: string, path = ""): Promise<TreeListing> {
+  async tree(serverId: string, name: string, revision: string, path = "", guard?: RepositoryGuard): Promise<TreeListing> {
     requireHash(revision, "revision");
     validatePath(path, true);
-    return this.run("tree listing", op => this.withRepository(op, serverId, name, ({ session, mirror, repositoryId, serverUrl }) =>
+    return this.run("tree listing", op => this.withRepository(op, serverId, name, guard, ({ session, mirror, repositoryId, serverUrl }) =>
       withRevisionTree(session, { serverUrl, repositoryId, revision }, async tree => {
         const node = await session.treeResolve(tree, path);
         if (node === null) throw new BrowseError("path_not_found", "path not found in this revision");
@@ -480,11 +487,11 @@ export class LoreBrowser {
    * (before reading), close the tree, then `fileWrite` by the node's content address into
    * a temp file in the data directory, which is removed before returning.
    */
-  async blob(serverId: string, name: string, revision: string, path: string): Promise<Blob> {
+  async blob(serverId: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<Blob> {
     requireHash(revision, "revision");
     validatePath(path, false);
     const max = this.limits.maxBlobBytes;
-    return this.run("file content", op => this.withRepository(op, serverId, name, async ({ session, mirror, repositoryId, serverUrl }) => {
+    return this.run("file content", op => this.withRepository(op, serverId, name, guard, async ({ session, mirror, repositoryId, serverUrl }) => {
       const node = await withRevisionTree(session, { serverUrl, repositoryId, revision }, async tree => {
         const id = await session.treeResolve(tree, path);
         if (id === null) throw new BrowseError("path_not_found", "path not found in this revision");
@@ -547,13 +554,17 @@ export class LoreBrowser {
    * Runs `fn` on the clone of repository `name`. If the clone or a call says the repository
    * is gone, or the clone turns out to be another repository, the name is looked up once more
    * and, if it now maps to a different id, `fn` runs again on that repository's clone.
+   *
+   * `guard` (item 4, F078) is called with every id this resolves to, the retry's included,
+   * before that repository's clone is opened or made; a throw ends the operation, unretried.
    */
-  private async withRepository<T>(op: Operation, serverId: string, name: string, fn: (ctx: RepoContext) => Promise<T>): Promise<T> {
+  private async withRepository<T>(op: Operation, serverId: string, name: string, guard: RepositoryGuard | undefined, fn: (ctx: RepoContext) => Promise<T>): Promise<T> {
     const server = this.server(serverId);
     requireName(name, "repository");
     let id = await this.idFor(server, name, op, false);
     for (let attempt = 0; ; attempt++) {
       op.check();
+      guard?.(id);
       try {
         return await this.mirrors.use(server, { id, name }, mirror =>
           fn({ session: this.session(mirror.path, () => op.check()), mirror, repositoryId: id, serverUrl: canonicalServerUrl(server.url) }),

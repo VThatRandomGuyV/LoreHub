@@ -13,7 +13,7 @@ export function Home() {
   const servers = useServers();
   if (servers.isPending) return <Loading label="Loading servers…" />;
   if (servers.isError) return <ErrorView error={servers.error} onRetry={() => servers.refetch()} />;
-  if (servers.data.length === 0) return <Empty>No Lore servers are configured. Add one to the API's configuration file.</Empty>;
+  if (servers.data.length === 0) return <Empty>No repositories to show. If you expected some, ask a LoreHub administrator for access (they grant it to the email you signed in with).</Empty>;
   return (
     <>
       <h1 className="mb-4 text-2xl font-semibold">Repositories</h1>

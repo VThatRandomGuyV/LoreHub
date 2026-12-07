@@ -75,7 +75,7 @@ export class ApiChild {
 export function writeConfig(dir: string, config: ApiConfig): string {
   const path = join(dir, "lorehub.config.json");
   writeFileSync(path, JSON.stringify({
-    listen: config.listen, dataDir: config.dataDir, reportsDir: config.reportsDir,
+    listen: config.listen, dataDir: config.dataDir, reportsDir: config.reportsDir, auth: config.auth,
     servers: config.servers,
     // A configuration file leaves out what it doesn't set (an explicit null is refused).
     processing: config.processing && {

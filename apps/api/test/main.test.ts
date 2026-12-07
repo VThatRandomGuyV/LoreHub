@@ -30,7 +30,7 @@ function setup(t: { after(fn: () => unknown): void }, port: number) {
   const defer = cleanupStack(t);
   const dir = mkdtempSync(join(tmpdir(), "lorehub-start-"));
   defer(() => rmSync(dir, { recursive: true, force: true }));
-  const config = parseConfig({ listen: { host: "127.0.0.1", port }, dataDir: "data", servers: [{ id: "closed", url: "lore://127.0.0.1:9" }] }, dir);
+  const config = parseConfig({ listen: { host: "127.0.0.1", port }, dataDir: "data", servers: [{ id: "closed", url: "lore://127.0.0.1:9" }], auth: { mode: "development" } }, dir);
   const started = (api: RunningApi) => { defer(() => api.stop()); return api; };
   return { config, lock: join(dir, "data", "lorehub.lock"), defer, started };
 }

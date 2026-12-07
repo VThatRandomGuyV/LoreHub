@@ -4,11 +4,14 @@ How to run LoreHub for a small private team: service users, systemd containment,
 authenticated least-privilege Lore access over TLS, backup and restore, and the day-to-day
 start, stop, recovery and deployment steps. Roadmap item 4 (operational readiness).
 
-**Not covered yet:** managed human access. People reach the UI through SSH port forwarding
-only. Every LoreHub listener binds loopback, and nothing here opens a network port. Cloudflare
-Tunnel + Access with per-repository grants is a separate follow-up within item 4. Until it lands,
-"protected human access" holds only because nothing is exposed. Read
-[Security boundaries](#security-boundaries) before giving anyone access.
+**Human access:** people sign in through Cloudflare Access (Google) and reach the UI through a
+Cloudflare Tunnel. The API verifies every request's Access token and reads only the repositories
+granted to that person ([access-control.md](access-control.md)). This is implemented and tested
+with synthetic tokens, but not yet set up or verified against a real Cloudflare account. Until
+it is, keep using SSH port forwarding with `auth.mode` `development`, and only for people who
+may read every configured repository. Every LoreHub listener binds loopback, and nothing here
+opens a network port. Read [Security boundaries](#security-boundaries) before giving anyone
+access.
 
 ## Layout
 
@@ -219,7 +222,7 @@ history.
 
 | Connection | Transport |
 |---|---|
-| Browser → LoreHub | SSH port forwarding (`ssh -N -L 4300:127.0.0.1:4300 <user>@<host>`), encrypted by SSH. LoreHub opens no network listener. Managed ingress is the follow-up. |
+| Browser → LoreHub | Cloudflare Access + Tunnel (`cloudflared` to 127.0.0.1:4300, see [access-control.md](access-control.md)), TLS to Cloudflare; or, in development mode only, SSH port forwarding (`ssh -N -L 4300:127.0.0.1:4300 <user>@<host>`). LoreHub opens no network listener. |
 | LoreHub → Lore | `lores://`: QUIC and gRPC with the server certificate verified against `SSL_CERT_FILE` (`/etc/lorehub/lore-ca.pem`). `SSL_CERT_FILE` is on the worker and runner environment allow-lists for this reason (a path, not a secret). |
 | Team → Lore | `lores://` with the same CA. Once `[server.grpc.certificate]` is set, plain `lore://` clients cannot connect at all (observed). |
 | Runner → API, API → issuer | loopback HTTP; no network. |
@@ -357,12 +360,17 @@ What this installation enforces:
   splits it) and from producer and Lore error messages (F073). This covers accidental leaks: a
   worker that deliberately re-encodes the token is not contained (it holds the token to do its
   job);
-- backups 0600 in a 0700 directory; a restore that holds the data directory's lock.
+- backups 0600 in a 0700 directory; a restore that holds the data directory's lock;
+- with `auth.mode` `cloudflare-access`: a verified Access token on every browser-listener request,
+  per-person repository grants keyed by server key and repository id, checked before any read
+  and again on the id the answer came from, revocation on the next request, and grants included
+  in the job store's backup and restore ([access-control.md](access-control.md)).
 
 What it does **not** do yet:
-- **No per-person identity or authorization in LoreHub.** Anyone who can forward port 4300
-  sees every configured repository. Give SSH access only to people who may read all of them.
-  Cloudflare Access + repository grants is the follow-up.
+- **Managed sign-in not yet verified live.** Cloudflare Access + grants are implemented and tested
+  with synthetic tokens only. In `development` mode (the SSH interim), anyone who can forward
+  port 4300 sees every configured repository: give SSH access only to people who may read all of
+  them. See [access-control.md](access-control.md#limitations-and-risks) for the remaining risks.
 - **One shared service token per process.** The API (and the runner) send the same read token
   to every configured Lore server, so all of them must be one trust domain (one issuer).
 - **The admin listener (4302) trusts any local process holding the admin token**, which
@@ -379,5 +387,5 @@ What it does **not** do yet:
   The API also prints a warning at start if it is set.
 - **`lorehub-lore report` (the CLI) has no token option.** It can read only Lore servers that
   require no token.
-- **No public exposure.** Port 4300 and the admin and runner ports must never be forwarded
-  beyond SSH.
+- **No public exposure.** Port 4300 is reached only through the Access-protected tunnel (or SSH in
+  development mode). The admin and runner ports must never be forwarded or tunnelled.

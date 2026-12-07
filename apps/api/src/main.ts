@@ -26,6 +26,8 @@ import type { FastifyInstance } from "fastify";
 import { LoreBrowser, LoreCredentialError, observeLoreCalls, readLoreAccessTokenFile, redactLoreToken, serverKey, useLoreAccessToken } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
+import type { JWTVerifyGetKey } from "jose";
+import { Access } from "./access.ts";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
 import { Discovery } from "./processing/discovery.ts";
@@ -76,6 +78,8 @@ export interface RunningApi {
 export interface StartOptions {
   /** Wraps the opened LoreBrowser (which keeps the data directory lock): tests answer browsing calls with a fake. */
   browser?: (opened: LoreBrowser) => RepositoryBrowser;
+  /** Tests: verify identity tokens with these keys instead of the team's published key set. */
+  accessKeys?: JWTVerifyGetKey;
   processing?: {
     fault?: Faults | null;
     publisherTimeoutMs?: number;
@@ -174,8 +178,18 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       repositories: id => browser.repositories(id), servers: config.servers, reportsDir: config.reportsDir, limits: config.reportLimits,
       log: (fields, message) => logFields(fields, message), processing: statusOf,
     });
+    // Identity and grants (item 4): the grants live in the job store, opened below before anything listens.
+    const access = new Access(config.auth, {
+      serverKeys,
+      store: () => {
+        if (!processing) throw new Error("processing is not open"); // unreachable: cloudflare-access requires processing, and nothing listens before it is open
+        return processing.jobs;
+      },
+      keys: startOptions.accessKeys,
+      log: (fields, message) => logFields(fields, message),
+    });
     const built = buildServer({
-      browser, servers: config.servers, port: config.listen.port, logger, reports, web,
+      browser, servers: config.servers, port: config.listen.port, logger, reports, web, access,
       processingStatus: statusOf && ((server, repositoryId, revision) => statusOf({ server: serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION })),
     });
     server = built;
@@ -212,7 +226,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       await processing.start();
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
       adminApp = buildAdminListener(processing, {
-        port: p.admin.port, browser, logger, timeouts: knobs.timeouts,
+        port: p.admin.port, browser, logger, timeouts: knobs.timeouts, access,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
         ...(p.discovery && { discovery: () => discovery?.status() ?? null }),
@@ -266,6 +280,9 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       console.error(e instanceof LoreCredentialError ? e.message : String(e));
       return 2;
     }
+  }
+  if (config.auth.mode === "development") {
+    console.error("WARNING: auth.mode is development: there is no sign-in, and anyone who reaches the API's loopback port can read every configured repository. For development and synthetic sandboxes only (docs/access-control.md).");
   }
   if (env[FAULT_ENV]) console.error(`WARNING: ${FAULT_ENV} is set: test fault injection is armed. Never set it on an operational installation (docs/operations.md).`);
 

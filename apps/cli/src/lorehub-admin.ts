@@ -15,7 +15,13 @@
  *   runner add <name> --servers <id or key,...> [--repositories <id,...>]
  *   runner list
  *   runner revoke <name>
+ *   access list
+ *   access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>)
+ *   access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>)
+ *   access community <server id> (<repository> | --repository-id <id>) on|off
  *
+ * Access (item 4, docs/access-control.md): a person signs in once (and is recorded with no access),
+ * then a grant by the email they signed in with, or by their subject, lets them read one repository.
  * Without --url and --token-file, both come from the API's configuration (LOREHUB_CONFIG):
  * `processing.admin` and `<dataDir>/admin.token`. The URL must be loopback http. The token is
  * sent as a bearer token and never printed; `runner add` prints the new runner's token once.
@@ -35,7 +41,11 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   job <id> | cancel <id> | retry <id> | replace <id>
   status
   runner add <name> --servers <id or key,...> [--repositories <id,...>]
-  runner list | runner revoke <name>`;
+  runner list | runner revoke <name>
+  access list
+  access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>)
+  access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>)
+  access community <server id> (<repository> | --repository-id <id>) on|off`;
 
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
@@ -122,6 +132,21 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
       if (sub === "add" && args.length === 2) return { method: "POST", path: "/admin/v1/runners", body: { name }, flags: ["--servers", "--repositories"] };
       throw new Usage("runner add <name> --servers <...> | runner list | runner revoke <name>");
     }
+    case "access": {
+      const [sub, server, repository, extra] = args;
+      const who = ["--subject", "--issuer", "--email"];
+      if (sub === "list" && args.length === 1) return { method: "GET", path: "/admin/v1/access", flags: [] };
+      if (sub === "grant" && args.length === 3) return { method: "POST", path: "/admin/v1/access/grant", body: { server, repository }, flags: who };
+      if (sub === "revoke" && (args.length === 2 || args.length === 3)) {
+        return { method: "POST", path: "/admin/v1/access/revoke", body: { server, ...(repository !== undefined && { repository }) }, flags: [...who, "--repository-id"] };
+      }
+      if (sub === "community" && (args.length === 3 || args.length === 4)) {
+        const state = args.length === 4 ? extra : repository;
+        if (state !== "on" && state !== "off") throw new Usage("access community <server id> (<repository> | --repository-id <id>) on|off");
+        return { method: "POST", path: "/admin/v1/access/community", body: { server, ...(args.length === 4 && { repository }), enabled: state === "on" }, flags: ["--repository-id"] };
+      }
+      throw new Usage("access list | access grant ... | access revoke ... | access community ... (see usage)");
+    }
     default:
       throw new Usage(command ? `unknown command ${command}` : "no command");
   }
@@ -130,7 +155,7 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
 export async function main(argv: string[], io: Io = defaultIo): Promise<number> {
   let url: URL, token: string, req: ReturnType<typeof request>;
   try {
-    const parsed = parse(argv, ["--url", "--token-file", "--state", "--limit", "--servers", "--repositories"]);
+    const parsed = parse(argv, ["--url", "--token-file", "--state", "--limit", "--servers", "--repositories", "--subject", "--issuer", "--email", "--repository-id"]);
     const commandFlags = new Map([...parsed.flags].filter(([k]) => k !== "--url" && k !== "--token-file"));
     req = request(parsed.rest);
     for (const k of commandFlags.keys()) if (!req.flags.includes(k)) throw new Usage(`${k} does not apply to ${parsed.rest[0]}`);
@@ -144,6 +169,15 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       if (commandFlags.has("--state")) q.set("state", commandFlags.get("--state")!);
       if (commandFlags.has("--limit")) q.set("limit", commandFlags.get("--limit")!);
       if ([...q].length) req.path += `?${q}`;
+    }
+    if (req.path.startsWith("/admin/v1/access/")) {
+      const body = req.body as Record<string, unknown>;
+      for (const [flag, key] of [["--subject", "subject"], ["--issuer", "issuer"], ["--email", "email"], ["--repository-id", "repositoryId"]] as const) {
+        if (commandFlags.has(flag)) body[key] = commandFlags.get(flag);
+      }
+      if (body.repository !== undefined && body.repositoryId !== undefined) throw new Usage("give a repository name or --repository-id, not both");
+      if (body.repository === undefined && body.repositoryId === undefined) throw new Usage("name the repository, or give --repository-id");
+      if (req.path !== "/admin/v1/access/community" && (body.subject === undefined) === (body.email === undefined)) throw new Usage("give --subject or --email (one of them)");
     }
     if (req.path === "/admin/v1/runners" && req.method === "POST") {
       const servers = commandFlags.get("--servers");

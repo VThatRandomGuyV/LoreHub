@@ -1,6 +1,7 @@
 {
   "listen": { "host": "127.0.0.1", "port": 4300 },
   "dataDir": ".lorehub-data",
+  "auth": { "mode": "development" },
   "servers": [
     { "id": "local", "label": "Local Lore", "url": "lore://127.0.0.1:41337" }
   ],

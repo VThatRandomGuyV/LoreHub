@@ -95,14 +95,29 @@ export interface TreeEntry { name: string; path: string; kind: EntryKind; size: 
 /** Directories first, then by name. */
 export interface TreeListing { repositoryId: string; revision: string; path: string; entries: TreeEntry[] }
 
-export interface Health { ok: true; loreCallsRunning: number; loreCallsQueued: number; timedOutStillRunning: number }
+/**
+ * `GET /api/health`: liveness. The instance's Lore activity (the three counts) only in development
+ * mode; with sign-in, a person gets `{ ok: true }` alone (item 4, F079). The admin listener's
+ * status reports the counts in every mode.
+ */
+export interface Health { ok: true; loreCallsRunning?: number; loreCallsQueued?: number; timedOutStillRunning?: number }
+
+/**
+ * `GET /api/me` (item 4): who the API takes the request to be from. `principal` is the verified
+ * identity (issuer and subject; the email for display only), null in development mode, where
+ * there is no sign-in and every configured repository is readable.
+ */
+export interface Me {
+  mode: "cloudflare-access" | "development";
+  principal: { issuer: string; subject: string; email: string | null } | null;
+}
 
 export interface ApiError { error: { code: ErrorCode; message: string } }
 
 export type ErrorCode =
-  | "bad_request" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
+  | "bad_request" | "unauthenticated" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
-  | "busy" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
+  | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
 
 /** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";

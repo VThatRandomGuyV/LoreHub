@@ -1,6 +1,7 @@
 // The report endpoint: acceptance criteria 14, 15 and 20 of
 // docs/design/semantic-diff-integration.md. Synthetic reports only (report-fixtures.ts).
 import { describe, test } from "node:test";
+import { DEV_ACCESS } from "./access-fixtures.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -244,7 +245,7 @@ describe("criterion 20: nothing internal leaves the API", () => {
   });
 
   test("without a report service the endpoint doesn't exist", async t => {
-    const app = buildServer({ browser: listingBrowser().browser, servers: SERVERS, port: PORT });
+    const app = buildServer({ access: DEV_ACCESS, browser: listingBrowser().browser, servers: SERVERS, port: PORT });
     t.after(() => app.close());
     const r = await app.inject({ method: "GET", url: `/api/repos/local/game/revisions/${REV}/report`, headers: { host: `127.0.0.1:${PORT}` } });
     assert.equal(r.statusCode, 404);

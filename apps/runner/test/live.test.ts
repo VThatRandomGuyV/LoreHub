@@ -28,7 +28,7 @@ test("live: enqueue the head of main; the supervised runner claims, produces and
   writeFileSync(runnerConfig, JSON.stringify({ workRoot: "work", servers: [{ url: serverUrl }] }));
   const [browserPort, runnerPort, adminPort] = await freePorts(3);
   const config = parseConfig({
-    listen: { port: browserPort }, dataDir: "data", reportsDir: "reports", servers: [{ id: "test", url: serverUrl }],
+    listen: { port: browserPort }, dataDir: "data", reportsDir: "reports", servers: [{ id: "test", url: serverUrl }], auth: { mode: "development" },
     processing: { runner: { port: runnerPort, supervise: { config: runnerConfig } }, admin: { port: adminPort } },
   }, dir);
   const api = await startApi(config, "silent");
