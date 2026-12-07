@@ -11,7 +11,7 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, type Reconciled } from "../lib/report.ts";
+import { coverageIncomplete, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, totalEvents, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
@@ -217,26 +217,29 @@ function AvailableReport({ reconciled, detail, action }: { reconciled: Available
   const { report, unmatched, disagreeing, absent } = reconciled;
   const { processor } = report;
   const mismatched = unmatched.length + disagreeing.length + absent.length > 0;
+  const changes = totalEvents(report);
   return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <p>
-            <span className="font-medium">Semantic report</span>
-            {" · "}processor v{visibleName(processor.version)}
+          <p className="flex flex-wrap items-center gap-2 text-base">
+            <span className="font-medium">{changes > 0 ? `${plural(changes, "change")} in ${plural(report.files.length, "file")}` : plural(report.files.length, "file")}</span>
+            {report.status === "partial" && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-950">Partial</span>}
+          </p>
+          {report.files.length > 0 && <p className="mt-0.5 text-neutral-600">{coverageParts(report.coverage).join(" · ")}</p>}
+          <p className="mt-1 text-xs text-neutral-500">
+            processor v{visibleName(processor.version)}
             {" · "}generated {formatTime(processor.generatedAt)}
             {" · "}<span className="font-mono" title={`Generation ${report.generation}`}>{shortGeneration(report.generation)}</span>
-            {report.status === "partial" && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-950">Partial</span>}
-          </p>
-          <p className="mt-1 text-neutral-700">
-            {plural(report.files.length, "file")}
-            {report.files.length > 0 && <>: {coverageParts(report.coverage).join(" · ")}</>}
           </p>
         </div>
         {action}
       </div>
       {(coverageIncomplete(report) || detail.incomplete || mismatched) && (
-        <p className="mt-2 text-amber-950">Not everything could be compared. A short list is not proof that nothing changed.</p>
+        <p className="mt-3 flex items-start gap-2 text-amber-950">
+          <span aria-hidden="true" className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+          <span>Not everything could be compared, so some changes may be missing. A short list is not proof that nothing changed.</span>
+        </p>
       )}
       {report.coverage.limited > 0 && <p className="mt-1 text-amber-950">{limitsText(report)}.</p>}
       {report.limited && <p className="mt-1 text-amber-950">The report was too long to send whole. Some details are left out or shortened. Every file is still listed.</p>}

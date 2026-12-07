@@ -110,7 +110,7 @@ export interface Outcome { tone: Tone; text: string }
 const count = (s: SemanticDiff) => plural(s.eventCount, "change");
 
 function diffedOutcome(semantic: SemanticDiff): Outcome {
-  if (semantic.status === "partial") return { tone: "partial", text: `Partial: ${count(semantic)} found; some data could not be decoded` };
+  if (semantic.status === "partial") return { tone: "partial", text: `${count(semantic)} · incomplete` };
   if (semantic.eventCount > 0) return { tone: "changes", text: count(semantic) };
   if (semantic.identical === true) return { tone: "none", text: "No changes" };
   if (semantic.identical === false) return { tone: "none", text: "No semantic changes (bytes differ in data LoreHub does not compare)" };
@@ -188,8 +188,8 @@ export function generateCommand(repo: string, repositoryId: string, revision: st
 
 /** Events listed before "Show all" (section 8). */
 export const INITIAL_EVENTS = 200;
-/** Events shown under a changed path before anything is expanded. */
-export const PREVIEW_EVENTS = 3;
+/** Events shown under a changed path before "Show all". */
+export const PREVIEW_EVENTS = 10;
 
 export interface EventGroup { key: string; title: string; graphId: string | null; events: SemanticEvent[] }
 
@@ -217,7 +217,7 @@ function isBlackboard(semantic: SemanticDiff): boolean {
 const FIXED_GROUPS = ["keys", "properties", "class", "variables", "components", "graphs"] as const;
 type FixedGroup = typeof FIXED_GROUPS[number] | "other";
 const TITLES: Record<FixedGroup, string> = {
-  keys: "Keys", properties: "Properties", class: "Class", variables: "Variables", components: "Components", graphs: "Graphs", other: "Other changes",
+  keys: "Keys", properties: "Properties", class: "Class and defaults", variables: "Variables", components: "Components", graphs: "Graphs", other: "Other changes",
 };
 
 function fixedGroup(kind: string, blackboard: boolean): FixedGroup {
@@ -289,6 +289,32 @@ export function graphsNotSent(semantic: SemanticDiff): number {
   const sent = new Set(semantic.events.flatMap(e => (e.graph ? [e.graph.id] : [])));
   return semantic.graphIds.filter(id => !sent.has(id)).length;
 }
+
+/** Warnings that say the same thing about different objects, counted once. */
+export interface WarningGroup { message: string; objects: number; sides: string[] }
+
+/** The differ's per-object warning shape: "before|after: <object path>: <message>". */
+const OBJECT_WARNING = /^(before|after): (\S+): (.+)$/s;
+
+/**
+ * Groups a file's warnings by message for the short technical view; the full list stays
+ * available. A warning of another shape is its own group. Order: first appearance.
+ */
+export function groupWarnings(warnings: string[]): WarningGroup[] {
+  const groups = new Map<string, { message: string; objects: Set<string>; sides: Set<string> }>();
+  for (const w of warnings) {
+    const m = OBJECT_WARNING.exec(w);
+    const message = m ? m[3]! : w;
+    let g = groups.get(message);
+    if (!g) groups.set(message, (g = { message, objects: new Set(), sides: new Set() }));
+    g.objects.add(m ? m[2]! : w);
+    if (m) g.sides.add(m[1]!);
+  }
+  return [...groups.values()].map(g => ({ message: g.message, objects: g.objects.size, sides: [...g.sides].sort((a, b) => (a === "before" ? -1 : b === "before" ? 1 : 0)) }));
+}
+
+/** All change events of a report, for its headline. */
+export const totalEvents = (r: RevisionReport): number => r.files.reduce((n, f) => n + (f.semantic?.eventCount ?? 0), 0);
 
 // ---------------------------------------------------------------- text diffs
 
