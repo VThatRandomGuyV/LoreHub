@@ -287,3 +287,6 @@ Main 82e5655 unchanged; #37 69ffc32 mergeable, docs-only. F093–F097 addressed 
 
 ## PR #38 — S1 review checkpoint (2026-12-08)
 #37 proposal merged as d1980cc; #38 S1 open, changes requested F098/F099 (see reviews.md). Role migration, owner/read sharing and administrator assignment only; no Lore creation, discovery or deployment. SS-1–SS-14 acceptance reported by implementer, not independently confirmed by reviewer. Correct narrow UI access wording and concealed-server malformed request handling, focused checks under D028/D030. S2 remains separate after observed S1 merge and explicit owner assignment; preserve all #37 residual implementation conditions.
+
+## PR #38 — Final S1 re-review (2026-12-08)
+F098/F099 resolved; recommend owner merge exact 1e14927c49d200f529c7a2d87f5a76a17564ea2b, not yet merged. Next proposed assignment S2 only: explicitly enabled per-server creator eligibility, migration 6 reservation/intents and limits, separate provisioning token, ID-first single-flight bounded recovery, admin controls, create UI, docs and focused disposable-server validation; preserve #37 conditions. Confirm relevant SS acceptance and explicit assignment after merge. S3 discovery, S4 native auth, integration/G/Y, deployment and pilot mutations excluded. D028/D029/D030 unchanged.

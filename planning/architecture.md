@@ -256,3 +256,6 @@ F093–F097 addressed at proposal level at 69ffc32. Keep verified principal/stab
 
 ## PR #38 — S1 first implementation review (2026-12-08)
 Retain migration 5 in existing SQLite store, verified issuer/subject, stable server key/repository id, transactional exact-id owner recheck and non-lowering/last-owner invariants, separate admin and browser listeners, no Lore writes. Independent community access remains; F098 correct UI messaging, F099 preserve unknown/hidden-server concealment on malformed requests without weakening transactional owner checks. Optional publicOrigin fails closed; configure exact HTTPS origin before enabling owner changes. No new services, no provisioning, no native ACL claim under Tier 1. S2/S3 architecture remains proposed separately; no deployment authorization.
+
+## PR #38 — Final S1 re-review (2026-12-08)
+F098/F099 resolved at reviewed head 1e14927: explicit grants distinct from community, early server concealment gate before route-level validation plus transactional exact-id owner recheck. No architecture change, no Lore writes. Retain existing SQLite and listener boundaries. S2 separate per-server provisioning credential and durable admission/reservation, conditional completion and native settlement/single-flight in current API; prior #37 constraints retained. No new service or DB, no S3/S4 or live provisioning authorized.
