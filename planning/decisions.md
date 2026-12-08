@@ -228,3 +228,6 @@ At 989252858a53d7d9f56fbe9458f7a2edef94d14d, recommend owner accept decisions 1,
 ## Owner direction — Self-service repositories deferred (2026-12-07)
 
 Owner confirms desire for automatic creator visibility and a repository creation button, after additional parser work. Record as future product direction, not approval of detailed role schema, specific provisioning architecture, public exposure, or immediate implementation. Existing manual grants and read-only Lore boundary remain until a separately reviewed and authorized milestone. Verify native Lore creator identity, creation and permissions before design; never infer ownership from commit author/email. See roadmap. Current PR #33 scope and D028/D031 remain unchanged.
+
+## PR #33 — Final re-review (2026-12-07)
+Recommend owner merge dbc767e07cc84aea323013aa6d189da38b7779f5 and accept corrective choices: dedicated snapshot script instead of shell snippet; offline drill and missing-live-branch check. Adopt corrected nightly script by separate owner-authorized root action; encrypted off-host copy destination and policy remain owner choices. Previous recommendations unchanged. No further suite or review round under D028. Next proposed focused parser improvement conditional on owner assignment and merge; self-service management deferred as directed.
