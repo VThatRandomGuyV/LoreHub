@@ -284,3 +284,6 @@ Main 82e5655 (#36 merged); #37 fa7c3de open, docs-only. Stage 2 scope passes; ch
 
 ## PR #37 — Final design re-review (2026-12-08)
 Main 82e5655 unchanged; #37 69ffc32 mergeable, docs-only. F093–F097 addressed at proposal level; recommend owner merge exact reviewed head. Next S1 ownership/sharing only after merge and explicit assignment (role migration, stable-ID collaborator routes, transactional owner invariants, CSRF, admin commands, owned/shared UI, docs); no Lore writes, creators/provisioning/discovery or S4. S2/S3 separate stages and S4 optional for trusted-team scope only. D028 focused tests and one milestone full suite, D030 UI exception, D029 handoff. Existing operational gates and integration/G/Y sequencing unchanged.
+
+## PR #38 — S1 review checkpoint (2026-12-08)
+#37 proposal merged as d1980cc; #38 S1 open, changes requested F098/F099 (see reviews.md). Role migration, owner/read sharing and administrator assignment only; no Lore creation, discovery or deployment. SS-1–SS-14 acceptance reported by implementer, not independently confirmed by reviewer. Correct narrow UI access wording and concealed-server malformed request handling, focused checks under D028/D030. S2 remains separate after observed S1 merge and explicit owner assignment; preserve all #37 residual implementation conditions.
