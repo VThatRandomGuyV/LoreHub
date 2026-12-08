@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { call, harness, sha256, REV, ID, SERVER_KEYS } from "../../api/test/processing/harness.ts";
 import { runnerFor, until } from "./helpers.ts";
+import { PROCESSOR_VERSION } from "@lorehub/report-store";
 
 test("E2E: admin enqueue → the real runner → worker → result → published → lookup", async t => {
   const h = await harness(t, { processing: { claimWaitMs: 500 } });
@@ -24,10 +25,10 @@ test("E2E: admin enqueue → the real runner → worker → result → published
   assert.equal(done.job.publishedGeneration, claimed.generation);
 
   // The stored report is what the runner sent: the generation and key of the claim.
-  const reportPath = join(h.reportsDir, SERVER_KEYS.local, ID, REV, "1.json");
+  const reportPath = join(h.reportsDir, SERVER_KEYS.local, ID, REV, `${PROCESSOR_VERSION}.json`);
   const stored = JSON.parse(readFileSync(reportPath, "utf8"));
   assert.equal(stored.generation, claimed.generation);
-  assert.deepEqual(stored.key, { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, processorVersion: "1" });
+  assert.deepEqual(stored.key, { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, processorVersion: PROCESSOR_VERSION });
   const result = r.events.find(e => e.kind === "result")!;
   assert.deepEqual([result.status, result.receipt], [202, "done"]);
 

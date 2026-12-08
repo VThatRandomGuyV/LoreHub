@@ -13,6 +13,7 @@ import { readHandshake, readTokenFile, TokenError } from "../src/main.ts";
 import { parseClaim } from "../src/runner.ts";
 import { LOCK_FILE, WorkRoot, WorkRootRefusedError, isPid, parseOwnerRecord, processLiveness, type ProcessEnvironment } from "../src/work-root.ts";
 import { POSIX, fakeClaim, tempDir } from "./helpers.ts";
+import { PROCESSOR_VERSION } from "@lorehub/report-store";
 
 const G1 = "1".repeat(32), G2 = "2".repeat(32), G3 = "3".repeat(32), G4 = "4".repeat(32), G5 = "5".repeat(32), G6 = "6".repeat(32);
 
@@ -247,8 +248,8 @@ test("the claim parser: a valid claim; malformed or foreign fields are never act
   for (const bad of [
     fakeClaim(key, { leaseToken: "short" }), fakeClaim(key, { generation: "G" }), { job: null },
     fakeClaim(key, { job: { ...(fakeClaim(key) as { job: object }).job, repositoryName: "a/b" } }),
-    fakeClaim(key, { job: { ...(fakeClaim(key) as { job: object }).job, key: { server: key, repositoryId: "x", revision: "b".repeat(64), processorVersion: "1" } } }),
-    fakeClaim(key, { job: { ...(fakeClaim(key) as { job: object }).job, key: { server: key, repositoryId: "a".repeat(32), revision: "b".repeat(64), processorVersion: "2" } } }),
+    fakeClaim(key, { job: { ...(fakeClaim(key) as { job: object }).job, key: { server: key, repositoryId: "x", revision: "b".repeat(64), processorVersion: PROCESSOR_VERSION } } }),
+    fakeClaim(key, { job: { ...(fakeClaim(key) as { job: object }).job, key: { server: key, repositoryId: "a".repeat(32), revision: "b".repeat(64), processorVersion: "1" } } }),
   ]) assert.equal(parseClaim(bad), null, JSON.stringify(bad));
 });
 

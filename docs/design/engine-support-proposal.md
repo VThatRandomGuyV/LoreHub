@@ -40,6 +40,13 @@ rejects.
 - **Native tail:** the rest of the export's serial range, which the decoder hashes as `native` (`package.ts`).
 - **Outside exports:** summary, name/import/export tables, thumbnails, and bulk data and the payload trailer after the exports. None of this is compared today.
 
+*Measured during Track U* (all 461 `.uasset` files of the pilot working copy): thumbnails and
+the asset registry data sit in the header, before the first export, not after the exports. No
+file has a gap between or an overlap of export ranges. The region after the exports is in
+practice the 4 bytes before the payload table, and texture and mesh payloads are in the package
+trailer (from `PayloadTocOffset` to the end of the file). The implemented domains and their
+labels are in [format-support.md](../format-support.md#generic-comparison).
+
 | Class | Files | Props | Native tail | Outside exports | Objects with undecoded values | Template pairs: differ in props / native / outside-after-first-export |
 |---|---|---|---|---|---|---|
 | AnimSequence | 97 | 95% | 1% | 4% | 306 / 1129 | 97 / 1 / 0 of 97 |
@@ -50,7 +57,13 @@ rejects.
 | InputAction | 6 | 5% | 0% | 95% | 0 / 11 | 0 / 0 / 0 of 1 |
 | SkeletalMesh | 5 | 0% | 74% | 26% | 5 / 28 | 5 / 5 / 5 of 5 |
 | Skeleton, PhysicsAsset | 4, 4 | 40%, 88% | 22%, 1% | 38%, 11% | 0, 23 | 0/3/0 of 3; 1/0/0 of 4 |
-| 13 other classes | 30 | — | — | — | — | — |
+| 12 other classes | 20 | — | — | — | — | — |
+
+*Corrected during Track U:* this row said 13 classes and 30 files, which made the table sum to
+210. Recounted on the same r4 report, the other classes are InputMappingContext 3;
+AimOffsetBlendSpace, AnimMontage, World, UserDefinedStruct, EnvQuery and StateTree 2 each;
+BlendSpace, NiagaraSystem, MaterialFunction, DataTable and SoundWave 1 each: 12 classes, 20
+files, 21 classes and 200 files in all.
 
 **What this shows.**
 - **Bulk payloads are mostly outside the exports.** Texture pixels and sound

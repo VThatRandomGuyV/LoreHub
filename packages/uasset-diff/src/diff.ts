@@ -86,13 +86,25 @@ function same(a: Value | undefined, b: Value | undefined): boolean {
 
 type VariableOrigin = NonNullable<PropertyEvent["variable"]>;
 
-interface PropScope { kind: "default" | "property"; owner?: Owner; graph?: GraphRef }
+interface PropScope {
+  kind: "default" | "property";
+  owner?: Owner;
+  graph?: GraphRef;
+  /**
+   * Generic comparison: the class default is not known, so a property saved on one side only is
+   * reported with its other side unknown (PropertyEvent.unsaved), never inferred, not even a bool.
+   */
+  unknownUnsaved?: boolean;
+}
+
+/** A large array the generic comparison keeps as its length and hash (generic.ts). */
+const isLargeArray = (v: unknown) => isObj(v) && typeof v.$array === "number" && typeof v.hash === "string";
 
 /** One top-level property to compare: its name (the after-name), both sides' values and, for class defaults, its variable origin. */
 interface TopLevel { name: string; before: Value | undefined; after: Value | undefined; variable?: VariableOrigin }
 
 /** Compare two property trees, property by property in name order. */
-function diffProps(out: ChangeEvent[], scope: PropScope, a: Props | undefined, b: Props | undefined): void {
+export function diffProps(out: ChangeEvent[], scope: PropScope, a: Props | undefined, b: Props | undefined): void {
   const x = a ?? {}, y = b ?? {};
   if (failed(x) || failed(y)) return; // an object that failed to decode is left out, not compared
   const names = [...new Set([...Object.keys(x), ...Object.keys(y)])].sort();
@@ -133,6 +145,11 @@ function diffEntries(out: ChangeEvent[], scope: PropScope, entries: TopLevel[]):
         else emit("removed", path, { before: x, ...origin });
         return;
       }
+      if (scope.unknownUnsaved) {
+        if (x === undefined) emit("changed", path, { after: y, inherited: "before", unsaved: "unknown" });
+        else emit("changed", path, { before: x, inherited: "after", unsaved: "unknown" });
+        return;
+      }
       // A saved bool differs from the value it was compared with, so the unsaved side is its
       // opposite, unless the property may not have existed there at all.
       const infer = variable !== "unknown";
@@ -147,6 +164,13 @@ function diffEntries(out: ChangeEvent[], scope: PropScope, entries: TopLevel[]):
     }
     if (isUnparsed(x) || isUnparsed(y)) {
       emit("changed", path, { before: x, after: y, ...origin });
+      return;
+    }
+    if (isLargeArray(x) || isLargeArray(y)) {
+      // Compared as a whole. An ordinary array on the other side (under the size limit) is
+      // summarized the same way, so no event carries a large value.
+      const whole = (v: Value): Value => (Array.isArray(v) ? { $array: v.length } : v);
+      emit("changed", path, { before: whole(x), after: whole(y) });
       return;
     }
     if (isObj(x) && isObj(y)) {

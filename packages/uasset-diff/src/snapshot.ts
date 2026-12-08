@@ -28,6 +28,7 @@
  */
 import type { Package, UObject } from "./uasset/package.ts";
 import type { PinType, Props, Value } from "./uasset/props.ts";
+import { buildGeneric, type GenericSnapshot } from "./generic.ts";
 
 export interface Snapshot {
   asset: { path: string; class: string; engine: string };
@@ -46,6 +47,11 @@ export interface Snapshot {
   };
   /** Objects that belong to no entity above, by path in the package (e.g. timelines). */
   otherObjects?: Record<string, Props>;
+  /**
+   * Any other asset class: every export by its full path, with hashes of the data the decoder
+   * does not read (generic.ts). Set instead of `blackboard` / `blueprint`, never with them.
+   */
+  generic?: GenericSnapshot;
   /**
    * Collections that could not be fully decoded: "variables", "components",
    * "graphs", "interfaces", "keys", or "nodes:<graph id>". No additions or
@@ -615,8 +621,8 @@ function blueprintProps(pkg: Package, bp: UObject, claimed: Set<UObject>, exclud
   return props;
 }
 
-/** Asset classes the snapshot understands. Any other class has no `blackboard` or `blueprint`. */
-export const isSupported = (s: Snapshot) => !!(s.blackboard || s.blueprint);
+/** Whether the snapshot can be diffed: a dedicated snapshot (Blackboard, Blueprint) or the generic one. */
+export const isSupported = (s: Snapshot) => !!(s.blackboard || s.blueprint || s.generic);
 
 /** Ids that occur more than once. */
 export function duplicateIds(ids: string[]): Set<string> {
@@ -668,7 +674,12 @@ export function buildSnapshot(pkg: Package): Snapshot {
     errors: pkg.objects.filter(o => o.error).map(o => `${o.path}: ${o.error}`),
     warnings: undecoded(() => true),
   };
-  if (!asset) return snap;
+  const dedicated = asset && (asset.className === "BlackboardData" || asset.className.endsWith("Blueprint"));
+  if (!dedicated) {
+    // Generic comparison (generic.ts): its own rules for what is left out and why.
+    snap.generic = buildGeneric(pkg, asset);
+    return snap;
+  }
   // Everything else hangs off the asset object; without it there is nothing to diff.
   if (asset.error) throw new Error(`asset object ${asset.path} could not be decoded: ${asset.error}`);
   const claimed = new Set<UObject>();
@@ -677,8 +688,7 @@ export function buildSnapshot(pkg: Package): Snapshot {
   const scopes = new Set<string>();
   const incomplete: Incomplete = scope => { scopes.add(scope); };
   if (asset.className === "BlackboardData") snap.blackboard = buildBlackboard(pkg, asset, claimed, incomplete);
-  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed, incomplete, excluded);
-  else return snap;
+  else snap.blueprint = buildBlueprint(pkg, asset, claimed, incomplete, excluded);
   if (scopes.size) snap.incomplete = [...scopes];
   snap.otherObjects = otherObjects(pkg, claimed, excluded);
   // What the decoder could not read in an object left out of the comparison is not a warning.

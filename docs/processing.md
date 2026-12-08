@@ -175,7 +175,7 @@ Only then do the browser, runner and admin listeners open, in that order. `stop(
 
 | Endpoint | Body | Answers |
 |---|---|---|
-| `POST /runner/v1/claim` | `{ protocol: 1, processorVersion, handlers, servers }` | 200 with the job; 204 after a long poll (25 s) with nothing claimable; 429 `claim_waiting` if this runner already has a claim waiting (A35.8); 401 if the runner was revoked while its claim waited (F056) |
+| `POST /runner/v1/claim` | `{ protocol: 1, processorVersion, handlers, servers }` | 200 with the job; 204 after a long poll (25 s) with nothing claimable; 429 `claim_waiting` if this runner already has a claim waiting (A35.8); 401 if the runner was revoked while its claim waited (F056); 409 `processor_version_mismatch` if `processorVersion` is not the API's (ES-6: jobs are claimed by their own version only, so such a runner would otherwise wait forever; [operations.md](operations.md#upgrading-the-processor-version)) |
 | `POST /runner/v1/jobs/:id/heartbeat` | `{ leaseToken, progress? }` (progress ≤ 2 KiB; stage 5 below) | 200 `{ leaseExpiresAt }` or `{ state: "publishing" }`; 409 `stale`; 410 `cancelled` |
 | `POST /runner/v1/jobs/:id/failure` | `{ leaseToken, code }` | as the lifecycle's failure rows |
 | `POST /runner/v1/jobs/:id/result` | the stored-report envelope, `application/octet-stream` | see below |
@@ -426,7 +426,7 @@ Every admin route needs `Authorization: Bearer <admin.token>`. The admin CLI tal
 | `POST /admin/v1/jobs` `{ server, repository, revision }` | Enqueue. The repository id comes from a fresh Lore listing, the baseline from `browser.revision`. A changed identity answers 409 `identity_changed`. 201 new, 200 existing (T2). |
 | `GET /admin/v1/jobs?state&limit`, `GET /admin/v1/jobs/:id` | Jobs; one job with its attempts and history (never token hashes). |
 | `POST /admin/v1/jobs/:id/cancel`, `/retry`, `/replace` | Lifecycle requests. Replace of an invalid report: 409 `report_invalid` **[4a]**. |
-| `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics; `supervisedRunner` (below); `loreCalls` (the browser's Lore operations running, queued and timed out, item 4). |
+| `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics; `supervisedRunner` (below); `loreCalls` (the browser's Lore operations running, queued and timed out, item 4); `otherProcessorVersionJobs` (ES-6: `total`, `counts` by state and up to 50 `jobs` with `id`, `state`, `processorVersion`, `leaseActive`: unfinished jobs of another processor version, which this version's runners never claim). |
 | `POST /admin/v1/runners` `{ name, servers, repositories? }` | Adds a runner. Its token is in the answer, once. |
 | `GET /admin/v1/runners`, `POST /admin/v1/runners/:name/revoke` | List, revoke. |
 | `GET /admin/v1/access`, `POST /admin/v1/access/grant`, `/revoke`, `/community` | Item 4: principals and repository grants, community marks ([access-control.md](access-control.md)). |
@@ -448,7 +448,7 @@ npm run admin -- --url http://127.0.0.1:4302 --token-file data/admin.token jobs 
 | `state`, `pid`, `starts`, `lastExit` | The supervisor's own state, the child's pid, starts so far, the last exit (code, signal, time) |
 | `held` | Why it is held, else null |
 
-`lorehub-admin status` prints the JSON as before, and on stderr one line when the supervised runner is held (`… is held and is not restarted (reason). An operator must act; see docs/runner.md.`) or otherwise not running. The exit code stays 0: the status was read.
+`lorehub-admin status` prints the JSON as before, and on stderr one line when the supervised runner is held (`… is held and is not restarted (reason). An operator must act; see docs/runner.md.`) or otherwise not running, and one line when `otherProcessorVersionJobs` is not empty (`N unfinished job(s) belong to another processor version and will not be claimed …`). The exit code stays 0: the status was read.
 
 - **URL:** must be http on a loopback address.
 - **Exit codes:**

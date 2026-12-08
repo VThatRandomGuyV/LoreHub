@@ -210,6 +210,8 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     return reply.send({
       processorVersion: PROCESSOR_VERSION,
       jobs: counts,
+      // ES-6: unfinished jobs of another processor version, which this version's runners never claim.
+      otherProcessorVersionJobs: processing.otherVersionJobs(),
       blocked: jobs.filter(j => j.state === "failed" && (j.code === "recovery_blocked" || j.code === "store_conflict" || j.code === "store_error"))
         .map(j => ({ id: j.id, code: j.code })),
       lockLeft: jobs.filter(j => j.lockLeft !== null).map(j => ({ id: j.id, path: j.lockLeft })),

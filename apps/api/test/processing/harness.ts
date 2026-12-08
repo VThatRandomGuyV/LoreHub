@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RevisionDetail } from "@lorehub/api-types";
 import { BrowseError, serverKey, type LoreBrowser } from "@lorehub/lore-client";
-import type { StoredReport } from "@lorehub/report-store";
+import { PROCESSOR_VERSION, type StoredReport } from "@lorehub/report-store";
 import { parseConfig, type ApiConfig, type DiscoveryConfig } from "../../src/config.ts";
 import { startApi, type RunningApi, type StartOptions } from "../../src/main.ts";
 import type { RepositoryBrowser } from "../../src/server.ts";
@@ -262,7 +262,7 @@ export class FakeRunner {
     return call(this.url, "POST", path, { headers: this.headers(), body });
   }
   claimRaw(servers: string[] = [SERVER_KEYS.local]): Promise<Answer> {
-    return this.post("/runner/v1/claim", { protocol: 1, processorVersion: "1", handlers: ["uasset-diff"], servers });
+    return this.post("/runner/v1/claim", { protocol: 1, processorVersion: PROCESSOR_VERSION, handlers: ["uasset-diff"], servers });
   }
   async claim(): Promise<Claim> {
     const r = await this.claimRaw();

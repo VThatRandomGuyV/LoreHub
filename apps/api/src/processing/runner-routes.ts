@@ -136,6 +136,12 @@ export function buildRunnerListener(processing: Processing, options: RunnerListe
       || !stringArray(body.handlers, 16, /^[a-z0-9][a-z0-9-]{0,63}$/) || !stringArray(body.servers, 64, SERVER_KEY)) {
       throw new BadRequest("a claim needs { protocol, processorVersion, handlers, servers }");
     }
+    // ES-6: a runner of another processor version would never be offered a job (jobs are claimed
+    // by their own version only); refuse it plainly instead of answering 204 forever.
+    if (body.processorVersion !== processing.processorVersion) {
+      return refuse(reply, 409, "processor_version_mismatch",
+        `this API runs processor version ${processing.processorVersion}; the runner runs ${body.processorVersion}. Upgrade the API and its runners together (docs/operations.md)`);
+    }
     const runner = req.runner!;
     const info = processing.runnerInfo(runner, body.servers as string[], body.processorVersion);
     // The response's close (the connection ended before an answer) says the client has gone; the

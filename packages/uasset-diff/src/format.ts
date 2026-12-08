@@ -34,6 +34,13 @@ function pair(field: string, a: unknown, b: unknown): [string, string] {
 const ownerSubject = (o: Owner) => (o.kind === "blackboard" || o.kind === "blueprint" ? o.name : `${LABEL[o.kind] ?? o.kind} ${o.name}`);
 const subject = (kind: Kind, name: string) => (kind === "blackboard" || kind === "blueprint" ? name : `${LABEL[kind] ?? kind} ${name}`);
 const pin = (e: Endpoint) => `${e.nodeName}.${e.pin}`;
+/** An Opaque value (events.ts) or a large array: its size, for display. */
+const isOpaque = (v: unknown): v is { bytes: number; hash: string } => isObj(v) && typeof v.bytes === "number" && typeof v.hash === "string";
+const isLargeArray = (v: unknown): v is { $array: number } => isObj(v) && typeof v.$array === "number";
+const byteSize = (n: number) => (n < 1024 ? `${n} bytes` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 / 1024).toFixed(1)} MiB`);
+const sizes = (a: unknown, b: unknown) =>
+  `${isOpaque(a) ? byteSize(a.bytes) : "none"} → ${isOpaque(b) ? byteSize(b.bytes) : "none"}`;
+const elements = (v: unknown) => (isLargeArray(v) ? v.$array : Array.isArray(v) ? v.length : 0);
 const plural = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);
 
 export function describe(e: ChangeEvent): string {
@@ -58,6 +65,9 @@ export function describe(e: ChangeEvent): string {
     case "property":
     case "default":
       return describeProperty(e as Extract<ChangeEvent, { kind: "property" | "default" }>) + where;
+    case "package":
+      if (e.op === "changed") return `Package data changed, not decoded: ${e.name} (${sizes(e.before, e.after)})`;
+      return `Package data ${e.op}, not decoded: ${e.name} (${byteSize((e.after ?? e.before)?.bytes ?? 0)})`;
   }
   switch (e.op) {
     case "added":
@@ -90,7 +100,18 @@ function describeProperty(e: Extract<ChangeEvent, { kind: "property" | "default"
   const path = e.name;
   if (path === "$native" || path.endsWith(".$native")) {
     const at = path === "$native" ? "" : `${path.slice(0, -".$native".length)} `;
+    // Generic comparison: native data is an Opaque value with its size.
+    if (isOpaque(e.before) && isOpaque(e.after)) return `${head}${at}native data changed, not decoded (${sizes(e.before, e.after)})`;
     return `${head}${at}undecoded native data changed`;
+  }
+  if (path === "$object") return `${head}changed, compared as bytes because its properties could not be decoded (${sizes(e.before, e.after)})`;
+  if (isLargeArray(e.before) || isLargeArray(e.after)) {
+    return `${head}${path} changed (${elements(e.before)} → ${elements(e.after)} elements; compared as a whole)`;
+  }
+  if (e.unsaved === "unknown") {
+    return e.inherited === "before"
+      ? `${head}${path} = ${show(e.after)} (previously not saved: the class default, value unknown)`
+      : `${head}${path} no longer saved (was ${show(e.before)}; now the class default, value unknown)`;
   }
   if (defaults && e.variable) {
     const text = describeVariableDefault(e, path);

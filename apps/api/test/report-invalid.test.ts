@@ -6,7 +6,7 @@ import { appendFileSync, chmodSync, mkdirSync, renameSync, symlinkSync, writeFil
 import { join } from "node:path";
 import type { InvalidReason, ReportLookup } from "@lorehub/api-types";
 import type { FileReport } from "@lorehub/core";
-import { keyDirSegments, validateStoredReport } from "@lorehub/report-store";
+import { keyDirSegments, validateStoredReport, PROCESSOR_VERSION } from "@lorehub/report-store";
 import {
   BASE, ID, KEY, OTHER_ID, POSIX, REV, available, diffed, envelope, event, everyOutcome, gen, linkDir, outcome, output, report, rev, setup,
 } from "./report-fixtures.ts";
@@ -36,7 +36,7 @@ describe("criterion 16: every InvalidReason", () => {
 
   test("not_regular_file: a directory where the report should be", async t => {
     const s = setup(t);
-    mkdirSync(join(s.store.ensureDir(keyDirSegments(KEY)), "1.json"));
+    mkdirSync(join(s.store.ensureDir(keyDirSegments(KEY)), `${PROCESSOR_VERSION}.json`));
     await expectInvalid(s, "not_regular_file");
   });
 
@@ -44,14 +44,14 @@ describe("criterion 16: every InvalidReason", () => {
     const s = setup(t);
     const dir = s.store.ensureDir(keyDirSegments(KEY));
     mkdirSync(join(s.dir, "target"));
-    linkDir(join(s.dir, "target"), join(dir, "1.json"));
+    linkDir(join(s.dir, "target"), join(dir, `${PROCESSOR_VERSION}.json`));
     await expectInvalid(s, "store_link");
   });
 
   test("store_link (POSIX): the report is a symbolic link to a valid report", { skip: !POSIX && "creating file symlinks needs privileges on Windows" }, async t => {
     const s = setup(t);
     writeFileSync(join(s.dir, "target.json"), JSON.stringify(envelope()));
-    symlinkSync(join(s.dir, "target.json"), join(s.store.ensureDir(keyDirSegments(KEY)), "1.json"));
+    symlinkSync(join(s.dir, "target.json"), join(s.store.ensureDir(keyDirSegments(KEY)), `${PROCESSOR_VERSION}.json`));
     await expectInvalid(s, "store_link");
   });
 
@@ -169,14 +169,14 @@ describe("criterion 16: every InvalidReason", () => {
       ["wrong_schema", "report schema", inner(r => { r.schema = "lorehub.commit-report/v2"; })],
       ["wrong_schema", "generation", { ...envelope(), generation: "G".repeat(32) }],
       ["wrong_schema", "limits", { ...envelope(), limits: { maxHandledFiles: -1 } }],
-      ["wrong_schema", "processor", { ...envelope(), processor: { version: "1", handlers: "uasset-diff", client: "x" } }],
+      ["wrong_schema", "processor", { ...envelope(), processor: { version: PROCESSOR_VERSION, handlers: "uasset-diff", client: "x" } }],
       ["wrong_schema", "generatedAt", { ...envelope(), generatedAt: "now" }],
       ["wrong_schema", "source", inner(r => { r.source = {}; })],
       ["wrong_schema", "files", inner(r => { r.files = {}; })],
       ["wrong_schema", "warnings", inner(r => { r.warnings = [1]; })],
       ["key_mismatch", "stored key", { ...envelope(), key: { ...KEY, revision: rev(1) } }],
       ["key_mismatch", "extra key field", { ...envelope(), key: { ...KEY, extra: "x" } }],
-      ["key_mismatch", "processor version", { ...envelope(), processor: { version: "2", handlers: [], client: "" } }],
+      ["key_mismatch", "processor version", { ...envelope(), processor: { version: "1", handlers: [], client: "" } }],
       ["key_mismatch", "repository id", inner(r => { r.repository.id = OTHER_ID; })],
       ["key_mismatch", "revision id", inner(r => { r.revision.id = rev(1); })],
       ["baseline_mismatch", "base is not the first parent", inner(r => { r.revision.base = rev(1); })],

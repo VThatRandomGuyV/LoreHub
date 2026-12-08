@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { call, harness, resultFor, sha256, until, REV, BASE, ID, SERVER_KEYS } from "./harness.ts";
+import { PROCESSOR_VERSION } from "@lorehub/report-store";
 
 test("E2E: enqueue → claim → heartbeat → upload → publication → succeeded → visible through the lookup", async t => {
   const h = await harness(t);
@@ -15,7 +16,7 @@ test("E2E: enqueue → claim → heartbeat → upload → publication → succee
   assert.equal(enqueued.status, 201);
   assert.equal(enqueued.body.state, "queued");
   const job = enqueued.body.job;
-  assert.deepEqual(job.key, { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, baseline: `first-parent:${BASE}`, processorVersion: "1" });
+  assert.deepEqual(job.key, { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, baseline: `first-parent:${BASE}`, processorVersion: PROCESSOR_VERSION });
   assert.equal(job.repositoryName, "game");
   const again = await h.admin.call("POST", "/admin/v1/jobs", { server: "local", repository: "game", revision: REV });
   assert.equal(again.status, 200, "enqueue is idempotent by key (T2)");
@@ -49,7 +50,7 @@ test("E2E: enqueue → claim → heartbeat → upload → publication → succee
   assert.deepEqual(done.history.map((e: { row: string }) => e.row), ["T1", "T3", "T4", "T6", "T11"]);
 
   // The stored report: exactly the uploaded bytes, at the store's path, nothing else left.
-  const reportPath = join(h.reportsDir, SERVER_KEYS.local, ID, REV, "1.json");
+  const reportPath = join(h.reportsDir, SERVER_KEYS.local, ID, REV, `${PROCESSOR_VERSION}.json`);
   assert.equal(sha256(readFileSync(reportPath)), sha256(bytes));
   assert.deepEqual(readdirSync(join(h.reportsDir, ".locks")), ["api-publisher.json"]);
   assert.deepEqual(h.spoolFiles(), []);

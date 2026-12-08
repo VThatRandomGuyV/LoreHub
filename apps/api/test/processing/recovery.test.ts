@@ -10,14 +10,14 @@ import { hostname, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { hashToken, reportKeyOf, systemClock, type JobKey, type ResultVerdict } from "@lorehub/jobs";
 import { SqliteJobStore } from "@lorehub/jobs-sqlite";
-import { KeyLock, LOCKS_DIR, ReportStore, keyDirSegments, lockFileName, lockStagingName, publishReport, type ReportKey } from "@lorehub/report-store";
+import { KeyLock, LOCKS_DIR, ReportStore, keyDirSegments, lockFileName, lockStagingName, publishReport, type ReportKey, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { generateReport, EXIT } from "../../../cli/src/report/generate.ts";
 import { startApi } from "../../src/main.ts";
 import { BASE, ID, POSIX, REV, SERVER_KEYS, call, fakeBrowser, harness, resultFor, sha256, until, type FakeLore, type FakeRunner } from "./harness.ts";
 import { envelope, rev } from "../report-fixtures.ts";
 import { cleanupStack } from "../cleanup.ts";
 
-const KEY = (revision = REV): JobKey => ({ server: SERVER_KEYS.local, repositoryId: ID, revision, baseline: `first-parent:${BASE}`, processorVersion: "1" });
+const KEY = (revision = REV): JobKey => ({ server: SERVER_KEYS.local, repositoryId: ID, revision, baseline: `first-parent:${BASE}`, processorVersion: PROCESSOR_VERSION });
 const DEAD_PID = 2_147_483_000; // no such process
 const RUNNER_TOKEN = "f".repeat(64);
 const lockRecord = (generation: string, pid = DEAD_PID) => JSON.stringify({ pid, hostname: hostname(), startedAt: new Date().toISOString(), generation });
@@ -36,7 +36,7 @@ function prepared(t: { after(fn: () => unknown): void }) {
   const close = () => { if (!closed) { closed = true; jobs.close(); } };
   defer(close);
   const runner = jobs.addRunner({ name: "old-runner", tokenHash: hashToken(RUNNER_TOKEN), servers: [SERVER_KEYS.local] });
-  const info = { id: runner.id, servers: [SERVER_KEYS.local], repositories: null, processorVersion: "1" };
+  const info = { id: runner.id, servers: [SERVER_KEYS.local], repositories: null, processorVersion: PROCESSOR_VERSION };
   const running = (revision = REV) => {
     jobs.enqueue(KEY(revision), { repositoryName: "game" });
     const c = jobs.claim(info, { lockExists: () => false })!;
@@ -54,8 +54,8 @@ function prepared(t: { after(fn: () => unknown): void }) {
     const rk = reportKeyOf(KEY(revision));
     const keyDir = join(store.root, ...keyDirSegments(rk));
     return {
-      rk, keyDir, report: join(keyDir, "1.json"), lock: join(store.root, LOCKS_DIR, lockFileName(rk)),
-      temp: (g: string) => join(keyDir, `1.json.tmp-${g}`), staging: (g: string) => join(store.root, LOCKS_DIR, lockStagingName(rk, g)),
+      rk, keyDir, report: join(keyDir, `${PROCESSOR_VERSION}.json`), lock: join(store.root, LOCKS_DIR, lockFileName(rk)),
+      temp: (g: string) => join(keyDir, `${PROCESSOR_VERSION}.json.tmp-${g}`), staging: (g: string) => join(store.root, LOCKS_DIR, lockStagingName(rk, g)),
     };
   };
   const put = (path: string, content: string | Buffer) => {
@@ -224,7 +224,7 @@ test("F054: R1 finds a live G staging file among more than 10,000 other entries 
 test("F054: R2 removes G's temporary and staging files among more than 10,000 other entries; every other entry is left", async t => {
   const p = prepared(t);
   const a = p.publishing(rev(1)), pa = p.paths(rev(1));
-  decoys(pa.keyDir, n => `1.json.tmp-${decoyGeneration(n)}`, () => "other generation");
+  decoys(pa.keyDir, n => `${PROCESSOR_VERSION}.json.tmp-${decoyGeneration(n)}`, () => "other generation");
   decoys(join(p.reportsDir, LOCKS_DIR), n => lockStagingName(pa.rk, decoyGeneration(n)), n => lockRecord(decoyGeneration(n)));
   p.put(pa.temp(a.generation), "partial");
   p.put(pa.staging(a.generation), lockRecord(a.generation));
@@ -322,7 +322,7 @@ test("reconciliation fence: an observation made before the job was republished (
   const first = await runner.claim();
   assert.equal((await runner.result(first, resultFor(first))).status, 202);
   await p.idle();
-  const reportPath = join(h.reportsDir, ...keyDirSegments({ ...first.job.key }), "1.json");
+  const reportPath = join(h.reportsDir, ...keyDirSegments({ ...first.job.key }), `${PROCESSOR_VERSION}.json`);
   rmSync(reportPath); // report G1 missing: what the periodic reconciliation will read
   // Between that read and its decisions: the job is replaced and republished as G2.
   let second!: Awaited<ReturnType<FakeRunner["claim"]>>;
@@ -407,8 +407,8 @@ test("A35.6: the publisher thread exits at P3 (temp G and lock G) or after the r
     assert.deepEqual(lockDir, ["api-publisher.json"], `${point}: no lock or staging file left`);
     const keyDir = join(h.reportsDir, ...keyDirSegments(rk));
     const files = existsSync(keyDir) ? readdirSync(keyDir) : [];
-    assert.deepEqual(files, expected === "succeeded" ? ["1.json"] : [], `${point}: no temporary file; the report only if renamed`);
-    if (expected === "succeeded") assert.equal(sha256(readFileSync(join(keyDir, "1.json"))), sha256(bytes));
+    assert.deepEqual(files, expected === "succeeded" ? [`${PROCESSOR_VERSION}.json`] : [], `${point}: no temporary file; the report only if renamed`);
+    if (expected === "succeeded") assert.equal(sha256(readFileSync(join(keyDir, `${PROCESSOR_VERSION}.json`))), sha256(bytes));
     assert.ok(h.api.processing!.publisher.starts >= 2, `${point}: a new thread after the exit`);
     await h.api.stop();
   }
@@ -431,7 +431,7 @@ test("F053: after the rename, the lock's removal (EPERM) or its directory sync (
     assert.deepEqual(rows, ["T1", "T3", "T6", "T11"], `${point}: one publication event, committed by recovery (not a deferral)`);
     assert.ok(!rows.includes("T13") && !rows.includes("T14"), "never a deferral");
     assert.deepEqual(readdirSync(join(h.reportsDir, LOCKS_DIR)), ["api-publisher.json"], `${point}: lock G removed by recovery`);
-    assert.equal(sha256(readFileSync(join(h.reportsDir, ...keyDirSegments(reportKeyOf(job.key)), "1.json"))), sha256(bytes));
+    assert.equal(sha256(readFileSync(join(h.reportsDir, ...keyDirSegments(reportKeyOf(job.key)), `${PROCESSOR_VERSION}.json`))), sha256(bytes));
     assert.equal(h.api.processing!.stuck.size, 0);
     await h.api.stop();
   }
@@ -466,7 +466,7 @@ test("F053 in process: lock G unlinked but its sync failed after the rename; rec
   assert.equal((await runner.result(c, bytes)).status, 202);
   await p.idle();
   const locksDir = join(h.reportsDir, LOCKS_DIR);
-  const report = join(h.reportsDir, ...keyDirSegments(reportKeyOf({ ...c.job.key, baseline: c.job.baseline })), "1.json");
+  const report = join(h.reportsDir, ...keyDirSegments(reportKeyOf({ ...c.job.key, baseline: c.job.baseline })), `${PROCESSOR_VERSION}.json`);
   // Cleanup unlinked lock G and failed to sync; recovery then planned no removal (lock missing) and its barrier failed.
   let { job, history } = await h.admin.job(c.job.id);
   assert.deepEqual([job.state, history.map((e: { row: string }) => e.row)], ["publishing", ["T1", "T3", "T6"]], "not completed with an unsynced removal");
@@ -492,11 +492,11 @@ test("F053 in process: interrupted at P3; removals of temporary G and lock G eac
   const rk = reportKeyOf({ ...c.job.key, baseline: c.job.baseline });
   const keyDir = join(h.reportsDir, ...keyDirSegments(rk)), locksDir = join(h.reportsDir, LOCKS_DIR);
   const OTHER = "e".repeat(32), otherRecord = lockRecord(OTHER);
-  const foreign = { temp: join(keyDir, `1.json.tmp-${OTHER}`), staging: join(locksDir, lockStagingName(rk, OTHER)) };
+  const foreign = { temp: join(keyDir, `${PROCESSOR_VERSION}.json.tmp-${OTHER}`), staging: join(locksDir, lockStagingName(rk, OTHER)) };
   mkdirSync(keyDir, { recursive: true, mode: 0o700 });
   writeFileSync(foreign.temp, "another generation's temporary file");
   writeFileSync(foreign.staging, otherRecord);
-  const tempG = join(keyDir, `1.json.tmp-${c.generation}`), lockG = join(locksDir, lockFileName(rk));
+  const tempG = join(keyDir, `${PROCESSOR_VERSION}.json.tmp-${c.generation}`), lockG = join(locksDir, lockFileName(rk));
   assert.equal((await runner.result(c, resultFor(c))).status, 202);
   await p.idle();
   const state = async () => (await h.admin.job(c.job.id)).job.state;
@@ -596,7 +596,7 @@ test("A34.11: restore a job store copied while a lease was valid, after that att
   const bytes = resultFor(c);
   assert.equal((await runner.result(c, bytes)).status, 202);
   await h.api.processing!.idle();
-  const reportPath = join(h.reportsDir, ...keyDirSegments(reportKeyOf({ ...c.job.key, baseline: c.job.baseline })), "1.json");
+  const reportPath = join(h.reportsDir, ...keyDirSegments(reportKeyOf({ ...c.job.key, baseline: c.job.baseline })), `${PROCESSOR_VERSION}.json`);
   const published = sha256(readFileSync(reportPath));
   await h.api.stop();
   // Restore (only while the API is stopped), then start within the original lease.

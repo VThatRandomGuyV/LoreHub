@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowseError, LoreBrowser } from "@lorehub/lore-client";
-import { MAX_OTHER_VERSIONS, MAX_VERSION_ENTRIES, keyDirSegments } from "@lorehub/report-store";
+import { MAX_OTHER_VERSIONS, MAX_VERSION_ENTRIES, keyDirSegments, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { buildServer } from "../src/server.ts";
 import {
   BASE, ID, KEY, OTHER_ID, PORT, REV, SERVERS, available, diffed, envelope, everyOutcome, gen, linkDir, listingBrowser, report, rev, setup,
@@ -28,12 +28,12 @@ describe("criterion 14: missing and available", () => {
 
     const { lookup, store, publish } = setup(t);
     assert.deepEqual(await lookup(), missing);
-    for (const v of ["2", "10", "9"]) await publish(envelope(), { ...KEY, processorVersion: v });
+    for (const v of ["1", "10", "9"]) await publish(envelope(), { ...KEY, processorVersion: v });
     const dir = revisionDir(store.root);
     for (const name of ["0.json", "01.json", "1234567.json", "x.json", "3.json.tmp-1", "4", "5.JSON"]) writeFileSync(join(dir, name), "{}");
     mkdirSync(join(dir, "7.json"));
     linkDir(join(dir, "7.json"), join(dir, "8.json"));
-    assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: ["10", "9", "2"] }, "only regular files named <version>.json, highest first");
+    assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: ["10", "9", "1"] }, "only regular files named <version>.json, highest first");
   });
 
   test("a lookup never creates the store; a store created after startup is found", async t => {
@@ -41,14 +41,14 @@ describe("criterion 14: missing and available", () => {
     await lookup();
     assert.equal(existsSync(reportsDir), false);
     mkdirSync(revisionDir(reportsDir), { recursive: true, mode: 0o700 });
-    writeFileSync(join(revisionDir(reportsDir), "1.json"), JSON.stringify(envelope()));
+    writeFileSync(join(revisionDir(reportsDir), `${PROCESSOR_VERSION}.json`), JSON.stringify(envelope()));
     assert.equal((await lookup()).state, "available");
   });
 
   test("the listing of other versions is bounded", async t => {
     const { lookup, store } = setup(t);
     const dir = store.ensureDir(keyDirSegments(KEY));
-    for (let v = 2; v < 2 + MAX_VERSION_ENTRIES + 50; v++) writeFileSync(join(dir, `${v}.json`), "");
+    for (let v = 3; v < 3 + MAX_VERSION_ENTRIES + 50; v++) writeFileSync(join(dir, `${v}.json`), "");
     const found = await lookup();
     assert.equal(found.state === "missing" && found.otherProcessorVersions.length, MAX_OTHER_VERSIONS);
   });
@@ -65,7 +65,7 @@ describe("criterion 14: missing and available", () => {
       state: "available", repositoryId: ID, revision: REV,
       report: {
         generation: gen(1), base: BASE,
-        processor: { version: "1", handlers: ["uasset-diff"], generatedAt: 1796183137576, durationMs: 8123 },
+        processor: { version: PROCESSOR_VERSION, handlers: ["uasset-diff"], generatedAt: 1796183137576, durationMs: 8123 },
         limits: { maxHandledFiles: 500, maxFileBytes: 67108864 },
         status: "partial",
         warnings: ["a merge revision"],

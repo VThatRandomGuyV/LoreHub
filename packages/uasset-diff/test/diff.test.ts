@@ -244,14 +244,35 @@ sampleTest("experiment: a Blackboard entry overwritten in place keeps its key-ty
   expectLines("BB_Exp", "OverwriteSlot", ["Key renamed: IsAlerted → IsStunned (Bool)"]);
 });
 
-for (const [asset, kase, cls] of [["M_Exp", "AddExpression", "Material"], ["S_Exp", "RenameMember", "UserDefinedStruct"]]) {
-  sampleTest(`experiment: an edited ${cls} is status unsupported, never "No changes"`, pair(asset, kase), () => {
-    const r = diffPair(asset, kase);
-    assert.equal(r.status, "unsupported");
-    assert.equal(r.identical, false);
-    assert.deepEqual(formatText(r), [`Unsupported asset class ${cls}: files differ, no readable diff`]);
-  });
-}
+// Track U: classes without a dedicated snapshot get the generic comparison. Before it, both
+// pairs were status unsupported ("files differ, no readable diff").
+sampleTest("experiment: an edited Material gets the generic comparison: the added expression, partial while unverified", pair("M_Exp", "AddExpression"), () => {
+  const r = diffPair("M_Exp", "AddExpression");
+  assert.equal(r.status, "partial");
+  assert.equal(r.comparison, "generic");
+  assert.deepEqual(formatText(r), [
+    "Object added: M_Exp.MaterialExpressionConstant_0 (MaterialExpressionConstant)",
+    'Object M_Exp.M_ExpEditorOnlyData: ExpressionCollection = {"Expressions":["M_Exp.MaterialExpressionConstant_0"]} (previously not saved: the class default, value unknown)',
+    "Partial comparison: generic comparison of Material is not verified (see warnings)",
+  ]);
+  // Every byte of each side is accounted for exactly once.
+  for (const c of [r.coverage!.before, r.coverage!.after]) {
+    assert.equal(c.header + c.properties + c.undecodedProperties + c.native + c.afterExports + c.trailer + c.gaps, c.bytes);
+  }
+});
+
+sampleTest("experiment: a renamed UserDefinedStruct member gets the generic comparison, its native data change said as such", pair("S_Exp", "RenameMember"), () => {
+  const r = diffPair("S_Exp", "RenameMember");
+  assert.equal(r.status, "partial");
+  assert.deepEqual(formatText(r), [
+    "Object S_Exp: PropertyIDs[0].Name MemberVar_0_42F1513B4E45D50A961A988DA901834F → Damage_1_42F1513B4E45D50A961A988DA901834F",
+    "Object S_Exp: native data changed, not decoded (174 bytes → 187 bytes)",
+    "Object S_Exp.UserDefinedStructEditorData_0: UniqueNameId 1 → 2",
+    "Object S_Exp.UserDefinedStructEditorData_0: VariablesDescriptions[0].FriendlyName MemberVar_0 → Damage",
+    "Object S_Exp.UserDefinedStructEditorData_0: VariablesDescriptions[0].VarName MemberVar_0_42F1513B4E45D50A961A988DA901834F → Damage_1_42F1513B4E45D50A961A988DA901834F",
+    "Partial comparison: data LoreHub does not decode changed in 1 place; generic comparison of UserDefinedStruct is not verified (see warnings)",
+  ]);
+});
 
 /** A copy of a sample with 16 bytes flipped at `offset(tables)`. */
 function corrupt(name: string, offset: (t: ReturnType<typeof tables>) => number): string {
@@ -438,7 +459,7 @@ test("undecoded-property warnings (F084): kept for compared source nodes, droppe
   const undecoded = { $unparsed: "StructProperty", bytes: 4, hash: "h" };
   const objects: UObject[] = [];
   const add = (name: string, className: string, outer: UObject | null, props: Props, classPath = `/Script/Engine.${className}`) => {
-    const o: UObject = { index: objects.length + 1, name, className, classPath, path: outer ? `${outer.path}.${name}` : name, outer, props };
+    const o: UObject = { index: objects.length + 1, name, className, classPath, path: outer ? `${outer.path}.${name}` : name, outer, props, range: { start: 0, scriptStart: 0, scriptEnd: 0, end: 0 } };
     objects.push(o);
     return o;
   };
@@ -449,7 +470,10 @@ test("undecoded-property warnings (F084): kept for compared source nodes, droppe
   const cls = add("BP_Test_C", "BlueprintGeneratedClass", null, { Extra: undecoded });
   add("ExecuteUbergraph_BP_Test", "Function", cls, { Extra: undecoded });
   add("AnimBlueprintExtension_PropertyAccess_0", "AnimBlueprintExtension_PropertyAccess", bp, { Extra: undecoded }, "/Script/AnimGraph.AnimBlueprintExtension_PropertyAccess");
-  const pkg: Package = { packageName: "/Game/BP_Test", engineVersion: "5.8.4", fileVersionUE5: 1018, objects, byPath: new Map(objects.map(o => [o.path, o])) };
+  const pkg: Package = {
+    packageName: "/Game/BP_Test", engineVersion: "5.8.4", fileVersionUE5: 1018, objects, byPath: new Map(objects.map(o => [o.path, o])),
+    bytes: new Uint8Array(0), offsets: { exportOffset: 0, bulkDataStartOffset: 0, payloadTocOffset: 0 },
+  };
   const s = buildSnapshot(pkg);
   assert.deepEqual(s.warnings, [
     "BP_Test.EventGraph.K2Node_CallFunction_0: some properties not decoded",

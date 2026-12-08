@@ -213,6 +213,12 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     const runner = (() => { try { return (JSON.parse(text) as { supervisedRunner?: { name?: unknown; condition?: unknown; held?: unknown } | null }).supervisedRunner ?? null; } catch { return null; } })();
     if (runner && runner.condition === "held") io.err(`The supervised runner "${String(runner.name)}" is held and is not restarted (${String(runner.held)}). An operator must act; see docs/runner.md.`);
     else if (runner && runner.condition !== "running") io.err(`The supervised runner "${String(runner.name)}" is ${String(runner.condition)}, not running.`);
+    // ES-6: unfinished jobs left from another processor version are said plainly too.
+    const stranded = (() => { try { return (JSON.parse(text) as { otherProcessorVersionJobs?: { total?: unknown; jobs?: Array<{ leaseActive?: unknown }> } }).otherProcessorVersionJobs ?? null; } catch { return null; } })();
+    if (stranded && typeof stranded.total === "number" && stranded.total > 0) {
+      const leased = (stranded.jobs ?? []).filter(j => j.leaseActive === true).length;
+      io.err(`${stranded.total} unfinished job(s) belong to another processor version and will not be claimed${leased ? ` (${leased} still hold a valid lease: a runner of that version may be working)` : ""}. Cancel them or re-enqueue chosen revisions; see docs/operations.md.`);
+    }
     // Stage 7a: a monitored branch discovery cannot follow is said plainly too.
     type Target = { repository?: unknown; branches?: Array<{ branch?: unknown; state?: unknown; code?: unknown }> };
     const targets = (() => { try { return (JSON.parse(text) as { discovery?: { targets?: Target[] } | null }).discovery?.targets ?? []; } catch { return []; } })();

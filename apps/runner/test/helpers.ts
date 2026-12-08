@@ -13,6 +13,7 @@ import { RunnerClient } from "../src/client.ts";
 import { loadRunnerConfig, type RunnerConfig } from "../src/config.ts";
 import { Runner, type RunnerEvent, type RunnerOptions, type RunnerOutcome } from "../src/runner.ts";
 import { WorkRoot } from "../src/work-root.ts";
+import { PROCESSOR_VERSION } from "@lorehub/report-store";
 
 export const POSIX = process.platform !== "win32";
 export const FAKE_WORKER = fileURLToPath(new URL("../../cli/test/fixtures/fake-worker.ts", import.meta.url));
@@ -166,7 +167,7 @@ export class FakeApi {
 export function fakeClaim(serverKey: string, over: Record<string, unknown> = {}): object {
   return {
     job: {
-      id: "7", key: { server: serverKey, repositoryId: "01a22fa2fca773059f7dec58cbf7d177", revision: "b".repeat(64), processorVersion: "1" },
+      id: "7", key: { server: serverKey, repositoryId: "01a22fa2fca773059f7dec58cbf7d177", revision: "b".repeat(64), processorVersion: PROCESSOR_VERSION },
       repositoryName: "game", baseline: `first-parent:${"c".repeat(64)}`, limits: { wallClockMs: 600_000, maxReportBytes: 16 * 1024 * 1024 },
     },
     cycle: 1, attempt: "a".repeat(32), generation: "1".repeat(32), leaseToken: "T".repeat(43), leaseExpiresAt: Date.now() + 60_000, ...over,

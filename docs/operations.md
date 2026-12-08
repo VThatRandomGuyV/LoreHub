@@ -104,8 +104,43 @@ sudo -u <builder> npm ci && npm run web:build      # or copy a dist built elsewh
 sudo systemctl start lorehub-api lorehub-runner
 ```
 
-The API reads the web build only at start. Reports made by an older processor version stay
-served; use `lorehub-admin replace <id>` to regenerate specific ones.
+The API reads the web build only at start. When the new version keeps the processor version
+(`PROCESSOR_VERSION` in `packages/report-store/src/key.ts`), nothing else changes. When it
+changes it, follow [Upgrading the processor version](#upgrading-the-processor-version) instead.
+
+### Upgrading the processor version
+
+A report is stored under its processor version (`<version>.json`), and the API serves only its
+own version's reports. After an upgrade that changes the version, reports made by the older
+version **are not served**: the revision page shows the report as missing and says that a report
+from the older version exists (`otherProcessorVersions`). They stay on disk, untouched. Nothing
+regenerates them automatically.
+
+A job's key holds the processor version too, and a runner claims only jobs of its own version. A
+runner of another version than the API's is refused at its first claim (409
+`processor_version_mismatch`) and exits 3, so the API and its runners are upgraded together. Jobs
+left unfinished by the older version are never claimed after the upgrade: `lorehub-admin status`
+lists them (`otherProcessorVersionJobs`) and says so on stderr, and the API logs a warning at
+start.
+
+1. **Pause discovery**, with the old version still running: remove the `discovery` key from the
+   `processing` section of the configuration and restart the API. Its checkpoints stay in the
+   job store.
+2. **Drain or cancel.** Wait until `lorehub-admin status` shows no `queued`, `running` or
+   `publishing` job, or cancel the ones you do not want to wait for (`lorehub-admin cancel <id>`).
+3. **Stop** the runners and the API (`systemctl stop lorehub-runner lorehub-api`).
+4. **Back up** (`scripts/ops/backup.sh <dest>`) and **upgrade** both to the same reviewed commit,
+   as in [Deploying a new version](#deploying-a-new-version). A separate runner host is upgraded
+   now too.
+5. **Start** the API and the runners. Check `lorehub-admin status`: `processorVersion` is the new
+   one, and `otherProcessorVersionJobs.total` is 0. If it is not, no listed job may have
+   `leaseActive: true` (a runner of the old version may still be working on it); cancel the rest.
+6. **Restore discovery**: put the `discovery` key back and restart the API. Its first pass reads
+   back to the kept checkpoints, so revisions pushed meanwhile are enqueued under the new version.
+   Revisions discovery had already passed are not enqueued again.
+7. **Regenerate chosen revisions only**, by hand: `lorehub-admin enqueue <server> <repository>
+   <revision>` enqueues a job under the new version. `lorehub-admin replace <id>` does not help
+   here: it reruns that job's own key, which keeps the old version.
 
 ### Upgrading an installation from before access control
 

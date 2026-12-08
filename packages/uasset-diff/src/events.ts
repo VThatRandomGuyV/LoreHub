@@ -15,7 +15,10 @@ import type { Value } from "./uasset/props.ts";
 export type Op = "added" | "removed" | "renamed" | "changed" | "rewired";
 export type Kind =
   | "asset" | "blackboard" | "key" | "blueprint" | "interface" | "variable" | "component"
-  | "graph" | "node" | "pin" | "link" | "default" | "property" | "object";
+  | "graph" | "node" | "pin" | "link" | "default" | "property" | "object" | "package";
+
+/** Data compared only as bytes: its size and a hash (generic comparison, generic.ts). */
+export type Opaque = { bytes: number; hash: string };
 
 /** The entity a pin or property belongs to. */
 export interface Owner { kind: Kind; id?: string; name: string }
@@ -59,7 +62,7 @@ export interface RenameEvent extends Base {
 /** A named field of a matched entity changed. */
 export interface FieldEvent extends Base {
   op: "changed";
-  kind: "asset" | "blackboard" | "key" | "blueprint" | "variable" | "component" | "node";
+  kind: "asset" | "blackboard" | "key" | "blueprint" | "variable" | "component" | "node" | "object";
   /** e.g. "type", "class", "parent class", "default", "title", "enabled", "comment". */
   field: string;
   before: unknown;
@@ -96,6 +99,23 @@ export interface PropertyEvent extends Base {
    * Absent: a property declared by a parent class; an unsaved side holds the parent class value.
    */
   variable?: "added" | "removed" | "own" | "unknown";
+  /**
+   * Generic comparison only: the side named by `inherited` did not save the property, and its
+   * value there (the class default) is unknown. Never inferred, not even for a bool.
+   */
+  unsaved?: "unknown";
+}
+
+/**
+ * Generic comparison: a region of the package outside its exports (uasset/layout.ts) differs.
+ * Its bytes are not decoded; `name` says what the region is, and what it is not.
+ */
+export interface PackageDataEvent extends Base {
+  op: "added" | "removed" | "changed";
+  kind: "package";
+  region: "after-exports" | "trailer" | "gap";
+  before?: Opaque;
+  after?: Opaque;
 }
 
 export interface PinEvent extends Base {
@@ -122,7 +142,7 @@ export interface LinkEvent extends Base {
   before?: Endpoint;
 }
 
-export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | PropertyEvent | PinEvent | LinkEvent;
+export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | PropertyEvent | PinEvent | LinkEvent | PackageDataEvent;
 
 /** An event with its text rendering, as the CLI's JSON output carries it. */
 export type Change = ChangeEvent & { text: string };

@@ -190,6 +190,10 @@ test("claim answers: 401 and 426 stop the runner (exit 3); 429 waits for Retry-A
     const outcome = await r.done;
     assert.equal(outcome.code, code, outcome.reason);
   }
+  // ES-6: an API of another processor version refuses the claim; the runner stops instead of polling.
+  const mismatch = await (await setup(t, { claim: [{ status: 409, body: { code: "processor_version_mismatch" } }] })).r.done;
+  assert.equal(mismatch.code, 3, mismatch.reason);
+  assert.match(mismatch.reason ?? "", /another processor version/);
   const { api, r } = await setup(t, { claim: [{ status: 429, body: { code: "claim_waiting" }, headers: { "retry-after": "1" } }, { status: 200, body: { job: { id: "x" } } }, IDLE] });
   await new Promise(res => setTimeout(res, 2600));
   const claims = api.callsOf("claim");
