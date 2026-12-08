@@ -5,7 +5,7 @@
  */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import type { ReportFile, SemanticEvent } from "@lorehub/api-types";
-import { graphsNotSent, groupEvents, groupWarnings, INITIAL_EVENTS, opMarker, plural, PREVIEW_EVENTS, type Outcome, type Tone } from "../lib/report.ts";
+import { eventCountsNotice, graphsNotSent, groupEvents, groupWarnings, INITIAL_EVENTS, opMarker, plural, PREVIEW_EVENTS, type Outcome, type Tone } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 
 const linkButton = "rounded text-link hover:underline";
@@ -83,6 +83,7 @@ export function FileChanges({ file, label }: { file: ReportFile; label: string }
   const shown = all ? s.events.length : Math.min(PREVIEW_EVENTS, s.events.length);
   const groups = useMemo(() => groupEvents(s, shown), [s, shown]);
   const graphsLeftOut = useMemo(() => graphsNotSent(s), [s]);
+  const notice = eventCountsNotice(s);
   return (
     <div id={panel} className="text-[13px]">
       {s.events.length === 0 && s.summary.length > 0 && (
@@ -106,9 +107,9 @@ export function FileChanges({ file, label }: { file: ReportFile; label: string }
           {all ? "Show fewer changes" : `Show all ${plural(s.events.length, "change")}`}<span className="sr-only"> of {label}</span>
         </button>
       )}
-      {s.eventsShown < s.eventCount && (
+      {notice !== null && (
         <p className="border-t border-line px-4 py-2 text-chg">
-          The page received {s.eventsShown} of {s.eventCount} events; the stored report has {s.eventCount}.
+          {notice}
           {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
         </p>
       )}

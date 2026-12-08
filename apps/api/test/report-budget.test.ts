@@ -98,6 +98,26 @@ describe("criterion 18: response budget", () => {
     assert.equal(found.state === "invalid" && found.reason, "too_large_to_show");
   });
 
+  test("F092: changes the differ found but did not store are counted apart from stored and shown, under any budget", () => {
+    // As the Niagara pilot file: 11,669 found, 1,000 stored (MAX_GENERIC_EVENTS), the rest counted.
+    const stored = envelope([diffed("Niagara.uasset", Array.from({ length: 1000 }, (_, n) => event(n)), "partial", { omittedChanges: 10_669 })]);
+    const counts = (budget: number, maxEventsPerFile = 1000) => {
+      const body = projectReport(stored, [], { ...LIMITS, maxResponseBytes: budget, maxEventsPerFile })!;
+      assert.ok(body.length <= budget);
+      const s = available(JSON.parse(body.toString()) as ReportLookup).files[0]!.semantic!;
+      return [s.eventCount, s.eventsNotStored, s.eventsShown];
+    };
+    assert.deepEqual(counts(LIMITS.maxResponseBytes), [1000, 10_669, 1000], "found = 11,669; stored = 1,000; shown = 1,000");
+    assert.deepEqual(counts(LIMITS.maxResponseBytes, 300), [1000, 10_669, 300], "fewer shown: the other counts stay");
+    // The count is identity: a budget too small for any event still carries it.
+    const identity = projectReport(stored, [], { ...LIMITS, maxEventsPerFile: 0 })!.length;
+    assert.deepEqual(counts(identity * 2, 1000)[1], 10_669);
+    // A report from before the field (or a handler that stored everything) says 0.
+    const plain = envelope([diffed("a.uasset", [event(1)])]);
+    const s = available(JSON.parse(projectReport(plain, [], LIMITS)!.toString()) as ReportLookup).files[0]!.semantic!;
+    assert.equal(s.eventsNotStored, 0);
+  });
+
   test("graph ids count as identity: many of them are refused rather than dropped", () => {
     const stored = envelope([diffed("a.uasset", Array.from({ length: 300 }, (_, n) => event(n, { graph: { id: `${n}`.padEnd(128, "g"), name: "G" } })))]);
     assert.equal(projectReport(stored, [], { ...LIMITS, maxResponseBytes: 64 * 1024 }), null);

@@ -10,7 +10,7 @@ export const event = (n: number, extra: Partial<SemanticEvent> = {}): SemanticEv
 export function semantic(extra: Partial<SemanticDiff> = {}): SemanticDiff {
   const events = extra.events ?? [];
   return {
-    status: "ok", assetClass: "Blueprint", summary: [], warnings: [], events, eventCount: events.length, eventsShown: events.length,
+    status: "ok", assetClass: "Blueprint", summary: [], warnings: [], events, eventCount: events.length, eventsShown: events.length, eventsNotStored: 0,
     graphIds: [...new Set(events.flatMap(e => (e.graph ? [e.graph.id] : [])))], identical: false, ...extra,
   };
 }

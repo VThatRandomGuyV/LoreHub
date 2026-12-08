@@ -98,7 +98,7 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 **Claim answers:**
 - 204: claim again.
 - 429: wait `Retry-After`.
-- 401 (revoked or wrong token), 426 (another protocol) and 409 `processor_version_mismatch` (the API runs another processor version; [operations.md](operations.md#upgrading-the-processor-version)): exit 3.
+- 401 (revoked or wrong token), 426 (another protocol) and 409 `processor_version_mismatch` (the API runs another processor version; since processor version 2, so a version-1 runner retries it instead; [operations.md](operations.md#upgrading-the-processor-version)): exit 3.
 - No answer or 5xx: back off (1 s doubling, up to 30 s).
 - A malformed claim answer: logged and ignored. Its lease expires on the API's side.
 

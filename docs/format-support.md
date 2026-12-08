@@ -131,10 +131,10 @@ each side's byte count per domain; the domains sum to the file size.
 
 | Domain | Bytes | Compared as | Reported as |
 |---|---|---|---|
-| Header | From the start to the first export: summary, name, import and export tables, thumbnails, asset registry data | Not compared (only `identical`) | — |
+| Header | From the start to the summary's `TotalHeaderSize`: summary, name, import and export tables, thumbnails, asset registry data | Not compared (only `identical`) | — |
 | Objects | Each export, by full object path, with its class | Added, removed, class changed | `Object added: …`, `Object removed: …`, `class A → B` |
 | Tagged properties | Each export's properties | Decoded values, as the Blueprint catch-all does. A value the decoder can't read keeps its byte hash. | `P a → b`, `P changed (undecoded value)` |
-| Large arrays | An array of more than 128 elements (`LARGE_ARRAY`) | Its length and the hash of its value, as one value | `P changed (N → M elements; compared as a whole)` |
+| Large arrays | An array of more than 128 elements (`LARGE_ARRAY`) | Its length and the hash of its value, as one value. Undecoded values inside it still count as undecoded (coverage, warning, `partial`), and the kept value records how many. | `P changed (N → M elements; compared as a whole)` |
 | Native data | Each export's bytes before and after its properties (`SerialOffset` to `ScriptSerializationStartOffset`, `ScriptSerializationEndOffset` to the end) | SHA-256 hash and length | `native data changed, not decoded (a → b)` |
 | An object whose properties fail to decode | Its whole range | SHA-256 hash and length | `changed, compared as bytes because its properties could not be decoded` |
 | After the exports | From the last export to `PayloadTocOffset` (inline bulk data, if any) | SHA-256 hash and length | `Package data changed, not decoded: package data after the exports …` |
@@ -142,14 +142,21 @@ each side's byte count per domain; the domains sum to the file size.
 | Gaps | Bytes between exports that no export claims | SHA-256 hash and length | `Package data changed, not decoded: bytes between exports …` |
 | Sidecar files (`.ubulk`, `.uptnl`) | Not part of this file | They are separate paths in the commit, each with its own outcome | — |
 
-The ranges are checked before anything is compared. An export range outside the file, property
-offsets outside their export, an export inside the header, or two exports that overlap make the
-result `error` ("package byte layout is not valid"). A hashed region is never called complete
-bulk-data coverage: it is only "data LoreHub does not decode".
+The ranges are checked before anything is compared. A header size (`TotalHeaderSize`) that is
+negative, past the end of the file or before the export table, an export range outside the file,
+property offsets outside their export, an export that starts inside the header, or two exports
+that overlap make the result `error` ("package byte layout is not valid"). A hashed region is
+never called complete bulk-data coverage: it is only "data LoreHub does not decode".
 
-Measured on the 461 `.uasset` files of the pilot working copy (UE 5.8): no gaps or overlaps;
-thumbnails and the asset registry data are in the header; the region after the exports holds 4
-bytes; texture and mesh payloads are in the trailer.
+The property reader is bounded too. A tag with a negative size, a value that would run past the
+end of the properties, or a list whose end lies past it is not a property list: that object is
+compared as its bytes (`partial`). An object whose reader stopped outside its declared property
+range is treated the same way. So no byte is counted twice and no domain is negative.
+
+Measured on the 461 `.uasset` files of the pilot working copy (UE 5.8): every first export starts
+exactly at `TotalHeaderSize`; no gaps or overlaps; every property reader stopped inside its
+range; thumbnails and the asset registry data are in the header; the region after the exports
+holds 4 bytes; texture and mesh payloads are in the trailer.
 
 ### Identity
 
@@ -185,8 +192,11 @@ In this order:
    - a value is not decoded (compared as its hash), on either side, even if equal;
    - data LoreHub does not decode (native data, package data, an object compared as bytes)
      changed;
-   - more than 1,000 changes (`MAX_GENERIC_EVENTS`): the first 1,000 are listed, package data
-     changes always among them, and `omittedChanges` counts the rest;
+   - more than 1,000 changes (`MAX_GENERIC_EVENTS`): the first 1,000 are stored, package data
+     changes always among them, and `omittedChanges` counts the rest. The report API carries that
+     count (`eventsNotStored`) and the revision page says how many changes were found, stored and
+     received. The cap bounds the number of events, not their bytes: the worker's and the stored
+     report's own limits still apply;
    - the class is not on the verified list.
 4. **`ok`:** only for a verified class, with every property decoded and every hashed region
    unchanged. Header bytes may differ (the summary, the tables and the thumbnail change on every
@@ -216,13 +226,22 @@ stayed in a scratch directory and are not committed.
 
 **Candidate exclusions, not applied:** `LightingGuid` (MIC, Texture2D, Material),
 `ParameterStateId` (MIC) and `StateId` (Material) change on every save; they look like derived
-data. An exclusion needs the owner's approval and is then listed here per class, and each result
-counts the excluded properties in a warning. `InputAction` and `InputMappingContext` meet the
-evidence rule (one edit, one event; resave byte-identical) and are proposed for the verified list.
+data. No exclusion is applied: one needs the owner's approval and is then listed here per class,
+and each result counts the excluded properties in a warning.
 
-Not shown with an editor pair: a texture whose pixels alone change (covered by a synthetic test:
-a trailer change is `partial` with "Package data changed, not decoded"), an added anim notify,
-and the other 14 classes of the pilot.
+**What this evidence does not show.** It does not meet the proposal's §2.7 criteria in full, and
+no class is verified on it:
+
+- The "resave" pairs are resaves after a reverted edit, not untouched resaves.
+- Four of the seven edit pairs carry other events besides the edit (the GUIDs above; native data
+  for `StaticMesh`; an undecoded `Source.LayerFormat` for `Texture2D`).
+- A texture whose pixels alone change was not produced in the editor. Only a synthetic test
+  covers it (a trailer change is `partial` with "Package data changed, not decoded").
+- No anim notify was added (the `AnimSequence` edit is its rate scale), and the other 14 classes
+  of the pilot have no editor pair.
+
+`InputAction` and `InputMappingContext` come closest (one edit, one event; the reverted-edit
+resave byte-identical). Whether that is enough to verify them is the owner's decision.
 
 ### Pilot coverage
 

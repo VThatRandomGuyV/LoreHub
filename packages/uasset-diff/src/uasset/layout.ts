@@ -18,8 +18,9 @@
  * backend the trailer only references); none of that is in these regions, so nothing here
  * claims to cover a file's bulk data.
  *
- * The layout is rejected, never guessed, when an export's range is outside the file, its
- * script offsets fall outside its range, or two exports overlap. Bytes between exports (a gap)
+ * The layout is rejected, never guessed, when the summary's header size is not inside the file
+ * (or ends before the export table starts), an export's range is outside the file or starts
+ * inside the header, its script offsets fall outside its range, or two exports overlap. Bytes between exports (a gap)
  * are kept as their own region: nothing claims them.
  */
 import type { Package } from "./package.ts";
@@ -53,15 +54,21 @@ export function packageLayout(pkg: Pick<Package, "objects" | "bytes" | "offsets"
       problems.push(`export ${o.index} has property offsets outside its byte range`);
     }
   }
+  // The header ends where the summary says (TotalHeaderSize), not where the export table
+  // starts: the table is inside the header (F090).
+  const headerEnd = pkg.offsets.totalHeaderSize;
+  if (!ok(headerEnd) || headerEnd > size || headerEnd < pkg.offsets.exportOffset) problems.push("the package header size is not valid");
   if (problems.length) return { problems, regions: [] };
 
   // Empty exports take no bytes and so cannot overlap anything.
   const ranges = pkg.objects.map(o => o.range).filter(r => r.end > r.start).sort((a, b) => a.start - b.start);
   const first = ranges.length ? ranges[0]!.start : size;
-  if (ranges.length && first < pkg.offsets.exportOffset) problems.push("an export starts inside the package header");
+  if (ranges.length && first < headerEnd) problems.push("an export starts inside the package header");
   const regions: Region[] = [];
-  if (first > 0) regions.push({ kind: "header", start: 0, end: first });
-  let at = first;
+  // The header is what the summary says it is; bytes between it and the first export are a gap.
+  const head = ranges.length ? headerEnd : size;
+  if (head > 0) regions.push({ kind: "header", start: 0, end: head });
+  let at = head;
   for (const r of ranges) {
     if (r.start < at) { problems.push("two exports overlap"); break; }
     if (r.start > at) regions.push({ kind: "gap", start: at, end: r.start });

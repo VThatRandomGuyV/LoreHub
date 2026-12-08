@@ -107,7 +107,23 @@ export type Tone = "changes" | "none" | "partial" | "not-compared" | "failed" | 
 
 export interface Outcome { tone: Tone; text: string }
 
-const count = (s: SemanticDiff) => plural(s.eventCount, "change");
+/** Changes the reader found: those stored plus those its own limit left out (F092). */
+export const changesFound = (s: SemanticDiff) => s.eventCount + s.eventsNotStored;
+const count = (s: SemanticDiff) => plural(changesFound(s), "change");
+
+/**
+ * What a file's change list leaves out, or null when it is complete. Says the three counts
+ * apart: changes found by the reader, kept in the stored report, and received by this page.
+ */
+export function eventCountsNotice(s: SemanticDiff): string | null {
+  const found = changesFound(s);
+  if (s.eventsNotStored > 0) {
+    const received = s.eventsShown < s.eventCount ? `; this page received ${s.eventsShown.toLocaleString("en-US")} of them` : "";
+    return `The reader found ${plural(found, "change")} and the stored report keeps only the first ${s.eventCount.toLocaleString("en-US")}${received}. The rest are not listed anywhere.`;
+  }
+  if (s.eventsShown < s.eventCount) return `The page received ${s.eventsShown} of ${s.eventCount} events; the stored report has ${s.eventCount}.`;
+  return null;
+}
 
 function diffedOutcome(semantic: SemanticDiff): Outcome {
   if (semantic.status === "partial") return { tone: "partial", text: `${count(semantic)} · incomplete` };
@@ -323,7 +339,7 @@ export function usedChanges(r: Extract<Reconciled, { state: "available" }>, chan
   let events = 0, files = 0;
   for (const c of changes) {
     const e = r.entry(c);
-    const n = e.state === "matched" ? e.file.semantic?.eventCount ?? 0 : 0;
+    const n = e.state === "matched" && e.file.semantic ? changesFound(e.file.semantic) : 0;
     events += n;
     if (n > 0) files++;
   }

@@ -472,7 +472,7 @@ test("undecoded-property warnings (F084): kept for compared source nodes, droppe
   add("AnimBlueprintExtension_PropertyAccess_0", "AnimBlueprintExtension_PropertyAccess", bp, { Extra: undecoded }, "/Script/AnimGraph.AnimBlueprintExtension_PropertyAccess");
   const pkg: Package = {
     packageName: "/Game/BP_Test", engineVersion: "5.8.4", fileVersionUE5: 1018, objects, byPath: new Map(objects.map(o => [o.path, o])),
-    bytes: new Uint8Array(0), offsets: { exportOffset: 0, bulkDataStartOffset: 0, payloadTocOffset: 0 },
+    bytes: new Uint8Array(0), offsets: { exportOffset: 0, bulkDataStartOffset: 0, payloadTocOffset: 0, totalHeaderSize: 0 },
   };
   const s = buildSnapshot(pkg);
   assert.deepEqual(s.warnings, [

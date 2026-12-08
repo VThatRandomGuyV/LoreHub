@@ -94,6 +94,7 @@ export interface PackageFileSummaryData {
   preloadDepOffset: number;
   payloadTocOffset: number;
   dataResourceOffset: number;
+  totalHeaderSize: number; // LoreHub patch: kept (where the header ends)
 }
 
 // ── Parser ────────────────────────────────────────────────────────────────────
@@ -128,9 +129,10 @@ export function parsePackageFileSummary(r: BinaryReader): PackageFileSummaryData
 
   // SavedHash (FIoHash = 20 bytes) + TotalHeaderSize come BEFORE custom versions
   // when fileVersionUE5 >= PACKAGE_SAVED_HASH (1016).
+  let totalHeaderSize = -1; // LoreHub patch: kept
   if (fileVersionUE5 >= UE5_PACKAGE_SAVED_HASH) {
     r.readBytes(20, "Saved Hash (FIoHash)");
-    r.readInt32("Total Header Size");
+    totalHeaderSize = r.readInt32("Total Header Size");
   }
 
   // Custom versions — present when legacyFileVersion <= -2.
@@ -158,7 +160,7 @@ export function parsePackageFileSummary(r: BinaryReader): PackageFileSummaryData
 
   // TotalHeaderSize comes AFTER custom versions when fileVersionUE5 < PACKAGE_SAVED_HASH.
   if (fileVersionUE5 < UE5_PACKAGE_SAVED_HASH) {
-    r.readInt32("Total Header Size");
+    totalHeaderSize = r.readInt32("Total Header Size");
   }
 
   const packageName  = r.readFString("Package Name");
@@ -374,5 +376,6 @@ export function parsePackageFileSummary(r: BinaryReader): PackageFileSummaryData
     preloadDepOffset,
     payloadTocOffset,
     dataResourceOffset,
+    totalHeaderSize,
   };
 }

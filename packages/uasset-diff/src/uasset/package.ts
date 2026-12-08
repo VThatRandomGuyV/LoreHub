@@ -49,7 +49,7 @@ export interface Package {
   /** The package's bytes, for comparisons that hash regions the decoder does not read (generic.ts). */
   bytes: Uint8Array;
   /** Summary offsets the byte layout check uses (layout.ts). */
-  offsets: { exportOffset: number; bulkDataStartOffset: number; payloadTocOffset: number };
+  offsets: { exportOffset: number; bulkDataStartOffset: number; payloadTocOffset: number; totalHeaderSize: number };
 }
 
 /**
@@ -209,6 +209,7 @@ export function loadPackage(bytes: Uint8Array): Package {
       exportOffset: header.exportOffset,
       bulkDataStartOffset: Number(header.bulkDataStartOffset),
       payloadTocOffset: Number(header.payloadTocOffset),
+      totalHeaderSize: header.totalHeaderSize,
     },
   };
 }

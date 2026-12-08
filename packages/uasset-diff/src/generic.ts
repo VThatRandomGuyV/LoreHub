@@ -78,8 +78,11 @@ function keyed(v: Value, key: (entry: Value) => string | null): Value {
   return Object.fromEntries(v.map((e, i) => [`[${keys[i]}]`, e]));
 }
 
-/** A large array as the comparison keeps it. */
-export interface LargeArray { $array: number; hash: string; [key: string]: Value }
+/**
+ * A large array as the comparison keeps it. `undecoded` counts the values inside it the decoder
+ * could not read (kept as hashes): collapsing the array must not hide them (F091).
+ */
+export interface LargeArray { $array: number; hash: string; undecoded?: number; [key: string]: Value | undefined }
 
 export interface GenericObject {
   path: string;
@@ -140,18 +143,38 @@ const isObj = (v: unknown): v is Record<string, Value> => !!v && typeof v === "o
 export const isLargeArray = (v: unknown): v is LargeArray => isObj(v) && typeof v.$array === "number" && typeof v.hash === "string";
 const isUnparsed = (v: unknown): v is { $unparsed: string; bytes: number; hash: string } => isObj(v) && "$unparsed" in v;
 
-/** Replaces large arrays, counting them; sums the bytes of undecoded values. */
-function prepare(v: Value, stats: { large: number; undecoded: number }): Value {
+interface PrepareStats {
+  /** Large arrays replaced by their hash. */
+  large: number;
+  /** Bytes of undecoded values, including those inside large arrays. */
+  undecoded: number;
+  /** How many undecoded values, including those inside large arrays. */
+  undecodedValues: number;
+}
+const newStats = (): PrepareStats => ({ large: 0, undecoded: 0, undecodedValues: 0 });
+
+/**
+ * Replaces large arrays, counting them; counts undecoded values and their bytes. A large array
+ * is walked before it is replaced, so the undecoded values inside it still count (F091), and
+ * the replacement records how many there were.
+ */
+function prepare(v: Value, stats: PrepareStats): Value {
   if (Array.isArray(v)) {
     if (v.length > LARGE_ARRAY) {
       stats.large++;
+      const inner = newStats();
+      for (const x of v) prepare(x, inner);
+      stats.large += inner.large;
+      stats.undecoded += inner.undecoded;
+      stats.undecodedValues += inner.undecodedValues;
       const json = JSON.stringify(v);
-      return { $array: v.length, hash: hash(new TextEncoder().encode(json)) };
+      return { $array: v.length, hash: hash(new TextEncoder().encode(json)), ...(inner.undecodedValues > 0 && { undecoded: inner.undecodedValues }) };
     }
     return v.map(x => prepare(x, stats));
   }
   if (isUnparsed(v)) {
     stats.undecoded += typeof v.bytes === "number" ? v.bytes : 0;
+    stats.undecodedValues++;
     return v;
   }
   if (isObj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, prepare(x, stats)]));
@@ -184,25 +207,28 @@ export function buildGeneric(pkg: Package, asset: UObject | undefined): GenericS
     const { start, scriptStart, scriptEnd, end } = o.range;
     const base = { path: o.path, class: o.className, classPath: o.classPath };
     const hasScript = scriptEnd > scriptStart;
-    if (hasScript && o.propsEnd === undefined) {
+    // F090: the reader must have stopped inside the properties' declared range. A position
+    // outside it means the bytes were not what they claimed to be: compare the export as bytes.
+    const consumedOutside = hasScript && o.propsEnd !== undefined && !(o.propsEnd >= scriptStart && o.propsEnd <= scriptEnd);
+    if (hasScript && (o.propsEnd === undefined || consumedOutside)) {
       // The tagged properties failed: the whole export is compared as bytes only.
       coverage.failedObjects++;
       coverage.undecodedProperties += scriptEnd - scriptStart;
       coverage.native += (scriptStart - start) + (end - scriptEnd);
       snap.objects.push({
-        ...base, error: o.error ?? "properties not decoded",
+        ...base, error: consumedOutside ? "the properties were read past their byte range" : o.error ?? "properties not decoded",
         native: opaque(slice(start, scriptStart), slice(scriptEnd, end)), raw: opaque(slice(start, end)),
       });
       continue;
     }
     // Native data: everything in the export outside the bytes the property reader consumed.
     const propsEnd = hasScript ? o.propsEnd! : scriptStart;
-    const stats = { large: 0, undecoded: 0 };
+    const stats = newStats();
     const keys = KEYED_ARRAYS[o.classPath] ?? {};
     const byIndex: Props = {};
     const own = Object.fromEntries(Object.entries(o.props).map(([k, v]) => {
       const kv = keys[k] ? keyed(v, keys[k]) : v;
-      if (kv !== v) byIndex[k] = prepare(v, { large: 0, undecoded: 0 });
+      if (kv !== v) byIndex[k] = prepare(v, newStats());
       return [k, kv];
     }));
     const props = prepare(own, stats) as Props;
@@ -213,7 +239,7 @@ export function buildGeneric(pkg: Package, asset: UObject | undefined): GenericS
     snap.objects.push({
       ...base, props, native: opaque(slice(start, scriptStart), slice(propsEnd, end)), raw: opaque(slice(start, end)),
       ...(Object.keys(byIndex).length && { byIndex }),
-      ...(JSON.stringify(props).includes('"$unparsed"') && { undecoded: true }),
+      ...(stats.undecodedValues > 0 && { undecoded: true }),
     });
   }
   return snap;

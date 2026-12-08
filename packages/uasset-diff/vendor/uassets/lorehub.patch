@@ -75,6 +75,45 @@ diff -ru a/src/parser/parser.ts b/src/parser/parser.ts
  // ── Main parser ───────────────────────────────────────────────────────────────
  
  export function parseUAsset(buffer: ArrayBuffer): ParseResult {
+diff -ru a/src/parser/summary.ts b/src/parser/summary.ts
+--- a/src/parser/summary.ts	2026-12-07 22:41:36.953424100 -0500
++++ b/src/parser/summary.ts	2026-12-07 22:41:36.971388500 -0500
+@@ -94,6 +94,7 @@
+   preloadDepOffset: number;
+   payloadTocOffset: number;
+   dataResourceOffset: number;
++  totalHeaderSize: number; // LoreHub patch: kept (where the header ends)
+ }
+ 
+ // ── Parser ────────────────────────────────────────────────────────────────────
+@@ -128,9 +129,10 @@
+ 
+   // SavedHash (FIoHash = 20 bytes) + TotalHeaderSize come BEFORE custom versions
+   // when fileVersionUE5 >= PACKAGE_SAVED_HASH (1016).
++  let totalHeaderSize = -1; // LoreHub patch: kept
+   if (fileVersionUE5 >= UE5_PACKAGE_SAVED_HASH) {
+     r.readBytes(20, "Saved Hash (FIoHash)");
+-    r.readInt32("Total Header Size");
++    totalHeaderSize = r.readInt32("Total Header Size");
+   }
+ 
+   // Custom versions — present when legacyFileVersion <= -2.
+@@ -158,7 +160,7 @@
+ 
+   // TotalHeaderSize comes AFTER custom versions when fileVersionUE5 < PACKAGE_SAVED_HASH.
+   if (fileVersionUE5 < UE5_PACKAGE_SAVED_HASH) {
+-    r.readInt32("Total Header Size");
++    totalHeaderSize = r.readInt32("Total Header Size");
+   }
+ 
+   const packageName  = r.readFString("Package Name");
+@@ -374,5 +376,6 @@
+     preloadDepOffset,
+     payloadTocOffset,
+     dataResourceOffset,
++    totalHeaderSize,
+   };
+ }
 diff -ru a/src/parser/types.ts b/src/parser/types.ts
 --- a/src/parser/types.ts	2026-11-29 18:05:25.278816200 -0500
 +++ b/src/parser/types.ts	2026-11-29 18:05:25.446262500 -0500

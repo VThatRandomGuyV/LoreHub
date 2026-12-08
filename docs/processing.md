@@ -175,7 +175,7 @@ Only then do the browser, runner and admin listeners open, in that order. `stop(
 
 | Endpoint | Body | Answers |
 |---|---|---|
-| `POST /runner/v1/claim` | `{ protocol: 1, processorVersion, handlers, servers }` | 200 with the job; 204 after a long poll (25 s) with nothing claimable; 429 `claim_waiting` if this runner already has a claim waiting (A35.8); 401 if the runner was revoked while its claim waited (F056); 409 `processor_version_mismatch` if `processorVersion` is not the API's (ES-6: jobs are claimed by their own version only, so such a runner would otherwise wait forever; [operations.md](operations.md#upgrading-the-processor-version)) |
+| `POST /runner/v1/claim` | `{ protocol: 1, processorVersion, handlers, servers }` | 200 with the job; 204 after a long poll (25 s) with nothing claimable; 429 `claim_waiting` if this runner already has a claim waiting (A35.8); 401 if the runner was revoked while its claim waited (F056); 409 `processor_version_mismatch` if `processorVersion` is not the API's (ES-6: jobs are claimed by their own version only, so such a runner would otherwise wait forever. Since processor version 2; a version-1 runner does not know this answer and keeps retrying, and a version-1 API never sends it: stop old runners by hand, [operations.md](operations.md#upgrading-the-processor-version)) |
 | `POST /runner/v1/jobs/:id/heartbeat` | `{ leaseToken, progress? }` (progress ≤ 2 KiB; stage 5 below) | 200 `{ leaseExpiresAt }` or `{ state: "publishing" }`; 409 `stale`; 410 `cancelled` |
 | `POST /runner/v1/jobs/:id/failure` | `{ leaseToken, code }` | as the lifecycle's failure rows |
 | `POST /runner/v1/jobs/:id/result` | the stored-report envelope, `application/octet-stream` | see below |

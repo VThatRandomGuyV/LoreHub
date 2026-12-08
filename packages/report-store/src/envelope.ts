@@ -262,6 +262,8 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   const result = output.result;
   if (!isObj(result) || result.status !== output.status || !Array.isArray(result.changes)) return false;
   if (!isOptional(result.identical, "boolean")) return false;
+  // Changes the differ found but did not keep (its own per-file limit): a count, when said.
+  if (result.omittedChanges !== undefined && !(Number.isSafeInteger(result.omittedChanges) && (result.omittedChanges as number) >= 0)) return false;
   const isSide = (v: unknown) => v === undefined || v === null || (isObj(v) && isOptional(v.class, "string"));
   if (!isSide(result.before) || !isSide(result.after)) return false;
   return result.changes.every(e => isObj(e)

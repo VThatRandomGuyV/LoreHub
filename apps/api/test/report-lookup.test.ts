@@ -57,7 +57,7 @@ describe("criterion 14: missing and available", () => {
     const { lookup, publish } = setup(t);
     await publish(envelope(everyOutcome(), { report: report(everyOutcome(), { warnings: ["a merge revision"] }) }));
     const semantic = (over: object) => ({
-      status: "ok", assetClass: "Blueprint", summary: [], warnings: [], events: [], eventCount: 0, eventsShown: 0, graphIds: [], identical: false, ...over,
+      status: "ok", assetClass: "Blueprint", summary: [], warnings: [], events: [], eventCount: 0, eventsShown: 0, eventsNotStored: 0, graphIds: [], identical: false, ...over,
     });
     const file = (path: string, processing: string, code: string | null, over: object = {}) =>
       ({ path, kind: "modified", contentChanged: true, processing, code, handler: "uasset-diff", semantic: null, ...over });
@@ -114,7 +114,7 @@ describe("criterion 14: missing and available", () => {
     other.processing = { status: "diffed", handler: "other", output: { status: "ok", summary: ["s"], warnings: ["w"], result: { anything: ["raw"] } } };
     await publish(envelope([other], { generation: gen(2) }));
     assert.deepEqual(available(await lookup()).files[0]!.semantic,
-      { status: "ok", assetClass: null, summary: ["s"], warnings: ["w"], events: [], eventCount: 0, eventsShown: 0, graphIds: [], identical: null });
+      { status: "ok", assetClass: null, summary: ["s"], warnings: ["w"], events: [], eventCount: 0, eventsShown: 0, eventsNotStored: 0, graphIds: [], identical: null });
   });
 });
 

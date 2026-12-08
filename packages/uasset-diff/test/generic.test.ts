@@ -5,12 +5,15 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareSnapshots, formatText, type DiffOptions } from "../src/files.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { compareSnapshots, diffBytes, formatText, type DiffOptions } from "../src/files.ts";
 import { buildSnapshot } from "../src/snapshot.ts";
 import { LARGE_ARRAY, MAX_GENERIC_EVENTS } from "../src/generic.ts";
 import { packageLayout } from "../src/uasset/layout.ts";
-import type { Package, UObject } from "../src/uasset/package.ts";
-import type { Props } from "../src/uasset/props.ts";
+import { loadPackage, type Package, type UObject } from "../src/uasset/package.ts";
+import { readTaggedProps, type DecodeContext, type Props, type Value } from "../src/uasset/props.ts";
+import { Cursor } from "../src/uasset/cursor.ts";
 
 interface Spec {
   /** Path inside the package, e.g. "MI_Rock" or "MI_Rock.Sub". The first is the asset. */
@@ -58,7 +61,7 @@ function pkg(specs: Spec[], layout: Layout = {}): Package {
   return {
     packageName: `/Game/${asset}`, engineVersion: "5.8.4", fileVersionUE5: 1018, objects,
     byPath: new Map(objects.map(o => [o.path, o])), bytes: Uint8Array.from(parts),
-    offsets: { exportOffset: 16, bulkDataStartOffset: toc - 4, payloadTocOffset: toc },
+    offsets: { exportOffset: 16, bulkDataStartOffset: toc - 4, payloadTocOffset: toc, totalHeaderSize: layout.header ?? 32 },
   };
 }
 
@@ -200,6 +203,21 @@ test("generic: a large array is compared as a whole: one event with its lengths"
   assert.deepEqual(crossing.kind === "property" && crossing.before, { $array: LARGE_ARRAY });
 });
 
+test("generic (F091): undecoded values inside an unchanged large array still count: coverage, warning, partial even when verified", () => {
+  const undecoded = (i: number) => ({ $unparsed: "StructProperty", bytes: 5, hash: `h${i}` });
+  const big = Array.from({ length: LARGE_ARRAY + 1 }, (_, i) => (i % 2 ? { Key: i } as Value : { Key: i, Curve: undecoded(i) }));
+  const a = pkg([{ path: MI, props: { Keys: big }, script: 2000 }]);
+  const r = compare(a, a, verified);
+  assert.equal(r.status, "partial", "a verified class is not ok while values inside a hashed array were never decoded");
+  assert.deepEqual(r.partialReasons, ["values in 1 object not decoded, compared as bytes"]);
+  assert.ok(r.warnings.some(w => /MI_Rock: some properties not decoded/.test(w)), r.warnings.join(" | "));
+  const n = Math.ceil((LARGE_ARRAY + 1) / 2);
+  assert.equal(r.coverage!.before.undecodedProperties, 5 * n);
+  assert.equal(r.coverage!.before.largeArrays, 1);
+  const kept = buildSnapshot(a).generic!.objects[0]!.props!.Keys;
+  assert.deepEqual(kept && typeof kept === "object" && !Array.isArray(kept) && kept.undecoded, n, "the collapsed array records its undecoded values");
+});
+
 test("generic: malformed byte ranges are an error, never guessed", () => {
   const good = pkg([{ path: MI, props: { A: 1 } }, { path: `${MI}.Sub`, props: { B: 1 } }]);
   const broken = (edit: (p: Package) => void, message: RegExp) => {
@@ -215,6 +233,27 @@ test("generic: malformed byte ranges are an error, never guessed", () => {
   broken(p => { p.objects[1]!.range.scriptEnd = p.objects[1]!.range.end + 1; }, /export 2 has property offsets outside its byte range/);
   broken(p => { p.objects[1]!.range.start -= 2; }, /two exports overlap/);
   broken(p => { p.objects[0]!.range.start = 0; }, /an export starts inside the package header/);
+  // F090: the header ends at the summary's TotalHeaderSize, not where the export table starts.
+  broken(p => { p.offsets.totalHeaderSize = p.objects[0]!.range.start + 1; }, /an export starts inside the package header/);
+  broken(p => { p.offsets.totalHeaderSize = p.offsets.exportOffset - 1; }, /the package header size is not valid/);
+  broken(p => { p.offsets.totalHeaderSize = p.bytes.byteLength + 1; }, /the package header size is not valid/);
+  broken(p => { p.offsets.totalHeaderSize = -1; }, /the package header size is not valid/);
+});
+
+test("generic (F090): a property reader that stopped outside its range makes that object bytes-only, never negative coverage", () => {
+  const p = pkg([{ path: MI, props: { A: 1 } }, { path: `${MI}.Sub`, props: { B: 1 } }]);
+  const o = p.objects[1]!;
+  o.propsEnd = o.range.scriptEnd + 3; // read into the native tail
+  const snap = buildSnapshot(p).generic!;
+  const sub = snap.objects.find(x => x.path === `${MI}.Sub`)!;
+  assert.equal(sub.error, "the properties were read past their byte range");
+  assert.equal(sub.props, undefined);
+  const c = snap.coverage;
+  for (const v of [c.header, c.properties, c.undecodedProperties, c.native, c.afterExports, c.trailer, c.gaps]) assert.ok(v >= 0);
+  assert.equal(c.header + c.properties + c.undecodedProperties + c.native + c.afterExports + c.trailer + c.gaps, c.bytes);
+  assert.equal(c.failedObjects, 1);
+  o.propsEnd = o.range.scriptStart - 1; // before its own properties
+  assert.equal(buildSnapshot(p).generic!.objects.find(x => x.path === `${MI}.Sub`)!.error, "the properties were read past their byte range");
 });
 
 test("generic: bytes between exports belong to nothing: kept as a hash and partial", () => {
@@ -281,4 +320,67 @@ test("generic: a result is bounded: at most MAX_GENERIC_EVENTS events, package d
   assert.ok(r.changes.some(c => c.kind === "package"));
   assert.equal(r.status, "partial");
   assert.ok(r.partialReasons!.includes(`${MAX_GENERIC_EVENTS + 51} changes found, only the first ${MAX_GENERIC_EVENTS} listed`));
+});
+
+// ---------------------------------------------------------------- F090 on real bytes
+
+/** A tagged-property list as UE 5.8 writes it: names are indices into NAMES. */
+const NAMES = ["None", "Depth", "IntProperty", "Inner", "StructProperty", "Vector"];
+const ctx: DecodeContext = { names: NAMES, fileVersionUE5: 1018, ref: () => "None", softPaths: [], textDevNotes: true };
+function tagBytes(tags: { name: number; type: number[]; size: number; value: number[] }[], object = true): Uint8Array {
+  const out: number[] = object ? [0] : []; // serialization-control preamble
+  const i32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, v, true); out.push(...b); };
+  for (const t of tags) {
+    i32(t.name); i32(0);
+    // Type name tree: [name, paramCount] pairs, depth first.
+    for (let i = 0; i < t.type.length; i += 2) { i32(t.type[i]!); i32(0); i32(t.type[i + 1]!); }
+    i32(t.size); out.push(0); // flags
+    out.push(...t.value);
+  }
+  i32(0); i32(0); // None
+  return Uint8Array.from(out);
+}
+const int = (v: number) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+
+test("generic (F090): the property decoder rejects negative sizes and values or lists that run past their range", () => {
+  const good = tagBytes([{ name: 1, type: [2, 0], size: 4, value: int(5) }]);
+  const c = new Cursor(good);
+  assert.deepEqual(readTaggedProps(c, ctx, good.length, true), { Depth: 5 });
+  assert.equal(c.pos, good.length, "consumed exactly the list");
+
+  const negative = tagBytes([{ name: 1, type: [2, 0], size: -4, value: int(5) }]);
+  assert.throws(() => readTaggedProps(new Cursor(negative), ctx, negative.length, true), /Depth: negative size -4/);
+  const past = tagBytes([{ name: 1, type: [2, 0], size: 400, value: int(5) }]);
+  assert.throws(() => readTaggedProps(new Cursor(past), ctx, past.length, true), /Depth: its value runs past the end/);
+  // The None that ends the list lies past the bound the caller gave.
+  assert.throws(() => readTaggedProps(new Cursor(good), ctx, good.length - 4, true), /runs past the end/);
+});
+
+const realSample = fileURLToPath(new URL("../../../samples/M_Exp-AddExpression-After.uasset", import.meta.url));
+test("generic (F090): a real package whose property size lies is decoded no further than its range; coverage stays exact", { skip: !existsSync(realSample) && "local sample missing: M_Exp-AddExpression-After.uasset" }, () => {
+  const bytes = new Uint8Array(readFileSync(realSample));
+  const pkgOf = (b: Uint8Array) => loadPackage(b);
+  const target = pkgOf(bytes).objects.find(o => o.range.scriptEnd > o.range.scriptStart && Object.keys(o.props).length > 0)!;
+  // Find the first tag's size field with the real decoder's layout: preamble, FName, type name tree.
+  const c = new Cursor(bytes, target.range.scriptStart);
+  if (c.u8() & 0x02) c.u8();
+  c.i32(); c.i32();
+  const skipType = () => { c.i32(); c.i32(); const n = c.i32(); for (let i = 0; i < n; i++) skipType(); };
+  skipType();
+  const sizeAt = c.pos;
+  for (const lie of [-8, target.range.end - target.range.start + 64]) {
+    const bad = bytes.slice();
+    new DataView(bad.buffer).setInt32(sizeAt, lie, true);
+    const broken = pkgOf(bad).objects.find(o => o.path === target.path)!;
+    assert.match(broken.error ?? "", lie < 0 ? /negative size/ : /runs past the end/);
+    assert.equal(broken.propsEnd, undefined);
+    const r = diffBytes(bytes, bad);
+    assert.equal(r.status, "partial");
+    assert.ok(r.changes.some(e => e.kind === "property" && e.name === "$object"), "the object is compared as its bytes");
+    for (const cov of [r.coverage!.before, r.coverage!.after]) {
+      for (const v of [cov.header, cov.properties, cov.undecodedProperties, cov.native, cov.afterExports, cov.trailer, cov.gaps]) assert.ok(v >= 0);
+      assert.equal(cov.header + cov.properties + cov.undecodedProperties + cov.native + cov.afterExports + cov.trailer + cov.gaps, cov.bytes);
+    }
+    assert.equal(r.coverage!.after.failedObjects, r.coverage!.before.failedObjects + 1);
+  }
 });

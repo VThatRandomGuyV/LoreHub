@@ -266,6 +266,12 @@ export interface SemanticDiff {
   eventCount: number;
   /** events.length; less than eventCount when events were left out. */
   eventsShown: number;
+  /**
+   * Changes the handler found but did not store, because of its own per-file limit (0 when it
+   * stored all, or did not say). Found = eventCount + eventsNotStored; stored = eventCount;
+   * in this response = eventsShown.
+   */
+  eventsNotStored: number;
   /** The distinct ids of every graph the stored events name, shown or not, in order of first use. Never cut. */
   graphIds: string[];
   /** Whether both sides are byte-identical, when the handler said so. */
