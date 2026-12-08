@@ -20,7 +20,7 @@
  * reported, as a "property" change, instead of being missed.
  */
 import type { PinType, Props, Value } from "./uasset/props.ts";
-import { TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot, type Variable } from "./snapshot.ts";
+import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot, type Variable } from "./snapshot.ts";
 import type { Change, ChangeEvent, Endpoint, FieldEvent, GraphRef, Owner, PropertyEvent } from "./events.ts";
 import { describe } from "./format.ts";
 
@@ -150,7 +150,12 @@ function diffEntries(out: ChangeEvent[], scope: PropScope, entries: TopLevel[]):
       return;
     }
     if (isObj(x) && isObj(y)) {
-      for (const k of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort()) walk(`${path}.${k}`, x[k], y[k], false, variable, false);
+      // "[Name]" keys are a list keyed by name (snapshot keyOptionalPins): its entries are
+      // added and removed like array elements.
+      for (const k of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort()) {
+        const keyed = k.startsWith("[");
+        walk(keyed ? `${path}${k}` : `${path}.${k}`, x[k], y[k], keyed, variable, false);
+      }
       return;
     }
     if (Array.isArray(x) && Array.isArray(y)) {
@@ -258,8 +263,15 @@ function links(g: Graph): Set<string> {
 
 const countLinks = (n: GraphNode) => n.pins.reduce((sum, p) => sum + p.links.length, 0);
 
-function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: boolean): void {
-  const graph: GraphRef = { id: gb.id, name: gb.name };
+/** The graph a node owns ("graph:<id>" in its BoundGraph / EditorStateMachineGraph), if any. */
+function boundGraphId(n: GraphNode): string | null {
+  const ref = n.props?.BoundGraph ?? n.props?.EditorStateMachineGraph;
+  return typeof ref === "string" && ref.startsWith("graph:") ? ref.slice("graph:".length) : null;
+}
+
+/** `renamedGraphs`: ids of graphs whose rename is reported. */
+function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: boolean, renamedGraphs: Set<string>): void {
+  const graph: GraphRef = { id: gb.id, name: gb.label ?? gb.name };
   const labelA = labeler(ga), labelB = labeler(gb);
   const m = unlessIncomplete(match<GraphNode>(ga.nodes, gb.nodes, n => n.id), incompleteNodes);
 
@@ -269,35 +281,6 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
 
   // A node that failed to decode on either side has unknown pins and links: leave it out.
   const broken = new Set([...ga.nodes, ...gb.nodes].filter(n => failed(n.props)).map(n => n.id));
-  for (const [x, y] of m.pairs) {
-    if (broken.has(y.id)) continue;
-    const s = labelB(y);
-    const who = nodeEntity(y, s);
-    const owner: Owner = { kind: "node", id: y.id, name: s };
-    if (x.title !== y.title) out.push({ op: "changed", ...who, field: "title", before: labelA(x), after: s });
-    field(out, who, "class", ...refs(x.class, y.class, x.classPath, y.classPath));
-    if (x.enabled !== y.enabled) out.push({ op: "changed", ...who, field: "enabled", before: x.enabled, after: y.enabled });
-    if (x.comment !== y.comment) out.push({ op: "changed", ...who, field: "comment", before: x.comment, after: y.comment });
-
-    // Pins are matched by direction and name. PinId is kept in the snapshot but not used:
-    // the editor can assign a new one on save.
-    const pins = match(x.pins, y.pins, p => `${p.direction}:${p.name}`);
-    const pinEntity = (name: string) => ({ kind: "pin" as const, name, graph, owner });
-    for (const p of pins.removed) out.push({ op: "removed", ...pinEntity(p.name), type: p.type });
-    for (const p of pins.added) out.push({ op: "added", ...pinEntity(p.name), type: p.type });
-    for (const [pa, pb] of pins.pairs) {
-      const t = typeChange(pa.type, pb.type, pa.pinType, pb.pinType);
-      if (t) out.push({ op: "changed", ...pinEntity(pb.name), field: "type", before: t[0], after: t[1] });
-      if (pa.defaultValue !== pb.defaultValue) {
-        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue });
-      }
-    }
-
-    // When the title changed, the properties it is built from changed with it: one line is enough.
-    const skip = x.title !== y.title ? TITLE_PROPS : [];
-    const drop = (p: Props | undefined) => Object.fromEntries(Object.entries(p ?? {}).filter(([k]) => !skip.includes(k)));
-    diffProps(out, { kind: "property", owner, graph }, drop(x.props), drop(y.props));
-  }
 
   // Links, only between nodes matched and decoded on both sides. Links on an
   // added or removed node are counted on that node's line.
@@ -319,6 +302,61 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   };
   const la = links(ga), lb = links(gb);
   const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
+  /**
+   * A derived title (GraphNode.derivedTitle) changes with data reported elsewhere, so its
+   * change is left out, but only when that report exists, checked by where the title comes
+   * from (TITLE_FROM_GRAPH / TITLE_FROM_LINKS):
+   * - named after its bound graph (state, conduit, state machine): that graph is matched and
+   *   reported renamed;
+   * - named after its links (transition): every link it has on either side is between nodes
+   *   matched on both sides, so each changed link is reported and each renamed end reports
+   *   its own rename. A link to an added or removed node is only counted on that node's line:
+   *   then the title change is the one place the new end is named. A transition's own bound
+   *   graph (its rule graph) does not name it, so a rename of that graph covers nothing.
+   */
+  const titleCovered = (x: GraphNode, y: GraphNode): boolean => {
+    if (x.class !== y.class) return false;
+    if (TITLE_FROM_GRAPH.has(y.class)) {
+      const bound = boundGraphId(y);
+      return bound !== null && bound === boundGraphId(x) && renamedGraphs.has(bound);
+    }
+    if (TITLE_FROM_LINKS.has(y.class)) {
+      const touches = (k: string) => endpoints(k).some(([n]) => n === y.id);
+      return [...la, ...lb].filter(touches).every(between);
+    }
+    return false;
+  };
+  for (const [x, y] of m.pairs) {
+    if (broken.has(y.id)) continue;
+    const s = labelB(y);
+    const who = nodeEntity(y, s);
+    const owner: Owner = { kind: "node", id: y.id, name: s };
+    const titleChanged = x.title !== y.title && !(x.derivedTitle && y.derivedTitle && titleCovered(x, y));
+    if (titleChanged) out.push({ op: "changed", ...who, field: "title", before: labelA(x), after: s });
+    field(out, who, "class", ...refs(x.class, y.class, x.classPath, y.classPath));
+    if (x.enabled !== y.enabled) out.push({ op: "changed", ...who, field: "enabled", before: x.enabled, after: y.enabled });
+    if (x.comment !== y.comment) out.push({ op: "changed", ...who, field: "comment", before: x.comment, after: y.comment });
+
+    // Pins are matched by direction and name. PinId is kept in the snapshot but not used:
+    // the editor can assign a new one on save.
+    const pins = match(x.pins, y.pins, p => `${p.direction}:${p.name}`);
+    const pinEntity = (name: string) => ({ kind: "pin" as const, name, graph, owner });
+    for (const p of pins.removed) out.push({ op: "removed", ...pinEntity(p.name), type: p.type });
+    for (const p of pins.added) out.push({ op: "added", ...pinEntity(p.name), type: p.type });
+    for (const [pa, pb] of pins.pairs) {
+      const t = typeChange(pa.type, pb.type, pa.pinType, pb.pinType);
+      if (t) out.push({ op: "changed", ...pinEntity(pb.name), field: "type", before: t[0], after: t[1] });
+      if (pa.defaultValue !== pb.defaultValue) {
+        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue });
+      }
+    }
+
+    // When the title changed, the properties it is built from changed with it: one line is enough.
+    const skip = titleChanged ? TITLE_PROPS : [];
+    const drop = (p: Props | undefined) => Object.fromEntries(Object.entries(p ?? {}).filter(([k]) => !skip.includes(k)));
+    diffProps(out, { kind: "property", owner, graph }, drop(x.props), drop(y.props));
+  }
+
   const removedLinks = [...la].filter(k => !lb.has(k) && between(k));
   let addedLinks = [...lb].filter(k => !la.has(k) && between(k));
 
@@ -436,12 +474,19 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
 
   const graphs = unlessIncomplete(match(a.graphs, b.graphs, g => g.id), incomplete("graphs"));
   const graphEntity = (g: Graph) => ({ kind: "graph" as const, id: g.id, name: g.name, type: g.kind });
-  for (const g of graphs.removed) out.push({ op: "removed", ...graphEntity(g), nodes: g.nodes.length });
-  for (const g of graphs.added) out.push({ op: "added", ...graphEntity(g), nodes: g.nodes.length });
+  // A nested graph (a state's, a transition's) whose owning node exists on one side only
+  // came or went with that node, whose own line (node added / removed, or its graph's)
+  // already says so.
+  const nodeIds = (s: NonNullable<Snapshot["blueprint"]>) => new Set(s.graphs.flatMap(g => g.nodes.map(n => n.id)));
+  const nodesA = nodeIds(a), nodesB = nodeIds(b);
+  const withOwner = (g: Graph, other: Set<string>) => !g.parent || other.has(g.parent.node);
+  for (const g of graphs.removed) if (withOwner(g, nodesB)) out.push({ op: "removed", ...graphEntity(g), nodes: g.nodes.length });
+  for (const g of graphs.added) if (withOwner(g, nodesA)) out.push({ op: "added", ...graphEntity(g), nodes: g.nodes.length });
+  const renamedGraphs = new Set(graphs.pairs.filter(([x, y]) => x.name !== y.name).map(([, y]) => y.id));
   for (const [x, y] of graphs.pairs) {
     if (x.name !== y.name) out.push({ op: "renamed", ...graphEntity(y), before: x.name, after: y.name });
     diffProps(out, { kind: "property", owner: { kind: "graph", id: y.id, name: y.name } }, x.props, y.props);
-    diffGraph(renameVariables(x, renamed), y, out, incomplete(`nodes:${y.id}`));
+    diffGraph(renameVariables(x, renamed), y, out, incomplete(`nodes:${y.id}`), renamedGraphs);
   }
 
   // A CDO that failed to decode ($error) is left out, as diffProps does for any object.

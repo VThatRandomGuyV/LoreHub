@@ -297,6 +297,16 @@ into its `props`, and the diff compares those too:
   own properties, and the CDO's `PathFollowingComponent` holds that default
   subobject's. Other references to the owner's own subobjects are made
   relative, so renaming a component doesn't change them.
+- **Graphs owned by nodes are graphs, not inlined subobjects.** An anim state
+  machine, its states and its transition rules are graphs whose outer is a
+  node. They are listed in `graphs` after the graph that holds their node, with
+  `kind` (`state_machine`, `state`, `transition`, `conduit`, else `subgraph`),
+  `parent` (`{ graph, node }` ids) and `label` (e.g. `AnimGraph > Locomotion >
+  Idle`). The owning node refers to its graph as `graph:<GraphGuid>`.
+- **Optional pin lists are keyed by property name.** `ShowPinForProperties`
+  becomes `{ "[Alpha]": { bShowPin, bIsOverrideEnabled, bIsSetValuePinVisible,
+  bIsOverridePinVisible } }`: the settings the editor keeps by name when it
+  rebuilds the list; the rest of each entry is regenerated from the struct.
 - **Missing means inherited.** As with class defaults, a property that's saved
   on one side only equals the inherited value on the other side: the class
   default for components and nodes, the parent class for the CDO. Bools are

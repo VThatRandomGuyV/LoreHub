@@ -9,7 +9,9 @@
  * Every entity also has `props`: the saved properties its named fields do not
  * cover, so the diff can report a change nobody wrote a rule for. Subobjects
  * an object owns (a component's sense config, the CDO's default subobjects)
- * are inlined where they are referenced, with `$class`. `$native` is a hash
+ * are inlined where they are referenced, with `$class`, except graphs owned by
+ * a node (anim state machines, states, transition rules): those are listed as
+ * graphs of their own, with `parent`. `$native` is a hash
  * of native data the decoder does not read. `$error` marks an object that
  * could not be decoded; the diff leaves it out instead of guessing.
  *
@@ -89,7 +91,21 @@ export interface Variable {
 }
 /** `props` are the component template's saved properties (those that differ from the class default). */
 export interface Component { id: string; name: string; class: string; classPath?: string; parent: string | null; props?: Props }
-export interface Graph { id: string; name: string; kind: string; nodes: GraphNode[]; props?: Props }
+export interface Graph {
+  id: string;
+  /** The graph object's name (for a state, the state's name). */
+  name: string;
+  kind: string;
+  nodes: GraphNode[];
+  props?: Props;
+  /**
+   * A graph owned by a node of another graph (a state machine, a state, a transition rule):
+   * the ids of that graph and node. Top-level graphs (the Blueprint's own lists) have none.
+   */
+  parent?: { graph: string; node: string };
+  /** Where a nested graph is, for display: e.g. "AnimGraph > Locomotion > Idle". */
+  label?: string;
+}
 export interface GraphNode {
   id: string;
   /** Object path in the package, e.g. "BP_Foo.EventGraph.K2Node_CallFunction_0". */
@@ -97,6 +113,11 @@ export interface GraphNode {
   class: string;
   classPath?: string;
   title: string;
+  /**
+   * The title is built from data the diff reports by itself (a bound graph's name, which a
+   * graph rename reports, or the node's links), so a title change is not reported again.
+   */
+  derivedTitle?: boolean;
   pos: [number, number];
   comment: string;
   enabled: boolean;
@@ -160,6 +181,47 @@ export function typeLabel(t: PinType, full = false): string {
   return full ? `${t.isConst ? "const " : ""}${label}${t.isReference ? "&" : ""}` : label;
 }
 
+/**
+ * Where a derived title (stateMachineTitle) comes from. A state machine, state or conduit is
+ * named after its bound graph (BoundGraph / EditorStateMachineGraph). A transition is named
+ * after the states its pins link: it also has a BoundGraph (its rule graph), whose name plays
+ * no part in its title.
+ */
+export const TITLE_FROM_GRAPH: ReadonlySet<string> = new Set(["AnimGraphNode_StateMachine", "AnimStateNode", "AnimStateConduitNode"]);
+export const TITLE_FROM_LINKS: ReadonlySet<string> = new Set(["AnimStateTransitionNode"]);
+const DERIVED_TITLES = new Set([...TITLE_FROM_GRAPH, ...TITLE_FROM_LINKS]);
+
+/** The graph a node owns and is named after (a state's or state machine's graph), if any. */
+function boundGraph(pkg: Package, o: UObject): UObject | undefined {
+  const ref = o.props.BoundGraph ?? o.props.EditorStateMachineGraph;
+  return typeof ref === "string" ? pkg.byPath.get(ref) : undefined;
+}
+
+/**
+ * Titles of anim state machine nodes, which the editor builds from other data: a state,
+ * conduit or state machine is named after its graph; a transition after the states its
+ * pins link (DERIVED_TITLES); an alias after its own StateAliasName. Null for other nodes.
+ */
+function stateMachineTitle(pkg: Package, o: UObject): string | null {
+  const named = (prefix: string) => { const g = boundGraph(pkg, o); return g ? `${prefix}${g.name}` : null; };
+  switch (o.className) {
+    case "AnimGraphNode_StateMachine": return named("State machine ");
+    case "AnimStateNode":              return named("State ");
+    case "AnimStateConduitNode":       return named("Conduit ");
+    case "AnimStateEntryNode":         return "Entry";
+    case "AnimStateAliasNode":         return `Alias ${str(o.props.StateAliasName)}`;
+    case "AnimStateTransitionNode": {
+      const end = (direction: "in" | "out") => {
+        const links = o.pins?.find(p => p.direction === direction)?.linkedTo ?? [];
+        const n = links.length === 1 ? pkg.byPath.get(links[0].node) : undefined;
+        return n ? (boundGraph(pkg, n)?.name ?? (str(n.props.StateAliasName) || n.name)) : "?";
+      };
+      return `Transition ${end("in")} to ${end("out")}`;
+    }
+  }
+  return null;
+}
+
 /** A deterministic node title (the editor's GetNodeTitle needs the engine). */
 function nodeTitle(o: UObject): string {
   const p = o.props;
@@ -192,7 +254,7 @@ function nodeTitle(o: UObject): string {
 /** Node properties used to build its title. When the title changes, the diff reports only that. */
 export const TITLE_PROPS = [
   "EventReference", "CustomFunctionName", "DelegatePropertyName", "ComponentPropertyName", "OperationName",
-  "VariableReference", "FunctionReference", "StructType", "TargetType", "MacroGraphReference",
+  "VariableReference", "FunctionReference", "StructType", "TargetType", "MacroGraphReference", "StateAliasName",
 ];
 
 /** Node properties that are editor bookkeeping (layout, compiler state, UI) or covered by a named field. */
@@ -208,9 +270,55 @@ const BLUEPRINT_COVERED = [
   "LastEditedDocuments", "bLegacyNeedToPurgeSkelRefs", "BlueprintSystemVersion", "CategorySorting",
 ];
 
-/** Compiler output: regenerated from the Blueprint on every compile, so diffing it only repeats the source diff. */
-const isCompiled = (o: UObject) =>
-  /(GeneratedClass|Function|DelegateBinding)$/.test(o.className) || o.className === "SimpleConstructionScript";
+/**
+ * Anim Blueprint extensions (UAnimBlueprintExtension_*, module AnimGraph). They hold
+ * per-system data the anim Blueprint compiler writes, e.g. the property access library
+ * (AnimBlueprintExtension_PropertyAccess.cpp: `Args(Subsystem.Library, InClass)`).
+ */
+const isAnimExtension = (o: UObject) => o.classPath.startsWith("/Script/AnimGraph.AnimBlueprintExtension");
+
+/**
+ * Compiler output: regenerated from the Blueprint on every compile, so diffing it only
+ * repeats the source diff. A struct defined inside a generated class is the compiler's too
+ * (e.g. the anim compiler's AnimBlueprintGeneratedConstantData / MutableData); user
+ * structs are separate UserDefinedStruct assets.
+ */
+const isCompiled = (o: UObject): boolean =>
+  /(GeneratedClass|Function|DelegateBinding)$/.test(o.className) || o.className === "SimpleConstructionScript"
+  || isAnimExtension(o) || (o.className === "ScriptStruct" && !!o.outer && isCompiled(o.outer));
+
+/** The user's own settings of an optional pin (FOptionalPinFromProperty), with their defaults (K2Node.h). */
+const OPTIONAL_PIN_SETTINGS: Record<string, boolean> = {
+  bShowPin: false, bIsOverrideEnabled: true, bIsSetValuePinVisible: true, bIsOverridePinVisible: true,
+};
+
+/**
+ * ShowPinForProperties (anim graph nodes, Make/Break struct nodes), keyed by property
+ * name instead of position. The editor rebuilds this list from the struct's properties
+ * (FOptionalPinManager::RebuildPropertyList, K2Node.cpp): only the settings above carry
+ * over, by PropertyName; the friendly name, tooltip, category and the other flags are
+ * regenerated from the struct, so they are not the user's and are left out. Keys are
+ * written "[Name]", which the diff treats like array elements (added / removed). A list
+ * that can't be keyed (a name missing or repeated, an undecoded entry) is kept as it is.
+ */
+function keyOptionalPins(v: Value | undefined): Value | undefined {
+  if (!Array.isArray(v)) return v;
+  const names = v.map(e => str(obj(e).PropertyName));
+  if (names.some(n => !n) || new Set(names).size !== names.length || v.some(isUnparsed)) return v;
+  return Object.fromEntries(v.map((e, i) => {
+    const entry = obj(e);
+    const settings = Object.fromEntries(Object.entries(OPTIONAL_PIN_SETTINGS).map(([k, d]) => [k, entry[k] ?? d]));
+    return [`[${names[i]}]`, settings];
+  }));
+}
+
+/** Graph kinds of graphs nested in nodes, by graph class (anim state machines). */
+const NESTED_KIND: Record<string, string> = {
+  AnimationStateMachineGraph: "state_machine",
+  AnimationStateGraph: "state",
+  AnimationTransitionGraph: "transition",
+  AnimationConduitGraph: "conduit",
+};
 
 const without = (p: Props, keys: Iterable<string>): Props => {
   const drop = new Set(keys);
@@ -221,15 +329,19 @@ const without = (p: Props, keys: Iterable<string>): Props => {
  * An object's saved properties minus `skip`, with the subobjects it owns
  * inlined where a property references them (the rest go under `$subobjects`).
  * Other references to its own descendants are made relative, so renaming the
- * owner does not change them. Marks every object it uses in `claimed`.
+ * owner does not change them. Marks every object it uses in `claimed`. A reference
+ * listed in `refs` (object path → value) is replaced by that value: references to graphs
+ * the snapshot lists on their own become "graph:<id>", which a rename does not change.
  */
-function ownedProps(pkg: Package, o: UObject, skip: Iterable<string>, claimed: Set<UObject>): Props {
+function ownedProps(pkg: Package, o: UObject, skip: Iterable<string>, claimed: Set<UObject>, refs?: Map<string, string>): Props {
   claimed.add(o);
   const children = new Map(pkg.objects.filter(c => c.outer === o && !claimed.has(c)).map(c => [c.path, c]));
   const prefix = `${o.path}.`;
-  const inline = (c: UObject): Props => ({ $class: c.className, ...ownedProps(pkg, c, [], claimed) });
+  const inline = (c: UObject): Props => ({ $class: c.className, ...ownedProps(pkg, c, [], claimed, refs) });
   const rewrite = (v: Value): Value => {
     if (typeof v === "string") {
+      const ref = refs?.get(v);
+      if (ref !== undefined) return ref;
       const child = children.get(v);
       if (child && !claimed.has(child)) return inline(child);
       return v.startsWith(prefix) ? v.slice(prefix.length) : v;
@@ -246,12 +358,16 @@ function ownedProps(pkg: Package, o: UObject, skip: Iterable<string>, claimed: S
   return out;
 }
 
-/** Objects no entity claimed (outermost first, with their subobjects inlined), skipping compiler output. */
-function otherObjects(pkg: Package, claimed: Set<UObject>): Record<string, Props> | undefined {
+/**
+ * Objects no entity claimed (outermost first, with their subobjects inlined), skipping
+ * compiler output, which is added to `excluded`.
+ */
+function otherObjects(pkg: Package, claimed: Set<UObject>, excluded: Set<UObject>): Record<string, Props> | undefined {
   const depth = (o: UObject) => { let d = 0; for (let x = o.outer; x; x = x.outer) d++; return d; };
   const out: Record<string, Props> = {};
   for (const o of [...pkg.objects].sort((a, b) => depth(a) - depth(b))) {
-    if (claimed.has(o) || isCompiled(o)) continue;
+    if (claimed.has(o)) continue;
+    if (isCompiled(o)) { excluded.add(o); continue; }
     out[o.path] = { $class: o.className, ...ownedProps(pkg, o, [], claimed) };
   }
   return Object.keys(out).length ? out : undefined;
@@ -302,7 +418,7 @@ function buildBlackboard(pkg: Package, asset: UObject, claimed: Set<UObject>, in
   };
 }
 
-function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomplete: Incomplete): Snapshot["blueprint"] {
+function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomplete: Incomplete, excluded: Set<UObject>): Snapshot["blueprint"] {
   const p = bp.props;
   claimed.add(bp);
 
@@ -361,7 +477,43 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
     ["DelegateSignatureGraphs", "delegate"],
   ];
   const nodeId = (path: string) => str(pkg.byPath.get(path)?.props.NodeGuid) || path;
-  const graphObjs: [UObject, string, UObject[]][] = [];
+  const graphId = (g: UObject) => str(g.props.GraphGuid) || g.name;
+  const childrenOf = new Map<UObject, UObject[]>();
+  for (const o of pkg.objects) {
+    if (!o.outer) continue;
+    const siblings = childrenOf.get(o.outer);
+    if (siblings) siblings.push(o); else childrenOf.set(o.outer, [o]);
+  }
+  interface Collected { g: UObject; kind: string; nodes: UObject[]; parent?: { graph: UObject; node: UObject } }
+  const graphObjs: Collected[] = [];
+  /** A graph and, after it, the graphs its nodes own (states, transition rules, ...), depth first. */
+  const collect = (g: UObject, kind: string, parent?: Collected["parent"]) => {
+    const id = graphId(g);
+    const nodeRefs = list(g.props.Nodes);
+    if (nodeRefs === null) incomplete(`nodes:${id}`);
+    const nodes: UObject[] = [];
+    for (const r of nodeRefs ?? []) {
+      const n = pkg.byPath.get(str(r));
+      if (!n) { incomplete(`nodes:${id}`); continue; }
+      // A node whose properties failed to decode has no NodeGuid: its identity is unknown.
+      if (n.error && !str(n.props.NodeGuid)) incomplete(`nodes:${id}`);
+      nodes.push(n);
+    }
+    claimed.add(g);
+    for (const n of nodes) claimed.add(n);
+    graphObjs.push({ g, kind, nodes, ...(parent && { parent }) });
+    // A graph whose outer is one of these nodes is that node's own graph. It is listed as a
+    // graph, not inlined into the node's properties, so its nodes, pins and links are
+    // matched and compared like any graph's.
+    for (const n of nodes) {
+      for (const sub of childrenOf.get(n) ?? []) {
+        if (!sub.className.endsWith("Graph") || claimed.has(sub)) continue;
+        if (sub.error) { incomplete("graphs"); continue; }
+        if (!str(sub.props.GraphGuid)) continue; // not an EdGraph (no GraphGuid): left to the node's properties
+        collect(sub, NESTED_KIND[sub.className] ?? "subgraph", { graph: g, node: n });
+      }
+    }
+  };
   for (const [prop, kind] of graphLists) {
     const refs = list(p[prop]);
     if (refs === null) incomplete("graphs");
@@ -369,32 +521,41 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
       const g = pkg.byPath.get(str(ref));
       // A graph that is missing or failed to decode has no GraphGuid and no node list.
       if (!g || g.error) { incomplete("graphs"); continue; }
-      const graphId = str(g.props.GraphGuid) || g.name;
-      const nodeRefs = list(g.props.Nodes);
-      if (nodeRefs === null) incomplete(`nodes:${graphId}`);
-      const nodes: UObject[] = [];
-      for (const r of nodeRefs ?? []) {
-        const n = pkg.byPath.get(str(r));
-        if (!n) { incomplete(`nodes:${graphId}`); continue; }
-        // A node whose properties failed to decode has no NodeGuid: its identity is unknown.
-        if (n.error && !str(n.props.NodeGuid)) incomplete(`nodes:${graphId}`);
-        nodes.push(n);
-      }
-      claimed.add(g);
-      for (const n of nodes) claimed.add(n);
-      graphObjs.push([g, kind, nodes]);
+      collect(g, kind);
     }
   }
-  const graphs = graphObjs.map(([g, kind, nodeObjs]): Graph => ({
-    id: str(g.props.GraphGuid) || g.name,
+  // References to listed nested graphs (a state's BoundGraph, a graph's SubGraphs) by id.
+  const graphRefs = new Map(graphObjs.filter(c => c.parent).map(c => [c.g.path, `graph:${graphId(c.g)}`]));
+  const titles = new Map(graphObjs.flatMap(c => c.nodes).map(n => {
+    const derived = stateMachineTitle(pkg, n);
+    return [n, { title: derived ?? nodeTitle(n), derived: DERIVED_TITLES.has(n.className) }];
+  }));
+  const labels = new Map<UObject, string>();
+  for (const c of graphObjs) {
+    // A transition's rule graph has an internal name: it is shown as its transition.
+    const own = c.parent && c.kind === "transition" ? titles.get(c.parent.node)!.title : c.g.name;
+    labels.set(c.g, c.parent ? `${labels.get(c.parent.graph) ?? c.parent.graph.name} > ${own}` : c.g.name);
+  }
+  const nodeProps = (n: UObject): Props => {
+    const props = ownedProps(pkg, n, NODE_COVERED, claimed, graphRefs);
+    if (props.ShowPinForProperties !== undefined) props.ShowPinForProperties = keyOptionalPins(props.ShowPinForProperties)!;
+    return props;
+  };
+  const graphs = graphObjs.map(({ g, kind, nodes: nodeObjs, parent }): Graph => ({
+    id: graphId(g),
     name: g.name,
     kind,
+    ...(parent && {
+      parent: { graph: graphId(parent.graph), node: str(parent.node.props.NodeGuid) || parent.node.path },
+      label: labels.get(g)!,
+    }),
     nodes: nodeObjs.map((n): GraphNode => ({
       id: str(n.props.NodeGuid) || n.path,
       path: n.path,
       class: n.className,
       classPath: n.classPath,
-      title: nodeTitle(n),
+      title: titles.get(n)!.title,
+      ...(titles.get(n)!.derived && { derivedTitle: true }),
       pos: [num(n.props.NodePosX), num(n.props.NodePosY)],
       comment: str(n.props.NodeComment),
       enabled: str(n.props.EnabledState, "ENodeEnabledState::Enabled") !== "ENodeEnabledState::Disabled",
@@ -411,9 +572,9 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
         }).sort(),
         linkedPins: pin.linkedTo.map(l => ({ node: nodeId(l.node), pinId: l.pinId })),
       })),
-      props: ownedProps(pkg, n, NODE_COVERED, claimed),
+      props: nodeProps(n),
     })),
-    props: ownedProps(pkg, g, ["Nodes", "GraphGuid"], claimed),
+    props: ownedProps(pkg, g, ["Nodes", "GraphGuid"], claimed, graphRefs),
   }));
 
   // Class defaults: the CDO's saved properties (and its default subobjects'), minus engine bookkeeping.
@@ -433,8 +594,25 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
     components,
     graphs,
     defaults,
-    props: ownedProps(pkg, bp, BLUEPRINT_COVERED, claimed),
+    props: blueprintProps(pkg, bp, claimed, excluded),
   };
+}
+
+/**
+ * The Blueprint object's own properties. Anim Blueprint extensions are compiler output
+ * (isAnimExtension): they are neither inlined nor listed in `Extensions`.
+ */
+function blueprintProps(pkg: Package, bp: UObject, claimed: Set<UObject>, excluded: Set<UObject>): Props {
+  const extensions = pkg.objects.filter(o => o.outer === bp && isAnimExtension(o) && !claimed.has(o));
+  for (const e of extensions) { claimed.add(e); excluded.add(e); }
+  const props = ownedProps(pkg, bp, BLUEPRINT_COVERED, claimed);
+  // Claimed, so not inlined: their references are now relative names.
+  const names = new Set(extensions.map(e => e.name));
+  if (Array.isArray(props.Extensions)) {
+    const kept = props.Extensions.filter(r => !(typeof r === "string" && names.has(r)));
+    if (kept.length) props.Extensions = kept; else delete props.Extensions;
+  }
+  return props;
 }
 
 /** Asset classes the snapshot understands. Any other class has no `blackboard` or `blueprint`. */
@@ -483,22 +661,30 @@ export function buildSnapshot(pkg: Package): Snapshot {
   const assetName = pkg.packageName.split("/").pop() ?? "";
   const asset = pkg.objects.find(o => o.outer === null && o.name === assetName)
     ?? pkg.objects.find(o => o.outer === null);
+  const undecoded = (keep: (o: UObject) => boolean) =>
+    pkg.objects.filter(o => keep(o) && JSON.stringify(o.props).includes('"$unparsed"')).map(o => `${o.path}: some properties not decoded`);
   const snap: Snapshot = {
     asset: { path: pkg.packageName, class: asset?.className ?? "", engine: pkg.engineVersion },
     errors: pkg.objects.filter(o => o.error).map(o => `${o.path}: ${o.error}`),
-    warnings: pkg.objects.filter(o => JSON.stringify(o.props).includes('"$unparsed"')).map(o => `${o.path}: some properties not decoded`),
+    warnings: undecoded(() => true),
   };
   if (!asset) return snap;
   // Everything else hangs off the asset object; without it there is nothing to diff.
   if (asset.error) throw new Error(`asset object ${asset.path} could not be decoded: ${asset.error}`);
   const claimed = new Set<UObject>();
+  // Objects deliberately left out of the comparison (compiler output), none of them compared.
+  const excluded = new Set<UObject>();
   const scopes = new Set<string>();
   const incomplete: Incomplete = scope => { scopes.add(scope); };
   if (asset.className === "BlackboardData") snap.blackboard = buildBlackboard(pkg, asset, claimed, incomplete);
-  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed, incomplete);
+  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed, incomplete, excluded);
   else return snap;
   if (scopes.size) snap.incomplete = [...scopes];
-  snap.otherObjects = otherObjects(pkg, claimed);
+  snap.otherObjects = otherObjects(pkg, claimed, excluded);
+  // What the decoder could not read in an object left out of the comparison is not a warning.
+  // Only objects actually left out: a compared object (a graph node, whatever its class name)
+  // keeps its warning.
+  snap.warnings = undecoded(o => !excluded.has(o));
   snap.errors.push(...identityIssues(snap));
   return snap;
 }

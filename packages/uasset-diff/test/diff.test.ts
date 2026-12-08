@@ -7,12 +7,13 @@ import { fileURLToPath } from "node:url";
 import { compareSnapshots, diffFiles, formatText, snapshotFile } from "../src/files.ts";
 import { diffEvents, diffSnapshots } from "../src/diff.ts";
 import { describe as describeEvent } from "../src/format.ts";
-import { checkFormat, SUPPORTED_UE5_VERSIONS } from "../src/uasset/package.ts";
+import { checkFormat, SUPPORTED_UE5_VERSIONS, type Package, type UObject } from "../src/uasset/package.ts";
 import { readText, textHasDevNotes, type DecodeContext } from "../src/uasset/props.ts";
 import { Cursor } from "../src/uasset/cursor.ts";
 import { uassetHandler } from "../src/handler.ts";
-import type { Component, GraphNode, Snapshot } from "../src/snapshot.ts";
+import { buildSnapshot, type Component, type GraphNode, type Snapshot } from "../src/snapshot.ts";
 import type { Change, Kind } from "../src/events.ts";
+import type { Props } from "../src/uasset/props.ts";
 import { parsePackageTables } from "../vendor/uassets/src/parser/parser.ts";
 
 const sample = (name: string) => fileURLToPath(new URL(`../../../samples/${name}`, import.meta.url));
@@ -93,11 +94,19 @@ const KNOWN_BAD: Record<string, string[]> = {
   "BB_Exp-SharedKeyType-After.uasset": ["duplicate Blackboard key id BlackboardKeyType_Bool_0 (IsSuspicious, HasLineOfSight): left out of the diff"],
 };
 
+/** Values the decoder can't read in a sample (still compared, as hashes): the Control Rig node's AlphaBoolBlend native struct in 5.8. */
+const KNOWN_UNDECODED: Record<string, string[]> = Object.fromEntries(
+  ["ABP_ExpSM-StateMachine-Before", "ABP_ExpSM-StateMachine-After", "ABP_Unarmed-UE56-After"].map(n => {
+    const asset = n.split("-")[0];
+    return [`${n}.uasset`, [`Default__${asset}_C: some properties not decoded`, `${asset}.AnimGraph.AnimGraphNode_ControlRig_0: some properties not decoded`]];
+  }),
+);
+
 test("every sample decodes fully and has no changes against itself", { skip: present.length === 0 && "no local samples" }, () => {
   for (const name of present) {
     const file = sample(name);
     const s = snapshotFile(file);
-    assert.deepEqual([s.errors, s.warnings], [KNOWN_BAD[name] ?? [], []], name);
+    assert.deepEqual([s.errors, s.warnings], [KNOWN_BAD[name] ?? [], KNOWN_UNDECODED[name] ?? []], name);
     assert.deepEqual(diffFiles(file, file).changes, [], name);
   }
 });
@@ -151,6 +160,46 @@ sampleTest("pilot: UE 5.6 template resaved in 5.8 with a new variable is a compl
     "Default set: CharacterMovement.MaxWalkSpeed = 1000 (was the parent class value)",
     "Default added: DoubleJump = true (new variable)",
   ]);
+});
+
+// Anim Blueprint state machines. A state machine, its states and transition rules are graphs
+// owned by nodes; they used to be inlined into the owning node's properties, compared by array
+// index, with their nodes' pins and links dropped.
+
+sampleTest("experiment: anim state machine edits are graph changes, located by state machine and transition", pair("ABP_ExpSM", "StateMachine"), () => {
+  // ABP_Unarmed duplicated (UE 5.8.4), then through the Unreal MCP: Idle → Walk / Run crossfade
+  // 0.2 → 0.5; in the Walk / Run → Idle rule, Result fed by ShouldMove instead of NOT ShouldMove
+  // and the NOT node deleted. Before: 41 lines of compiled property-access data and one opaque
+  // "EditorStateMachineGraph.Nodes[4].BoundGraph.Nodes[2] removed"; the new link was not reported.
+  const r = diffPair("ABP_ExpSM", "StateMachine");
+  assert.equal(r.status, "ok");
+  assert.deepEqual(texts(r), [
+    "Node Transition Idle to Walk / Run: CrossfadeDuration = 0.5 (was the default) (AnimGraph > Locomotion)",
+    "Node removed: Not_PreBool (AnimGraph > Locomotion > Transition Walk / Run to Idle, 2 links)",
+    "Link added: Get ShouldMove.ShouldMove → AnimGraphNode_TransitionResult.bCanEnterTransition (AnimGraph > Locomotion > Transition Walk / Run to Idle)",
+    "Default changed: undecoded native data changed",
+  ]);
+});
+
+sampleTest("pilot: anim Blueprint resaved from UE 5.6 to 5.8 lists its state machines and drops compiler and pin-list noise", pair("ABP_Unarmed", "UE56"), () => {
+  // Epic's template (pilot r3 → r4). Before: 72 lines, 41 of them the compiled property access
+  // library (Extensions[2].Subsystem.Library...) and ShowPinForProperties compared by position.
+  const r = diffPair("ABP_Unarmed", "UE56");
+  assert.equal(r.status, "ok");
+  const lines = texts(r);
+  assert.equal(lines.filter(l => /Extensions\[|ShowPinForProperties\[\d+\]|AnimBlueprintGenerated/.test(l)).length, 0, lines.join("\n"));
+  // The one optional pin the 5.8 node gained and the one it lost, by name.
+  assert.ok(lines.includes('Node AnimGraphNode_ControlRig: ShowPinForProperties[ControlRigAssetReference] added: {"bShowPin":false,"bIsOverrideEnabled":true,"bIsSetValuePinVisible":true,"bIsOverridePinVisible":true} (AnimGraph)'));
+  const bp = snapshotFile(sample("ABP_Unarmed-UE56-Before.uasset")).blueprint!;
+  const labels = bp.graphs.map(g => `${g.kind}: ${g.label ?? g.name}`);
+  assert.equal(bp.graphs.length, 18);
+  for (const l of ["state_machine: AnimGraph > Locomotion", "state: AnimGraph > Locomotion > Idle",
+                   "transition: AnimGraph > Locomotion > Transition Idle to Walk / Run", "transition: AnimGraph > Main States > Transition To Falling to Jump"]) {
+    assert.ok(labels.includes(l), `${l} in ${labels.join(", ")}`);
+  }
+  // The state machine node refers to its graph by id, not by inlining it.
+  const sm = bp.graphs.find(g => g.name === "AnimGraph")!.nodes.find(n => n.title === "State machine Locomotion")!;
+  assert.match(String(sm.props!.EditorStateMachineGraph), /^graph:[0-9A-F-]+$/);
 });
 
 sampleTest("experiment: a deleted and recreated variable is removed + added (new VarGuid)", pair("BP_Exp", "RecreateVar"), () => {
@@ -287,6 +336,142 @@ test("a variable rename is not also reported on the Get/Set nodes, pins and link
   assert.deepEqual(texts({ changes: diffSnapshots(bp("Health", ""), bp("HitPoints", "0.000000")) }), ["Variable renamed: Health → HitPoints (float)"]);
   // A real default change still shows.
   assert.deepEqual(texts({ changes: diffSnapshots(bp("Health", ""), bp("Health", "100.0")) }), ["Variable Health: default (none) → 100.0"]);
+});
+
+/**
+ * A state machine graph owned by node SMN of AnimGraph, with states and transitions as nodes;
+ * as in a real asset, each state and each transition has a BoundGraph (state graph / rule
+ * graph) nested under it. `ruleGraphs` renames a transition's rule graph (internal name).
+ */
+function stateMachine(opts: { states: [id: string, name: string][]; transitions: [id: string, from: string, to: string][]; ruleGraphs?: Record<string, string> }): Snapshot {
+  const nameOf = new Map(opts.states.map(([id, name]) => [id, name]));
+  const smNodes: GraphNode[] = [
+    ...opts.states.map(([id, name]) => ({
+      ...node(id, `State ${name}`, [
+        { name: "In", direction: "in" as const, type: "exec", defaultValue: "", links: opts.transitions.filter(t => t[2] === id).map(t => `${t[0]}/Out`) },
+        { name: "Out", direction: "out" as const, type: "exec", defaultValue: "", links: opts.transitions.filter(t => t[1] === id).map(t => `${t[0]}/In`) },
+      ], { BoundGraph: `graph:G-${id}` }),
+      class: "AnimStateNode", derivedTitle: true,
+    })),
+    ...opts.transitions.map(([id, from, to]) => ({
+      ...node(id, `Transition ${nameOf.get(from)} to ${nameOf.get(to)}`, [
+        { name: "In", direction: "in" as const, type: "exec", defaultValue: "", links: [`${from}/Out`] },
+        { name: "Out", direction: "out" as const, type: "exec", defaultValue: "", links: [`${to}/In`] },
+      ], { BoundGraph: `graph:RG-${id}` }),
+      class: "AnimStateTransitionNode", derivedTitle: true,
+    })),
+  ];
+  return blueprint({
+    graphs: [
+      { id: "AG", name: "AnimGraph", kind: "function", nodes: [{ ...node("SMN", "State machine Locomotion"), class: "AnimGraphNode_StateMachine", derivedTitle: true }] },
+      { id: "SM", name: "Locomotion", kind: "state_machine", parent: { graph: "AG", node: "SMN" }, label: "AnimGraph > Locomotion", nodes: smNodes },
+      ...opts.states.map(([id, name]) => ({
+        id: `G-${id}`, name, kind: "state", parent: { graph: "SM", node: id }, label: `AnimGraph > Locomotion > ${name}`,
+        nodes: [node(`R-${id}`, "AnimGraphNode_StateResult")],
+      })),
+      ...opts.transitions.map(([id, from, to]) => ({
+        id: `RG-${id}`, name: opts.ruleGraphs?.[id] ?? `AnimationTransitionGraph_${id}`, kind: "transition",
+        parent: { graph: "SM", node: id }, label: `AnimGraph > Locomotion > Transition ${nameOf.get(from)} to ${nameOf.get(to)}`,
+        nodes: [node(`TR-${id}`, "AnimGraphNode_TransitionResult")],
+      })),
+    ],
+  });
+}
+
+test("anim state machine: a transition moved to another state is a rewired link, located in its state machine", () => {
+  const a = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S1", "S2"]] });
+  const b = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S1", "S3"]] });
+  // The transition's title follows its states, so only the link is reported, not the title too.
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Link rewired: Transition Idle to Jump.Out → State Jump.In (was State Run.In) (AnimGraph > Locomotion)",
+  ]);
+});
+
+test("anim state machine (F083): a surviving transition moved from a removed state to an added one keeps its title change", () => {
+  // Links to an added or removed node are only counted on that node's line, so the title is
+  // the one place the transition's new end is named: it must not be dropped as "derived".
+  const a = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"]], transitions: [["T1", "S1", "S2"]] });
+  const b = stateMachine({ states: [["S1", "Idle"], ["S3", "Jump"]], transitions: [["T1", "S1", "S3"]] });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Node removed: State Run (AnimGraph > Locomotion, 1 link)",
+    "Node added: State Jump (AnimGraph > Locomotion, 1 link)",
+    "Node changed: Transition Idle to Run → Transition Idle to Jump (AnimGraph > Locomotion)",
+  ]);
+  // Its source end moved to a surviving state while its old one was removed: still named.
+  const c = stateMachine({ states: [["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S3", "S2"]] });
+  assert.ok(texts({ changes: diffSnapshots(a, c) }).includes("Node changed: Transition Idle to Run → Transition Jump to Run (AnimGraph > Locomotion)"));
+});
+
+test("anim state machine (F083): a transition's rule graph (its BoundGraph) does not name it", () => {
+  const rename = { T1: "AnimationTransitionGraph_Renamed" };
+  const a = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S1", "S2"]] });
+  // Rule graph renamed together with a rewire between surviving states: the rename and the
+  // link are reported, the title (named after the states) is not reported a third time.
+  const rewired = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S1", "S3"]], ruleGraphs: rename });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, rewired) }).filter(t => t.startsWith("Node changed")), []);
+  // Rule graph renamed together with an end replaced by an added state: the rename does not
+  // cover the title, which is the only place the new end is named.
+  const replaced = stateMachine({ states: [["S1", "Idle"], ["S4", "Fall"]], transitions: [["T1", "S1", "S4"]], ruleGraphs: rename });
+  const lines = texts({ changes: diffSnapshots(a, replaced) });
+  assert.ok(lines.includes("Node changed: Transition Idle to Run → Transition Idle to Fall (AnimGraph > Locomotion)"), lines.join("\n"));
+  assert.ok(lines.some(t => t.startsWith("Graph renamed: AnimationTransitionGraph_T1 → AnimationTransitionGraph_Renamed")), lines.join("\n"));
+});
+
+test("anim state machine: a removed state is one node line; its own graph is not listed again", () => {
+  const a = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"]], transitions: [["T1", "S1", "S2"]] });
+  const b = stateMachine({ states: [["S1", "Idle"]], transitions: [] });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Node removed: State Run (AnimGraph > Locomotion, 1 link)",
+    "Node removed: Transition Idle to Run (AnimGraph > Locomotion, 2 links)",
+  ]);
+});
+
+test("anim state machine: renaming a state is its graph's rename (matched by GraphGuid), not a node title change", () => {
+  const a = stateMachine({ states: [["S1", "Idle"]], transitions: [] });
+  const b = stateMachine({ states: [["S1", "Standing"]], transitions: [] });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), ["Graph renamed: Idle → Standing (state)"]);
+});
+
+test("undecoded-property warnings (F084): kept for compared source nodes, dropped only for excluded compiler output", () => {
+  // K2Node_CallFunction ends in "Function" like the compiled UFunctions; only the objects the
+  // snapshot actually leaves out (compiler output) lose their warning.
+  const undecoded = { $unparsed: "StructProperty", bytes: 4, hash: "h" };
+  const objects: UObject[] = [];
+  const add = (name: string, className: string, outer: UObject | null, props: Props, classPath = `/Script/Engine.${className}`) => {
+    const o: UObject = { index: objects.length + 1, name, className, classPath, path: outer ? `${outer.path}.${name}` : name, outer, props };
+    objects.push(o);
+    return o;
+  };
+  const bp = add("BP_Test", "Blueprint", null, { GeneratedClass: "BP_Test_C", UbergraphPages: ["BP_Test.EventGraph"] });
+  const g = add("EventGraph", "EdGraph", bp, { GraphGuid: "G1", Nodes: ["BP_Test.EventGraph.K2Node_CallFunction_0", "BP_Test.EventGraph.K2Node_CallParentFunction_0"] });
+  add("K2Node_CallFunction_0", "K2Node_CallFunction", g, { NodeGuid: "N1", Extra: undecoded }, "/Script/BlueprintGraph.K2Node_CallFunction").pins = [];
+  add("K2Node_CallParentFunction_0", "K2Node_CallParentFunction", g, { NodeGuid: "N2", Extra: undecoded }, "/Script/BlueprintGraph.K2Node_CallParentFunction").pins = [];
+  const cls = add("BP_Test_C", "BlueprintGeneratedClass", null, { Extra: undecoded });
+  add("ExecuteUbergraph_BP_Test", "Function", cls, { Extra: undecoded });
+  add("AnimBlueprintExtension_PropertyAccess_0", "AnimBlueprintExtension_PropertyAccess", bp, { Extra: undecoded }, "/Script/AnimGraph.AnimBlueprintExtension_PropertyAccess");
+  const pkg: Package = { packageName: "/Game/BP_Test", engineVersion: "5.8.4", fileVersionUE5: 1018, objects, byPath: new Map(objects.map(o => [o.path, o])) };
+  const s = buildSnapshot(pkg);
+  assert.deepEqual(s.warnings, [
+    "BP_Test.EventGraph.K2Node_CallFunction_0: some properties not decoded",
+    "BP_Test.EventGraph.K2Node_CallParentFunction_0: some properties not decoded",
+  ]);
+  // The nodes are compared, undecoded value included.
+  assert.deepEqual(s.blueprint!.graphs[0].nodes.map(n => n.props!.Extra), [undecoded, undecoded]);
+});
+
+test("optional pins keyed by property name: an inserted entry is one line, and a hidden pin is named", () => {
+  // As snapshot keyOptionalPins writes ShowPinForProperties. By position, the inserted entry
+  // shifted every later one and read as e.g. "[16].bShowPin true → false" for an unchanged pin.
+  const pins = (entries: [string, boolean][]) => Object.fromEntries(entries.map(([n, shown]) =>
+    [`[${n}]`, { bShowPin: shown, bIsOverrideEnabled: true, bIsSetValuePinVisible: true, bIsOverridePinVisible: true }]));
+  const bp = (p: Props) => blueprint({ graphs: [graph("AnimGraph", [node("N1", "AnimGraphNode_RotationOffsetBlendSpace", [], { ShowPinForProperties: p })])] });
+  const before = pins([["LODThreshold", false], ["Alpha", true]]);
+  assert.deepEqual(texts({ changes: diffSnapshots(bp(before), bp(pins([["bApplyAdditiveInRootSpace", false], ["LODThreshold", false], ["Alpha", true]]))) }), [
+    'Node AnimGraphNode_RotationOffsetBlendSpace: ShowPinForProperties[bApplyAdditiveInRootSpace] added: {"bShowPin":false,"bIsOverrideEnabled":true,"bIsSetValuePinVisible":true,"bIsOverridePinVisible":true} (AnimGraph)',
+  ]);
+  assert.deepEqual(texts({ changes: diffSnapshots(bp(before), bp(pins([["LODThreshold", false], ["Alpha", false]]))) }), [
+    "Node AnimGraphNode_RotationOffsetBlendSpace: ShowPinForProperties[Alpha].bShowPin true → false (AnimGraph)",
+  ]);
 });
 
 test("a Blackboard key deleted and re-added in the same slot and type is not a rename", () => {
