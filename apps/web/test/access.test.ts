@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { RepositorySummary } from "@lorehub/api-types";
 import { ApiFailure, apiPaths, createApi } from "../src/lib/api.ts";
-import { groupRepositories, plausibleEmail } from "../src/lib/access.ts";
+import { groupRepositories, plausibleEmail, removalMessage } from "../src/lib/access.ts";
 import { RepositoryIdentities } from "../src/lib/identity.ts";
 
 const ID = "01a22fa2fca773059f7dec58cbf7d177";
@@ -51,6 +51,14 @@ test("collaborator changes are JSON with the change header, by repository id; an
   answerId = "f".repeat(32);
   await assert.rejects(api.collaborators("local", ID), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response");
   await assert.rejects(api.addCollaborator("local", ID, "bob@example.com"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response");
+});
+
+test("F098: removing a grant confirms explicit access removed; with community access on, it says they can still view", () => {
+  assert.match(removalMessage("bob@example.com", false), /^Removed bob@example\.com's explicit access\. They can no longer view/);
+  const community = removalMessage("bob@example.com", true);
+  assert.match(community, /^Removed bob@example\.com's explicit access\./);
+  assert.match(community, /can still view it/);
+  assert.doesNotMatch(community, /no longer view/);
 });
 
 test("a refused change keeps the API's error code", async () => {

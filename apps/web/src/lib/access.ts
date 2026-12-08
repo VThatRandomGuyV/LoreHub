@@ -30,6 +30,16 @@ export function groupRepositories(list: readonly RepositorySummary[]): GroupedRe
   return { annotated, owned: list.filter(r => r.access === "owner"), shared: list.filter(r => r.access !== "owner") };
 }
 
+/**
+ * What removing a read grant did (F098): it removes that person's explicit grant. When the
+ * repository is a community repository, they can still view it, like every signed-in person.
+ */
+export function removalMessage(who: string, community: boolean): string {
+  return community
+    ? `Removed ${who}'s explicit access. This is a community repository, so they can still view it in LoreHub, like every signed-in person.`
+    : `Removed ${who}'s explicit access. They can no longer view this repository in LoreHub.`;
+}
+
 /** Whether an email looks like one a person could have signed in with (the API decides; this only catches typos). */
 export function plausibleEmail(value: string): boolean {
   const v = value.trim();

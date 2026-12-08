@@ -340,3 +340,33 @@ test("S1: development mode has no collaborator route", async t => {
     assert.equal(r.statusCode, 404, method);
   }
 });
+
+test("F099: for a signed-in person who reads nothing on it, a configured server answers malformed collaborator requests exactly like a missing one", async t => {
+  const w = await world(t, { publicOrigin: ORIGIN });
+  w.store.grantRepository(ALICE, GAME, "owner"); // the server exists and has an owner; bob reads nothing on it
+  await w.get("/api/me", w.bob); // bob signs in (recorded, with no access) before the snapshot
+  const before = grantsOf(w.store);
+  const ask = (server: string, method: "GET" | "PUT" | "DELETE", id: string, body?: unknown) => w.app.inject({
+    method, url: `/api/servers/${server}/repositories/${id}/collaborators`,
+    headers: { host: `127.0.0.1:${PORT}`, "cf-access-jwt-assertion": w.bob, ...(method !== "GET" && CHANGE_HEADERS) },
+    ...(body !== undefined && { payload: JSON.stringify(body) }),
+  } as InjectOptions);
+  const requests: Array<[string, "GET" | "PUT" | "DELETE", string, unknown?]> = [
+    ["malformed id", "GET", "not-an-id"],
+    ["malformed id, change", "PUT", "not-an-id", { email: "bob@example.com" }],
+    ["wrong body shape", "PUT", ID, { name: "bob" }],
+    ["wrong body shape", "DELETE", ID, { email: "bob@example.com" }],
+    ["valid request", "PUT", ID, { email: "bob@example.com" }],
+  ];
+  for (const [what, method, id, body] of requests) {
+    const hidden = await ask("local", method, id, body);
+    const missing = await ask("nowhere", method, id, body);
+    assert.deepEqual([hidden.statusCode, hidden.json()], [missing.statusCode, missing.json()], `${what} ${method}`);
+    assert.deepEqual([hidden.statusCode, hidden.json().error.code], [404, "unknown_server"], `${what} ${method}`);
+  }
+  assert.equal(grantsOf(w.store), before, "nothing written");
+  // The owner, who sees the server, still gets the validation answers.
+  assert.equal((await collaboratorsCall(w, "GET", "not-an-id", w.alice)).statusCode, 400);
+  assert.equal((await collaboratorsCall(w, "PUT", ID, w.alice, { name: "bob" })).statusCode, 400);
+  assert.deepEqual(w.lore.state.reads, []);
+});

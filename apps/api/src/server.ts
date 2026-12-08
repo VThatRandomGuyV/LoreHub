@@ -353,7 +353,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (readable !== null && readable.size === 0) throw NO_SERVER();
     const list = await browser.repositories(server);
     if (readable === null) return list;
-    // Why each is readable, from the job store before the listing: a grant revoked meanwhile only hides more.
+    // Readability is read from the job store before the listing is awaited. A grant revoked while the
+    // listing is in flight may still appear in this one answer (its name, id and access); the next
+    // request reads the grants again and enforces the revocation.
     return list.flatMap(r => {
       const why = readable.get(r.id);
       return why === undefined ? [] : [{ ...r, access: why }];
@@ -365,13 +367,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   if (access.mode === "cloudflare-access") {
     const issuer = access.issuer!;
     const collaboratorsPath = "/api/servers/:server/repositories/:id/collaborators";
-    /** The caller and the repository, by its id; nothing is read before the store's owner check. */
+    /**
+     * The caller and the repository, by its id. First a concealment gate (F099): a server that is
+     * not configured, or where the caller can read nothing, answers `unknown_server` before the id
+     * or the body is validated, so a malformed request can't tell a hidden server from a missing
+     * one. It decides only the answer; the owner check itself stays in the store's transaction, on
+     * the exact server key and repository id.
+     */
     const ownerTarget = (req: FastifyRequest) => {
       const { server, id } = req.params as { server: string; id: string };
       const viewer = viewerOf(req);
       if (viewer.kind !== "principal") throw new Error("collaborator routes exist only with identities"); // unreachable
       const key = access.serverKey(server);
-      if (key === undefined) throw NO_SERVER();
+      if (key === undefined || !access.visibleServers(viewer)?.has(server)) throw NO_SERVER();
       if (!REPOSITORY_ID.test(id)) throw new HttpError("bad_request", "the repository id must be 32 lower-case hex characters");
       return { server, principal: viewer.principal as PrincipalRef, repository: { server: key, repositoryId: id } };
     };

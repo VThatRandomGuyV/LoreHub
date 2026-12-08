@@ -73,7 +73,7 @@ after the existing loopback and Host checks:
 | `GET /api/repos/{s}/{repo}/revisions/{rev}/processing?repositoryId=` | The given repository id must be readable before the job store is read. |
 | `GET /api/me` | The principal itself (issuer, subject, email), or `principal: null` in development mode. |
 | `GET /api/health` | Any authenticated principal: `{ "ok": true }` only (F079). The instance's Lore call counts appear only in development mode, and always in the admin listener's `status` (`loreCalls`). |
-| `GET`, `PUT`, `DELETE /api/servers/{s}/repositories/{id}/collaborators` | Owners of exactly that repository id only, checked in the same job store transaction as the change. Anyone else gets the answer of a missing repository (404 `repository_not_found`, or `unknown_server` when nothing on the server is readable). No Lore call. See [Owners and collaborators](#owners-and-collaborators). |
+| `GET`, `PUT`, `DELETE /api/servers/{s}/repositories/{id}/collaborators` | Owners of exactly that repository id only, checked in the same job store transaction as the change. Anyone else gets the answer of a missing repository (404 `repository_not_found`). A server that is not configured, or where the caller can read nothing, answers 404 `unknown_server` first, before the id or the body is validated, so a malformed request can't reveal a hidden server (F099). No Lore call. See [Owners and collaborators](#owners-and-collaborators). |
 | Any `PUT`, `POST`, `PATCH`, `DELETE` | Refused with **403 `forbidden_origin`** before authentication, with nothing read or written, unless it carries `Content-Type: application/json`, `X-LoreHub-Request: 1` and `Origin` equal to `auth.publicOrigin`. |
 
 Nothing on the browser listener starts, changes or cancels a job, whoever asks. Jobs come from
@@ -166,12 +166,17 @@ owned repository (`/{server}/{repository}/collaborators` in the web app), throug
 - `PUT { email }` (or `{ subject, issuer? }`) adds a `read` grant for a person who has **signed
   in once** (SS-7). 201 added, 200 could read already, 404 `principal_not_found`, 409
   `ambiguous_email` (several principals signed in with that email).
-- `DELETE { subject, issuer? }` removes a `read` grant. 404 `grant_not_found`.
+- `DELETE { subject, issuer? }` removes that person's explicit `read` grant. 404 `grant_not_found`.
+  It does not remove community access: if the repository is a community repository and
+  `auth.community` is on, they can still view it, like every signed-in person, and the web app
+  says so (F098).
 - **Owners are never changed here.** Adding read for an owner, or removing an owner (oneself
   included), answers 409 `owner_change_admin_only` and changes nothing. So a browser request can
   never reduce a repository's owners.
-- `GET` lists everyone with a grant and the email they last signed in with. Only owners see it.
-  An owner adding by email learns whether that address has signed in (accepted, SS-7).
+- `GET` lists everyone with an **explicit** grant (owners and read grants) and the email they
+  last signed in with. People who can view the repository only through community access are not
+  listed. Only owners see the list. An owner adding by email learns whether that address has
+  signed in (accepted, SS-7).
 - `community: true` in the answer means every signed-in person can read the repository anyway
   (marked community, and `auth.community` on). Community visibility stays the administrator's and
   independent of grants.

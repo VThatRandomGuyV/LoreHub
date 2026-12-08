@@ -5,8 +5,9 @@
  * The repository's id comes from the server's repository list, which also says whether the
  * person owns it; every request after that is addressed by the id. Owners add read
  * collaborators by the email those people signed in with, and remove them. Owners themselves are
- * changed only by the administrator, so they have no remove button here. The page says plainly
- * that this is LoreHub's own permission, not Lore CLI access (SS-2).
+ * changed only by the administrator, so they have no remove button here. The list shows explicit
+ * grants only; community access, when on, is separate and stays after a grant is removed (F098).
+ * The page says plainly that this is LoreHub's own permission, not Lore CLI access (SS-2).
  */
 import { useState, type FormEvent } from "react";
 import { useParams } from "react-router";
@@ -14,7 +15,7 @@ import { Banner, Button, FormControl, Label, TextInput } from "@primer/react";
 import type { Collaborator } from "@lorehub/api-types";
 import { Box, RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
-import { PRIVACY_NOTICE, plausibleEmail } from "../lib/access.ts";
+import { PRIVACY_NOTICE, plausibleEmail, removalMessage } from "../lib/access.ts";
 import { visibleName } from "../lib/text.ts";
 import { useApi, useCollaborators, useRepositories } from "../queries.ts";
 
@@ -51,14 +52,14 @@ export function CollaboratorsPage() {
             <Banner variant="info" className="mb-4" title="Community repository" hideTitle
               description="This is a community repository: every signed-in person can view it, whatever you change here. Ask the administrator to change that." />
           )}
-          <Manage server={server} repositoryId={entry.id} list={collaborators.data.collaborators} onChanged={() => collaborators.refetch()} />
+          <Manage server={server} repositoryId={entry.id} list={collaborators.data.collaborators} community={collaborators.data.community} onChanged={() => collaborators.refetch()} />
         </>
       )}
     </>
   );
 }
 
-function Manage({ server, repositoryId, list, onChanged }: { server: string; repositoryId: string; list: Collaborator[]; onChanged: () => unknown }) {
+function Manage({ server, repositoryId, list, community, onChanged }: { server: string; repositoryId: string; list: Collaborator[]; community: boolean; onChanged: () => unknown }) {
   const api = useApi();
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
@@ -94,14 +95,19 @@ function Manage({ server, repositoryId, list, onChanged }: { server: string; rep
   };
   const remove = (c: Collaborator) => run(async () => {
     await api.removeCollaborator(server, repositoryId, c);
-    return `${display(c)} can no longer view this repository in LoreHub.`;
+    return removalMessage(display(c), community);
   });
 
   return (
     <>
-      <Box title="People with access">
+      <Box title="People with explicit access">
+        {community && (
+          <p className="border-b border-line px-4 py-2 text-xs text-muted">
+            Owners and people added here. As a community repository, it can also be viewed by every signed-in person, who are not listed.
+          </p>
+        )}
         {list.length === 0 ? (
-          <div className="p-4"><Empty>Nobody has access.</Empty></div>
+          <div className="p-4"><Empty>Nobody has explicit access.</Empty></div>
         ) : (
           <ul className="divide-y divide-line">
             {list.map(c => (
@@ -114,7 +120,7 @@ function Manage({ server, repositoryId, list, onChanged }: { server: string; rep
                   <Label variant="primary" title="Owners are changed by the administrator">Owner</Label>
                 ) : (
                   <span className="flex items-center gap-3">
-                    <Label variant="secondary">Can view</Label>
+                    <Label variant="secondary" title="An explicit read grant">Read grant</Label>
                     <Button size="small" variant="danger" disabled={busy} onClick={() => void remove(c)}>Remove</Button>
                   </span>
                 )}
