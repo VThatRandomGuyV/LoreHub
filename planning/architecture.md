@@ -226,3 +226,6 @@ At dbc767e07cc84aea323013aa6d189da38b7779f5, F081 resolved by resolving source r
 
 ## PR #34 — First review (2026-12-07)
 Nested node-owned graph snapshots with GraphGuid/NodeGuid, graph references and hierarchical labels, optional pins keyed by property name and scoped compiler-noise reduction fit the parser-only architecture. No Lore/API/UI/report schema or infrastructure change. F083 requires suppression to depend on actual semantic coverage, including transition endpoints involving added/removed states. F084 requires warning suppression only for objects genuinely excluded, not broad suffix matching that catches source nodes. Keep existing partial/unsupported and identity guarantees; no new dependencies or runtime services.
+
+## PR #34 — Second review (2026-12-07)
+F084 excluded-set tracking preserves warnings for compared source nodes; accept. F083 must distinguish state/state machine/conduit graph-name titles from transition link-derived titles explicitly: transition nodes own a BoundGraph too, but its rename does not account for changed endpoints. Preserve GUID identities and existing link behavior; no schema/API change.

@@ -249,3 +249,6 @@ F081/F082 resolved at source and reported focused-test level at dbc767e07cc84aea
 
 ## PR #34 — First review (2026-12-07)
 Main 802988e (#33 merged); F081/F082 closed on merge, corrected live nightly-script adoption and off-host recovery remain separate. Sole open #34 fdbf0aa, one ahead/zero behind, mergeable. Evidence-driven Anim Blueprint parser scope passes. Changes requested F083/F084: retain semantic transition endpoint changes when derived title suppression and matched-node-only link comparison would hide them; preserve undecoded-property warnings for source nodes rather than filtering via broad compiler class suffixes. Focused regressions and typecheck under D028, no full-suite repeat. No deployment, pilot report replacement, real-data use, self-service or new assignment inferred.
+
+## PR #34 — Second review (2026-12-07)
+Main 802988e unchanged; sole open #34 head f6dd37a, two ahead/zero behind, REST mergeable/clean. F084 resolved, F083 partially resolved; residual bound transition-rule graph/title-source confusion blocks merge. Correct only title-source dispatch and representative synthetic fixture, focused tests/typecheck under D028. No new scope or deployment/report replacement authorization.

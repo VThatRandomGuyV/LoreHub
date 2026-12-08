@@ -230,3 +230,6 @@ F081/F082 resolved at reviewed source/reported test level; close upon merge. Liv
 
 ## PR #34 — First review (2026-12-07)
 F081/F082 closed on observed #33 merge; corrected nightly script still needs owner-authorized adoption and off-host recovery remains outstanding. F083/F084 open/blocking; see reviews.md. Retain T006 local-only sample limitation, synthetic-only state lifecycle/rewiring coverage, untested conduits/collapsed graphs, compiled anim CDO runtime structs, Control Rig partials, Widget trees and other unsupported types. Reported r3 proxy uses template copies, two owner-edited assets omitted; not exact historical baseline. No broad fixture/license or parser expansion required in this correction; focused synthetic package/snapshot regression desirable for new warning filter, focused tests/typecheck only. No supported-runtime independent execution or CI evidence.
+
+## PR #34 — Second review (2026-12-07)
+F084 resolved; F083 residual open/blocking: synthetic transitions omit actual BoundGraph reference and rule graph, so dedup coverage misses title-source dispatch bug. Correct fixture/dispatch only. Existing T006, CDO compiled runtime noise, unsupported/partial classes, below-runtime-floor and other operational debt retained. No new broad testing or feature scope.

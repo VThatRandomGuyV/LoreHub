@@ -234,3 +234,6 @@ Recommend owner merge dbc767e07cc84aea323013aa6d189da38b7779f5 and accept correc
 
 ## PR #34 — First-review recommendations (2026-12-07)
 Recommend accepting choice 1 (evidence-driven Anim Blueprint scope) and choice 4 (template-copy comparison as a disclosed proxy, not exact historical Lore content), subject to owner approval. Choice 2 (unchanged processor version) is acceptable for this scoped parser improvement only if mixed-generation reports remain understood and replacement stays explicitly owner-authorized; consider a version bump for future reproducibility, no automatic regeneration. Choice 3 (exclude documented regenerated optional-pin metadata and compiler output) acceptable in principle subject to F084 and preservation of author-controlled settings. F083/F084 block merge. No approval, deployment or report replacement inferred.
+
+## PR #34 — Second review recommendations (2026-12-07)
+Accept F084 correction and F083 intent; no new owner choices introduced. F083 residual requires explicit title-source dispatch before merge. Prior recommendations on scope, proxy evidence, compiler exclusions and unchanged processor version with mixed-generation caveat remain. No regeneration/deployment or subsequent assignment inferred.
