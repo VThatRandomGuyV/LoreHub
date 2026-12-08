@@ -6,11 +6,11 @@ start, stop, recovery and deployment steps. Roadmap item 4 (operational readines
 
 **Human access:** people sign in through Cloudflare Access (Google) and reach the UI through a
 Cloudflare Tunnel. The API verifies every request's Access token and reads only the repositories
-granted to that person ([access-control.md](access-control.md)). This is implemented and tested
-with synthetic tokens, but not yet set up or verified against a real Cloudflare account. Until
-it is, keep using SSH port forwarding with `auth.mode` `development`, and only for people who
-may read every configured repository. Every LoreHub listener binds loopback, and nothing here
-opens a network port. Read [Security boundaries](#security-boundaries) before giving anyone
+granted to that person ([access-control.md](access-control.md)). This was set up and verified
+on the pilot with a real Cloudflare team on 2026-12-07. Without it (`auth.mode` `development`),
+use SSH port forwarding, and only for people who may read every configured repository. Every
+LoreHub listener binds loopback, and nothing here opens a network port: `cloudflared` connects
+out to Cloudflare. Read [Security boundaries](#security-boundaries) before giving anyone
 access.
 
 ## Layout
@@ -507,11 +507,11 @@ What this installation enforces:
   in the job store's backup and restore ([access-control.md](access-control.md)).
 
 What it does **not** do yet:
-- **Managed sign-in not yet verified live.** Cloudflare Access + grants are implemented, tested
-  with synthetic tokens, and checked on the target host with a stand-in issuer, but not yet with
-  a real Cloudflare team ([access-control.md](access-control.md#verification)). In `development` mode (the SSH interim), anyone who can forward
-  port 4300 sees every configured repository: give SSH access only to people who may read all of
-  them. See [access-control.md](access-control.md#limitations-and-risks) for the remaining risks.
+- **Development mode has no sign-in.** Cloudflare Access + grants are verified live on the pilot
+  ([access-control.md](access-control.md#verification)). In `development` mode (the SSH interim),
+  anyone who can forward port 4300 sees every configured repository: give SSH access only to
+  people who may read all of them. See [access-control.md](access-control.md#limitations-and-risks)
+  for the remaining risks.
 - **One shared service token per process.** The API (and the runner) send the same read token
   to every configured Lore server, so all of them must be one trust domain (one issuer).
 - **The admin listener (4302) trusts any local process holding the admin token**, which

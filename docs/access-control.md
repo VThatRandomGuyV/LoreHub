@@ -137,12 +137,18 @@ document (D031).
 
 These steps follow Cloudflare's documentation (checked 2026-12-07; dashboard menus move, so
 follow the names rather than the exact paths). They need the owner's Cloudflare and Google
-accounts and root on the host, and have **not yet been carried out**. What has been verified is
-listed under [Verification](#verification).
+accounts and root on the host. They were carried out on the pilot on 2026-12-07
+([Verification](#verification)).
 
 **Before you start:** a domain on Cloudflare (the tunnel publishes a hostname under it), a
-Cloudflare Zero Trust organization (its **team name** gives the team domain
-`https://<team>.cloudflareaccess.com`), and a check that the plan's terms cover this use.
+Cloudflare Zero Trust organization on the Free plan, and a check that the plan's terms cover
+this use. The organization's account details show a **Team domain**
+(`<team>.cloudflareaccess.com`) and a **Team name**, which can differ. Everything below uses the
+**team domain**: Google's origin and redirect URI, LoreHub's `teamDomain`, and `cloudflared`'s
+team name (the part before `.cloudflareaccess.com`). Check that
+`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` returns a JSON key set before going
+on; a wrong name answers "Unable to find your Access organization" (404). If the team domain is
+changed later, update all three.
 
 1. **Google sign-in.**
    - In Google Cloud Console: create a project, configure the OAuth consent screen (audience
@@ -162,7 +168,9 @@ Cloudflare Zero Trust organization (its **team name** gives the team domain
    systemd service holding the tunnel token; it is a credential: root-only). Then add one
    **published application** route:
    - hostname: the Access application's hostname;
-   - service: `http://127.0.0.1:4300` (the browser listener, nothing else);
+   - service URL: `http://127.0.0.1:4300`, with the `http://` scheme (the browser listener,
+     nothing else; this hop stays on loopback, and the browser-to-Cloudflare and
+     Cloudflare-to-`cloudflared` legs are TLS);
    - additional settings → HTTP → **HTTP Host Header**: `127.0.0.1:4300` (the API answers only
      its loopback Host);
    - additional settings → Access → **Protect with Access**: on, with the team name and the AUD
@@ -243,15 +251,33 @@ checks passed:
 
 Grants survive the existing `backup.sh` → `restore.sh` path (checked in the restored job store).
 
-**Not yet verified:** a real Cloudflare team (its published keys and token claims), the tunnel,
-the `httpHostHeader` rewrite, `cloudflared`'s Access check, and the bypass checks above. They
-need the owner's accounts.
+**Live, on the pilot (2026-12-07, main 39cee8a).** The owner set up a Free-plan Zero Trust
+team, Google sign-in (OAuth app in Testing, two test users), a self-hosted Access application
+allowing two emails with Google as the only login method, and a remotely managed tunnel with one
+route (Host header rewrite, Protect with Access). The API ran in `cloudflare-access` mode with
+that team domain and AUD tag. Bypass checklist:
+- 1–3: LoreHub listeners on loopback only; refused from the LAN on 4300–4302; 401 on the host
+  without a token, also with only the email header and with a forged token. The forged token
+  was refused with `ERR_JWKS_NO_MATCHING_KEY` after the API fetched the team's real keys.
+- 4: from the internet without signing in, the web app, the API and a direct tree URL, also
+  with forged identity headers, are 302 redirects to the team's login, with no LoreHub content.
+- 5: after signing in, the principal is the team domain plus Cloudflare's subject, with the
+  Google email; no grants, empty list. After a grant: that repository only.
+- 6: a second allowed account without grants: empty list; a direct tree URL, in the UI and the
+  API, is 404 `unknown_server`.
+- 8: that account granted, then revoked while signed in: its next request is refused again;
+  both logged.
+- 7 (an account the policy does not allow) was covered by the policy tester and by Google's
+  test-user list, not by a third live account; 9 (one route, no Bypass) by the owner's
+  dashboard review.
+
+Not verified: `cloudflared`'s own Access check separately from the edge's (both stand in front
+of the API; requests that reach the API carry a valid token either way).
 
 ## Limitations and risks
 
-- **Not yet verified with a real Cloudflare account** (see [Verification](#verification)). The
-  live key fetch from `cloudflareaccess.com`, real Access tokens, the tunnel and the
-  `httpHostHeader` rewrite are unverified until the checks above are run.
+- **Cloudflare sees the traffic.** TLS ends at Cloudflare's edge, so Cloudflare can read the
+  pages it relays (accepted in D031). The last hop, `cloudflared` to the API, is loopback HTTP.
 - **Token lifetime.** An Access token stays valid until it expires, even after the person is
   removed from the Access policy. To cut access at once, revoke the LoreHub grant, which is
   checked on every request.
