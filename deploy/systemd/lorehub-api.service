@@ -1,6 +1,7 @@
 # LoreHub API: browsing, reports, the job queue and discovery (docs/operations.md).
-# Loopback listeners only (4300 browser/API, 4301 runner, 4302 admin). People reach the UI over
-# SSH port forwarding until managed access (Cloudflare Access + repository grants) exists.
+# Loopback listeners only (4300 browser/API, 4301 runner, 4302 admin). People reach the UI through
+# a Cloudflare Tunnel to 4300 with auth.mode cloudflare-access (docs/access-control.md), or over
+# SSH port forwarding in development mode. Never tunnel or forward 4301 or 4302.
 # Paths are this repository's documented layout; adjust them, not the hardening.
 [Unit]
 Description=LoreHub API
