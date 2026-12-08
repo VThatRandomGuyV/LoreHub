@@ -10,6 +10,7 @@
  *   /:server/:repo/history?branch=       commits of a branch, resolved (/resolve) to its current head on every visit
  *   /:server/:repo/history/:rev?cursor=  history from a revision
  *   /:server/:repo/revision/:rev         one revision and its changed paths
+ *   /:server/:repo/collaborators         who can view it in LoreHub (its owners only; self-service S1)
  * `branch` on a pinned route is context only. Every repository route is wrapped in RepoGuard,
  * which replaces it with the identity conflict once one is recorded (F012).
  */
@@ -17,6 +18,7 @@ import { Link, Route, Routes } from "react-router";
 import { Layout } from "./components/Layout.tsx";
 import { RepoGuard } from "./components/RepoGuard.tsx";
 import { BlobPage } from "./pages/Blob.tsx";
+import { CollaboratorsPage } from "./pages/Collaborators.tsx";
 import { FilesAtBranch, FilesAtRevision } from "./pages/Files.tsx";
 import { HistoryAtBranch, HistoryPage } from "./pages/History.tsx";
 import { Home } from "./pages/Home.tsx";
@@ -43,6 +45,7 @@ export function AppRoutes() {
           <Route path="history" element={<HistoryAtBranch />} />
           <Route path="history/:rev" element={<HistoryPage />} />
           <Route path="revision/:rev" element={<RevisionPage />} />
+          <Route path="collaborators" element={<CollaboratorsPage />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>

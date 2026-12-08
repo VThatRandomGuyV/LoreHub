@@ -219,12 +219,25 @@ CREATE TABLE community_repositories (
 ) STRICT;
 `;
 
+/**
+ * Version 5 (self-service S1; docs/design/self-service-repositories.md section 4.1,
+ * docs/access-control.md): a role on each grant. `owner` implies read, so every existing read
+ * check keeps working unchanged. Every existing grant becomes `read`: the migration creates no
+ * owner and changes no access. The partial index finds a repository's owners for the last-owner
+ * invariant.
+ */
+const V5 = `
+ALTER TABLE repository_grants ADD COLUMN role TEXT NOT NULL DEFAULT 'read' CHECK (role IN ('read', 'owner'));
+CREATE INDEX repository_grants_owners ON repository_grants (server, repository_id) WHERE role = 'owner';
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
   Object.freeze({ version: 2, name: "runners and job hints", sql: V2 }),
   Object.freeze({ version: 3, name: "discovery checkpoints", sql: V3 }),
   Object.freeze({ version: 4, name: "principals and repository grants", sql: V4 }),
+  Object.freeze({ version: 5, name: "repository grant roles", sql: V5 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

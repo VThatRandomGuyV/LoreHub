@@ -16,9 +16,17 @@
  *   runner list
  *   runner revoke <name>
  *   access list
- *   access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>)
- *   access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>)
+ *   access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>) [--role read|owner]
+ *   access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>) [--orphan]
+ *   access demote <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>)
+ *   access transfer <server id> <repository> (--to-subject <subject> | --to-email <email>)
+ *       [(--from-subject <subject> | --from-email <email>) [--keep-read]] [--issuer <url>]
+ *   access unassigned <server id>
  *   access community <server id> (<repository> | --repository-id <id>) on|off
+ *
+ * Ownership (self-service S1, docs/access-control.md): `--role owner` makes an owner; a grant
+ * without --role never lowers an owner. The last owner of a repository can't be demoted or
+ * revoked (revoke --orphan leaves it unassigned on purpose); transfer moves ownership in one step.
  *
  * Access (item 4, docs/access-control.md): a person signs in once (and is recorded with no access),
  * then a grant by the email they signed in with, or by their subject, lets them read one repository.
@@ -43,8 +51,12 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   runner add <name> --servers <id or key,...> [--repositories <id,...>]
   runner list | runner revoke <name>
   access list
-  access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>)
-  access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>)
+  access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>) [--role read|owner]
+  access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>) [--orphan]
+  access demote <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>)
+  access transfer <server id> <repository> (--to-subject <subject> | --to-email <email>)
+      [(--from-subject <subject> | --from-email <email>) [--keep-read]] [--issuer <url>]
+  access unassigned <server id>
   access community <server id> (<repository> | --repository-id <id>) on|off`;
 
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
@@ -60,7 +72,10 @@ const defaultIo: Io = { out: t => console.log(t), err: t => console.error(t), en
 
 class Usage extends Error {}
 
-/** Splits `--name value` flags (each at most once) from positional arguments. */
+/** Flags that take no value (their value is "true"). */
+const SWITCHES = ["--orphan", "--keep-read"];
+
+/** Splits `--name value` flags and switches (each at most once) from positional arguments. */
 function parse(argv: string[], allowed: string[]): { flags: Map<string, string>; rest: string[] } {
   const flags = new Map<string, string>();
   const rest: string[] = [];
@@ -68,6 +83,11 @@ function parse(argv: string[], allowed: string[]): { flags: Map<string, string>;
     const a = argv[i]!;
     if (!a.startsWith("--")) {
       rest.push(a);
+      continue;
+    }
+    if (SWITCHES.includes(a)) {
+      if (flags.has(a)) throw new Usage(`bad option ${a}`);
+      flags.set(a, "true");
       continue;
     }
     const value = argv[i + 1];
@@ -136,16 +156,26 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
       const [sub, server, repository, extra] = args;
       const who = ["--subject", "--issuer", "--email"];
       if (sub === "list" && args.length === 1) return { method: "GET", path: "/admin/v1/access", flags: [] };
-      if (sub === "grant" && args.length === 3) return { method: "POST", path: "/admin/v1/access/grant", body: { server, repository }, flags: who };
-      if (sub === "revoke" && (args.length === 2 || args.length === 3)) {
-        return { method: "POST", path: "/admin/v1/access/revoke", body: { server, ...(repository !== undefined && { repository }) }, flags: [...who, "--repository-id"] };
+      if (sub === "grant" && args.length === 3) return { method: "POST", path: "/admin/v1/access/grant", body: { server, repository }, flags: [...who, "--role"] };
+      if ((sub === "revoke" || sub === "demote") && (args.length === 2 || args.length === 3)) {
+        return {
+          method: "POST", path: `/admin/v1/access/${sub}`, body: { server, ...(repository !== undefined && { repository }) },
+          flags: [...who, "--repository-id", ...(sub === "revoke" ? ["--orphan"] : [])],
+        };
       }
+      if (sub === "transfer" && (args.length === 2 || args.length === 3)) {
+        return {
+          method: "POST", path: "/admin/v1/access/transfer", body: { server, ...(repository !== undefined && { repository }) },
+          flags: ["--to-subject", "--to-email", "--from-subject", "--from-email", "--keep-read", "--issuer", "--repository-id"],
+        };
+      }
+      if (sub === "unassigned" && args.length === 2) return { method: "GET", path: `/admin/v1/access/unassigned?${new URLSearchParams({ server: server! })}`, flags: [] };
       if (sub === "community" && (args.length === 3 || args.length === 4)) {
         const state = args.length === 4 ? extra : repository;
         if (state !== "on" && state !== "off") throw new Usage("access community <server id> (<repository> | --repository-id <id>) on|off");
         return { method: "POST", path: "/admin/v1/access/community", body: { server, ...(args.length === 4 && { repository }), enabled: state === "on" }, flags: ["--repository-id"] };
       }
-      throw new Usage("access list | access grant ... | access revoke ... | access community ... (see usage)");
+      throw new Usage("access list | grant | revoke | demote | transfer | unassigned | community ... (see usage)");
     }
     default:
       throw new Usage(command ? `unknown command ${command}` : "no command");
@@ -155,7 +185,10 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
 export async function main(argv: string[], io: Io = defaultIo): Promise<number> {
   let url: URL, token: string, req: ReturnType<typeof request>;
   try {
-    const parsed = parse(argv, ["--url", "--token-file", "--state", "--limit", "--servers", "--repositories", "--subject", "--issuer", "--email", "--repository-id"]);
+    const parsed = parse(argv, [
+      "--url", "--token-file", "--state", "--limit", "--servers", "--repositories", "--subject", "--issuer", "--email", "--repository-id", "--role",
+      "--to-subject", "--to-email", "--from-subject", "--from-email",
+    ]);
     const commandFlags = new Map([...parsed.flags].filter(([k]) => k !== "--url" && k !== "--token-file"));
     req = request(parsed.rest);
     for (const k of commandFlags.keys()) if (!req.flags.includes(k)) throw new Usage(`${k} does not apply to ${parsed.rest[0]}`);
@@ -170,14 +203,35 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       if (commandFlags.has("--limit")) q.set("limit", commandFlags.get("--limit")!);
       if ([...q].length) req.path += `?${q}`;
     }
-    if (req.path.startsWith("/admin/v1/access/")) {
+    if (req.path.startsWith("/admin/v1/access/") && req.method === "POST") {
       const body = req.body as Record<string, unknown>;
-      for (const [flag, key] of [["--subject", "subject"], ["--issuer", "issuer"], ["--email", "email"], ["--repository-id", "repositoryId"]] as const) {
-        if (commandFlags.has(flag)) body[key] = commandFlags.get(flag);
+      const transfer = req.path === "/admin/v1/access/transfer";
+      for (const [flag, key] of [["--subject", "subject"], ["--issuer", "issuer"], ["--email", "email"], ["--repository-id", "repositoryId"], ["--role", "role"]] as const) {
+        if (commandFlags.has(flag) && !(transfer && flag === "--issuer")) body[key] = commandFlags.get(flag);
       }
+      if (commandFlags.has("--orphan")) body.orphan = true;
+      if (commandFlags.has("--keep-read")) body.keepRead = true;
       if (body.repository !== undefined && body.repositoryId !== undefined) throw new Usage("give a repository name or --repository-id, not both");
       if (body.repository === undefined && body.repositoryId === undefined) throw new Usage("name the repository, or give --repository-id");
-      if (req.path !== "/admin/v1/access/community" && (body.subject === undefined) === (body.email === undefined)) throw new Usage("give --subject or --email (one of them)");
+      if (transfer) {
+        // --issuer applies to both principals; each is named by subject or email.
+        const issuer = commandFlags.get("--issuer");
+        const principal = (side: "to" | "from") => {
+          const subject = commandFlags.get(`--${side}-subject`), email = commandFlags.get(`--${side}-email`);
+          if (subject !== undefined && email !== undefined) throw new Usage(`give --${side}-subject or --${side}-email, not both`);
+          if (subject !== undefined) return { subject, ...(issuer !== undefined && { issuer }) };
+          if (email !== undefined) return { email, ...(issuer !== undefined && { issuer }) };
+          return undefined;
+        };
+        body.to = principal("to");
+        if (body.to === undefined) throw new Usage("transfer needs --to-subject or --to-email");
+        const from = principal("from");
+        if (from !== undefined) body.from = from;
+        if (body.keepRead && from === undefined) throw new Usage("--keep-read needs --from-subject or --from-email");
+      } else if (req.path !== "/admin/v1/access/community" && (body.subject === undefined) === (body.email === undefined)) {
+        throw new Usage("give --subject or --email (one of them)");
+      }
+      if (body.role !== undefined && body.role !== "read" && body.role !== "owner") throw new Usage("--role must be read or owner");
     }
     if (req.path === "/admin/v1/runners" && req.method === "POST") {
       const servers = commandFlags.get("--servers");

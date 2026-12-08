@@ -100,3 +100,41 @@ test("lorehub-admin access: grant, list, revoke by id, community; a principal mu
   const nobody = await run("access", "grant", "local", "game", "--email", "nobody@example.com");
   assert.deepEqual([nobody.code, nobody.json.code], [EXIT.refused, "principal_not_found"]);
 });
+
+test("lorehub-admin access (S1): --role owner, a grant without a role keeps the owner, the last owner is protected, transfer, orphan, unassigned", async t => {
+  const h = await harness(t);
+  const flags = ["--url", h.api.adminUrl!, "--token-file", h.api.processing!.adminTokenPath];
+  const run = async (...args: string[]) => {
+    const r = io();
+    const code = await main([...flags, ...args], r.io);
+    return { code, json: r.out.length ? JSON.parse(r.out.join("\n")) : null, err: r.err.join("\n") };
+  };
+  const issuer = ["--issuer", "https://team.cloudflareaccess.com"];
+  const alice = ["--subject", "alice", ...issuer], bob = ["--subject", "bob", ...issuer];
+  const owner = await run("access", "grant", "local", "game", ...alice, "--role", "owner");
+  assert.deepEqual([owner.code, owner.json.role], [EXIT.ok, "owner"], owner.err);
+  const id = owner.json.granted.repositoryId as string;
+  assert.deepEqual((await run("access", "unassigned", "local")).json.repositories.map((r: any) => r.repositoryId).includes(id), false);
+  assert.equal((await run("access", "grant", "local", "game", ...alice)).json.role, "owner", "the existing command never lowers an owner");
+  assert.equal((await run("access", "grant", "local", "game", ...bob)).json.role, "read");
+
+  for (const args of [["demote", "local", "game", ...alice], ["revoke", "local", "game", ...alice]]) {
+    const r = await run("access", ...args);
+    assert.deepEqual([r.code, r.json.code], [EXIT.refused, "last_owner"], args[0]);
+  }
+  const transferred = await run("access", "transfer", "local", "game", "--to-subject", "bob", "--from-subject", "alice", "--keep-read", ...issuer);
+  assert.deepEqual([transferred.code, transferred.json.changed], [EXIT.ok, true], transferred.err);
+  const roles = async () => (await run("access", "list")).json.principals.map((p: any) => [p.subject, p.grants.map((g: any) => g.role)]);
+  assert.deepEqual(await roles(), [["alice", ["read"]], ["bob", ["owner"]]]);
+
+  const orphaned = await run("access", "revoke", "local", "--repository-id", id, ...bob, "--orphan");
+  assert.deepEqual([orphaned.code, orphaned.json.orphaned], [EXIT.ok, true], orphaned.err);
+  const unassigned = (await run("access", "unassigned", "local")).json.repositories.find((r: any) => r.repositoryId === id);
+  assert.deepEqual(unassigned.grants.map((g: any) => [g.subject, g.role]), [["alice", "read"]], "unassigned, with its remaining grants");
+
+  // Usage: transfer needs a target; --keep-read needs --from; --role is read or owner; switches only where they apply.
+  assert.equal((await run("access", "transfer", "local", "game", "--from-subject", "alice")).code, EXIT.usage);
+  assert.equal((await run("access", "transfer", "local", "game", "--to-subject", "bob", "--keep-read")).code, EXIT.usage);
+  assert.equal((await run("access", "grant", "local", "game", ...alice, "--role", "admin")).code, EXIT.usage);
+  assert.equal((await run("access", "grant", "local", "game", ...alice, "--orphan")).code, EXIT.usage);
+});

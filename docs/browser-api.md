@@ -1,12 +1,13 @@
 # LoreHub browser API (`apps/api`)
 
 Step 3 of the repository browser milestone (`docs/design/repository-browser.md`,
-section 9): a read-only JSON API over lore-client's `LoreBrowser`
+section 9): a JSON API over lore-client's `LoreBrowser`, read-only towards Lore
 (`docs/lore-browser-client.md`), and its contract in `packages/api-types`.
 The web app (step 4) is described in `docs/web-app.md`; the API serves its
 build. Who may read what is decided per request by `auth` (item 4,
 [access-control.md](access-control.md)): Cloudflare Access tokens and repository grants, or an
-explicit development mode with no sign-in. With a `processing` section
+explicit development mode with no sign-in. The only browser requests that change anything are an
+owner's collaborator changes (self-service S1), which write LoreHub grants, never Lore. With a `processing` section
 (stage 4a) the same process also opens a job store and two more loopback
 listeners, for runners and for the admin CLI: see [processing.md](processing.md).
 
@@ -29,7 +30,7 @@ find which call is slow (T002) rather than to raise timeouts.
 | Key | Default | Rule |
 |---|---|---|
 | `listen.host` | `127.0.0.1` | Only `127.0.0.1`, `::1` or `localhost`: people come through the managed ingress or SSH. |
-| `auth` | (required) | `{ "mode": "cloudflare-access", "teamDomain", "audience", "community"? }` or `{ "mode": "development" }`. See [access-control.md](access-control.md). |
+| `auth` | (required) | `{ "mode": "cloudflare-access", "teamDomain", "audience", "community"?, "publicOrigin"? }` or `{ "mode": "development" }`. `publicOrigin` is the https origin state-changing requests must come from (S1). See [access-control.md](access-control.md). |
 | `listen.port` | `4300` | 1 to 65535. |
 | `dataDir` | `.lorehub-data` | Relative to the configuration file's directory. Only one process may use it. |
 | `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`; not `api`, `assets`, `runner` or `admin`, which the web app's and the other listeners' URLs use). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
@@ -81,6 +82,10 @@ graceful path (`startApi().stop()`) is covered by tests.
   route runs. Repository routes authorize the repository by id before reading it and again on the
   answer's id; listings are filtered; an unreadable repository answers like a missing one. See
   [access-control.md](access-control.md).
+- **State-changing requests** (S1): in cloudflare-access mode, anything but GET and HEAD is
+  refused with 403 `forbidden_origin` before authentication unless it is JSON, carries
+  `X-LoreHub-Request: 1` and an `Origin` equal to `auth.publicOrigin`. Development mode has no
+  such route (404).
 - **Clients never supply URLs or local paths:** they name a configured server
   id. `/api/servers` returns ids and labels only.
 - **File content is untrusted:** `/blob` always sends
@@ -109,7 +114,10 @@ parameter may be given once.
 |---|---|
 | `GET /health` | `Health`: `{ ok: true }`; in development mode also Lore operations running, queued, and timed out but still running (with sign-in these are on the admin status only, F079) |
 | `GET /servers` | `ServerSummary[]` |
-| `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name |
+| `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name; with sign-in each has `access`: `owner`, `read` or `community` (S1) |
+| `GET /servers/{server}/repositories/{id}/collaborators` | `CollaboratorList`, for an owner of repository id `{id}` only (S1; cloudflare-access mode) |
+| `PUT /servers/{server}/repositories/{id}/collaborators` | body `{ email }` or `{ subject, issuer? }`: adds a read grant; `CollaboratorChange`, 201 or 200 |
+| `DELETE /servers/{server}/repositories/{id}/collaborators` | body `{ subject, issuer? }`: removes a read grant; `CollaboratorChange` |
 | `GET /repos/{server}/{repo}` | `RepositoryDetail` |
 | `GET /repos/{server}/{repo}/branches` | `BranchList`: `{ repositoryId, branches }`, default branch first. Enumeration: heads may be about a second old (below) |
 | `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch`: the branch's head now (authoritative); name compared regardless of case, answered in the branch's own spelling |
@@ -165,9 +173,9 @@ repository.
 |---|---|
 | 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request |
 | 401 | `unauthenticated`: no valid Access token (cloudflare-access mode) |
-| 403 | `forbidden_host` |
-| 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found` |
-| 409 | `not_a_directory`, `not_a_file` |
+| 403 | `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured) |
+| 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found`, `principal_not_found` (nobody has signed in with that identity), `grant_not_found` |
+| 409 | `not_a_directory`, `not_a_file`, `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner) |
 | 413 | `too_large` (folder entries or file size over the limits) |
 | 500 | `internal_error`: a bug, logged with details |
 | 502 | `lore_unavailable` (Lore code 28), `lore_error` (any other Lore failure) |

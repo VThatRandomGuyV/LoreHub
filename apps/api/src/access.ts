@@ -19,9 +19,15 @@
  * grant refuses the next request. A repository is readable when the principal has a grant on its
  * server key and Lore repository id, or when community visibility is on and the repository is
  * marked community. Nothing grants anything by default.
+ *
+ * Ownership (self-service S1): an owner grant also allows reading. Repository lists say why each
+ * repository is readable (owner > read > community). Owners manage read grants of their own
+ * repositories through id-addressed routes (server.ts); each change is one job store transaction
+ * that checks the owner grant on exactly that id. All of this is LoreHub's own permission: under
+ * Lore's Tier 1 it does not restrict the Lore CLI (docs/access-control.md).
  */
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
-import type { PrincipalRef, RepositoryKey, SqliteJobStore } from "@lorehub/jobs-sqlite";
+import type { PrincipalRef, ReadableRepository, RepositoryAccess, SqliteJobStore } from "@lorehub/jobs-sqlite";
 import type { AuthConfig } from "./config.ts";
 
 /** The request header Cloudflare Access puts its application token in. */
@@ -46,8 +52,9 @@ export class AccessError extends Error {
   }
 }
 
-/** What access needs of the job store: the grants (migration 4). */
-export type AccessStore = Pick<SqliteJobStore, "seePrincipal" | "readableRepositories" | "canReadRepository">;
+/** What access needs of the job store: the grants (migrations 4 and 5) and the owner operations (S1). */
+export type AccessStore = Pick<SqliteJobStore,
+  "seePrincipal" | "readableRepositories" | "canReadRepository" | "collaborators" | "addCollaborator" | "removeCollaborator">;
 
 export interface AccessOptions {
   /** Configured server id to server key: grants are kept by server key. */
@@ -81,6 +88,21 @@ export class Access {
   /** The issuer of verified tokens (the team domain); null in development mode. */
   get issuer(): string | null {
     return this.#config.mode === "cloudflare-access" ? this.#config.teamDomain : null;
+  }
+
+  /** The configured public origin state-changing requests must come from; null: none (they are refused). */
+  get publicOrigin(): string | null {
+    return this.#config.mode === "cloudflare-access" ? this.#config.publicOrigin ?? null : null;
+  }
+
+  /** The server key of configured server `serverId`; undefined when it is not configured. */
+  serverKey(serverId: string): string | undefined {
+    return this.#options.serverKeys.get(serverId);
+  }
+
+  /** The job store, for the owner operations (cloudflare-access mode only). */
+  get store(): AccessStore {
+    return this.#options.store();
   }
 
   /**
@@ -124,6 +146,14 @@ export class Access {
     return new Set(this.#readable(viewer).filter(r => r.server === key).map(r => r.repositoryId));
   }
 
+  /** As readableIds, with why each is readable (owner > read > community); null: all (development). */
+  readableAccess(viewer: Viewer, serverId: string): Map<string, RepositoryAccess> | null {
+    if (viewer.kind === "development") return null;
+    const key = this.#options.serverKeys.get(serverId);
+    if (key === undefined) return new Map();
+    return new Map(this.#readable(viewer).filter(r => r.server === key).map(r => [r.repositoryId, r.access]));
+  }
+
   /** The configured server ids where `viewer` may read at least one repository; null: all (development). */
   visibleServers(viewer: Viewer): Set<string> | null {
     if (viewer.kind === "development") return null;
@@ -139,7 +169,7 @@ export class Access {
     return this.#options.store().canReadRepository(viewer.principal, { server, repositoryId }, this.community);
   }
 
-  #readable(viewer: Extract<Viewer, { kind: "principal" }>): RepositoryKey[] {
+  #readable(viewer: Extract<Viewer, { kind: "principal" }>): ReadableRepository[] {
     return this.#options.store().readableRepositories(viewer.principal, this.community);
   }
 }

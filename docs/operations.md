@@ -108,6 +108,14 @@ The API reads the web build only at start. When the new version keeps the proces
 (`PROCESSOR_VERSION` in `packages/report-store/src/key.ts`), nothing else changes. When it
 changes it, follow [Upgrading the processor version](#upgrading-the-processor-version) instead.
 
+**A version that adds a job store migration** (for example migration 5, grant roles, self-service
+S1) migrates the store at the API's first start, and an older API then refuses the store. Take
+`scripts/ops/backup.sh <dest>` first; the way back is that backup ([Rollback](#rollback)).
+Migration 5 keeps every grant as `read` and makes no owner, so nobody's access changes. To let
+owners change collaborators, add `auth.publicOrigin` (the https hostname the tunnel publishes) to
+the configuration ([access-control.md](access-control.md#owners-and-collaborators)); without it
+those changes are refused and everything else works as before.
+
 ### Upgrading the processor version
 
 A report is stored under its processor version (`<version>.json`), and the API serves only its
@@ -164,7 +172,7 @@ API refuses to start (exit 2) or runs without the F076 guard:
 
 1. **Back up first**, as `lorehub`, with the old version still running:
    `scripts/ops/backup.sh <dest>`. The new API migrates the job store (migration 4: principals,
-   grants, community marks) at its first start, and an older API refuses a newer store. The
+   grants, community marks; migration 5: grant roles) at its first start, and an older API refuses a newer store. The
    way back is this backup ([Rollback](#rollback)). As root, also keep a copy of the current
    configuration (`cp -p /etc/lorehub/lorehub.config.json /etc/lorehub/lorehub.config.json.pre-auth`):
    an older API refuses the `auth` key.

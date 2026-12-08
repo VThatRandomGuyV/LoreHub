@@ -41,14 +41,14 @@ test("a new principal is recorded with no access; a grant allows exactly its rep
   assert.deepEqual(store.readableRepositories(ALICE, true), [], "no grant, no community repository");
   assert.equal(store.canReadRepository(ALICE, GAME, true), false);
 
-  assert.deepEqual(store.grantRepository(ALICE, { ...GAME, repositoryName: "game" }), { created: true });
-  assert.deepEqual(store.grantRepository(ALICE, { ...GAME, repositoryName: "game-renamed" }), { created: false });
+  assert.deepEqual(store.grantRepository(ALICE, { ...GAME, repositoryName: "game" }), { created: true, role: "read" });
+  assert.deepEqual(store.grantRepository(ALICE, { ...GAME, repositoryName: "game-renamed" }), { created: false, role: "read" });
   assert.equal(store.canReadRepository(ALICE, GAME, false), true);
   assert.equal(store.canReadRepository(ALICE, OTHER, false), false, "another repository of the same server");
   assert.equal(store.canReadRepository(ALICE, { server: S2, repositoryId: GAME.repositoryId }, false), false, "the same id on another server");
   assert.equal(store.canReadRepository(BOB, GAME, false), false, "another principal");
   assert.equal(store.canReadRepository({ issuer: "https://other.cloudflareaccess.com", subject: ALICE.subject }, GAME, false), false, "the same subject from another issuer");
-  assert.deepEqual(store.readableRepositories(ALICE, false), [GAME]);
+  assert.deepEqual(store.readableRepositories(ALICE, false), [{ ...GAME, access: "read" }]);
   assert.deepEqual(store.principals().map(p => [p.subject, p.grants.map(g => g.repositoryName)]), [["alice-sub", ["game-renamed"]]]);
 
   assert.equal(store.revokeRepository(ALICE, GAME), true);
@@ -83,7 +83,7 @@ test("community repositories are readable by every principal only when the calle
   assert.equal(store.canReadRepository(ALICE, OTHER, false), false, "community visibility off");
   assert.equal(store.canReadRepository(ALICE, OTHER, true), true);
   assert.equal(store.canReadRepository(ALICE, GAME, true), false, "only the marked repository");
-  assert.deepEqual(store.readableRepositories(ALICE, true), [OTHER]);
+  assert.deepEqual(store.readableRepositories(ALICE, true), [{ ...OTHER, access: "community" }]);
   assert.equal(store.setCommunityRepository({ ...OTHER, repositoryName: "sample" }, false), true);
   assert.equal(store.canReadRepository(ALICE, OTHER, true), false);
 });
@@ -97,7 +97,7 @@ test("a version-3 store is upgraded in place; grants are in its online backup", 
   db.close();
   const store = new SqliteJobStore({ path, clock: new FakeClock(T0) });
   closers.push(() => store.close());
-  assert.equal(inspectSchema(connectionOf(store))!.length, 4);
+  assert.equal(inspectSchema(connectionOf(store))!.length, MIGRATIONS.length);
   store.grantRepository(ALICE, { ...GAME, repositoryName: "game" });
   store.setCommunityRepository({ ...OTHER, repositoryName: "sample" }, true);
 

@@ -35,12 +35,24 @@
  * - With `web`, every other GET serves the built web app (decision B-5; web.ts): a file of
  *   the build, or index.html for the app's own routes, under a strict CSP. The loopback
  *   checks apply to it too.
+ * - Ownership (self-service S1; docs/access-control.md): repository lists say why each
+ *   repository is readable (`access`). In cloudflare-access mode, owners manage read
+ *   collaborators at `/api/servers/{server}/repositories/{id}/collaborators`, addressed by the
+ *   repository id: the job store only, no Lore call and no name, one transaction that checks the
+ *   owner grant on exactly that id. A non-owner gets the answer of a missing repository. These
+ *   routes never change an owner. Development mode has no such route.
+ * - In cloudflare-access mode, state-changing requests (anything but GET and HEAD) are refused with 403 forbidden_origin,
+ *   before authentication and before anything is read or written, unless they carry
+ *   `Content-Type: application/json`, `X-LoreHub-Request: 1` and an `Origin` equal to the
+ *   configured `auth.publicOrigin` (none configured: all refused). Cloudflare Access adds its
+ *   token from a cookie, so a cross-site request would otherwise arrive signed in.
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, BranchList, BranchSummary, ErrorCode, Health, HistoryPage, Me, ProcessingLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader,
-  RepositorySummary, ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
+  ApiError, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, ErrorCode, Health, HistoryPage, Me, MutationHeader, ProcessingLookup, ReportProcessing,
+  RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
 } from "@lorehub/api-types";
+import { GrantError, type PrincipalLookup, type PrincipalRef } from "@lorehub/jobs-sqlite";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode, type RepositoryGuard } from "@lorehub/lore-client";
 import { ACCESS_JWT_HEADER, AccessError, type Access, type Viewer } from "./access.ts";
 import type { ConfiguredServer } from "./config.ts";
@@ -110,11 +122,33 @@ const STATUS: Record<ErrorCode, number> = {
   lore_error: 502,
   timeout: 504,
   internal_error: 500,
+  forbidden_origin: 403,
+  principal_not_found: 404,
+  ambiguous_email: 409,
+  grant_not_found: 404,
+  owner_change_admin_only: 409,
 };
 
 // lore-client's codes are a subset of the API's; this fails to compile if they drift apart.
 const _codesMatch: Record<BrowseErrorCode, number> = STATUS;
 void _codesMatch;
+
+const MUTATION_HEADER: MutationHeader = "x-lorehub-request";
+
+/**
+ * Why a state-changing request is refused as possibly cross-site, or null when it may proceed
+ * (design section 8): JSON content type (a cross-site form can't send it without a CORS
+ * preflight, which LoreHub never answers), the custom header, and an Origin equal to the
+ * configured public origin (null: none configured, so every such request is refused).
+ */
+export function crossSiteRefusal(headers: Record<string, string | string[] | undefined>, publicOrigin: string | null): string | null {
+  if (publicOrigin === null) return "changes are turned off: the administrator has not configured auth.publicOrigin";
+  const type = headers["content-type"];
+  if (typeof type !== "string" || !/^application\/json\s*(;|$)/i.test(type)) return "a change must be sent as application/json";
+  if (headers[MUTATION_HEADER] !== "1") return `a change must carry ${MUTATION_HEADER}: 1`;
+  if (headers.origin !== publicOrigin) return "a change must come from LoreHub's own pages";
+  return null;
+}
 
 class HttpError extends Error {
   readonly code: ErrorCode;
@@ -210,7 +244,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const app = fastify({
     logger: options.logger ?? false,
     trustProxy: false,
-    bodyLimit: 1024, // read-only: no request needs a body
+    bodyLimit: 4096, // only collaborator changes take a body: a principal by email or subject
     maxParamLength: 300, // repository names may be up to 255 characters
     serverFactory: serverFactory(options.timeouts ?? BROWSER_TIMEOUTS),
   });
@@ -223,6 +257,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (!isLoopbackAddress(peer) || !host || !hosts.has(host)) {
       req.log.warn({ peer, host }, "refused a request that is not from this machine's loopback address and port");
       return sendError(reply, "forbidden_host", "LoreHub answers only requests to its loopback address");
+    }
+    if (access.mode === "cloudflare-access" && req.method !== "GET" && req.method !== "HEAD") {
+      // Development mode has no state-changing route at all (404). Before authentication: a refused request reads and writes nothing, not even the principal's last sign-in.
+      const refusal = crossSiteRefusal(req.headers, access.publicOrigin);
+      if (refusal !== null) {
+        req.log.warn({ method: req.method, origin: req.headers.origin }, "refused a state-changing request that may be cross-site");
+        return sendError(reply, "forbidden_origin", refusal);
+      }
     }
     try {
       viewers.set(req, await access.authenticate(req.headers[ACCESS_JWT_HEADER]));
@@ -307,11 +349,93 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/api/servers/:server/repositories", async (req): Promise<RepositorySummary[]> => {
     const { server } = params(req);
-    const readable = access.readableIds(viewerOf(req), server);
+    const readable = access.readableAccess(viewerOf(req), server);
     if (readable !== null && readable.size === 0) throw NO_SERVER();
     const list = await browser.repositories(server);
-    return readable === null ? list : list.filter(r => readable.has(r.id));
+    if (readable === null) return list;
+    // Why each is readable, from the job store before the listing: a grant revoked meanwhile only hides more.
+    return list.flatMap(r => {
+      const why = readable.get(r.id);
+      return why === undefined ? [] : [{ ...r, access: why }];
+    });
   });
+
+  // ---------------------------------------------------------------- collaborators (self-service S1)
+
+  if (access.mode === "cloudflare-access") {
+    const issuer = access.issuer!;
+    const collaboratorsPath = "/api/servers/:server/repositories/:id/collaborators";
+    /** The caller and the repository, by its id; nothing is read before the store's owner check. */
+    const ownerTarget = (req: FastifyRequest) => {
+      const { server, id } = req.params as { server: string; id: string };
+      const viewer = viewerOf(req);
+      if (viewer.kind !== "principal") throw new Error("collaborator routes exist only with identities"); // unreachable
+      const key = access.serverKey(server);
+      if (key === undefined) throw NO_SERVER();
+      if (!REPOSITORY_ID.test(id)) throw new HttpError("bad_request", "the repository id must be 32 lower-case hex characters");
+      return { server, principal: viewer.principal as PrincipalRef, repository: { server: key, repositoryId: id } };
+    };
+    /** A store refusal as the API's answer. Not an owner: like a missing repository (or server, when nothing on it is readable). */
+    const refusal = (e: unknown, req: FastifyRequest, server: string): unknown => {
+      if (!(e instanceof GrantError)) return e;
+      if (e.code === "not_owner") return access.visibleServers(viewerOf(req))?.has(server) ? NO_REPOSITORY() : NO_SERVER();
+      if (e.code === "last_owner") return new Error(`unexpected last_owner on a browser route: ${e.message}`); // browser routes never change owners
+      return new HttpError(e.code, e.message);
+    };
+    const bodyOf = (req: FastifyRequest, allowEmail: boolean): PrincipalLookup => {
+      const b = req.body;
+      if (typeof b !== "object" || b === null || Array.isArray(b)) throw new HttpError("bad_request", "send a JSON object");
+      const o = b as Record<string, unknown>;
+      const keys = Object.keys(o);
+      const text = (v: unknown, max: number) => typeof v === "string" && v.length >= 1 && v.length <= max;
+      if (allowEmail && keys.length === 1 && keys[0] === "email") {
+        if (!text(o.email, 320)) throw new HttpError("bad_request", "email must be 1 to 320 characters");
+        return { email: o.email as string, issuer };
+      }
+      if (keys.every(k => k === "subject" || k === "issuer") && text(o.subject, 255) && (o.issuer === undefined || text(o.issuer, 255))) {
+        return { subject: o.subject as string, issuer: (o.issuer as string | undefined) ?? issuer };
+      }
+      throw new HttpError("bad_request", allowEmail ? "name the person by { email } or { subject, issuer? }" : "name the person by { subject, issuer? }");
+    };
+    const ref = (p: PrincipalRef) => ({ issuer: p.issuer, subject: p.subject });
+
+    app.get(collaboratorsPath, async (req): Promise<CollaboratorList> => {
+      const { server, principal, repository } = ownerTarget(req);
+      try {
+        const found = access.store.collaborators(principal, repository, access.community);
+        return { repositoryId: repository.repositoryId, name: found.repositoryName, community: found.community, collaborators: found.collaborators };
+      } catch (e) {
+        throw refusal(e, req, server);
+      }
+    });
+
+    app.put(collaboratorsPath, async (req, reply) => {
+      const { server, principal, repository } = ownerTarget(req);
+      const target = bodyOf(req, true);
+      try {
+        const added = access.store.addCollaborator(principal, repository, target);
+        req.log.info({ actor: ref(principal), target: ref(added.collaborator), server: repository.server, repositoryId: repository.repositoryId, role: "read", created: added.created },
+          "an owner added a read collaborator");
+        const body: CollaboratorChange = { repositoryId: repository.repositoryId, collaborator: added.collaborator };
+        return reply.code(added.created ? 201 : 200).send(body);
+      } catch (e) {
+        throw refusal(e, req, server);
+      }
+    });
+
+    app.delete(collaboratorsPath, async (req): Promise<CollaboratorChange> => {
+      const { server, principal, repository } = ownerTarget(req);
+      const target = bodyOf(req, false) as PrincipalRef;
+      try {
+        const removed = access.store.removeCollaborator(principal, repository, target);
+        req.log.info({ actor: ref(principal), target: ref(removed.collaborator), server: repository.server, repositoryId: repository.repositoryId, role: removed.collaborator.role },
+          "an owner removed a read collaborator");
+        return { repositoryId: repository.repositoryId, collaborator: removed.collaborator };
+      } catch (e) {
+        throw refusal(e, req, server);
+      }
+    });
+  }
 
   app.get("/api/repos/:server/:repo", async (req): Promise<RepositoryDetail> => {
     const { server, repo } = params(req);

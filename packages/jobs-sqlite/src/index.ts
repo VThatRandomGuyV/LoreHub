@@ -3,9 +3,10 @@
  * docs/design/report-processing-pipeline.md; notes in docs/jobs-sqlite.md). Job metadata only:
  * reports stay in the file report store.
  */
-export { SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, RUNNER_NAME, PRINCIPAL_SEEN_REFRESH_MS } from "./sqlite-store.ts";
+export { SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, GrantError, RUNNER_NAME, PRINCIPAL_SEEN_REFRESH_MS, GRANT_ROLES } from "./sqlite-store.ts";
 export type {
   SqliteJobStoreOptions, RunnerRecord, CheckpointRef, DiscoveryCheckpoint, PrincipalRef, PrincipalRecord, PrincipalWithGrants, RepositoryKey, RepositoryEntry,
+  GrantRole, GrantEntry, RepositoryAccess, ReadableRepository, Collaborator, PrincipalLookup,
 } from "./sqlite-store.ts";
 export { backupJobStore, BackupError, checkJobStoreFile } from "./backup.ts";
 export type { BackupResult, JobStoreCounts } from "./backup.ts";

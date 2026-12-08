@@ -15,7 +15,14 @@
 
 export interface ServerSummary { id: string; label: string }
 
-export interface RepositorySummary { server: string; name: string; id: string }
+/**
+ * Why the signed-in person may read a repository (self-service S1): `owner` (they own it in
+ * LoreHub), `read` (shared with them) or `community` (a community repository). The strongest
+ * applies. Only on repository lists, and only in cloudflare-access mode.
+ */
+export type RepositoryAccess = "owner" | "read" | "community";
+
+export interface RepositorySummary { server: string; name: string; id: string; access?: RepositoryAccess }
 
 export interface RepositoryDetail extends RepositorySummary {
   /** "" when none. */
@@ -112,12 +119,45 @@ export interface Me {
   principal: { issuer: string; subject: string; email: string | null } | null;
 }
 
+/**
+ * Collaborators of a repository (self-service S1; docs/access-control.md), addressed by its
+ * repository id, for its owners only: anyone else gets 404 `repository_not_found`. These change
+ * who can view the repository in LoreHub only, not Lore CLI access.
+ *
+ * - `GET /api/servers/{server}/repositories/{id}/collaborators` → CollaboratorList
+ * - `PUT` the same, body `{ email }` or `{ subject, issuer? }` → 201 (added) or 200 (could read
+ *   already) CollaboratorChange; 404 `principal_not_found`; 409 `ambiguous_email` or
+ *   `owner_change_admin_only`
+ * - `DELETE` the same, body `{ subject, issuer? }` → 200 CollaboratorChange; 404
+ *   `grant_not_found`; 409 `owner_change_admin_only`
+ *
+ * PUT and DELETE are refused with 403 `forbidden_origin` unless they carry
+ * `Content-Type: application/json`, `X-LoreHub-Request: 1` and an `Origin` equal to the configured
+ * public origin.
+ */
+export interface Collaborator { issuer: string; subject: string; email: string | null; role: "owner" | "read" }
+
+export interface CollaboratorList {
+  repositoryId: string;
+  /** The repository's name when its owner's grant was recorded (display only). */
+  name: string;
+  /** Whether every signed-in person can read it anyway, as a community repository. */
+  community: boolean;
+  collaborators: Collaborator[];
+}
+
+export interface CollaboratorChange { repositoryId: string; collaborator: Collaborator }
+
+/** The request header every state-changing browser request must carry, with the value "1". */
+export type MutationHeader = "x-lorehub-request";
+
 export interface ApiError { error: { code: ErrorCode; message: string } }
 
 export type ErrorCode =
   | "bad_request" | "unauthenticated" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
-  | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error";
+  | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error"
+  | "forbidden_origin" | "principal_not_found" | "ambiguous_email" | "grant_not_found" | "owner_change_admin_only";
 
 /** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";

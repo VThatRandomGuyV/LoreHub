@@ -1,0 +1,146 @@
+/**
+ * `/:server/:repo/collaborators`: who can view a repository in LoreHub, for its owners
+ * (self-service S1; docs/access-control.md).
+ *
+ * The repository's id comes from the server's repository list, which also says whether the
+ * person owns it; every request after that is addressed by the id. Owners add read
+ * collaborators by the email those people signed in with, and remove them. Owners themselves are
+ * changed only by the administrator, so they have no remove button here. The page says plainly
+ * that this is LoreHub's own permission, not Lore CLI access (SS-2).
+ */
+import { useState, type FormEvent } from "react";
+import { useParams } from "react-router";
+import { Banner, Button, FormControl, Label, TextInput } from "@primer/react";
+import type { Collaborator } from "@lorehub/api-types";
+import { Box, RepoHeader } from "../components/Layout.tsx";
+import { Empty, ErrorView, Loading } from "../components/States.tsx";
+import { PRIVACY_NOTICE, plausibleEmail } from "../lib/access.ts";
+import { visibleName } from "../lib/text.ts";
+import { useApi, useCollaborators, useRepositories } from "../queries.ts";
+
+export function CollaboratorsPage() {
+  const { server, repo } = useParams() as { server: string; repo: string };
+  const repos = useRepositories(server);
+  const entry = repos.data?.find(r => r.name === repo);
+  const owner = entry?.access === "owner";
+  const collaborators = useCollaborators(server, owner ? entry.id : undefined);
+  const header = <RepoHeader server={server} repo={repo} active="access" repositoryId={entry?.id} />;
+
+  if (repos.isPending) return <>{header}<Loading label="Loading…" /></>;
+  if (repos.isError) return <>{header}<ErrorView error={repos.error} onRetry={() => repos.refetch()} /></>;
+  if (!entry || !owner) {
+    return (
+      <>
+        {header}
+        <Empty>Only the repository's owners manage who can view it in LoreHub. Ask an owner, or a LoreHub administrator.</Empty>
+      </>
+    );
+  }
+  return (
+    <>
+      {header}
+      <h2 className="mb-2 text-xl font-semibold">Who can view this repository</h2>
+      <p className="mb-4 text-sm text-muted">{PRIVACY_NOTICE}</p>
+      {collaborators.isPending ? (
+        <Loading label="Loading collaborators…" />
+      ) : collaborators.isError ? (
+        <ErrorView error={collaborators.error} onRetry={() => collaborators.refetch()} />
+      ) : (
+        <>
+          {collaborators.data.community && (
+            <Banner variant="info" className="mb-4" title="Community repository" hideTitle
+              description="This is a community repository: every signed-in person can view it, whatever you change here. Ask the administrator to change that." />
+          )}
+          <Manage server={server} repositoryId={entry.id} list={collaborators.data.collaborators} onChanged={() => collaborators.refetch()} />
+        </>
+      )}
+    </>
+  );
+}
+
+function Manage({ server, repositoryId, list, onChanged }: { server: string; repositoryId: string; list: Collaborator[]; onChanged: () => unknown }) {
+  const api = useApi();
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const run = async (work: () => Promise<string>) => {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      setDone(await work());
+      await onChanged();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = (event: FormEvent) => {
+    event.preventDefault();
+    const value = email.trim();
+    if (!plausibleEmail(value)) {
+      setError(null);
+      setDone("Enter the email address the person signs in to LoreHub with.");
+      return;
+    }
+    void run(async () => {
+      const change = await api.addCollaborator(server, repositoryId, value);
+      setEmail("");
+      return `${display(change.collaborator)} can view this repository in LoreHub.`;
+    });
+  };
+  const remove = (c: Collaborator) => run(async () => {
+    await api.removeCollaborator(server, repositoryId, c);
+    return `${display(c)} can no longer view this repository in LoreHub.`;
+  });
+
+  return (
+    <>
+      <Box title="People with access">
+        {list.length === 0 ? (
+          <div className="p-4"><Empty>Nobody has access.</Empty></div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {list.map(c => (
+              <li key={`${c.issuer} ${c.subject}`} className="flex items-center justify-between gap-4 px-4 py-3">
+                <span className="min-w-0 break-all text-sm">
+                  {display(c)}
+                  {c.email === null && <span className="ml-2 text-xs text-muted">(no email recorded)</span>}
+                </span>
+                {c.role === "owner" ? (
+                  <Label variant="primary" title="Owners are changed by the administrator">Owner</Label>
+                ) : (
+                  <span className="flex items-center gap-3">
+                    <Label variant="secondary">Can view</Label>
+                    <Button size="small" variant="danger" disabled={busy} onClick={() => void remove(c)}>Remove</Button>
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Box>
+      <Box title="Add a person">
+        <form className="flex flex-wrap items-end gap-2 p-4" onSubmit={add}>
+          <FormControl>
+            <FormControl.Label>Email they sign in with</FormControl.Label>
+            <TextInput type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@example.com" disabled={busy} />
+            <FormControl.Caption>They must have opened LoreHub once. They can view the repository in LoreHub; they can't change it.</FormControl.Caption>
+          </FormControl>
+          <Button type="submit" variant="primary" disabled={busy || email.trim() === ""}>{busy ? "Saving…" : "Add"}</Button>
+        </form>
+      </Box>
+      <div aria-live="polite">
+        {done && <p className="mb-4 text-sm">{done}</p>}
+        {error !== null && <ErrorView error={error} />}
+      </div>
+    </>
+  );
+}
+
+function display(c: Collaborator): string {
+  return visibleName(c.email ?? c.subject);
+}

@@ -126,7 +126,7 @@ test("a grant allows exactly its repository; another one answers like a missing 
   w.store.grantRepository(ALICE, GAME);
   w.publish(envelope());
   assert.deepEqual((await w.get("/api/servers", w.alice)).json(), [{ id: "local", label: "Local Lore" }]);
-  assert.deepEqual((await w.get("/api/servers/local/repositories", w.alice)).json(), [{ server: "local", name: "game", id: ID }]);
+  assert.deepEqual((await w.get("/api/servers/local/repositories", w.alice)).json(), [{ server: "local", name: "game", id: ID, access: "read" }]);
   for (const url of repositoryRoutes("game")) assert.equal((await w.get(url, w.alice)).statusCode, 200, url);
   assert.equal((await w.get(`/api/repos/local/game/blob/${REV}?path=a.txt`, w.alice)).body, "SECRET");
   assert.equal((await w.get(`/api/repos/local/game/revisions/${REV}/processing?repositoryId=${ID}`, w.alice)).statusCode, 200);
@@ -184,7 +184,7 @@ test("community repositories: readable by any signed-in principal only when enab
 
   const on = await world(t, { community: true });
   on.store.setCommunityRepository(SECRET, true);
-  assert.deepEqual((await on.get("/api/servers/local/repositories", on.bob)).json(), [{ server: "local", name: "secret", id: OTHER_ID }]);
+  assert.deepEqual((await on.get("/api/servers/local/repositories", on.bob)).json(), [{ server: "local", name: "secret", id: OTHER_ID, access: "community" }]);
   assert.equal((await on.get(`/api/repos/local/secret/blob/${REV}?path=a.txt`, on.bob)).statusCode, 200);
   assert.equal((await on.get("/api/repos/local/game", on.bob)).statusCode, 404, "only the marked repository");
   assert.equal((await on.get("/api/repos/local/secret")).statusCode, 401, "no anonymous community access");
@@ -225,5 +225,118 @@ test("the identity provider's keys unavailable (network failure, timeout): 503, 
     }
     assert.deepEqual(w.lore.state.reads, [], `${what}: nothing read`);
     assert.deepEqual(w.store.principals().map(p => p.lastSeenAt), [null], `${what}: no principal recorded`);
+  }
+});
+
+// ---------------------------------------------------------------- self-service S1: owners and collaborators
+
+const ORIGIN = "https://lorehub.example.com";
+const CHANGE_HEADERS = { "content-type": "application/json", origin: ORIGIN, "x-lorehub-request": "1" };
+
+/** A collaborator request for repository `id`, as LoreHub's own page sends it unless `headers` overrides. */
+function collaboratorsCall(w: Awaited<ReturnType<typeof world>>, method: "GET" | "PUT" | "DELETE", id: string, token: string, body?: unknown, headers: Record<string, string> = {}) {
+  return w.app.inject({
+    method, url: `/api/servers/local/repositories/${id}/collaborators`,
+    headers: { host: `127.0.0.1:${PORT}`, "cf-access-jwt-assertion": token, ...(method !== "GET" && CHANGE_HEADERS), ...headers },
+    ...(body !== undefined && { payload: typeof body === "string" ? body : JSON.stringify(body) }),
+  } as InjectOptions);
+}
+
+const grantsOf = (store: SqliteJobStore) => JSON.stringify(store.principals().map(p => [p.subject, p.grants.map(g => [g.repositoryId, g.role])]));
+
+test("S1: lists tell owned from shared; an owner adds and removes a read collaborator by id, effective on the next request", async t => {
+  const w = await world(t, { publicOrigin: ORIGIN, community: true });
+  w.store.grantRepository(ALICE, GAME, "owner");
+  w.store.setCommunityRepository(SECRET, true);
+  assert.deepEqual((await w.get("/api/servers/local/repositories", w.alice)).json(),
+    [{ server: "local", name: "game", id: ID, access: "owner" }, { server: "local", name: "secret", id: OTHER_ID, access: "community" }]);
+  assert.equal((await w.get("/api/repos/local/game", w.alice)).statusCode, 200, "an owner reads");
+  await w.get("/api/me", w.bob); // bob signs in once
+  assert.equal((await w.get("/api/repos/local/game", w.bob)).statusCode, 404);
+
+  const added = await collaboratorsCall(w, "PUT", ID, w.alice, { email: "bob@example.com" });
+  assert.equal(added.statusCode, 201, added.body);
+  assert.deepEqual(added.json(), { repositoryId: ID, collaborator: { issuer: TEAM_DOMAIN, subject: "bob", email: "bob@example.com", role: "read" } });
+  assert.equal((await w.get("/api/repos/local/game", w.bob)).statusCode, 200, "bob reads on his next request");
+  assert.equal((await w.get("/api/servers/local/repositories", w.bob)).json()[0].access, "read");
+  assert.equal((await collaboratorsCall(w, "PUT", ID, w.alice, { subject: "bob" })).statusCode, 200, "already a collaborator");
+  assert.deepEqual((await collaboratorsCall(w, "GET", ID, w.alice)).json(), {
+    repositoryId: ID, name: "game", community: false,
+    collaborators: [{ issuer: TEAM_DOMAIN, subject: "alice", email: "alice@example.com", role: "owner" }, { issuer: TEAM_DOMAIN, subject: "bob", email: "bob@example.com", role: "read" }],
+  });
+  assert.equal((await collaboratorsCall(w, "GET", OTHER_ID, w.alice)).statusCode, 404, "a community repository is not the reader's to manage");
+
+  const removed = await collaboratorsCall(w, "DELETE", ID, w.alice, { subject: "bob", issuer: TEAM_DOMAIN });
+  assert.deepEqual([removed.statusCode, removed.json().collaborator.subject], [200, "bob"]);
+  assert.equal((await w.get("/api/repos/local/game", w.bob)).statusCode, 404, "removal applies to the next request");
+  assert.equal((await collaboratorsCall(w, "DELETE", ID, w.alice, { subject: "bob" })).json().error.code, "grant_not_found");
+  assert.equal((await collaboratorsCall(w, "PUT", ID, w.alice, { email: "nobody@example.com" })).json().error.code, "principal_not_found");
+});
+
+test("S1: a non-owner gets a missing repository, an owner is never changed from the browser, and nothing is written", async t => {
+  const w = await world(t, { publicOrigin: ORIGIN });
+  const carol = await w.issuer.token("carol"), dave = await w.issuer.token("dave");
+  for (const token of [w.alice, w.bob, carol, dave]) await w.get("/api/me", token);
+  w.store.grantRepository(ALICE, GAME, "owner");
+  w.store.grantRepository(BOB, GAME);
+  w.store.grantRepository({ issuer: TEAM_DOMAIN, subject: "carol" }, SECRET, "owner"); // owns another repository of the server
+  const before = grantsOf(w.store);
+  for (const [who, token, code] of [["reader", w.bob, "repository_not_found"], ["owner of another id", carol, "repository_not_found"], ["no grant", dave, "unknown_server"]] as const) {
+    for (const [method, body] of [["GET", undefined], ["PUT", { email: "dave@example.com" }], ["DELETE", { subject: "bob" }]] as const) {
+      const r = await collaboratorsCall(w, method, ID, token, body);
+      assert.deepEqual([r.statusCode, r.json().error.code], [404, code], `${who} ${method}`);
+    }
+  }
+  // Owners are the administrator's: adding read for one, or removing one (the caller included), is refused.
+  w.store.grantRepository({ issuer: TEAM_DOMAIN, subject: "carol" }, GAME, "owner");
+  const ownersBefore = grantsOf(w.store);
+  for (const [method, body] of [["PUT", { email: "carol@example.com" }], ["DELETE", { subject: "carol" }], ["DELETE", { subject: "alice" }]] as const) {
+    const r = await collaboratorsCall(w, method, ID, w.alice, body);
+    assert.deepEqual([r.statusCode, r.json().error.code], [409, "owner_change_admin_only"], `${method} ${JSON.stringify(body)}`);
+  }
+  assert.equal(grantsOf(w.store), ownersBefore, "no refused request changed a grant");
+  assert.notEqual(before, ownersBefore);
+  assert.equal((await collaboratorsCall(w, "GET", "not-an-id", w.alice)).statusCode, 400);
+  assert.equal((await w.app.inject({ method: "GET", url: `/api/servers/nowhere/repositories/${ID}/collaborators`, headers: { host: `127.0.0.1:${PORT}`, "cf-access-jwt-assertion": w.alice } })).json().error.code, "unknown_server");
+  assert.deepEqual(w.lore.state.reads, [], "the owner routes never read Lore");
+});
+
+test("S1: a cross-site, form-encoded or unmarked change is refused before authentication, with nothing written", async t => {
+  const w = await world(t, { publicOrigin: ORIGIN });
+  w.store.grantRepository(ALICE, GAME, "owner"); // alice has not signed in: no request below may record her
+  w.store.seePrincipal({ ...BOB, email: "bob@example.com" });
+  const before = grantsOf(w.store);
+  const cases: Array<[string, Record<string, string>, string?]> = [
+    ["another origin", { origin: "https://evil.example" }],
+    ["no origin", { origin: "" }],
+    ["the API's own loopback origin", { origin: `http://127.0.0.1:${PORT}` }],
+    ["no marker header", { "x-lorehub-request": "" }],
+    ["a form", { "content-type": "application/x-www-form-urlencoded" }, "email=bob%40example.com"],
+    ["text/plain", { "content-type": "text/plain" }, JSON.stringify({ email: "bob@example.com" })],
+  ];
+  for (const [what, headers, body] of cases) {
+    for (const method of ["PUT", "DELETE"] as const) {
+      const r = await collaboratorsCall(w, method, ID, w.alice, body ?? { email: "bob@example.com" }, headers);
+      assert.deepEqual([r.statusCode, r.json().error.code], [403, "forbidden_origin"], `${what} ${method}`);
+    }
+  }
+  const post = await w.app.inject({ method: "POST", url: "/api/servers", headers: { host: `127.0.0.1:${PORT}`, "cf-access-jwt-assertion": w.alice, origin: "https://evil.example" } });
+  assert.equal(post.statusCode, 403, "every state-changing method, on any path");
+  assert.equal(grantsOf(w.store), before);
+  assert.equal(w.store.principals().find(p => p.subject === "alice")!.lastSeenAt, null, "refused before authentication");
+
+  // Without a configured public origin, every change is refused, reads work.
+  const closed = await world(t);
+  closed.store.grantRepository(ALICE, GAME, "owner");
+  const r = await collaboratorsCall(closed, "PUT", ID, closed.alice, { email: "bob@example.com" });
+  assert.deepEqual([r.statusCode, r.json().error.code], [403, "forbidden_origin"]);
+  assert.equal((await collaboratorsCall(closed, "GET", ID, closed.alice)).statusCode, 200);
+});
+
+test("S1: development mode has no collaborator route", async t => {
+  const h = setup(t, { browser: fakeLore().browser, access: new Access({ mode: "development" }, { serverKeys: new Map([["local", SERVER]]), store: () => { throw new Error("no store"); } }) });
+  for (const method of ["GET", "PUT"] as const) {
+    const r = await h.app.inject({ method, url: `/api/servers/local/repositories/${ID}/collaborators`, headers: { host: `127.0.0.1:${PORT}`, ...CHANGE_HEADERS }, ...(method === "PUT" && { payload: "{}" }) });
+    assert.equal(r.statusCode, 404, method);
   }
 });

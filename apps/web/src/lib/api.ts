@@ -13,7 +13,7 @@
  * repository data: pages render them as text only.
  */
 import type {
-  BranchList, BranchSummary, ChangedPath, ErrorCode, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   ProcessingState, ProcessingStatus, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
@@ -44,7 +44,10 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "bad_request", "unauthenticated", "forbidden_host", "not_found", "unknown_server", "repository_not_found", "branch_not_found", "branch_empty",
   "revision_not_found", "path_not_found", "not_a_directory", "not_a_file", "too_large",
   "busy", "identity_unavailable", "lore_unavailable", "lore_error", "timeout", "internal_error",
+  "forbidden_origin", "principal_not_found", "ambiguous_email", "grant_not_found", "owner_change_admin_only",
 ]);
+
+const MUTATION_HEADER: MutationHeader = "x-lorehub-request";
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
 
@@ -76,6 +79,8 @@ export const apiPaths = {
     withQuery(`${apiPaths.repository(server, repo)}/tree/${seg(rev)}`, { path: path || undefined }),
   blob: (server: string, repo: string, rev: string, path: string) =>
     withQuery(`${apiPaths.repository(server, repo)}/blob/${seg(rev)}`, { path }),
+  /** Self-service S1: addressed by the repository id, never the name. */
+  collaborators: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/collaborators`,
 };
 
 /** Lore compares branch names regardless of case; so does the check of a resolve answer. */
@@ -104,9 +109,32 @@ function serverSummary(v: unknown): ServerSummary {
   return { id: str(o.id, "server id"), label: str(o.label, "server label") };
 }
 
+const ACCESS: readonly RepositoryAccess[] = ["owner", "read", "community"];
+
 function repositorySummary(v: unknown): RepositorySummary {
   const o = obj(v, "repository");
-  return { server: str(o.server, "server"), name: str(o.name, "repository name"), id: repoId(o.id, "repository id") };
+  return {
+    server: str(o.server, "server"), name: str(o.name, "repository name"), id: repoId(o.id, "repository id"),
+    ...(o.access !== undefined && { access: oneOf(o.access, ACCESS, "access") }),
+  };
+}
+
+function collaborator(v: unknown): Collaborator {
+  const o = obj(v, "collaborator");
+  return { issuer: str(o.issuer, "issuer"), subject: str(o.subject, "subject"), email: nullableStr(o.email, "email"), role: oneOf(o.role, ["owner", "read"] as const, "role") };
+}
+
+function collaboratorList(v: unknown): CollaboratorList {
+  const o = obj(v, "collaborators");
+  return {
+    repositoryId: repoId(o.repositoryId, "repository id"), name: str(o.name, "repository name"), community: bool(o.community, "community"),
+    collaborators: arr(o.collaborators, "collaborators").map(collaborator),
+  };
+}
+
+function collaboratorChange(v: unknown): CollaboratorChange {
+  const o = obj(v, "change");
+  return { repositoryId: repoId(o.repositoryId, "repository id"), collaborator: collaborator(o.collaborator) };
 }
 
 function repositoryDetail(v: unknown): RepositoryDetail {
@@ -350,6 +378,35 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
     }
   }
 
+  /**
+   * A state-changing request (self-service S1): JSON, with the header the API requires of every
+   * change. The browser adds the page's Origin, which the API compares with its public origin.
+   */
+  async function change<T>(method: "PUT" | "DELETE", path: string, body: unknown, parse: (v: unknown) => T): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetchImpl(path, {
+        method, body: JSON.stringify(body), credentials: "same-origin", cache: "no-store", redirect: "error",
+        headers: { accept: "application/json", "content-type": "application/json", [MUTATION_HEADER]: "1" },
+      });
+    } catch {
+      throw new ApiFailure("network", "The LoreHub API could not be reached.", null);
+    }
+    if (!res.ok) throw await failure(res);
+    try {
+      return parse(JSON.parse(await res.text()));
+    } catch (e) {
+      if (e instanceof Shape || e instanceof SyntaxError) throw new ApiFailure("invalid_response", `Unexpected API response: ${e.message}.`, res.status);
+      throw e;
+    }
+  }
+
+  /** A response about another repository id than the one asked for. */
+  const sameRepository = <T extends { repositoryId: string }>(repositoryId: string, answer: T): T => {
+    if (answer.repositoryId !== repositoryId) throw mismatch("repository");
+    return answer;
+  };
+
   /** A response that answers a different question than the one asked. */
   const mismatch = (what: string) => new ApiFailure("invalid_response", `The API answered for a different ${what} than requested.`, null);
 
@@ -479,6 +536,16 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       identities.check(server, repo, t.repositoryId, ticket);
       return t;
     },
+
+    collaborators: async (server: string, repositoryId: string, signal?: AbortSignal): Promise<CollaboratorList> =>
+      sameRepository(repositoryId, await json(apiPaths.collaborators(server, repositoryId), signal, collaboratorList)),
+
+    /** Lets the person who signed in with `email` view the repository in LoreHub. */
+    addCollaborator: async (server: string, repositoryId: string, email: string): Promise<CollaboratorChange> =>
+      sameRepository(repositoryId, await change("PUT", apiPaths.collaborators(server, repositoryId), { email }, collaboratorChange)),
+
+    removeCollaborator: async (server: string, repositoryId: string, who: { issuer: string; subject: string }): Promise<CollaboratorChange> =>
+      sameRepository(repositoryId, await change("DELETE", apiPaths.collaborators(server, repositoryId), { subject: who.subject, issuer: who.issuer }, collaboratorChange)),
 
     blob: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<FileBytes> => {
       const ticket = identities.ticket(server);

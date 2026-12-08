@@ -97,6 +97,10 @@ export function queries(api: Api) {
 
     revision: (server: string, repo: string, rev: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "rev", rev, "revision"], queryFn: ({ signal }) => api.revision(server, repo, rev, signal) }),
+
+    /** Collaborators of a repository by its id (S1): fetched whenever the page shows them, refetched after each change. */
+    collaborators: (server: string, repositoryId: string) =>
+      queryOptions({ queryKey: ["servers", server, "collaborators", repositoryId], queryFn: ({ signal }) => api.collaborators(server, repositoryId, signal), staleTime: 0, gcTime: 0 }),
   };
 }
 
