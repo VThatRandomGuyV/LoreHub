@@ -115,7 +115,9 @@ API refuses to start (exit 2) or runs without the F076 guard:
 1. **Back up first**, as `lorehub`, with the old version still running:
    `scripts/ops/backup.sh <dest>`. The new API migrates the job store (migration 4: principals,
    grants, community marks) at its first start, and an older API refuses a newer store. The
-   way back is this backup ([Rollback](#rollback)).
+   way back is this backup ([Rollback](#rollback)). As root, also keep a copy of the current
+   configuration (`cp -p /etc/lorehub/lorehub.config.json /etc/lorehub/lorehub.config.json.pre-auth`):
+   an older API refuses the `auth` key.
 2. **Add `auth` to the API's configuration.** It has no default. Until Cloudflare is set up, keep
    the SSH-only interim with `"auth": { "mode": "development" }` (the API warns at every start).
    Switch to `cloudflare-access` later ([access-control.md](access-control.md#setting-up-cloudflare)).
@@ -141,10 +143,26 @@ checkpoints are kept.
 
 ### Rollback
 
-Stop both units, check out the previous commit (and its dist), reinstall its units, and restore
-the backup taken in step 1 with `scripts/ops/restore.sh <backup>` as `lorehub`: the old API
-cannot open the migrated job store. Jobs and reports made after the backup are redone by
-discovery.
+To a build from before access control, as root, in this order:
+
+1. **Disconnect the tunnel first**: `systemctl stop cloudflared && systemctl disable cloudflared`
+   (or delete the public hostname's route in the dashboard). An older build checks no
+   Cloudflare token and has no repository grants, so behind the tunnel it would show every
+   repository to anyone Cloudflare lets through. It goes back to the SSH-only interim.
+2. Stop both units. Check out the previous commit, then reinstall *its* dependencies
+   (`npm ci --ignore-scripts --no-audit --no-fund` at that commit), its web build (built or
+   unpacked from the same commit) and its units (`install` them from `deploy/systemd/`, then
+   `systemctl daemon-reload`).
+3. Restore the configuration kept in step 1 of the upgrade (`lorehub.config.json.pre-auth`).
+   An older API refuses the `auth` key and exits 2.
+4. As `lorehub`, restore the backup taken in step 1 with `scripts/ops/restore.sh <backup>`:
+   the old API cannot open the migrated job store. Grants and principals made since are lost
+   with it.
+5. Start the API and runner, and check `journalctl -u lorehub-api` and `lorehub-admin status`.
+   Jobs and reports made after the backup are redone by discovery.
+
+Reconnect the tunnel only after upgrading again to a build with access control configured as
+`cloudflare-access`. Never route the tunnel to an API in `development` mode.
 
 ## Limits
 
@@ -374,16 +392,32 @@ token and certificate depends on keys on this host. Back up two things, both as 
 
 **1. The store**, as a snapshot taken with the server stopped. Lore keeps recent writes in
 memory for `flush_delay_seconds` before it writes them to the store, so a copy of a running
-server's store can miss or tear the latest pushes. A nightly job like this works (keep
-`--link-dest` so unchanged files cost no space):
+server's store can miss or tear the latest pushes. Run
+[scripts/ops/lore-snapshot.sh](../scripts/ops/lore-snapshot.sh) nightly, as root, from a timer:
 
 ```sh
-systemctl stop loreserver                 # pushes are refused while it is down; LoreHub retries
-trap 'systemctl start loreserver' EXIT
-rsync -a --delete --link-dest=<backup>/latest <store>/ <backup>/<date>/
-systemctl start loreserver; trap - EXIT
-ln -sfn <backup>/<date> <backup>/latest   # then prune old snapshots
+lore-snapshot.sh <store> <backup> 7     # LORE_SERVICE=<unit> if it is not loreserver
 ```
+
+It fails closed. It stops the server and copies the store into a new staging directory
+(`<backup>/.incoming-<date>`), hard-linking unchanged files to the current snapshot so they
+cost no space. Only a complete copy is renamed to `<backup>/<date>`, and `<backup>/latest` is
+then switched to it by rename. It starts the server again, and only after all of that deletes
+the oldest dated snapshots beyond the seven kept. If the copy fails:
+
+- the staging directory is removed;
+- `latest` and every older snapshot stay as they were;
+- the server is started;
+- the script exits non-zero.
+
+If the server does not start again, the script tries once more, says so on stderr, skips the
+pruning and exits non-zero. A timer's failed run shows in `systemctl --failed`; check it (or
+alert on it). Only one run at a time; a staging directory left by an interrupted run is
+deleted by the next one and never published.
+
+If a nightly script already does this by hand, compare it with this sequence. A copy written
+straight to its final name, a `latest` switched before the copy is known to be complete, or
+pruning after a failed copy can leave the newest "snapshot" incomplete.
 
 While Lore is down, LoreHub's browsing answers with Lore errors and discovery retries at its
 next interval; nothing is lost. Choose a quiet hour.
@@ -400,19 +434,31 @@ next interval; nothing is lost. Choose a quiet hour.
 | the unit files (`loreserver`, `lore-issuer`, `lorehub-api`, `lorehub-runner`, and `cloudflared` once installed) | how the services run |
 
 Keep the private CA key wherever it is kept (ideally offline); it is not on this host by design.
-The archive holds private keys and tokens: root-only, and a copy off the host if it should
-survive the host's loss. It is small; run it in the same nightly job as the store snapshot.
+The archive holds private keys and tokens: root-only. It is small; run it in the same nightly
+job as the store snapshot.
+
+**Off the host.** Both backups (and LoreHub's) live on this host, so they protect against a
+bad push, a corrupted store or a mistaken change, but not against losing the host or its
+disks. Keep an encrypted copy elsewhere, for example a nightly encrypted archive of the latest
+snapshot, configuration and LoreHub backups pulled by another machine. The configuration
+archive must stay encrypted wherever it goes.
 
 **Check a configuration backup** at any time, without changing anything:
 `tar -C / --numeric-owner --compare -f <backup>/config.tar` lists every file that differs from
 the backup (nothing listed: identical, including owners and modes).
 
-**Restore drill for the store** (do this after setting up the backup, and after Lore upgrades):
+**Restore drill for the store, against the live server** (do this after setting up the
+backup, and after Lore upgrades, while the original server is still there):
 [scripts/ops/lore-restore-drill.ts](../scripts/ops/lore-restore-drill.ts) copies a snapshot into
-a private scratch directory, serves it with a second, disposable `loreserver` on loopback ports
-(default 45337 and 45339) with the same token issuer, and compares it with the live server using
-LoreHub's reader: every repository and id, every branch head, and the root folder of each head.
-It never writes to the live server or the snapshot, and deletes its copy at the end. Run it as
+a private scratch directory and serves the copy with a second, disposable `loreserver` on
+loopback ports (default 45337 and 45339), with the same token issuer. It then compares the
+copy with the live server using LoreHub's reader: every repository and id, every branch, each
+branch head, and that head's root folder.
+
+The copy never shares files with the snapshot. The snapshot path is resolved first (`latest`
+is a link), a link inside the snapshot stops the drill, every file is copied rather than
+linked, and the copy is checked to be a separate directory before the server starts. The drill
+never writes to the live server or the snapshot, and deletes its copy at the end. Run it as
 the API's user, which can read its own token, with the `loreserver` binary of the live version:
 
 ```sh
@@ -423,14 +469,25 @@ sudo -u lorehub env SSL_CERT_FILE=/etc/lorehub/lore-ca.pem \
   --token-file /etc/lorehub/lore.token --work /var/tmp
 ```
 
-It passes when every live repository is in the snapshot and each snapshot head equals the live
-head or is an earlier revision of the same live branch (pushed after the snapshot). A
-repository made after the snapshot fails it: drill a newer snapshot. The snapshot must be
-readable by that user; if it is not, run the drill as root with `--token-file` naming a
+It passes when every live repository and branch is in the snapshot, and each snapshot head
+either equals the live head or is an earlier revision of the same live branch (pushed after
+the snapshot). Either way, the root folder of that revision must read the same from both. A
+repository or branch made after the snapshot fails it: drill a newer snapshot. The snapshot
+must be readable by that user; if it is not, run the drill as root with `--token-file` naming a
 root-owned copy of the token.
 
-**Restoring the store in place** (root; this replaces the live store, so only after a real loss):
-1. Run the drill on the snapshot you mean to restore.
+**What the drill does not prove.** It reads each branch head's root folder and its first
+history page, not every object. A damaged file deeper in the tree, or in older history, passes
+unnoticed until someone reads it. A snapshot head that is too far behind the live one to find
+in the first 2,000 live revisions fails rather than passes. A matching drill shows that the
+snapshot serves and agrees with the live server where it looks, not that every revision is
+intact. The disposable server runs without TLS on loopback, so the drill does not test the
+live server's certificate or its TLS configuration.
+
+**Restoring the store in place** (root; this replaces the live store, so only after a loss on
+a host that still runs):
+1. Run the drill on the snapshot you mean to restore (against the live server if it still
+   answers, otherwise without `--live`, as below).
 2. `systemctl stop lorehub-runner lorehub-api loreserver`.
 3. Move the current store aside (`mv <store> <store>.broken-<date>`); never delete it first.
 4. `rsync -a <backup>/<date>/ <store>/`, owned by the server's user.
@@ -443,10 +500,38 @@ root-owned copy of the token.
 then `systemctl daemon-reload` and start the services in order. Then run
 `tar --compare` again: it should list nothing.
 
-**Limits:** anything pushed after the last snapshot is not in it (a nightly snapshot can lose up
-to a day of pushes that exist nowhere else); a snapshot stops Lore for its duration; and the
-in-place restore above was documented, not rehearsed on a live store (the drill restores into a
-copy).
+**Disaster recovery: the original server is gone** (its host, disk or store is lost, so there
+is no live server to compare with). Work from the off-host copies, as root, on the
+replacement host:
+
+1. Install the same `loreserver` version from Epic's release (check its checksum), and Node and
+   LoreHub as in [Layout](#layout). Do not start anything yet.
+2. Restore configuration and keys: check `SHA256SUMS`, then extract `config.tar` as above, then
+   `systemctl daemon-reload`. The issuer's keys come back with it, so existing tokens stay
+   valid. If the host's name or address changed, issue the Lore server a new certificate from
+   the CA for the new name.
+3. Copy the snapshot to the store path (`rsync -a <snapshot>/ <store>/`), owned by the server's
+   user.
+4. Start the issuer only (`systemctl start lore-issuer`), then run the drill **without
+   `--live`** on the same snapshot. It serves a copy and passes when every repository and
+   branch reads its head's root folder and history. That shows the snapshot is served, not
+   that it is the newest data anyone has.
+5. Start `loreserver`. Ask each person for the latest revision in their working copy
+   (`lore history` lists them) and compare it with the restored branch heads. Anything pushed after the
+   snapshot is missing: they push it again.
+6. Restore LoreHub's own backup with `restore.sh` as in
+   [Backup and restore](#backup-and-restore), then start the API and runner. If the archive
+   lacks the tunnel's token, reinstall `cloudflared` with the token from the dashboard; the
+   Access application and policy live in Cloudflare and need nothing.
+
+**Limits:**
+
+- Anything pushed after the last snapshot is not in it. A nightly snapshot can lose up to a
+  day of pushes that exist nowhere else.
+- A snapshot stops Lore for its duration.
+- Without an off-host copy, losing the host loses the backups too.
+- Neither restore was rehearsed on a live store; the drill restores into a copy. The offline
+  drill mode was run on a real snapshot, but steps 1–3 and 5–6 of disaster recovery were not.
 
 ## Target smoke (Ubuntu, 2026-12-07)
 
@@ -485,6 +570,17 @@ access, and changed no production state.
 | Configuration backup | `config-backup.sh` on test files: owners and modes kept, `tar --compare` reports a changed and a deleted file, restore puts them back |
 | Access control, isolated API | 37 of 37 checks ([access-control.md](access-control.md#verification)) |
 | Grants through backup and restore | the grant is in the restored job store |
+
+Review fixes (PR #33, F081/F082), same host, scratch directories and read-only snapshot access:
+
+| Check | Result |
+|---|---|
+| The earlier drill's copy, given `<backup>/latest` | reproduced: Node's `cpSync` copied the link itself, and a write through the "copy" changed the source. The earlier runs above named the resolved snapshot (`readlink -f`), and the snapshots are not writable by `lorehub` |
+| Drill with `--snapshot <backup>/latest`, with `--live` | resolved to the dated snapshot, 4,008 files copied; 5 of 5 repositories and 6 of 6 branches pass; the snapshot's file list, sizes and times unchanged afterwards |
+| Drill on the older 03:00 snapshot, with `--live` | pilot-scratch's snapshot head (before r6 and r7) is in the live history, and its root folder reads the same from both; the other 5 branches equal; PASS |
+| Drill without `--live` (disaster-recovery mode) | same snapshot: 5 repositories, every branch head's root folder and history readable; PASS |
+| `snapshot-copy.test.ts` (Ubuntu and Windows) | a `latest` link copied as an independent directory; hard-linked files not shared; a link inside the snapshot and a copy inside the snapshot refused |
+| `lore-snapshot.sh` failure paths (fake `systemctl`) | 13 of 13: a failed copy leaves `latest` and all snapshots, no staging directory, the server started, exit 23; a failed restart is tried twice, reported, exits 1, and prunes nothing; a success publishes, hard-links unchanged files, removes a stale staging directory, prunes to the count |
 
 ## Security boundaries
 
