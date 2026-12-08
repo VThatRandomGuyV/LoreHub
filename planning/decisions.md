@@ -224,3 +224,7 @@ F080 correction replaces rejected decision 2 with actual route-mode semantics; n
 
 ## PR #33 — Operational validation review (2026-12-07)
 At 989252858a53d7d9f56fbe9458f7a2edef94d14d, recommend owner accept decisions 1, 2, 4 and 6 in scoped form: SSH-only development upgrade before tunnel, Protect with Access as defense in depth, schedule all three backups, existing test repositories. Accept decision 3 for live-comparison validation only, not as sole disaster recovery procedure; missing newer repositories require newer snapshot, but unavailable live server requires a documented offline path. Decision 5 (Lore unit hardening) separate owner choice; do not reopen topology. F081/F082 block merge; no formal GitHub review or merge, deployment or real-data authorization inferred. D028 targeted regression checks only.
+
+## Owner direction — Self-service repositories deferred (2026-12-07)
+
+Owner confirms desire for automatic creator visibility and a repository creation button, after additional parser work. Record as future product direction, not approval of detailed role schema, specific provisioning architecture, public exposure, or immediate implementation. Existing manual grants and read-only Lore boundary remain until a separately reviewed and authorized milestone. Verify native Lore creator identity, creation and permissions before design; never infer ownership from commit author/email. See roadmap. Current PR #33 scope and D028/D031 remain unchanged.
