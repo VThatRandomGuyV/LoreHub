@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-07 local · Merged baseline: `99d4540` (PR #29). No open PRs at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `39cee8a` (PR #32). Open PR #33 at inspection.
 
 ## Active roadmap — small-team MVP reset (2026-12-06)
 
@@ -234,3 +234,6 @@ Main b828eb9 (#31 merged, tree identical to reviewed head); sole open #32 f71409
 
 ## PR #32 — Final review gate (2026-12-07)
 Main b828eb9 unchanged, sole open #32 1a19dbd, mergeable. F080 resolved at source/test evidence level; recommend owner merge exact reviewed head. Item 3a implementation ready for merge, not deployed/pilot-verified. No further correction or test cycle under D028/D030. After confirmed merge and separate owner authorization, recommend outstanding operational verification of combined item 4 and item 3a (real Cloudflare/Tunnel, target Ubuntu smoke with short ref/navigation checks, ingress bypass, original Lore backup/restore) before real team use. No public exposure, persistent deployment or real-data authorization inferred. Remote runner remains optional later.
+
+## PR #33 — Operational validation review (2026-12-07)
+Main 39cee8a (#32 merged); F080 closed. Sole open #33 at 989252858a53d7d9f56fbe9458f7a2edef94d14d (operational validation, five files, no product code). Changes requested F081/F082: isolate the real snapshot behind latest and fail closed when taking/publishing backups. Reported live Cloudflare Access, role separation/grants/revocation, target Ubuntu service containment and TLS, automatic r6/r7 processing, concurrent browsing and item 3a UI smoke support the scoped pilot; multi-page paging not exercised. Original Lore backup gate remains open pending corrected independent-copy drill and failure-safe publication; clarify recovery when live server is unavailable. No full suite or new milestone requested. Owner decision remains necessary for actual real-team data, hosting terms and community exposure. Off-host backup still needed for host-loss recovery.

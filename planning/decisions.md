@@ -221,3 +221,6 @@ Recommend owner accept decisions 1 (branch /history route, cursor not used there
 
 ## PR #32 — Final review recommendations (2026-12-07)
 F080 correction replaces rejected decision 2 with actual route-mode semantics; no further decision introduced. Recommend accepting revised behavior and original decisions 1,3–6 with disclosed limitations. Recommend owner merge exact 1a19dbdaba44a335080346061aa46f1a2a0a1649. Owner approval/merge and any operational assignment are separate; D028/D030 remain. No deployment, provider configuration, real data or public exposure inferred.
+
+## PR #33 — Operational validation review (2026-12-07)
+At 989252858a53d7d9f56fbe9458f7a2edef94d14d, recommend owner accept decisions 1, 2, 4 and 6 in scoped form: SSH-only development upgrade before tunnel, Protect with Access as defense in depth, schedule all three backups, existing test repositories. Accept decision 3 for live-comparison validation only, not as sole disaster recovery procedure; missing newer repositories require newer snapshot, but unavailable live server requires a documented offline path. Decision 5 (Lore unit hardening) separate owner choice; do not reopen topology. F081/F082 block merge; no formal GitHub review or merge, deployment or real-data authorization inferred. D028 targeted regression checks only.

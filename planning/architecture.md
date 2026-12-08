@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-07 local · Merged baseline: `99d4540` (PR #29). No open PRs at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `39cee8a` (PR #32). Open PR #33 at inspection.
 
 ## Active architecture and scope — 2026-12-06
 
@@ -217,3 +217,6 @@ Main b828eb9 reconciles #31 merged tree; #32 f714093 web-only. Branch Commits ro
 
 ## PR #32 — Final corrective review (2026-12-07)
 At 1a19dbd F080 resolved: actual branch routes alone follow; immutable pinned routes retain hash/number even when equal to current head, banner only for known differing contextual head. RefBar requests number for every pinned route; existing pinned history cache and visit-scoped resolve reused. No API, auth, route, topology, queue or store changes. Recommend owner merge; manual pilot and operational gates remain separate.
+
+## PR #33 — Operational validation review (2026-12-07)
+No product architecture change. Main 39cee8a includes item 3a; #33 documents deployed Profile B, Cloudflare tunnel to browser port only, API JWT/grant checks and separate runner/admin listeners. F081: cpSync of latest symlink does not create independent store; resolve root, handle internal links safely, assert isolation before starting disposable server. F082: snapshot workflow must not promote failed copy or clear restart recovery after failed restart. Keep lightweight scripts and existing architecture; no additional services. Comparison with live is a pre-loss drill, not a prerequisite possible after total loss; document offline/rebuild recovery and limits.

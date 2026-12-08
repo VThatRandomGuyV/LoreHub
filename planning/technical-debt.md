@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-07 local · Merged baseline: `99d4540` (PR #29). No open PRs at inspection.
+Last reviewed: 2026-12-07 local · Merged baseline: `39cee8a` (PR #32). Open PR #33 at inspection.
 
 ## Active debt triage — 2026-12-06
 
@@ -221,3 +221,6 @@ F078/F079 closed on observed #31 merge. F080 open/blocking, see reviews.md: head
 
 ## PR #32 — Final debt disposition (2026-12-07)
 F080 resolved at source/test evidence level at 1a19dbd; recommend merge, not performed. Item 3a manual pilot validation still pending, including pinned current-head identity and immutable paging after push. Additional per-visit resolve/list requests and cached first-page number lookup for all pinned routes, hash fallback, suspended component suite/stale selector and below-runtime-floor reported test environment remain disclosed. No further test cycle or optimization required for PR. Real Cloudflare/Tunnel, combined Ubuntu smoke, ingress bypass, original Lore backup/restore, and real-use/exposure authorization remain outstanding; preserve earlier debt.
+
+## PR #33 — Operational validation review (2026-12-07)
+F080 closed on observed #32 merge; reported live item 3a checks 20/20, multi-page paging untested. F081/F082 open/blocking: unsafe cpSync symlink isolation and snapshot promotion/restart on failure. See reviews.md. Root-only comparison is limited coverage, not all blobs/history; compare same older head where feasible, note missing live branches can be invisible and document offline recovery. Host-local backups remain vulnerable to host loss; recommend encrypted off-host copy before depending on Lore for irreplaceable data. Lore service hardening, Google test-user setup, independent connector token check and live third-account denial remain disclosed limitations. No broad rerun, no public/community gate or new assignment authorized.
