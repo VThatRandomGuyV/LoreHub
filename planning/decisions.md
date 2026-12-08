@@ -237,3 +237,6 @@ Recommend accepting choice 1 (evidence-driven Anim Blueprint scope) and choice 4
 
 ## PR #34 — Second review recommendations (2026-12-07)
 Accept F084 correction and F083 intent; no new owner choices introduced. F083 residual requires explicit title-source dispatch before merge. Prior recommendations on scope, proxy evidence, compiler exclusions and unchanged processor version with mixed-generation caveat remain. No regeneration/deployment or subsequent assignment inferred.
+
+## PR #34 — Final review recommendations (2026-12-07)
+F083/F084 resolved; corrective choices implement existing correctness requirements and introduce no new owner decisions. Recommend accepting original choices 1–4 in scoped form as previously recorded (choice 2 unchanged processor version with mixed-generation limitation, choice 4 proxy not actual historical Lore content). Recommend owner merge exact abd639f687a2f374bc0037f33dd97057cdb9b8af; no automatic deployment, regeneration or subsequent assignment.

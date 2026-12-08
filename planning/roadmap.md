@@ -252,3 +252,6 @@ Main 802988e (#33 merged); F081/F082 closed on merge, corrected live nightly-scr
 
 ## PR #34 — Second review (2026-12-07)
 Main 802988e unchanged; sole open #34 head f6dd37a, two ahead/zero behind, REST mergeable/clean. F084 resolved, F083 partially resolved; residual bound transition-rule graph/title-source confusion blocks merge. Correct only title-source dispatch and representative synthetic fixture, focused tests/typecheck under D028. No new scope or deployment/report replacement authorization.
+
+## PR #34 — Final re-review (2026-12-07)
+Main 802988e unchanged; sole open #34 at abd639f687a2f374bc0037f33dd97057cdb9b8af, three ahead/zero behind, mergeable/clean. F083/F084 resolved; recommend owner merge exact reviewed head. No further tests/correction required under D028. After observed merge and separate owner assignment, select next evidence-driven parser improvement from authorized samples or owner-directed self-service design when desired; no automatic next assignment, pilot replacement, deployment, real-data use or exposure. Corrected nightly snapshot adoption and off-host recovery remain outstanding.

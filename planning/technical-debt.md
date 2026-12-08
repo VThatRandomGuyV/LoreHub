@@ -233,3 +233,6 @@ F081/F082 closed on observed #33 merge; corrected nightly script still needs own
 
 ## PR #34 — Second review (2026-12-07)
 F084 resolved; F083 residual open/blocking: synthetic transitions omit actual BoundGraph reference and rule graph, so dedup coverage misses title-source dispatch bug. Correct fixture/dispatch only. Existing T006, CDO compiled runtime noise, unsupported/partial classes, below-runtime-floor and other operational debt retained. No new broad testing or feature scope.
+
+## PR #34 — Final re-review (2026-12-07)
+F083/F084 resolved at source/reported test level; close on observed merge. Retain compiled anim CDO defaults compared/noise (implementer corrected prior wording), hidden optional-pin lifecycle lines, synthetic-only state lifecycle, untested conduits/collapsed graphs, Control Rig/Widget and unsupported formats, T006 local-only samples, template proxy, unchanged processor version/mixed generation, Node22.12 below runtime floor and no independently run suite. No further correction/testing required. Operational debt and separate deployment/report replacement authorization remain.

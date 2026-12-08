@@ -229,3 +229,6 @@ Nested node-owned graph snapshots with GraphGuid/NodeGuid, graph references and 
 
 ## PR #34 — Second review (2026-12-07)
 F084 excluded-set tracking preserves warnings for compared source nodes; accept. F083 must distinguish state/state machine/conduit graph-name titles from transition link-derived titles explicitly: transition nodes own a BoundGraph too, but its rename does not account for changed endpoints. Preserve GUID identities and existing link behavior; no schema/API change.
+
+## PR #34 — Final re-review (2026-12-07)
+F083 resolved: shared TITLE_FROM_GRAPH and TITLE_FROM_LINKS classifications dispatch by actual title source, same-class guard, bound-graph rename coverage only for graph-named titles, link coverage for transitions regardless of rule graph. F084 excluded-object warning tracking retained. No Lore/API/UI/report schema/topology changes. Recommend owner merge exact abd639f.
