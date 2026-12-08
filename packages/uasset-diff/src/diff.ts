@@ -20,7 +20,7 @@
  * reported, as a "property" change, instead of being missed.
  */
 import type { PinType, Props, Value } from "./uasset/props.ts";
-import { TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot, type Variable } from "./snapshot.ts";
+import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot, type Variable } from "./snapshot.ts";
 import type { Change, ChangeEvent, Endpoint, FieldEvent, GraphRef, Owner, PropertyEvent } from "./events.ts";
 import { describe } from "./format.ts";
 
@@ -263,7 +263,7 @@ function links(g: Graph): Set<string> {
 
 const countLinks = (n: GraphNode) => n.pins.reduce((sum, p) => sum + p.links.length, 0);
 
-/** The graph a node is named after ("graph:<id>" in its BoundGraph / EditorStateMachineGraph), if any. */
+/** The graph a node owns ("graph:<id>" in its BoundGraph / EditorStateMachineGraph), if any. */
 function boundGraphId(n: GraphNode): string | null {
   const ref = n.props?.BoundGraph ?? n.props?.EditorStateMachineGraph;
   return typeof ref === "string" && ref.startsWith("graph:") ? ref.slice("graph:".length) : null;
@@ -304,17 +304,27 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
   /**
    * A derived title (GraphNode.derivedTitle) changes with data reported elsewhere, so its
-   * change is left out, but only when that report exists: the graph it is named after is
-   * reported renamed, or (a transition, named after its states) every link it has on either
-   * side is between nodes matched on both sides, so each changed link is reported and each
-   * renamed end reports its own rename. A link to an added or removed node is only counted
-   * on that node's line: then the title change is the one place the new end is named.
+   * change is left out, but only when that report exists, checked by where the title comes
+   * from (TITLE_FROM_GRAPH / TITLE_FROM_LINKS):
+   * - named after its bound graph (state, conduit, state machine): that graph is matched and
+   *   reported renamed;
+   * - named after its links (transition): every link it has on either side is between nodes
+   *   matched on both sides, so each changed link is reported and each renamed end reports
+   *   its own rename. A link to an added or removed node is only counted on that node's line:
+   *   then the title change is the one place the new end is named. A transition's own bound
+   *   graph (its rule graph) does not name it, so a rename of that graph covers nothing.
    */
   const titleCovered = (x: GraphNode, y: GraphNode): boolean => {
-    const bound = boundGraphId(y);
-    if (bound !== null) return bound === boundGraphId(x) && renamedGraphs.has(bound);
-    const touches = (k: string) => endpoints(k).some(([n]) => n === y.id);
-    return [...la, ...lb].filter(touches).every(between);
+    if (x.class !== y.class) return false;
+    if (TITLE_FROM_GRAPH.has(y.class)) {
+      const bound = boundGraphId(y);
+      return bound !== null && bound === boundGraphId(x) && renamedGraphs.has(bound);
+    }
+    if (TITLE_FROM_LINKS.has(y.class)) {
+      const touches = (k: string) => endpoints(k).some(([n]) => n === y.id);
+      return [...la, ...lb].filter(touches).every(between);
+    }
+    return false;
   };
   for (const [x, y] of m.pairs) {
     if (broken.has(y.id)) continue;

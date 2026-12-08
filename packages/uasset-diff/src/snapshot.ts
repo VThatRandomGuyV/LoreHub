@@ -181,8 +181,15 @@ export function typeLabel(t: PinType, full = false): string {
   return full ? `${t.isConst ? "const " : ""}${label}${t.isReference ? "&" : ""}` : label;
 }
 
-/** Nodes whose title (stateMachineTitle) is built from a bound graph's name or from links. */
-const DERIVED_TITLES = new Set(["AnimGraphNode_StateMachine", "AnimStateNode", "AnimStateConduitNode", "AnimStateTransitionNode"]);
+/**
+ * Where a derived title (stateMachineTitle) comes from. A state machine, state or conduit is
+ * named after its bound graph (BoundGraph / EditorStateMachineGraph). A transition is named
+ * after the states its pins link: it also has a BoundGraph (its rule graph), whose name plays
+ * no part in its title.
+ */
+export const TITLE_FROM_GRAPH: ReadonlySet<string> = new Set(["AnimGraphNode_StateMachine", "AnimStateNode", "AnimStateConduitNode"]);
+export const TITLE_FROM_LINKS: ReadonlySet<string> = new Set(["AnimStateTransitionNode"]);
+const DERIVED_TITLES = new Set([...TITLE_FROM_GRAPH, ...TITLE_FROM_LINKS]);
 
 /** The graph a node owns and is named after (a state's or state machine's graph), if any. */
 function boundGraph(pkg: Package, o: UObject): UObject | undefined {

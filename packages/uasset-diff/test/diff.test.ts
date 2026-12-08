@@ -338,8 +338,12 @@ test("a variable rename is not also reported on the Get/Set nodes, pins and link
   assert.deepEqual(texts({ changes: diffSnapshots(bp("Health", ""), bp("Health", "100.0")) }), ["Variable Health: default (none) → 100.0"]);
 });
 
-/** A state machine graph owned by node SMN of AnimGraph, with states and transitions as nodes; state graphs nested under their nodes. */
-function stateMachine(opts: { states: [id: string, name: string][]; transitions: [id: string, from: string, to: string][]; derived?: boolean }): Snapshot {
+/**
+ * A state machine graph owned by node SMN of AnimGraph, with states and transitions as nodes;
+ * as in a real asset, each state and each transition has a BoundGraph (state graph / rule
+ * graph) nested under it. `ruleGraphs` renames a transition's rule graph (internal name).
+ */
+function stateMachine(opts: { states: [id: string, name: string][]; transitions: [id: string, from: string, to: string][]; ruleGraphs?: Record<string, string> }): Snapshot {
   const nameOf = new Map(opts.states.map(([id, name]) => [id, name]));
   const smNodes: GraphNode[] = [
     ...opts.states.map(([id, name]) => ({
@@ -353,7 +357,7 @@ function stateMachine(opts: { states: [id: string, name: string][]; transitions:
       ...node(id, `Transition ${nameOf.get(from)} to ${nameOf.get(to)}`, [
         { name: "In", direction: "in" as const, type: "exec", defaultValue: "", links: [`${from}/Out`] },
         { name: "Out", direction: "out" as const, type: "exec", defaultValue: "", links: [`${to}/In`] },
-      ]),
+      ], { BoundGraph: `graph:RG-${id}` }),
       class: "AnimStateTransitionNode", derivedTitle: true,
     })),
   ];
@@ -364,6 +368,11 @@ function stateMachine(opts: { states: [id: string, name: string][]; transitions:
       ...opts.states.map(([id, name]) => ({
         id: `G-${id}`, name, kind: "state", parent: { graph: "SM", node: id }, label: `AnimGraph > Locomotion > ${name}`,
         nodes: [node(`R-${id}`, "AnimGraphNode_StateResult")],
+      })),
+      ...opts.transitions.map(([id, from, to]) => ({
+        id: `RG-${id}`, name: opts.ruleGraphs?.[id] ?? `AnimationTransitionGraph_${id}`, kind: "transition",
+        parent: { graph: "SM", node: id }, label: `AnimGraph > Locomotion > Transition ${nameOf.get(from)} to ${nameOf.get(to)}`,
+        nodes: [node(`TR-${id}`, "AnimGraphNode_TransitionResult")],
       })),
     ],
   });
@@ -391,6 +400,21 @@ test("anim state machine (F083): a surviving transition moved from a removed sta
   // Its source end moved to a surviving state while its old one was removed: still named.
   const c = stateMachine({ states: [["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S3", "S2"]] });
   assert.ok(texts({ changes: diffSnapshots(a, c) }).includes("Node changed: Transition Idle to Run → Transition Jump to Run (AnimGraph > Locomotion)"));
+});
+
+test("anim state machine (F083): a transition's rule graph (its BoundGraph) does not name it", () => {
+  const rename = { T1: "AnimationTransitionGraph_Renamed" };
+  const a = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S1", "S2"]] });
+  // Rule graph renamed together with a rewire between surviving states: the rename and the
+  // link are reported, the title (named after the states) is not reported a third time.
+  const rewired = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S1", "S3"]], ruleGraphs: rename });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, rewired) }).filter(t => t.startsWith("Node changed")), []);
+  // Rule graph renamed together with an end replaced by an added state: the rename does not
+  // cover the title, which is the only place the new end is named.
+  const replaced = stateMachine({ states: [["S1", "Idle"], ["S4", "Fall"]], transitions: [["T1", "S1", "S4"]], ruleGraphs: rename });
+  const lines = texts({ changes: diffSnapshots(a, replaced) });
+  assert.ok(lines.includes("Node changed: Transition Idle to Run → Transition Idle to Fall (AnimGraph > Locomotion)"), lines.join("\n"));
+  assert.ok(lines.some(t => t.startsWith("Graph renamed: AnimationTransitionGraph_T1 → AnimationTransitionGraph_Renamed")), lines.join("\n"));
 });
 
 test("anim state machine: a removed state is one node line; its own graph is not listed again", () => {
