@@ -351,12 +351,16 @@ function ownedProps(pkg: Package, o: UObject, skip: Iterable<string>, claimed: S
   return out;
 }
 
-/** Objects no entity claimed (outermost first, with their subobjects inlined), skipping compiler output. */
-function otherObjects(pkg: Package, claimed: Set<UObject>): Record<string, Props> | undefined {
+/**
+ * Objects no entity claimed (outermost first, with their subobjects inlined), skipping
+ * compiler output, which is added to `excluded`.
+ */
+function otherObjects(pkg: Package, claimed: Set<UObject>, excluded: Set<UObject>): Record<string, Props> | undefined {
   const depth = (o: UObject) => { let d = 0; for (let x = o.outer; x; x = x.outer) d++; return d; };
   const out: Record<string, Props> = {};
   for (const o of [...pkg.objects].sort((a, b) => depth(a) - depth(b))) {
-    if (claimed.has(o) || isCompiled(o)) continue;
+    if (claimed.has(o)) continue;
+    if (isCompiled(o)) { excluded.add(o); continue; }
     out[o.path] = { $class: o.className, ...ownedProps(pkg, o, [], claimed) };
   }
   return Object.keys(out).length ? out : undefined;
@@ -407,7 +411,7 @@ function buildBlackboard(pkg: Package, asset: UObject, claimed: Set<UObject>, in
   };
 }
 
-function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomplete: Incomplete): Snapshot["blueprint"] {
+function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomplete: Incomplete, excluded: Set<UObject>): Snapshot["blueprint"] {
   const p = bp.props;
   claimed.add(bp);
 
@@ -583,7 +587,7 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
     components,
     graphs,
     defaults,
-    props: blueprintProps(pkg, bp, claimed),
+    props: blueprintProps(pkg, bp, claimed, excluded),
   };
 }
 
@@ -591,9 +595,9 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
  * The Blueprint object's own properties. Anim Blueprint extensions are compiler output
  * (isAnimExtension): they are neither inlined nor listed in `Extensions`.
  */
-function blueprintProps(pkg: Package, bp: UObject, claimed: Set<UObject>): Props {
-  const extensions = pkg.objects.filter(o => o.outer === bp && isAnimExtension(o));
-  for (const e of extensions) claimed.add(e);
+function blueprintProps(pkg: Package, bp: UObject, claimed: Set<UObject>, excluded: Set<UObject>): Props {
+  const extensions = pkg.objects.filter(o => o.outer === bp && isAnimExtension(o) && !claimed.has(o));
+  for (const e of extensions) { claimed.add(e); excluded.add(e); }
   const props = ownedProps(pkg, bp, BLUEPRINT_COVERED, claimed);
   // Claimed, so not inlined: their references are now relative names.
   const names = new Set(extensions.map(e => e.name));
@@ -650,23 +654,30 @@ export function buildSnapshot(pkg: Package): Snapshot {
   const assetName = pkg.packageName.split("/").pop() ?? "";
   const asset = pkg.objects.find(o => o.outer === null && o.name === assetName)
     ?? pkg.objects.find(o => o.outer === null);
+  const undecoded = (keep: (o: UObject) => boolean) =>
+    pkg.objects.filter(o => keep(o) && JSON.stringify(o.props).includes('"$unparsed"')).map(o => `${o.path}: some properties not decoded`);
   const snap: Snapshot = {
     asset: { path: pkg.packageName, class: asset?.className ?? "", engine: pkg.engineVersion },
     errors: pkg.objects.filter(o => o.error).map(o => `${o.path}: ${o.error}`),
-    // Compiler output is not compared, so what the decoder could not read there is not a warning.
-    warnings: pkg.objects.filter(o => !isCompiled(o) && JSON.stringify(o.props).includes('"$unparsed"')).map(o => `${o.path}: some properties not decoded`),
+    warnings: undecoded(() => true),
   };
   if (!asset) return snap;
   // Everything else hangs off the asset object; without it there is nothing to diff.
   if (asset.error) throw new Error(`asset object ${asset.path} could not be decoded: ${asset.error}`);
   const claimed = new Set<UObject>();
+  // Objects deliberately left out of the comparison (compiler output), none of them compared.
+  const excluded = new Set<UObject>();
   const scopes = new Set<string>();
   const incomplete: Incomplete = scope => { scopes.add(scope); };
   if (asset.className === "BlackboardData") snap.blackboard = buildBlackboard(pkg, asset, claimed, incomplete);
-  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed, incomplete);
+  else if (asset.className.endsWith("Blueprint")) snap.blueprint = buildBlueprint(pkg, asset, claimed, incomplete, excluded);
   else return snap;
   if (scopes.size) snap.incomplete = [...scopes];
-  snap.otherObjects = otherObjects(pkg, claimed);
+  snap.otherObjects = otherObjects(pkg, claimed, excluded);
+  // What the decoder could not read in an object left out of the comparison is not a warning.
+  // Only objects actually left out: a compared object (a graph node, whatever its class name)
+  // keeps its warning.
+  snap.warnings = undecoded(o => !excluded.has(o));
   snap.errors.push(...identityIssues(snap));
   return snap;
 }

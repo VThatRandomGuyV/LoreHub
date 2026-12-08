@@ -150,8 +150,12 @@ output as unverified.
   nodes and links (pilot copy edited through the Unreal MCP). Adding or
   removing states and transitions, renaming a state and moving a transition
   are covered by synthetic tests only: the MCP cannot delete or create
-  state machine nodes. A transition's title follows its states, so a moved
-  transition is reported as its rewired link, not also as a title change.
+  state machine nodes. A transition's title follows its states, so a
+  transition moved between surviving states is reported as its rewired link,
+  not also as a title change. When one of its ends is a state added or removed
+  in the same change (whose links are only counted on that state's line), the
+  title change is reported: `Node changed: Transition Idle to Run → Transition
+  Idle to Jump`.
 - **Control Rig (RigVM) graphs are not read.** Their model objects (`RigVMLink`,
   unit, variable and comment nodes) sit under a graph but are not `UEdGraphNode`s
   with pins, so they fail as "pins: ..." and the result is `partial`.

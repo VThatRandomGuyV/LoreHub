@@ -263,7 +263,14 @@ function links(g: Graph): Set<string> {
 
 const countLinks = (n: GraphNode) => n.pins.reduce((sum, p) => sum + p.links.length, 0);
 
-function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: boolean): void {
+/** The graph a node is named after ("graph:<id>" in its BoundGraph / EditorStateMachineGraph), if any. */
+function boundGraphId(n: GraphNode): string | null {
+  const ref = n.props?.BoundGraph ?? n.props?.EditorStateMachineGraph;
+  return typeof ref === "string" && ref.startsWith("graph:") ? ref.slice("graph:".length) : null;
+}
+
+/** `renamedGraphs`: ids of graphs whose rename is reported. */
+function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: boolean, renamedGraphs: Set<string>): void {
   const graph: GraphRef = { id: gb.id, name: gb.label ?? gb.name };
   const labelA = labeler(ga), labelB = labeler(gb);
   const m = unlessIncomplete(match<GraphNode>(ga.nodes, gb.nodes, n => n.id), incompleteNodes);
@@ -274,14 +281,47 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
 
   // A node that failed to decode on either side has unknown pins and links: leave it out.
   const broken = new Set([...ga.nodes, ...gb.nodes].filter(n => failed(n.props)).map(n => n.id));
+
+  // Links, only between nodes matched and decoded on both sides. Links on an
+  // added or removed node are counted on that node's line.
+  const known = new Set(m.pairs.filter(([x, y]) => !broken.has(x.id) && !broken.has(y.id)).map(([, y]) => y.id));
+  const nodeA = new Map(ga.nodes.map(n => [n.id, n]));
+  const nodeB = new Map(gb.nodes.map(n => [n.id, n]));
+  const endpoints = (key: string) => {
+    const [from, to] = key.split(" -> ");
+    const split = (end: string) => { const i = end.indexOf("/"); return [end.slice(0, i), end.slice(i + 1)]; };
+    return [split(from), split(to)];
+  };
+  const endpoint = (nodes: Map<string, GraphNode>, label: (n: GraphNode) => string, [n, p]: string[]): Endpoint =>
+    ({ node: n, nodeName: nodes.get(n) ? label(nodes.get(n)!) : n, pin: p });
+  const pinText = (e: Endpoint) => `${e.nodeName}.${e.pin}`;
+  const link = (key: string, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string) => {
+    const [from, to] = endpoints(key);
+    const f = endpoint(nodes, label, from), t = endpoint(nodes, label, to);
+    return { from: f, to: t, name: `${pinText(f)} → ${pinText(t)}` };
+  };
+  const la = links(ga), lb = links(gb);
+  const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
+  /**
+   * A derived title (GraphNode.derivedTitle) changes with data reported elsewhere, so its
+   * change is left out, but only when that report exists: the graph it is named after is
+   * reported renamed, or (a transition, named after its states) every link it has on either
+   * side is between nodes matched on both sides, so each changed link is reported and each
+   * renamed end reports its own rename. A link to an added or removed node is only counted
+   * on that node's line: then the title change is the one place the new end is named.
+   */
+  const titleCovered = (x: GraphNode, y: GraphNode): boolean => {
+    const bound = boundGraphId(y);
+    if (bound !== null) return bound === boundGraphId(x) && renamedGraphs.has(bound);
+    const touches = (k: string) => endpoints(k).some(([n]) => n === y.id);
+    return [...la, ...lb].filter(touches).every(between);
+  };
   for (const [x, y] of m.pairs) {
     if (broken.has(y.id)) continue;
     const s = labelB(y);
     const who = nodeEntity(y, s);
     const owner: Owner = { kind: "node", id: y.id, name: s };
-    // A derived title (a state named after its graph, a transition after its states) changes
-    // with a graph rename or a link, which are reported themselves.
-    const titleChanged = x.title !== y.title && !(x.derivedTitle && y.derivedTitle);
+    const titleChanged = x.title !== y.title && !(x.derivedTitle && y.derivedTitle && titleCovered(x, y));
     if (titleChanged) out.push({ op: "changed", ...who, field: "title", before: labelA(x), after: s });
     field(out, who, "class", ...refs(x.class, y.class, x.classPath, y.classPath));
     if (x.enabled !== y.enabled) out.push({ op: "changed", ...who, field: "enabled", before: x.enabled, after: y.enabled });
@@ -307,26 +347,6 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     diffProps(out, { kind: "property", owner, graph }, drop(x.props), drop(y.props));
   }
 
-  // Links, only between nodes matched and decoded on both sides. Links on an
-  // added or removed node are counted on that node's line.
-  const known = new Set(m.pairs.filter(([x, y]) => !broken.has(x.id) && !broken.has(y.id)).map(([, y]) => y.id));
-  const nodeA = new Map(ga.nodes.map(n => [n.id, n]));
-  const nodeB = new Map(gb.nodes.map(n => [n.id, n]));
-  const endpoints = (key: string) => {
-    const [from, to] = key.split(" -> ");
-    const split = (end: string) => { const i = end.indexOf("/"); return [end.slice(0, i), end.slice(i + 1)]; };
-    return [split(from), split(to)];
-  };
-  const endpoint = (nodes: Map<string, GraphNode>, label: (n: GraphNode) => string, [n, p]: string[]): Endpoint =>
-    ({ node: n, nodeName: nodes.get(n) ? label(nodes.get(n)!) : n, pin: p });
-  const pinText = (e: Endpoint) => `${e.nodeName}.${e.pin}`;
-  const link = (key: string, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string) => {
-    const [from, to] = endpoints(key);
-    const f = endpoint(nodes, label, from), t = endpoint(nodes, label, to);
-    return { from: f, to: t, name: `${pinText(f)} → ${pinText(t)}` };
-  };
-  const la = links(ga), lb = links(gb);
-  const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
   const removedLinks = [...la].filter(k => !lb.has(k) && between(k));
   let addedLinks = [...lb].filter(k => !la.has(k) && between(k));
 
@@ -452,10 +472,11 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
   const withOwner = (g: Graph, other: Set<string>) => !g.parent || other.has(g.parent.node);
   for (const g of graphs.removed) if (withOwner(g, nodesB)) out.push({ op: "removed", ...graphEntity(g), nodes: g.nodes.length });
   for (const g of graphs.added) if (withOwner(g, nodesA)) out.push({ op: "added", ...graphEntity(g), nodes: g.nodes.length });
+  const renamedGraphs = new Set(graphs.pairs.filter(([x, y]) => x.name !== y.name).map(([, y]) => y.id));
   for (const [x, y] of graphs.pairs) {
     if (x.name !== y.name) out.push({ op: "renamed", ...graphEntity(y), before: x.name, after: y.name });
     diffProps(out, { kind: "property", owner: { kind: "graph", id: y.id, name: y.name } }, x.props, y.props);
-    diffGraph(renameVariables(x, renamed), y, out, incomplete(`nodes:${y.id}`));
+    diffGraph(renameVariables(x, renamed), y, out, incomplete(`nodes:${y.id}`), renamedGraphs);
   }
 
   // A CDO that failed to decode ($error) is left out, as diffProps does for any object.

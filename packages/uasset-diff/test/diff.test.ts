@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 import { compareSnapshots, diffFiles, formatText, snapshotFile } from "../src/files.ts";
 import { diffEvents, diffSnapshots } from "../src/diff.ts";
 import { describe as describeEvent } from "../src/format.ts";
-import { checkFormat, SUPPORTED_UE5_VERSIONS } from "../src/uasset/package.ts";
+import { checkFormat, SUPPORTED_UE5_VERSIONS, type Package, type UObject } from "../src/uasset/package.ts";
 import { readText, textHasDevNotes, type DecodeContext } from "../src/uasset/props.ts";
 import { Cursor } from "../src/uasset/cursor.ts";
 import { uassetHandler } from "../src/handler.ts";
-import type { Component, GraphNode, Snapshot } from "../src/snapshot.ts";
+import { buildSnapshot, type Component, type GraphNode, type Snapshot } from "../src/snapshot.ts";
 import type { Change, Kind } from "../src/events.ts";
 import type { Props } from "../src/uasset/props.ts";
 import { parsePackageTables } from "../vendor/uassets/src/parser/parser.ts";
@@ -378,6 +378,21 @@ test("anim state machine: a transition moved to another state is a rewired link,
   ]);
 });
 
+test("anim state machine (F083): a surviving transition moved from a removed state to an added one keeps its title change", () => {
+  // Links to an added or removed node are only counted on that node's line, so the title is
+  // the one place the transition's new end is named: it must not be dropped as "derived".
+  const a = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"]], transitions: [["T1", "S1", "S2"]] });
+  const b = stateMachine({ states: [["S1", "Idle"], ["S3", "Jump"]], transitions: [["T1", "S1", "S3"]] });
+  assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), [
+    "Node removed: State Run (AnimGraph > Locomotion, 1 link)",
+    "Node added: State Jump (AnimGraph > Locomotion, 1 link)",
+    "Node changed: Transition Idle to Run → Transition Idle to Jump (AnimGraph > Locomotion)",
+  ]);
+  // Its source end moved to a surviving state while its old one was removed: still named.
+  const c = stateMachine({ states: [["S2", "Run"], ["S3", "Jump"]], transitions: [["T1", "S3", "S2"]] });
+  assert.ok(texts({ changes: diffSnapshots(a, c) }).includes("Node changed: Transition Idle to Run → Transition Jump to Run (AnimGraph > Locomotion)"));
+});
+
 test("anim state machine: a removed state is one node line; its own graph is not listed again", () => {
   const a = stateMachine({ states: [["S1", "Idle"], ["S2", "Run"]], transitions: [["T1", "S1", "S2"]] });
   const b = stateMachine({ states: [["S1", "Idle"]], transitions: [] });
@@ -391,6 +406,33 @@ test("anim state machine: renaming a state is its graph's rename (matched by Gra
   const a = stateMachine({ states: [["S1", "Idle"]], transitions: [] });
   const b = stateMachine({ states: [["S1", "Standing"]], transitions: [] });
   assert.deepEqual(texts({ changes: diffSnapshots(a, b) }), ["Graph renamed: Idle → Standing (state)"]);
+});
+
+test("undecoded-property warnings (F084): kept for compared source nodes, dropped only for excluded compiler output", () => {
+  // K2Node_CallFunction ends in "Function" like the compiled UFunctions; only the objects the
+  // snapshot actually leaves out (compiler output) lose their warning.
+  const undecoded = { $unparsed: "StructProperty", bytes: 4, hash: "h" };
+  const objects: UObject[] = [];
+  const add = (name: string, className: string, outer: UObject | null, props: Props, classPath = `/Script/Engine.${className}`) => {
+    const o: UObject = { index: objects.length + 1, name, className, classPath, path: outer ? `${outer.path}.${name}` : name, outer, props };
+    objects.push(o);
+    return o;
+  };
+  const bp = add("BP_Test", "Blueprint", null, { GeneratedClass: "BP_Test_C", UbergraphPages: ["BP_Test.EventGraph"] });
+  const g = add("EventGraph", "EdGraph", bp, { GraphGuid: "G1", Nodes: ["BP_Test.EventGraph.K2Node_CallFunction_0", "BP_Test.EventGraph.K2Node_CallParentFunction_0"] });
+  add("K2Node_CallFunction_0", "K2Node_CallFunction", g, { NodeGuid: "N1", Extra: undecoded }, "/Script/BlueprintGraph.K2Node_CallFunction").pins = [];
+  add("K2Node_CallParentFunction_0", "K2Node_CallParentFunction", g, { NodeGuid: "N2", Extra: undecoded }, "/Script/BlueprintGraph.K2Node_CallParentFunction").pins = [];
+  const cls = add("BP_Test_C", "BlueprintGeneratedClass", null, { Extra: undecoded });
+  add("ExecuteUbergraph_BP_Test", "Function", cls, { Extra: undecoded });
+  add("AnimBlueprintExtension_PropertyAccess_0", "AnimBlueprintExtension_PropertyAccess", bp, { Extra: undecoded }, "/Script/AnimGraph.AnimBlueprintExtension_PropertyAccess");
+  const pkg: Package = { packageName: "/Game/BP_Test", engineVersion: "5.8.4", fileVersionUE5: 1018, objects, byPath: new Map(objects.map(o => [o.path, o])) };
+  const s = buildSnapshot(pkg);
+  assert.deepEqual(s.warnings, [
+    "BP_Test.EventGraph.K2Node_CallFunction_0: some properties not decoded",
+    "BP_Test.EventGraph.K2Node_CallParentFunction_0: some properties not decoded",
+  ]);
+  // The nodes are compared, undecoded value included.
+  assert.deepEqual(s.blueprint!.graphs[0].nodes.map(n => n.props!.Extra), [undecoded, undecoded]);
 });
 
 test("optional pins keyed by property name: an inserted entry is one line, and a hidden pin is named", () => {
