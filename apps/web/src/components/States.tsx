@@ -42,6 +42,11 @@ const TITLES: Record<FailureCode, string> = {
   lore_error: "Lore reported an error",
   timeout: "Lore took too long to answer",
   internal_error: "LoreHub hit an unexpected error",
+  forbidden_origin: "This change was refused",
+  principal_not_found: "Nobody has signed in with this email yet",
+  ambiguous_email: "More than one person uses this email",
+  grant_not_found: "This person has no access to remove",
+  owner_change_admin_only: "Only the administrator changes owners",
   network: "The LoreHub API can't be reached",
   invalid_response: "The API sent an unexpected response",
 };
@@ -55,6 +60,9 @@ const HINTS: Partial<Record<FailureCode, string>> = {
   timeout: "The operation may still be finishing on the server. Try again shortly.",
   lore_unavailable: "Check that the Lore server is running and reachable from the LoreHub API.",
   network: "Check that the LoreHub API is running.",
+  forbidden_origin: "Changes are accepted only from LoreHub's own pages at its configured address. If this persists, ask the administrator to check auth.publicOrigin.",
+  principal_not_found: "Ask them to open LoreHub and sign in once, then add them again.",
+  ambiguous_email: "Ask the administrator to add them by their subject.",
 };
 
 const RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>(["identity_unavailable", "busy", "timeout", "lore_unavailable", "lore_error", "network", "internal_error", "invalid_response"]);

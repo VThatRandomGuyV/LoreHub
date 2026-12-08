@@ -35,7 +35,8 @@ export function Layout({ children }: { children: ReactNode }) {
  * page without branch context links to the pinned revision's history (lib/refstate.ts).
  */
 export function RepoHeader({ server, repo, active, rev, branch, branchRoute, repositoryId }: {
-  server: string; repo: string; active: "files" | "history" | "revision" | "file"; rev?: string; branch?: string | null;
+  /** `access`: the collaborators page (S1), which is neither tab. */
+  server: string; repo: string; active: "files" | "history" | "revision" | "file" | "access"; rev?: string; branch?: string | null;
   /** A branch route: a null `branch` means the default branch. */
   branchRoute?: boolean;
   repositoryId?: string;

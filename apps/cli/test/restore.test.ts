@@ -152,7 +152,8 @@ test("item 4: repository grants and community marks are in the backup and come b
   const repository = { server: "0123456789abcdef", repositoryId: "a".repeat(32), repositoryName: "game" };
   const alice = { issuer: "https://team.cloudflareaccess.com", subject: "alice" };
   const store = new SqliteJobStore({ path: join(source, "data", "jobs.db"), clock });
-  store.grantRepository(alice, repository);
+  store.grantRepository(alice, repository, "owner");
+  store.grantRepository({ ...alice, subject: "bob" }, repository);
   store.setCommunityRepository({ ...repository, repositoryId: "b".repeat(32), repositoryName: "sample" }, true);
   store.close();
   const backup = makeBackup(source, join(root, "backup"));
@@ -161,6 +162,7 @@ test("item 4: repository grants and community marks are in the backup and come b
   const restored = new SqliteJobStore({ path: join(target, "data", "jobs.db"), clock });
   try {
     assert.equal(restored.canReadRepository(alice, repository, false), true);
+    assert.deepEqual(restored.repositoryGrants(repository).map(g => [g.subject, g.role]), [["alice", "owner"], ["bob", "read"]], "S1: roles come back too");
     assert.deepEqual(restored.communityRepositories().map(r => r.repositoryName), ["sample"]);
   } finally {
     restored.close();

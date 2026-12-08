@@ -64,6 +64,10 @@ export function useEntry(): string {
 
 export const useServers = () => useQuery(useServices().q.servers());
 export const useRepositories = (server: string) => useQuery(useServices().q.repositories(server));
+export const useCollaborators = (server: string, repositoryId: string | undefined) =>
+  useQuery({ ...useServices().q.collaborators(server, repositoryId ?? ""), enabled: repositoryId !== undefined });
+/** The API client, for the few state-changing calls (collaborators, S1); the caller refetches what they change. */
+export const useApi = () => useServices().api;
 export const useRepository = (server: string, repo: string, visit: string) => useQuery(useServices().q.repository(server, repo, visit));
 export const useBranches = (server: string, repo: string, visit: string) => useQuery(useServices().q.branches(server, repo, visit));
 export const useResolvedBranch = (server: string, repo: string, branch: string, visit: string, enabled = true) =>

@@ -101,7 +101,45 @@ export interface RepositoryKey { server: string; repositoryId: string }
 /** A grant or a community repository, with the repository's name when it was recorded (display only). */
 export interface RepositoryEntry extends RepositoryKey { repositoryName: string; at: number }
 
-export interface PrincipalWithGrants extends PrincipalRecord { grants: RepositoryEntry[] }
+/** A grant's role (migration 5): `owner` implies read. */
+export type GrantRole = "read" | "owner";
+export const GRANT_ROLES: readonly GrantRole[] = Object.freeze(["read", "owner"]);
+
+/** Why a principal may read a repository; the strongest source wins: owner > read > community. */
+export type RepositoryAccess = GrantRole | "community";
+
+/** A readable repository and why it is readable. */
+export interface ReadableRepository extends RepositoryKey { access: RepositoryAccess }
+
+/** A grant, with its role. */
+export interface GrantEntry extends RepositoryEntry { role: GrantRole }
+
+export interface PrincipalWithGrants extends PrincipalRecord { grants: GrantEntry[] }
+
+/** A principal with a grant on one repository, as an owner (or the administrator) sees it. */
+export interface Collaborator extends PrincipalRef { email: string | null; role: GrantRole }
+
+/** Names a principal: by issuer and subject, or by the email it last signed in with (with the issuer it must have). */
+export type PrincipalLookup = PrincipalRef | { email: string; issuer: string };
+
+/**
+ * A grant change refused by an ownership rule (self-service S1, design section 4.8). Nothing was
+ * written. `not_owner`: the caller (or `--from`) holds no owner grant on the repository;
+ * `principal_not_found`: nobody with this identity has signed in; `ambiguous_email`: several have
+ * signed in with this email; `owner_change_admin_only`: a browser request would change an owner;
+ * `grant_not_found`: there is no such grant; `last_owner`: the change would leave the repository
+ * without an owner.
+ */
+export class GrantError extends Error {
+  readonly code: "not_owner" | "principal_not_found" | "ambiguous_email" | "owner_change_admin_only" | "grant_not_found" | "last_owner";
+  constructor(code: GrantError["code"], message: string) {
+    super(message);
+    this.name = "GrantError";
+    this.code = code;
+  }
+}
+
+const ACCESS_RANK: Record<RepositoryAccess, number> = { community: 0, read: 1, owner: 2 };
 
 /** How long a principal's `lastSeenAt` may lag before a request writes it again (writes stay rare). */
 export const PRINCIPAL_SEEN_REFRESH_MS = 3_600_000;
@@ -316,7 +354,7 @@ export class SqliteJobStore implements JobStore {
       const grants = this.#sql("SELECT * FROM repository_grants ORDER BY server, repository_name, repository_id").all();
       return this.#sql("SELECT * FROM principals ORDER BY issuer, subject").all().map(row => deepFreeze({
         ...decodePrincipal(row),
-        grants: grants.filter(g => g.principal_id === row.id).map(g => decodeEntry(g, "granted_at")),
+        grants: grants.filter(g => g.principal_id === row.id).map(decodeGrant),
       }));
     });
   }
@@ -328,34 +366,165 @@ export class SqliteJobStore implements JobStore {
   }
 
   /**
-   * Lets `principal` read `repository`. A principal not seen yet is recorded (with no email).
-   * `created`: false when the grant existed already (its recorded name is then updated).
+   * Lets `principal` read `repository`, as `role` (default read). A principal not seen yet is
+   * recorded (with no email). The upsert never lowers a role: granting `read` to an owner keeps
+   * the owner (S1, F095), so the existing admin command can't demote anyone by accident.
+   * `created`: false when the grant existed already (its recorded name is then updated);
+   * `role`: the role the grant has now.
    */
-  grantRepository(principal: PrincipalRef, repository: RepositoryKey & { repositoryName: string }): { created: boolean } {
+  grantRepository(principal: PrincipalRef, repository: RepositoryKey & { repositoryName: string }, role: GrantRole = "read"): { created: boolean; role: GrantRole } {
     checkPrincipalRef(principal);
     checkRepositoryKey(repository);
     checkRepositoryName(repository.repositoryName);
+    checkRole(role);
     return this.#write(now => {
-      this.#sql("INSERT INTO principals (issuer, subject, email, created_at, last_seen_at) VALUES (?, ?, NULL, ?, NULL) ON CONFLICT (issuer, subject) DO NOTHING")
-        .run(principal.issuer, principal.subject, now);
-      const id = this.#principal(principal)!.id;
-      const existed = this.#sql("SELECT 1 FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?").get(id, repository.server, repository.repositoryId);
-      this.#sql(`INSERT INTO repository_grants (principal_id, server, repository_id, repository_name, granted_at) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (principal_id, server, repository_id) DO UPDATE SET repository_name = excluded.repository_name`)
-        .run(id, repository.server, repository.repositoryId, repository.repositoryName, now);
-      return { created: !existed };
+      const id = this.#ensurePrincipal(principal, now);
+      const existed = this.#grantRole(id, repository) !== null;
+      this.#upsertGrant(id, repository, repository.repositoryName, role, now);
+      return { created: !existed, role: this.#grantRole(id, repository)! };
     });
   }
 
-  /** Removes `principal`'s grant on `repository`. False: there was none. */
-  revokeRepository(principal: PrincipalRef, repository: RepositoryKey): boolean {
+  /**
+   * Removes `principal`'s grant on `repository`. False: there was none. Throws GrantError
+   * `last_owner`, and removes nothing, when it is the repository's only owner grant, unless
+   * `orphan` (the repository then has no owner).
+   */
+  revokeRepository(principal: PrincipalRef, repository: RepositoryKey, options: { orphan?: boolean } = {}): boolean {
+    return this.revokeGrant(principal, repository, options).role !== null;
+  }
+
+  /** As revokeRepository, with what was removed: its role (null: no grant) and whether the repository is now without an owner. */
+  revokeGrant(principal: PrincipalRef, repository: RepositoryKey, options: { orphan?: boolean } = {}): { role: GrantRole | null; orphaned: boolean } {
     checkPrincipalRef(principal);
     checkRepositoryKey(repository);
     return this.#write(() => {
       const p = this.#principal(principal);
-      if (!p) return false;
-      return Number(this.#sql("DELETE FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?")
-        .run(p.id, repository.server, repository.repositoryId).changes) > 0;
+      const role = p ? this.#grantRole(p.id, repository) : null;
+      if (!p || role === null) return { role: null, orphaned: false };
+      const orphaned = role === "owner" && this.#ownerCount(repository) === 1;
+      if (orphaned && options.orphan !== true) throw new GrantError("last_owner", "this is the repository's only owner: transfer ownership first, or revoke with --orphan");
+      this.#sql("DELETE FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?").run(p.id, repository.server, repository.repositoryId);
+      return { role, orphaned };
+    });
+  }
+
+  /**
+   * Makes `principal`'s owner grant a read grant. `changed` false: it was read already. Throws
+   * GrantError `grant_not_found` (no grant) or `last_owner` (the only owner).
+   */
+  demoteOwner(principal: PrincipalRef, repository: RepositoryKey): { changed: boolean } {
+    checkPrincipalRef(principal);
+    checkRepositoryKey(repository);
+    return this.#write(() => {
+      const p = this.#principal(principal);
+      const role = p ? this.#grantRole(p.id, repository) : null;
+      if (!p || role === null) throw new GrantError("grant_not_found", "this principal has no grant on this repository");
+      if (role === "read") return { changed: false };
+      if (this.#ownerCount(repository) === 1) throw new GrantError("last_owner", "this is the repository's only owner: transfer ownership instead");
+      this.#sql("UPDATE repository_grants SET role = 'read' WHERE principal_id = ? AND server = ? AND repository_id = ?").run(p.id, repository.server, repository.repositoryId);
+      return { changed: true };
+    });
+  }
+
+  /**
+   * In one transaction: `to` becomes an owner of `repository` (recorded if not seen yet), and
+   * `from`, when given, stops being one (its grant removed, or kept as read with `keepRead`).
+   * Throws GrantError `not_owner` when `from` is not an owner. A transfer to the same principal
+   * changes nothing (it never demotes the owner). `changed`: whether anything was written.
+   */
+  transferOwnership(repository: RepositoryKey & { repositoryName: string }, to: PrincipalRef, from?: PrincipalRef | null, options: { keepRead?: boolean } = {}): { changed: boolean } {
+    checkRepositoryKey(repository);
+    checkRepositoryName(repository.repositoryName);
+    checkPrincipalRef(to);
+    if (from) checkPrincipalRef(from);
+    return this.#write(now => {
+      const fromRecord = from ? this.#principal(from) : null;
+      if (from && (!fromRecord || this.#grantRole(fromRecord.id, repository) !== "owner")) {
+        throw new GrantError("not_owner", "the principal to transfer from is not an owner of this repository");
+      }
+      const toId = this.#ensurePrincipal(to, now);
+      const wasOwner = this.#grantRole(toId, repository) === "owner";
+      if (fromRecord && fromRecord.id === toId) return { changed: false };
+      this.#upsertGrant(toId, repository, repository.repositoryName, "owner", now);
+      if (fromRecord) {
+        if (options.keepRead === true) {
+          this.#sql("UPDATE repository_grants SET role = 'read' WHERE principal_id = ? AND server = ? AND repository_id = ?").run(fromRecord.id, repository.server, repository.repositoryId);
+        } else {
+          this.#sql("DELETE FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?").run(fromRecord.id, repository.server, repository.repositoryId);
+        }
+      }
+      // Defence in depth: `to` is an owner now, so the repository has one.
+      if (this.#ownerCount(repository) < 1) throw new Error("a transfer left the repository without an owner");
+      return { changed: !wasOwner || fromRecord !== null };
+    });
+  }
+
+  /** The repository ids of server `server` that have at least one owner grant. */
+  ownedRepositoryIds(server: string): Set<string> {
+    if (typeof server !== "string" || !/^[0-9a-f]{16}$/.test(server)) throw new TypeError("server must be a server key (16 hex)");
+    return this.#read(() => new Set(this.#sql("SELECT DISTINCT repository_id FROM repository_grants WHERE server = ? AND role = 'owner'").all(server)
+      .map(r => r.repository_id as string)));
+  }
+
+  /** Every principal with a grant on `repository`, owners first, then by email and subject. */
+  repositoryGrants(repository: RepositoryKey): Collaborator[] {
+    checkRepositoryKey(repository);
+    return this.#read(() => this.#collaborators(repository));
+  }
+
+  // ----- owner operations (self-service S1, design section 4.8) -----
+  // Each is one transaction that first checks the caller's owner grant on exactly this server key
+  // and repository id, so a caller demoted or revoked meanwhile can't complete the change. They
+  // read and write the grant tables only: no Lore call, no name.
+
+  /** The grants on `repository`, for one of its owners. Throws GrantError `not_owner` for anyone else. */
+  collaborators(owner: PrincipalRef, repository: RepositoryKey, community: boolean): { repositoryName: string; community: boolean; collaborators: Collaborator[] } {
+    checkPrincipalRef(owner);
+    checkRepositoryKey(repository);
+    return this.#read(() => {
+      const name = this.#requireOwner(owner, repository);
+      const marked = this.#sql("SELECT 1 FROM community_repositories WHERE server = ? AND repository_id = ?").get(repository.server, repository.repositoryId) !== undefined;
+      return deepFreeze({ repositoryName: name, community: community && marked, collaborators: this.#collaborators(repository) });
+    });
+  }
+
+  /**
+   * For an owner of `repository`: lets `target`, who must have signed in once (SS-7), read it.
+   * Never changes an owner: GrantError `owner_change_admin_only` when the target is one.
+   * `created`: false when the target could read it already.
+   */
+  addCollaborator(owner: PrincipalRef, repository: RepositoryKey, target: PrincipalLookup): { created: boolean; collaborator: Collaborator } {
+    checkPrincipalRef(owner);
+    checkRepositoryKey(repository);
+    checkLookup(target);
+    return this.#write(now => {
+      const name = this.#requireOwner(owner, repository);
+      const t = this.#lookup(target);
+      const role = t ? this.#grantRole(t.id, repository) : null;
+      if (role === "owner") throw new GrantError("owner_change_admin_only", "this person is an owner; only the administrator changes owners");
+      if (!t || t.lastSeenAt === null) throw new GrantError("principal_not_found", "nobody has signed in to LoreHub with this identity yet: ask them to open LoreHub once");
+      if (role === null) this.#upsertGrant(t.id, repository, name, "read", now);
+      return { created: role === null, collaborator: deepFreeze({ issuer: t.issuer, subject: t.subject, email: t.email, role: "read" as const }) };
+    });
+  }
+
+  /**
+   * For an owner of `repository`: removes `target`'s read grant. Never removes an owner (the
+   * caller included): GrantError `owner_change_admin_only`; `grant_not_found` when there is none.
+   */
+  removeCollaborator(owner: PrincipalRef, repository: RepositoryKey, target: PrincipalRef): { collaborator: Collaborator } {
+    checkPrincipalRef(owner);
+    checkRepositoryKey(repository);
+    checkPrincipalRef(target);
+    return this.#write(() => {
+      this.#requireOwner(owner, repository);
+      const t = this.#principal(target);
+      const role = t ? this.#grantRole(t.id, repository) : null;
+      if (!t || role === null) throw new GrantError("grant_not_found", "this person has no access to this repository");
+      if (role === "owner") throw new GrantError("owner_change_admin_only", "this person is an owner; only the administrator changes owners");
+      this.#sql("DELETE FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?").run(t.id, repository.server, repository.repositoryId);
+      return { collaborator: deepFreeze({ issuer: t.issuer, subject: t.subject, email: t.email, role }) };
     });
   }
 
@@ -375,14 +544,24 @@ export class SqliteJobStore implements JobStore {
     return this.#read(() => this.#sql("SELECT * FROM community_repositories ORDER BY server, repository_name, repository_id").all().map(r => decodeEntry(r, "enabled_at")));
   }
 
-  /** The repositories `principal` may read: its grants, plus the community repositories when `community`. */
-  readableRepositories(principal: PrincipalRef, community: boolean): RepositoryKey[] {
+  /**
+   * The repositories `principal` may read: its grants, plus the community repositories when
+   * `community`. Each repository once, with the strongest reason: owner > read > community.
+   */
+  readableRepositories(principal: PrincipalRef, community: boolean): ReadableRepository[] {
     checkPrincipalRef(principal);
     return this.#read(() => {
-      const rows = this.#sql(`SELECT g.server, g.repository_id FROM repository_grants g JOIN principals p ON p.id = g.principal_id
+      const rows = this.#sql(`SELECT g.server, g.repository_id, g.role AS access FROM repository_grants g JOIN principals p ON p.id = g.principal_id
         WHERE p.issuer = ? AND p.subject = ?`).all(principal.issuer, principal.subject);
-      if (community) rows.push(...this.#sql("SELECT server, repository_id FROM community_repositories").all());
-      return rows.map(r => ({ server: r.server as string, repositoryId: r.repository_id as string }));
+      if (community) rows.push(...this.#sql("SELECT server, repository_id, 'community' AS access FROM community_repositories").all());
+      const strongest = new Map<string, ReadableRepository>();
+      for (const r of rows) {
+        const entry = { server: r.server as string, repositoryId: r.repository_id as string, access: r.access as RepositoryAccess };
+        const key = `${entry.server}/${entry.repositoryId}`;
+        const seen = strongest.get(key);
+        if (!seen || ACCESS_RANK[entry.access] > ACCESS_RANK[seen.access]) strongest.set(key, entry);
+      }
+      return [...strongest.values()];
     });
   }
 
@@ -400,6 +579,54 @@ export class SqliteJobStore implements JobStore {
   #principal(p: PrincipalRef): PrincipalRecord | null {
     const row = this.#sql("SELECT * FROM principals WHERE issuer = ? AND subject = ?").get(p.issuer, p.subject);
     return row ? decodePrincipal(row) : null;
+  }
+
+  /** The principal's row id, recording it (with no email, never seen) if it is new. Inside a write transaction. */
+  #ensurePrincipal(p: PrincipalRef, now: number): number {
+    this.#sql("INSERT INTO principals (issuer, subject, email, created_at, last_seen_at) VALUES (?, ?, NULL, ?, NULL) ON CONFLICT (issuer, subject) DO NOTHING")
+      .run(p.issuer, p.subject, now);
+    return this.#principal(p)!.id;
+  }
+
+  /** A principal by identity, or by the email it last signed in with under `issuer` (GrantError `ambiguous_email` when several have). */
+  #lookup(target: PrincipalLookup): PrincipalRecord | null {
+    if ("subject" in target) return this.#principal(target);
+    const found = this.#sql("SELECT * FROM principals WHERE lower(email) = lower(?) AND issuer = ? ORDER BY subject").all(target.email, target.issuer);
+    if (found.length > 1) throw new GrantError("ambiguous_email", "more than one person has signed in with this email: add them by subject");
+    return found.length === 1 ? decodePrincipal(found[0]!) : null;
+  }
+
+  #grantRole(principalId: number, repository: RepositoryKey): GrantRole | null {
+    const row = this.#sql("SELECT role FROM repository_grants WHERE principal_id = ? AND server = ? AND repository_id = ?").get(principalId, repository.server, repository.repositoryId);
+    return row ? row.role as GrantRole : null;
+  }
+
+  #ownerCount(repository: RepositoryKey): number {
+    return Number(this.#sql("SELECT count(*) AS n FROM repository_grants WHERE server = ? AND repository_id = ? AND role = 'owner'").get(repository.server, repository.repositoryId)!.n);
+  }
+
+  /** Inserts or updates a grant; the role is never lowered (owner stays owner). */
+  #upsertGrant(principalId: number, repository: RepositoryKey, name: string, role: GrantRole, now: number): void {
+    this.#sql(`INSERT INTO repository_grants (principal_id, server, repository_id, repository_name, granted_at, role) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (principal_id, server, repository_id) DO UPDATE SET repository_name = excluded.repository_name,
+        role = CASE WHEN excluded.role = 'owner' THEN 'owner' ELSE repository_grants.role END`)
+      .run(principalId, repository.server, repository.repositoryId, name, now, role);
+  }
+
+  /** The caller's owner grant's recorded repository name; GrantError `not_owner` without one. */
+  #requireOwner(owner: PrincipalRef, repository: RepositoryKey): string {
+    const row = this.#sql(`SELECT g.repository_name FROM repository_grants g JOIN principals p ON p.id = g.principal_id
+      WHERE p.issuer = ? AND p.subject = ? AND g.server = ? AND g.repository_id = ? AND g.role = 'owner'`)
+      .get(owner.issuer, owner.subject, repository.server, repository.repositoryId);
+    if (!row) throw new GrantError("not_owner", "repository not found");
+    return row.repository_name as string;
+  }
+
+  #collaborators(repository: RepositoryKey): Collaborator[] {
+    return this.#sql(`SELECT p.issuer, p.subject, p.email, g.role FROM repository_grants g JOIN principals p ON p.id = g.principal_id
+      WHERE g.server = ? AND g.repository_id = ? ORDER BY g.role = 'owner' DESC, p.email IS NULL, lower(p.email), p.subject`)
+      .all(repository.server, repository.repositoryId)
+      .map(r => deepFreeze({ issuer: r.issuer as string, subject: r.subject as string, email: r.email as string | null, role: r.role as GrantRole }));
   }
 
   claim(runner: RunnerInfo, options: ClaimOptions): Claimed | null {
@@ -654,6 +881,22 @@ function decodePrincipal(row: Record<string, unknown>): PrincipalRecord {
 
 function decodeEntry(row: Record<string, unknown>, at: "granted_at" | "enabled_at"): RepositoryEntry {
   return deepFreeze({ server: row.server as string, repositoryId: row.repository_id as string, repositoryName: row.repository_name as string, at: row[at] as number });
+}
+
+function decodeGrant(row: Record<string, unknown>): GrantEntry {
+  return deepFreeze({ ...decodeEntry(row, "granted_at"), role: row.role as GrantRole });
+}
+
+function checkRole(role: unknown): void {
+  if (!GRANT_ROLES.includes(role as GrantRole)) throw new TypeError("role must be read or owner");
+}
+
+function checkLookup(target: PrincipalLookup): void {
+  if (typeof target === "object" && target !== null && "subject" in target) return checkPrincipalRef(target);
+  const email = (target as { email?: unknown })?.email;
+  if (typeof email !== "string") throw new TypeError("name the principal by issuer and subject, or by email");
+  checkEmail(email);
+  if (typeof target?.issuer !== "string" || target.issuer.length < 1 || target.issuer.length > 255) throw new TypeError("a principal's issuer must be 1 to 255 characters");
 }
 
 /** A job id is the decimal row id; anything else names no job. */

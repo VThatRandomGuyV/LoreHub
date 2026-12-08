@@ -10,12 +10,19 @@
  * repository name (resolved to its id by a fresh listing) or id, and a principal by subject
  * (issuer: the configured team domain unless given) or by the email it last signed in with.
  * Only the admin token reaches these: no human identity token is accepted on this listener.
+ *
+ * Ownership (self-service S1; design section 4.8): grant takes a `role` (read by default; the
+ * upsert never lowers an owner); demote makes an owner a reader; revoke and demote refuse to
+ * remove a repository's last owner (409 last_owner) unless revoke says `orphan`; transfer makes
+ * `to` an owner and, with `from`, removes `from`'s ownership in the same transaction; unassigned
+ * lists a server's repositories without an owner. Each change is one job store transaction on
+ * the repository id the request resolved.
  */
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { JOB_STATES, InvalidTransitionError, UnknownJobError, isJobState, type Job, type JobKey, type StoreEvent } from "@lorehub/jobs";
-import { RUNNER_NAME, RunnerExistsError } from "@lorehub/jobs-sqlite";
+import { GRANT_ROLES, GrantError, RUNNER_NAME, RunnerExistsError, type GrantRole } from "@lorehub/jobs-sqlite";
 import { BrowseError } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION } from "@lorehub/report-store";
 import type { Access } from "../access.ts";
@@ -109,6 +116,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     if (error instanceof AdminError) return refuse(reply, error.status, error.code, error.message);
     if (error instanceof UnknownJobError) return refuse(reply, 404, "job_not_found", "no such job");
     if (error instanceof RunnerExistsError) return refuse(reply, 409, "runner_exists", error.message);
+    if (error instanceof GrantError) return refuse(reply, error.code === "grant_not_found" || error.code === "principal_not_found" ? 404 : 409, error.code, error.message);
     if (error instanceof BrowseError) return refuse(reply, BROWSE_STATUS[error.code] ?? 502, error.code, error.message);
     if (error instanceof InvalidTransitionError) return refuse(reply, 409, "invalid_transition", error.message);
     if (error instanceof TypeError && /runner|server|repositor|name/.test(error.message)) return refuse(reply, 400, "bad_request", error.message);
@@ -279,7 +287,8 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     return v;
   };
   /** The principal a body names: by subject (and issuer), or by the email it last signed in with. */
-  const principalOf = (body: Record<string, unknown>) => {
+  const principalOf = (body: unknown) => {
+    if (!isObject(body)) throw new AdminError(400, "bad_request", "name the principal by { subject, issuer? } or { email }");
     const subject = textField(body, "subject", 255);
     const email = textField(body, "email", 320);
     const issuer = textField(body, "issuer", 255) ?? accessMode?.issuer ?? undefined;
@@ -323,23 +332,71 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     principals: processing.jobs.principals(),
   }));
 
+  const flag = (b: Record<string, unknown>, name: string): boolean => {
+    if (b[name] === undefined) return false;
+    if (typeof b[name] !== "boolean") throw new AdminError(400, "bad_request", `${name} must be true or false`);
+    return b[name] as boolean;
+  };
+
   app.post("/admin/v1/access/grant", async (req, reply) => {
     const b = body(req);
+    const role = b.role ?? "read";
+    if (!GRANT_ROLES.includes(role as GrantRole)) throw new AdminError(400, "bad_request", "role must be read or owner");
     const principal = principalOf(b);
     const repository = await repositoryOf(b, true);
-    const result = processing.jobs.grantRepository(principal, { server: repository.server, repositoryId: repository.repositoryId, repositoryName: repository.repositoryName! });
-    req.log.info({ issuer: principal.issuer, subject: principal.subject, server: repository.server, repositoryId: repository.repositoryId }, "granted repository read access");
-    return reply.code(result.created ? 201 : 200).send({ granted: { principal, ...repository }, created: result.created });
+    const result = processing.jobs.grantRepository(principal, { server: repository.server, repositoryId: repository.repositoryId, repositoryName: repository.repositoryName! }, role as GrantRole);
+    req.log.info({ issuer: principal.issuer, subject: principal.subject, server: repository.server, repositoryId: repository.repositoryId, requested: role, role: result.role },
+      "granted repository access");
+    return reply.code(result.created ? 201 : 200).send({ granted: { principal, ...repository }, created: result.created, role: result.role });
   });
 
   app.post("/admin/v1/access/revoke", async (req, reply) => {
     const b = body(req);
+    const orphan = flag(b, "orphan");
     const principal = principalOf(b);
     const repository = await repositoryOf(b, false);
-    const revoked = processing.jobs.revokeRepository(principal, repository);
-    req.log.info({ issuer: principal.issuer, subject: principal.subject, server: repository.server, repositoryId: repository.repositoryId, revoked }, "revoked repository read access");
-    if (!revoked) throw new AdminError(404, "grant_not_found", "this principal has no grant on this repository");
-    return reply.send({ revoked: { principal, ...repository } });
+    const result = processing.jobs.revokeGrant(principal, repository, { orphan });
+    req.log.info({ issuer: principal.issuer, subject: principal.subject, server: repository.server, repositoryId: repository.repositoryId, role: result.role, orphaned: result.orphaned },
+      result.orphaned ? "revoked the last owner: the repository is now unassigned" : "revoked repository access");
+    if (result.role === null) throw new AdminError(404, "grant_not_found", "this principal has no grant on this repository");
+    return reply.send({ revoked: { principal, ...repository }, role: result.role, orphaned: result.orphaned });
+  });
+
+  app.post("/admin/v1/access/demote", async (req, reply) => {
+    const b = body(req);
+    const principal = principalOf(b);
+    const repository = await repositoryOf(b, false);
+    const result = processing.jobs.demoteOwner(principal, repository);
+    req.log.info({ issuer: principal.issuer, subject: principal.subject, server: repository.server, repositoryId: repository.repositoryId, changed: result.changed }, "demoted an owner to read");
+    return reply.send({ demoted: { principal, ...repository }, changed: result.changed, role: "read" });
+  });
+
+  app.post("/admin/v1/access/transfer", async (req, reply) => {
+    const b = body(req);
+    const keepRead = flag(b, "keepRead");
+    const to = principalOf(b.to);
+    const from = b.from === undefined ? null : principalOf(b.from);
+    if (keepRead && !from) throw new AdminError(400, "bad_request", "keepRead needs from");
+    const repository = await repositoryOf(b, true);
+    const result = processing.jobs.transferOwnership({ server: repository.server, repositoryId: repository.repositoryId, repositoryName: repository.repositoryName! }, to, from, { keepRead });
+    req.log.info({ to, from, server: repository.server, repositoryId: repository.repositoryId, keepRead, changed: result.changed }, "transferred repository ownership");
+    return reply.send({ transferred: { to, from, ...repository }, keepRead, changed: result.changed });
+  });
+
+  app.get("/admin/v1/access/unassigned", async (req, reply) => {
+    const serverId = (req.query as { server?: unknown }).server;
+    if (typeof serverId !== "string") throw new AdminError(400, "bad_request", "give ?server=<configured server id>");
+    const server = processing.serverKeyOf(serverId);
+    if (!server) throw new AdminError(404, "unknown_server", "unknown server");
+    // A fresh listing first, then the owners: a repository assigned meanwhile is left out.
+    const listed = await options.browser.repositories(serverId);
+    const owned = processing.jobs.ownedRepositoryIds(server);
+    const community = new Set(processing.jobs.communityRepositories().filter(r => r.server === server).map(r => r.repositoryId));
+    const repositories = listed.filter(r => REPOSITORY_ID.test(r.id) && !owned.has(r.id)).map(r => ({
+      name: r.name, repositoryId: r.id, community: community.has(r.id),
+      grants: processing.jobs.repositoryGrants({ server, repositoryId: r.id }),
+    }));
+    return reply.send({ server: serverId, serverKey: server, repositories });
   });
 
   app.post("/admin/v1/access/community", async (req, reply) => {

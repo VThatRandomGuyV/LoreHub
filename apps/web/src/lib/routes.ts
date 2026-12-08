@@ -25,6 +25,8 @@ export const routes = {
     withQuery(`${base(server, repo)}/history/${rev}`, { cursor: opt(cursor), branch: opt(branch) }),
   revision: (server: string, repo: string, rev: string, branch?: string | null) =>
     withQuery(`${base(server, repo)}/revision/${rev}`, { branch: opt(branch) }),
+  /** Who can view a repository in LoreHub (its owners only; self-service S1). The page finds the id in the server's list. */
+  collaborators: (server: string, repo: string) => `${base(server, repo)}/collaborators`,
 };
 
 /**

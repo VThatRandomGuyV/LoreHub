@@ -1,10 +1,16 @@
-/** `/`: the configured servers and the repositories on each (repository discovery). */
+/**
+ * `/`: the configured servers and the repositories on each (repository discovery). When people
+ * sign in (self-service S1), each server's list is split into "Your repositories" (owned in
+ * LoreHub) and "Shared with you" (read grants, and community repositories, labelled), with the
+ * notice that this is LoreHub's own permission, not Lore CLI access.
+ */
 import { Link } from "react-router";
-import type { ServerSummary } from "@lorehub/api-types";
+import type { RepositorySummary, ServerSummary } from "@lorehub/api-types";
 import { RepoIcon } from "../components/Icons.tsx";
-import { Button } from "@primer/react";
-import { Box } from "../components/Layout.tsx";
+import { Button, Label } from "@primer/react";
+import { Box, linkText } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
+import { groupRepositories, PRIVACY_NOTICE } from "../lib/access.ts";
 import { routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
 import { useRepositories, useServerConflict, useServers } from "../queries.ts";
@@ -43,18 +49,42 @@ function ServerRepositories({ server }: { server: ServerSummary }) {
       ) : repos.data.length === 0 ? (
         <div className="p-4"><Empty>This server has no repositories.</Empty></div>
       ) : (
-        <ul className="divide-y divide-line">
-          {repos.data.map(r => (
-            <li key={r.id} className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-subtle">
-              <span className="flex min-w-0 items-center gap-2">
-                <RepoIcon className="text-muted" />
-                <Link to={routes.files(server.id, r.name)} className="text-base font-semibold text-link break-all hover:underline">{visibleName(r.name)}</Link>
-              </span>
-              <code className="shrink-0 font-mono text-xs text-muted" title="Lore repository id">{r.id}</code>
-            </li>
-          ))}
-        </ul>
+        <GroupedList server={server.id} list={repos.data} />
       )}
     </Box>
+  );
+}
+
+function GroupedList({ server, list }: { server: string; list: RepositorySummary[] }) {
+  const { annotated, owned, shared } = groupRepositories(list);
+  if (!annotated) return <RepositoryList server={server} list={shared} />;
+  return (
+    <>
+      <p className="border-b border-line px-4 py-2 text-xs text-muted">{PRIVACY_NOTICE}</p>
+      <h3 className="border-b border-line px-4 py-2 text-sm font-semibold">Your repositories <span className="font-normal text-muted">({owned.length})</span></h3>
+      {owned.length === 0 ? <p className="border-b border-line px-4 py-3 text-sm text-muted">You don't own a repository on this server.</p> : <RepositoryList server={server} list={owned} />}
+      <h3 className="border-b border-line px-4 py-2 text-sm font-semibold">Shared with you <span className="font-normal text-muted">({shared.length})</span></h3>
+      {shared.length === 0 ? <p className="px-4 py-3 text-sm text-muted">Nothing is shared with you on this server.</p> : <RepositoryList server={server} list={shared} />}
+    </>
+  );
+}
+
+function RepositoryList({ server, list }: { server: string; list: RepositorySummary[] }) {
+  return (
+    <ul className="divide-y divide-line border-b border-line last:border-b-0">
+      {list.map(r => (
+        <li key={r.id} className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-subtle">
+          <span className="flex min-w-0 items-center gap-2">
+            <RepoIcon className="text-muted" />
+            <Link to={routes.files(server, r.name)} className="text-base font-semibold text-link break-all hover:underline">{visibleName(r.name)}</Link>
+            {r.access === "community" && <Label variant="accent" title="Every signed-in person can view this repository">Community</Label>}
+          </span>
+          <span className="flex shrink-0 items-center gap-3">
+            {r.access === "owner" && <Link to={routes.collaborators(server, r.name)} className={`text-sm ${linkText}`}>Manage access</Link>}
+            <code className="font-mono text-xs text-muted" title="Lore repository id">{r.id}</code>
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

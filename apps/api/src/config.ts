@@ -67,6 +67,12 @@ export type AuthConfig =
     audience: string;
     /** Community visibility: authenticated principals may read the repositories marked community. Default false. */
     community: boolean;
+    /**
+     * The origin people open LoreHub at, e.g. https://lorehub.example.com (self-service S1). A
+     * state-changing browser request (collaborator changes) must carry exactly this `Origin`.
+     * Absent: every state-changing request is refused (403 forbidden_origin); reads are unaffected.
+     */
+    publicOrigin?: string;
   };
 
 export const AUTH_MODES = ["cloudflare-access", "development"] as const;
@@ -247,7 +253,7 @@ function parseAuth(value: unknown, hasProcessing: boolean): AuthConfig {
     return { mode };
   }
   if (mode !== "cloudflare-access") throw new ConfigError(`auth.mode must be one of ${AUTH_MODES.join(", ")}`);
-  onlyKeys(value, ["mode", "teamDomain", "audience", "community"], "auth");
+  onlyKeys(value, ["mode", "teamDomain", "audience", "community", "publicOrigin"], "auth");
   const domain = field(value, "teamDomain", "auth.");
   let url: URL | null = null;
   try {
@@ -261,7 +267,17 @@ function parseAuth(value: unknown, hasProcessing: boolean): AuthConfig {
   const community = field(value, "community", "auth.") ?? false;
   if (typeof community !== "boolean") throw new ConfigError("auth.community must be true or false");
   if (!hasProcessing) throw new ConfigError("auth.mode cloudflare-access needs a processing section: repository grants are kept in the job store and managed through the admin listener");
-  return { mode, teamDomain: url.origin, audience, community };
+  const origin = field(value, "publicOrigin", "auth.");
+  let publicOrigin: URL | null = null;
+  if (origin !== undefined) {
+    try {
+      publicOrigin = typeof origin === "string" ? new URL(origin) : null;
+    } catch { /* refused below */ }
+    if (!publicOrigin || publicOrigin.protocol !== "https:" || publicOrigin.username || publicOrigin.password || publicOrigin.pathname !== "/" || publicOrigin.search || publicOrigin.hash || origin !== publicOrigin.origin) {
+      throw new ConfigError("auth.publicOrigin must be the https origin people open LoreHub at, with no path or trailing slash, e.g. https://lorehub.example.com");
+    }
+  }
+  return { mode, teamDomain: url.origin, audience, community, ...(publicOrigin && { publicOrigin: publicOrigin.origin }) };
 }
 
 function parseListener(value: unknown, name: "runner" | "admin", defaultPort: number): ProcessingConfig["admin"] {

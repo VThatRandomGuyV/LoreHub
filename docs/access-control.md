@@ -21,6 +21,15 @@ browser ──HTTPS──> Cloudflare Access (Google sign-in, session)
 The tunnel is only transport. The API's own check is what authenticates. Any request without a
 valid token gets 401, whether it came through the tunnel or from a local process on the host.
 
+> **LoreHub permissions apply to LoreHub only.** Grants, ownership and sharing control who can
+> view a repository *in LoreHub*. They are not Lore access control. The pilot's Lore server runs
+> Tier 1 (global grants): every valid Lore token reaches every repository, whatever LoreHub
+> says, and a token with `write` can push to any of them. This is acceptable only for one trusted
+> small team (SS-2). The web app says so wherever ownership is shown. Native per-repository
+> isolation would need LoreHub-issued Tier 2 tokens (stage S4 of
+> [the self-service design](design/self-service-repositories.md#5-native-lore-authorization-and-direct-cli-access)),
+> which is not built.
+
 ## Modes
 
 `auth` is required in the API's configuration. There is no default, so an installation has to
@@ -28,7 +37,7 @@ say which mode it runs in.
 
 | `auth` | Who may read what |
 |---|---|
-| `{ "mode": "cloudflare-access", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>", "community": false }` | Only requests with a valid Access token. Each principal reads only the repositories granted to it (plus community repositories, if `community` is true). Needs a `processing` section, because the grants live in the job store and are managed through the admin listener. |
+| `{ "mode": "cloudflare-access", "teamDomain": "https://<team>.cloudflareaccess.com", "audience": "<AUD tag>", "community": false, "publicOrigin": "https://lorehub.example.com" }` | Only requests with a valid Access token. Each principal reads only the repositories granted to it (plus community repositories, if `community` is true). Needs a `processing` section, because the grants live in the job store and are managed through the admin listener. `publicOrigin` (optional) is the https origin people open LoreHub at; without it, owners can't change collaborators ([Owners and collaborators](#owners-and-collaborators)). |
 | `{ "mode": "development" }` | No sign-in: anyone who reaches the loopback port reads every configured repository. For development, tests and synthetic sandboxes (including the SSH-forwarded pilot) only. The API prints a warning at every start. |
 
 `teamDomain` must be an https origin with no path. It is the tokens' issuer, and the signing keys
@@ -64,9 +73,12 @@ after the existing loopback and Host checks:
 | `GET /api/repos/{s}/{repo}/revisions/{rev}/processing?repositoryId=` | The given repository id must be readable before the job store is read. |
 | `GET /api/me` | The principal itself (issuer, subject, email), or `principal: null` in development mode. |
 | `GET /api/health` | Any authenticated principal: `{ "ok": true }` only (F079). The instance's Lore call counts appear only in development mode, and always in the admin listener's `status` (`loreCalls`). |
+| `GET`, `PUT`, `DELETE /api/servers/{s}/repositories/{id}/collaborators` | Owners of exactly that repository id only, checked in the same job store transaction as the change. Anyone else gets the answer of a missing repository (404 `repository_not_found`). A server that is not configured, or where the caller can read nothing, answers 404 `unknown_server` first, before the id or the body is validated, so a malformed request can't reveal a hidden server (F099). No Lore call. See [Owners and collaborators](#owners-and-collaborators). |
+| Any `PUT`, `POST`, `PATCH`, `DELETE` | Refused with **403 `forbidden_origin`** before authentication, with nothing read or written, unless it carries `Content-Type: application/json`, `X-LoreHub-Request: 1` and `Origin` equal to `auth.publicOrigin`. |
 
 Nothing on the browser listener starts, changes or cancels a job, whoever asks. Jobs come from
-discovery and from the admin listener.
+discovery and from the admin listener. The only state a browser request can change is a read
+grant, by an owner of that repository.
 
 ## Roles stay separate
 
@@ -84,7 +96,9 @@ authenticates a person.
 
 A grant lets one principal (issuer + subject) read one repository, keyed by the **server key**
 (derived from the configured Lore URL, scheme included) and the **Lore repository id**, never by
-name.
+name. Since migration 5 (self-service S1) each grant has a **role**: `read`, or `owner` (which
+also reads). Migration 5 made every existing grant `read`; it created no owner and changed no
+access.
 
 - **Renamed repository:** keeps its grants (same id).
 - **Repository deleted and made again under the old name, or another repository renamed onto
@@ -102,11 +116,15 @@ name.
 Through the admin listener only (loopback, admin token), with `lorehub-admin`:
 
 ```sh
-lorehub-admin access list                                        # principals, their grants, community repositories
+lorehub-admin access list                                        # principals, their grants (with roles), community repositories
 lorehub-admin access grant main game --email alice@example.com   # after alice has signed in once
 lorehub-admin access grant main game --subject <sub>             # by subject (issuer: auth.teamDomain unless --issuer)
-lorehub-admin access revoke main game --email alice@example.com
-lorehub-admin access revoke main --repository-id <id> --subject <sub>   # e.g. a repository that no longer exists
+lorehub-admin access grant main game --email alice@example.com --role owner   # make an owner
+lorehub-admin access demote main game --email alice@example.com  # owner to read; refused for the last owner
+lorehub-admin access revoke main game --email alice@example.com  # refused for the last owner
+lorehub-admin access revoke main --repository-id <id> --subject <sub> --orphan   # last owner too: the repository becomes unassigned
+lorehub-admin access transfer main game --to-email bob@example.com --from-email alice@example.com [--keep-read]
+lorehub-admin access unassigned main                             # repositories with no owner, with their grants
 lorehub-admin access community main sample on|off
 ```
 
@@ -118,8 +136,78 @@ To grant a person access:
 
 The routes are `GET /admin/v1/access`, `POST /admin/v1/access/grant`,
 `POST /admin/v1/access/revoke` and `POST /admin/v1/access/community`, each taking
-`{ server, repository | repositoryId, subject [, issuer] | email }`. Grants and revocations are
+`{ server, repository | repositoryId, subject [, issuer] | email }`, plus (S1)
+`POST /admin/v1/access/demote` (the same body), `POST /admin/v1/access/transfer`
+(`{ server, repository | repositoryId, to: { subject [, issuer] } | { email }, from?, keepRead? }`)
+and `GET /admin/v1/access/unassigned?server=<id>`. `grant` takes `role` (default `read`), and
+`revoke` takes `orphan: true`. Grants, role changes, transfers, revocations and orphaning are
 logged by issuer, subject, server key and repository id.
+
+## Owners and collaborators
+
+Self-service stage S1 ([design](design/self-service-repositories.md), sections 4.7, 4.8, 6 and
+8). There is no repository creation through LoreHub yet, so owners are assigned by the
+administrator.
+
+**Lists.** `GET /api/servers/{s}/repositories` adds `access` to each repository: `owner`, `read`
+or `community`, the strongest when several apply. The web app shows them as **Your repositories**
+(owner) and **Shared with you** (read, and community labelled), with the notice "Private and
+sharing control who can view this repository in LoreHub. Lore CLI access is managed by your
+administrator." Development mode has no `access` and one list.
+
+**Owners manage read collaborators** of their own repositories, from **Manage access** next to an
+owned repository (`/{server}/{repository}/collaborators` in the web app), through
+`/api/servers/{s}/repositories/{id}/collaborators`:
+- The route is addressed by the **repository id**, never the name. It reads and writes the grant
+  tables only: no Lore call, no name resolution, no mirror.
+- Each request is **one job store transaction**: the caller's owner grant on exactly that server
+  key and id is checked first, then the change is made. A caller demoted or revoked meanwhile
+  can't complete a change.
+- `PUT { email }` (or `{ subject, issuer? }`) adds a `read` grant for a person who has **signed
+  in once** (SS-7). 201 added, 200 could read already, 404 `principal_not_found`, 409
+  `ambiguous_email` (several principals signed in with that email).
+- `DELETE { subject, issuer? }` removes that person's explicit `read` grant. 404 `grant_not_found`.
+  It does not remove community access: if the repository is a community repository and
+  `auth.community` is on, they can still view it, like every signed-in person, and the web app
+  says so (F098).
+- **Owners are never changed here.** Adding read for an owner, or removing an owner (oneself
+  included), answers 409 `owner_change_admin_only` and changes nothing. So a browser request can
+  never reduce a repository's owners.
+- `GET` lists everyone with an **explicit** grant (owners and read grants) and the email they
+  last signed in with. People who can view the repository only through community access are not
+  listed. Only owners see the list. An owner adding by email learns whether that address has
+  signed in (accepted, SS-7).
+- `community: true` in the answer means every signed-in person can read the repository anyway
+  (marked community, and `auth.community` on). Community visibility stays the administrator's and
+  independent of grants.
+- Each change is logged with the acting principal, the target, the server key, the repository id
+  and the role.
+
+**Same-origin protection.** Cloudflare Access adds its token from a cookie, so a cross-site form
+or `fetch` would arrive signed in. Every state-changing request (anything but GET and HEAD) is
+therefore refused with 403 `forbidden_origin`, before authentication and with nothing read or
+written, unless all of these hold:
+- `Content-Type: application/json` (a cross-site form can't send it without a CORS preflight,
+  and LoreHub answers no CORS);
+- the header `X-LoreHub-Request: 1`;
+- `Origin` exactly equal to `auth.publicOrigin`.
+
+Without `auth.publicOrigin` every change is refused; reads, including the collaborator list, still
+work. Set it to the hostname the tunnel publishes, e.g. `"publicOrigin": "https://lorehub.example.com"`
+(https, no path, no trailing slash). The tunnel's Host header rewrite does not change `Origin`.
+
+**Administrator rules** ([Admin operations](#admin-operations)):
+- `access grant` without `--role` never lowers an owner; it reports the role the grant has.
+- **Last-owner invariant**: a repository with at least one owner keeps one. `demote` and `revoke`
+  of the only owner answer 409 `last_owner`, unless `revoke --orphan` says the repository should
+  become unassigned (logged). Use that for a departed person or a deleted repository.
+- `transfer` makes `--to` an owner and, with `--from`, removes `--from`'s ownership (or keeps it
+  as read with `--keep-read`), in one transaction. `--from` must be an owner (409 `not_owner`). A
+  transfer to the same person changes nothing.
+- **Unassigned** repositories (no owner) are allowed: every existing repository starts that way.
+  `access unassigned <server>` lists them from a fresh Lore listing with their grants and
+  community mark. Ownership is assigned explicitly (`grant ... --role owner`); nothing is
+  inferred from Lore's `creator`, commit authors or email (SS-8).
 
 ## Community visibility
 
@@ -222,7 +310,8 @@ issuer only.
 
 ## Backup and restore
 
-Principals, grants and community marks are tables of the job store (migration 4). The existing
+Principals, grants (with their roles, migration 5) and community marks are tables of the job
+store (migration 4). The existing
 online backup (`scripts/ops/backup.sh`, `lorehub-jobs backup`) copies them, and the existing
 restore (`scripts/ops/restore.sh`) brings them back. There is nothing extra to back up. See
 [operations.md](operations.md#backup-and-restore).
@@ -274,6 +363,16 @@ that team domain and AUD tag. Bypass checklist:
 Not verified: `cloudflared`'s own Access check separately from the edge's (both stand in front
 of the API; requests that reach the API carry a valid token either way).
 
+**Owners and collaborators (S1, 2026-12-08, Windows, Node 22.23.5, local tests only).** Focused
+tests with synthetic Access tokens and a fake Lore: migration of a version-4 store keeps every
+grant readable as `read` with no owner; non-lowering grants; the last-owner rules, transfer and
+orphaning in the store and through `lorehub-admin` against the real admin listener; an owner adds
+and removes a read collaborator by id, effective on the next request; a reader, the owner of
+another id and a principal without grants get 404 with nothing written; owners can't be changed
+from the browser; cross-site, form-encoded, unmarked and origin-less changes are 403 before
+authentication with nothing written; roles survive backup and restore. Not run against the pilot
+or a real Cloudflare origin, and the new web page was not checked in a browser (D030).
+
 ## Limitations and risks
 
 - **Cloudflare sees the traffic.** TLS ends at Cloudflare's edge, so Cloudflare can read the
@@ -292,7 +391,15 @@ of the API; requests that reach the API carry a valid token either way).
 - **Timing.** An unreadable repository and a missing one give the same answer, but they may take
   different times (a missing name refreshes the repository list). That could reveal whether a
   name exists.
-- **No groups, roles or audit trail** beyond the grant and revoke log lines. The administrator is
-  whoever can use the admin token on the host.
+- **No groups or audit trail** beyond the log lines. The only roles are read and owner (in
+  LoreHub). The administrator is whoever can use the admin token on the host.
+- **LoreHub-only privacy (Tier 1).** See the note at the top: ownership and sharing do not
+  restrict the Lore CLI. Don't describe a LoreHub-private repository as private in Lore.
+- **Owner routes and existence.** A non-owner gets the same answer as for a missing repository,
+  but the owner routes don't consult Lore, so the id need not exist at all: the routes reveal
+  nothing about Lore. They do reveal, to an owner, whether an email has signed in (SS-7).
+- **Stale grants.** A repository deleted in Lore keeps its grants (and owners) in LoreHub until
+  the administrator revokes them (`revoke --repository-id ... --orphan`). They are harmless: the
+  id no longer exists, and a repository made again under the name has a new id.
 - **Development mode** is guarded only by the configuration, a start-up warning and the loopback
   listener. Never expose an API running in development mode.

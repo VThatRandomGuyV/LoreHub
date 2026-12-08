@@ -8,7 +8,8 @@ import { call, harness, readToken } from "./harness.ts";
 
 test("human, admin and runner credentials stay separate; an admin grant and its revocation apply to the next request", async t => {
   const issuer = await testIssuer();
-  const h = await harness(t, { auth: { mode: "cloudflare-access", teamDomain: TEAM_DOMAIN, audience: AUDIENCE, community: false }, accessKeys: issuer.keys });
+  const origin = "https://lorehub.example.com";
+  const h = await harness(t, { auth: { mode: "cloudflare-access", teamDomain: TEAM_DOMAIN, audience: AUDIENCE, community: false, publicOrigin: origin }, accessKeys: issuer.keys });
   const alice = await issuer.token("alice");
   const human = { "cf-access-jwt-assertion": alice };
   const browse = (path: string, headers: Record<string, string>) => call(h.api.url, "GET", path, { headers });
@@ -44,8 +45,11 @@ test("human, admin and runner credentials stay separate; an admin grant and its 
     assert.equal((await call(h.api.adminUrl!, "POST", "/admin/v1/jobs", { headers, body: { server: "local", repository: "game", revision: REV } })).status, 401);
     assert.equal((await call(h.api.runnerUrl!, "POST", "/runner/v1/claim", { headers, body: {} })).status, 401);
   }
-  // Nothing on the browser listener starts or changes a job.
-  assert.equal((await call(h.api.url, "POST", "/admin/v1/jobs", { headers: human, body: { server: "local", repository: "game", revision: REV } })).status, 404);
+  // Nothing on the browser listener starts or changes a job: a change without LoreHub's same-origin
+  // marks is refused first (S1), and with them there is still no such route.
+  const job = { server: "local", repository: "game", revision: REV };
+  assert.equal((await call(h.api.url, "POST", "/admin/v1/jobs", { headers: human, body: job })).body.error.code, "forbidden_origin");
+  assert.equal((await call(h.api.url, "POST", "/admin/v1/jobs", { headers: { ...human, origin, "x-lorehub-request": "1" }, body: job })).status, 404);
 
   // Revoked: refused on the next request.
   const revoke = await h.admin.call("POST", "/admin/v1/access/revoke", { server: "local", repository: "game", subject: "alice" });

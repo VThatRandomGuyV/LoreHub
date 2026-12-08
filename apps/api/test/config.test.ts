@@ -204,6 +204,8 @@ test("item 4: auth is required and explicit; cloudflare-access takes an https te
   assert.deepEqual(parseConfig({ ...minimal, auth: cf, processing: {} }, base).auth,
     { mode: "cloudflare-access", teamDomain: "https://team.cloudflareaccess.com", audience: "a".repeat(64), community: false });
   assert.equal((parseConfig({ ...minimal, auth: { ...cf, community: true }, processing: {} }, base).auth as { community: boolean }).community, true);
+  // S1: the public origin state-changing requests must come from; optional (absent: they are all refused).
+  assert.equal((parseConfig({ ...minimal, auth: { ...cf, publicOrigin: "https://lorehub.example.com" }, processing: {} }, base).auth as { publicOrigin?: string }).publicOrigin, "https://lorehub.example.com");
   const bad: Array<[unknown, RegExp]> = [
     [{ ...cf }, /needs a processing section/],
     [{ mode: "none" }, /auth.mode must be one of cloudflare-access, development/],
@@ -212,6 +214,10 @@ test("item 4: auth is required and explicit; cloudflare-access takes an https te
     [{ ...cf, teamDomain: "https://team.cloudflareaccess.com/path" }, /https origin/],
     [{ ...cf, audience: "" }, /AUD tag/],
     [{ ...cf, community: "yes" }, /true or false/],
+    [{ ...cf, publicOrigin: "http://lorehub.example.com" }, /publicOrigin must be the https origin/],
+    [{ ...cf, publicOrigin: "https://lorehub.example.com/" }, /publicOrigin must be the https origin/],
+    [{ ...cf, publicOrigin: "https://lorehub.example.com/app" }, /publicOrigin must be the https origin/],
+    [{ mode: "development", publicOrigin: "https://lorehub.example.com" }, /unknown key "publicOrigin" in auth \(development mode\)/],
     [{ ...cf, header: "x-user" }, /unknown key "header" in auth/],
     [null, /auth must not be null/],
   ];
