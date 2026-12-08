@@ -100,7 +100,7 @@ Do not implement a durable queue, database schema for jobs, runner registration,
 Private operational details stay outside the public repository. Before real projects or external exposure: verify backups and restore, harden access, validate authenticated Lore connections and TLS, check Linux SDK compatibility and bound runner resource use.
 
 ## Later / not in current milestone
-Review comments, broader Unreal asset/property support, visual graph rendering, multi-engine support, arbitrary builds and general CI orchestration. Full GitHub parity and hosted multi-tenant service are not goals for v1. Keep the standalone differ usable outside Lore.
+Review comments, visual graph rendering, arbitrary builds and general CI orchestration are deferred. Broader Unreal asset/property support is now a v1 target; Godot and Unity are planned future milestones, not v1 gates (owner-approved staged roadmap below). Full GitHub parity and hosted multi-tenant service are not goals for v1. Keep the standalone differ usable outside Lore.
 
 ## Semantic report milestone status (PR #13 review)
 - Merged — PR #12 generator (main `784e424`), F026–F029 resolved at source level; owner acceptance reported in PR #13.
@@ -261,3 +261,14 @@ Main 809c0ae (#34 merged); F083/F084 closed on observed merge. Sole open #35 at 
 
 ## PR #35 — Final proposal re-review (2026-12-07)
 Main 809c0ae unchanged, sole open #35 99135995ef196a825dcf8aded4051de5b9254c00, two ahead/zero behind, mergeable clean. F085–F089 addressed at proposal level; recommend owner merge as proposal only, not final implementation spec. Track U first only upon separate explicit authorization; settle residual status precedence and evidence accounting within Track U design/acceptance before coding, plus upgrade safety. G/Y separate future milestones and integration gate; do not defer self-service indefinitely. No implementation, deployment, regeneration, actual pilot use or exposure authorized.
+
+## Owner-approved roadmap and next assignment (2026-12-07)
+PR #35 merged at f3677359b730ec75c6a6d37abecdb7445ee12e71, reviewed head 99135995ef196a825dcf8aded4051de5b9254c00; no open PRs at verification. Owner approved the seven-stage roadmap and requested next implementation prompt. This supersedes the old broader-Unreal v1 non-goal and the earlier U/G/Y-only sequencing. Approved order:
+1. Track U generic Unreal properties and bounded opaque comparisons, version upgrade safeguards.
+2. Self-service repository management (private creation, creator visibility/ownership, scoped sharing; detailed security/provisioning design separately reviewed).
+3. Engine-neutral report integration.
+4. Godot text scene/resource support.
+5. Unity serialized text asset support.
+6. Demand-driven dedicated advanced semantic handlers.
+7. Production readiness/distribution, with operational safety gates completed before real-data reliance or external use regardless of stage. Backups/off-host recovery are not deferred until stage 7.
+V1 target: usable Unreal-focused product with browsing/history, Blueprint/generic asset diffs, self-service and permissions, reliable recovery. G/Y, remote processing and visual graph rendering not v1 gates. Rough PR estimates are not commitments. Remote processing remains independent and demand-driven. Assign only Track U now via D029 fresh-session handoff. Remaining stages are roadmap approval, not immediate implementation/deployment authority; review each separately. Track U follows merged proposal §§1–2, 6–7 and final-review conditions, reconcile count error, settle conservative status precedence, representative scratch edit/resave evidence, version bump and guarded upgrade procedure. No live report replacement, deployment or irreversible real-data work.

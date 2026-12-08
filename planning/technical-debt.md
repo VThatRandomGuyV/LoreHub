@@ -242,3 +242,6 @@ F083/F084 closed on observed #34 merge. F085–F089 proposal revision gates, not
 
 ## PR #35 — Final proposal re-review (2026-12-07)
 F085–F089 addressed at proposal level, not validated implementation. Retain residual implementation conditions from reviews.md: status precedence and byte range/sidecar coverage; evidence table rows sum 210 rather than 200 (listed classes 180, remainder 20 if counts correct); neutral counts/summary truncation and status text; Godot reference ambiguity and ID stability; Unity complete added-record semantics and real pair; upgrade quiescence and worker mismatch tests. T006/T008, no exact historical r3, scratch measurements not committed, operational backup adoption/off-host recovery unchanged.
+
+## Owner-approved next assignment (2026-12-07)
+#35 merged as proposal; F085–F089 proposal gates satisfied, residual implementation conditions remain tracked by stage (not closed as implemented). Track U must reconcile 200-vs-210 evidence table, validate byte accounting and preserve conservative status/unknowns, prove meaningful real edits and resave behavior, version bump and upgrade diagnostics. Preserve T006 and T008, G/Y identity/summary/override conditions for later. Corrected nightly backup script adoption and off-host recovery remain operational gates before irreplaceable data use; no deployment authorization.
