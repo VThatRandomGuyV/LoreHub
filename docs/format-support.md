@@ -45,7 +45,7 @@ output as unverified.
 | `Blueprint` (Actor and AIController Blueprints tested) | Parent class, interfaces, member variables, components (SCS), event graphs, functions, macros and delegate graphs with their nodes, pins and links, class defaults, and every other saved property through the catch-all. |
 | `AnimBlueprint` (pilot template and an MCP-edited copy, UE 5.6 and 5.8) | Everything a Blueprint has, plus the AnimGraph and every graph nested in its nodes: state machines, states, transition rules (and conduits, untested), each matched by GraphGuid with its nodes, pins and links. State machine nodes are titled `State machine Locomotion`, `State Idle`, `Transition Idle to Walk / Run`, `Alias To Falling`, `Entry`; changes inside them are located as `(AnimGraph > Locomotion > Transition Idle to Walk / Run)`. |
 | Other classes whose name ends in `Blueprint` (Widget, Control Rig, ...) | Read with the same Blueprint rules. Their extra data (widget trees, RigVM models) is diffed only by the catch-all. A graph owned by a node is listed as a graph (kind `subgraph`) whatever its class. Untested beyond the pilot files. |
-| Anything else (materials, meshes, `UserDefinedStruct`, levels, ...) | Status `unsupported`, exit code 3. The text says whether the files' bytes differ. Never "No changes". |
+| Anything else (materials, meshes, textures, animations, input assets, `UserDefinedStruct`, levels, ...) | The [generic comparison](#generic-comparison): objects by path, their decoded properties, and hashes of everything it does not decode. Status `partial` for every class until a class is verified (the list is empty). |
 
 ## What the result guarantees
 
@@ -85,7 +85,9 @@ output as unverified.
   bools and object references; for numbers and strings it is inferred.
 - **"No changes" is qualified when it has to be.** With status `partial`, the
   text is "Partial diff: no changes found, but ...". With status `unsupported`,
-  the text says whether the bytes differ. Plain "No changes" means status `ok`:
+  the text says whether the bytes differ. The generic comparison says "No
+  changes" only for identical bytes, and otherwise "No semantic changes (bytes
+  differ in data LoreHub does not compare)". Plain "No changes" means status `ok`:
   everything compared was equal. The bytes can still differ in data that is
   deliberately not compared (below); `identical` in the JSON says whether they do.
 
@@ -113,6 +115,152 @@ output as unverified.
 - The package summary (saved hash, package GUIDs, engine version), the
   thumbnail and the asset registry data.
 - The order of Blackboard keys. A reorder is reported as "No changes".
+
+## Generic comparison
+
+Every asset that is not a Blueprint (any class ending in `Blueprint`) or `BlackboardData` is
+compared by `packages/uasset-diff/src/generic.ts`. It knows no class: it compares what every
+editor-saved package has, and says which parts it decoded and which it only hashed. The format
+gate above applies first; the dedicated Blueprint, anim Blueprint and Blackboard paths are
+unchanged.
+
+### Domains
+
+The file is cut into ranges that cover every byte exactly once. The result's `coverage` gives
+each side's byte count per domain; the domains sum to the file size.
+
+| Domain | Bytes | Compared as | Reported as |
+|---|---|---|---|
+| Header | From the start to the summary's `TotalHeaderSize`: summary, name, import and export tables, thumbnails, asset registry data | Not compared (only `identical`) | — |
+| Objects | Each export, by full object path, with its class | Added, removed, class changed | `Object added: …`, `Object removed: …`, `class A → B` |
+| Tagged properties | Each export's properties | Decoded values, as the Blueprint catch-all does. A value the decoder can't read keeps its byte hash. | `P a → b`, `P changed (undecoded value)` |
+| Large arrays | An array of more than 128 elements (`LARGE_ARRAY`) | Its length and the hash of its value, as one value. Undecoded values inside it still count as undecoded (coverage, warning, `partial`), and the kept value records how many. | `P changed (N → M elements; compared as a whole)` |
+| Native data | Each export's bytes before and after its properties (`SerialOffset` to `ScriptSerializationStartOffset`, `ScriptSerializationEndOffset` to the end) | SHA-256 hash and length | `native data changed, not decoded (a → b)` |
+| An object whose properties fail to decode | Its whole range | SHA-256 hash and length | `changed, compared as bytes because its properties could not be decoded` |
+| After the exports | From the last export to `PayloadTocOffset` (inline bulk data, if any) | SHA-256 hash and length | `Package data changed, not decoded: package data after the exports …` |
+| Package trailer | From `PayloadTocOffset` to the end: the payload table and the payloads stored in the file (texture pixels, mesh source data) | SHA-256 hash and length | `Package data changed, not decoded: package trailer …` |
+| Gaps | Bytes between exports that no export claims | SHA-256 hash and length | `Package data changed, not decoded: bytes between exports …` |
+| Sidecar files (`.ubulk`, `.uptnl`) | Not part of this file | They are separate paths in the commit, each with its own outcome | — |
+
+The ranges are checked before anything is compared. A header size (`TotalHeaderSize`) that is
+negative, past the end of the file or before the export table, an export range outside the file,
+property offsets outside their export, an export that starts inside the header, or two exports
+that overlap make the result `error` ("package byte layout is not valid"). A hashed region is
+never called complete bulk-data coverage: it is only "data LoreHub does not decode".
+
+The property reader is bounded too. A tag with a negative size, a value that would run past the
+end of the properties, or a list whose end lies past it is not a property list: that object is
+compared as its bytes (`partial`). An object whose reader stopped outside its declared property
+range is treated the same way. So no byte is counted twice and no domain is negative.
+
+Measured on the 461 `.uasset` files of the pilot working copy (UE 5.8): every first export starts
+exactly at `TotalHeaderSize`; no gaps or overlaps; every property reader stopped inside its
+range; thumbnails and the asset registry data are in the header; the region after the exports
+holds 4 bytes; texture and mesh payloads are in the trailer.
+
+### Identity
+
+- Objects are matched by full object path (`Outer.Name`, with FName instance numbers). A path
+  that occurs twice on one side is left out on both sides, named in `warnings`, and makes the
+  result `partial`. No object is matched by position, class or content.
+- A renamed or moved object is removed + added. A class change on the same path is one event.
+- Arrays are matched by index, except the keyed arrays below, where each element is matched by a
+  declared key. A key that occurs twice on one side, or a side that is not keyed, falls back to
+  index matching.
+
+| Class | Array | Key |
+|---|---|---|
+| `MaterialInstanceConstant` | `ScalarParameterValues`, `VectorParameterValues`, `DoubleVectorParameterValues`, `TextureParameterValues`, `TextureCollectionParameterValues`, `RuntimeVirtualTextureParameterValues`, `SparseVolumeTextureParameterValues`, `FontParameterValues` | `ParameterInfo.Name`; a layer or blend parameter also by its association and index |
+
+### Absent values
+
+Unreal does not save a property equal to its class default, and the generic comparison does not
+know the default. A property saved on one side only is reported with the default as unknown:
+`P = v (previously not saved: the class default, value unknown)` or `P no longer saved (was v;
+now the class default, value unknown)`. Nothing is inferred, not even for a bool (the event has
+`unsaved: "unknown"`).
+
+### Status
+
+In this order:
+
+1. **`error`:** a side can't be read, or its byte layout is not valid (above).
+2. **`unsupported`:** a side fails the format gate.
+3. **`partial`** when any of these holds, each with its reason in the text and `partialReasons`:
+   - the asset class differs between the sides (contents not compared);
+   - an object's properties failed to decode, or an object path is duplicated;
+   - a value is not decoded (compared as its hash), on either side, even if equal;
+   - data LoreHub does not decode (native data, package data, an object compared as bytes)
+     changed;
+   - more than 1,000 changes (`MAX_GENERIC_EVENTS`): the first 1,000 are stored, package data
+     changes always among them, and `omittedChanges` counts the rest. The report API carries that
+     count (`eventsNotStored`) and the revision page says how many changes were found, stored and
+     received. The cap bounds the number of events, not their bytes: the worker's and the stored
+     report's own limits still apply;
+   - the class is not on the verified list.
+4. **`ok`:** only for a verified class, with every property decoded and every hashed region
+   unchanged. Header bytes may differ (the summary, the tables and the thumbnail change on every
+   save); `identical` says whether they do.
+
+The verified list (`VERIFIED_GENERIC_CLASSES`) is **empty**. A class joins it only with an
+authorized edit pair that names the edit and a plain resave pair, recorded below, and the owner's
+approval. Until then every generic result is `partial`, and the text ends with "Partial
+comparison: … (see warnings)".
+
+### Evidence (UE 5.8, LoreHubTest editor, through the Unreal MCP)
+
+Each asset was duplicated from a pilot template copy, saved (v0), resaved (v1), and edited once
+(v2). The editor saves only a dirty package, so the resave set one property and set it back
+before saving: v0 → v1 is a resave after a reverted edit, not an untouched resave. The files
+stayed in a scratch directory and are not committed.
+
+| Class | Resave v0 → v1 | Edit v1 → v2 | Edit event | Other events in the edit pair |
+|---|---|---|---|---|
+| `InputAction` | No changes (byte-identical) | Value type | `ValueType = EInputActionValueType::Axis1D (previously not saved …)` | none |
+| `InputMappingContext` | No changes (byte-identical) | A mapping's key | `DefaultKeyMappings.Mappings[0].Key.KeyName SpaceBar → J` | none |
+| `AnimSequence` | No semantic changes (header only) | Rate scale | `RateScale = 1.5 (previously not saved …)` | none |
+| `MaterialInstanceConstant` | `LightingGuid`, `ParameterStateId` | A scalar parameter | `ScalarParameterValues[MetalPaintRoughness].ParameterValue 0.10000000149011612 → 0.7699999809265137` | `LightingGuid`, `ParameterStateId` |
+| `Texture2D` | `LightingGuid` | Address X | `AddressX = TA_Clamp (previously not saved …)` | `LightingGuid`; `Source.LayerFormat changed (undecoded value)` |
+| `Material` | `LightingGuid`, `StateId` | Two sided | `TwoSided = true (previously not saved …)` | `LightingGuid`, `StateId` |
+| `StaticMesh` | `ExtendedBounds.SphereRadius`; native data of the mesh and of `BodySetup_1` | Light map resolution | `LightMapResolution 512 → 256` | native data of the mesh and of `BodySetup_1` |
+
+**Candidate exclusions, not applied:** `LightingGuid` (MIC, Texture2D, Material),
+`ParameterStateId` (MIC) and `StateId` (Material) change on every save; they look like derived
+data. No exclusion is applied: one needs the owner's approval and is then listed here per class,
+and each result counts the excluded properties in a warning.
+
+**What this evidence does not show.** It does not meet the proposal's §2.7 criteria in full, and
+no class is verified on it:
+
+- The "resave" pairs are resaves after a reverted edit, not untouched resaves.
+- Four of the seven edit pairs carry other events besides the edit (the GUIDs above; native data
+  for `StaticMesh`; an undecoded `Source.LayerFormat` for `Texture2D`).
+- A texture whose pixels alone change was not produced in the editor. Only a synthetic test
+  covers it (a trailer change is `partial` with "Package data changed, not decoded").
+- No anim notify was added (the `AnimSequence` edit is its rate scale), and the other 14 classes
+  of the pilot have no editor pair.
+
+`InputAction` and `InputMappingContext` come closest (one edit, one event; the reverted-edit
+resave byte-identical). Whether that is enough to verify them is the owner's decision.
+
+### Pilot coverage
+
+The 200 files the pilot's r4 report marked `unsupported` all get a generic result (200 `partial`,
+0 `unsupported`, 0 `error`, compared with themselves). 171 have a unique UE 5.8 template copy
+with the same name, used as a stand-in for the earlier side. That copy is **not** the r3
+revision and includes an engine migration resave, so these pairs show resave noise, not edits:
+168 `partial` (141 with property or object changes, 21 with changes only in data LoreHub does
+not decode, 6 with header changes only) and 3 `unsupported` (UE 5.0 template copies). The
+largest file (a 19.9 MiB texture) takes 37 ms; the slowest file 126 ms; the most extra heap
+11.9 MiB.
+
+### Known limitations of the generic comparison
+
+- `float` values are shown widened to double (`0.10000000149011612`), as in the Blueprint path.
+- The header (summary, tables, thumbnails, asset registry data) is not compared.
+- Class-specific native data (mesh geometry, skeletal mesh LODs, texture pixels, Niagara scripts)
+  is one hash per object or region; a change says where, not what.
+- A rename is removed + added, also for the objects under it.
 
 ## Known limitations
 

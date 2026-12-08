@@ -97,6 +97,12 @@ test("malformed handler output is listed per file, not a whole-report failure", 
   assert.deepEqual(validateCommitReport(r, KEY), { ok: true, malformed: ["b.uasset"] });
 });
 
+test("F092: the differ's omitted-change count is a count when present; anything else is malformed output", () => {
+  const omitted = (v: unknown) => withFile(1, f => { (f.processing.output!.result as Record<string, unknown>).omittedChanges = v; });
+  for (const v of [0, 1, 10_669]) assert.deepEqual(validateCommitReport(omitted(v), KEY), { ok: true, malformed: [] }, String(v));
+  for (const v of [-1, 1.5, "3", null, Number.NaN, 2 ** 53]) assert.deepEqual(validateCommitReport(omitted(v), KEY), { ok: true, malformed: ["b.uasset"] }, String(v));
+});
+
 test("status ok with malformed output: refused by default (the generator), only listed for a reader", () => {
   const files = good().slice(0, 2);
   files[1].processing.output!.summary = "x" as never;

@@ -30,6 +30,14 @@ export interface UObject {
   native?: string;
   /** Set when the property block or the pins could not be decoded. */
   error?: string;
+  /**
+   * Where the export's bytes are (absolute file offsets), as its export table entry gives them:
+   * [start, scriptStart) native data before the tagged properties, [scriptStart, scriptEnd) the
+   * tagged properties, [scriptEnd, end) native data after them. Not validated here: see layout.ts.
+   */
+  range: { start: number; scriptStart: number; scriptEnd: number; end: number };
+  /** Where reading the tagged properties stopped (absolute), when they were read without an error. */
+  propsEnd?: number;
 }
 
 export interface Package {
@@ -38,6 +46,10 @@ export interface Package {
   fileVersionUE5: number;
   objects: UObject[];
   byPath: Map<string, UObject>;
+  /** The package's bytes, for comparisons that hash regions the decoder does not read (generic.ts). */
+  bytes: Uint8Array;
+  /** Summary offsets the byte layout check uses (layout.ts). */
+  offsets: { exportOffset: number; bulkDataStartOffset: number; payloadTocOffset: number; totalHeaderSize: number };
 }
 
 /**
@@ -132,6 +144,7 @@ export function loadPackage(bytes: Uint8Array): Package {
     const classIndex = exp.classIndex;
     const classPath = classIndex === 0 ? "Class" : objectPath(classIndex);
     const className = classPath.split(".").pop()!;
+    const serial = Number(exp.serialOffset);
     const obj: UObject = {
       index,
       name: fname(exp.objectName, exp.objectNameNumber),
@@ -140,6 +153,12 @@ export function loadPackage(bytes: Uint8Array): Package {
       path: objectPath(index),
       outer: null,
       props: {},
+      range: {
+        start: serial,
+        scriptStart: serial + Number(exp.scriptSerializationStartOffset),
+        scriptEnd: serial + Number(exp.scriptSerializationEndOffset),
+        end: serial + Number(exp.serialSize),
+      },
     };
     const start = Number(exp.serialOffset) + Number(exp.scriptSerializationStartOffset);
     const end = Number(exp.serialOffset) + Number(exp.scriptSerializationEndOffset);
@@ -147,6 +166,7 @@ export function loadPackage(bytes: Uint8Array): Package {
       try {
         cursor.pos = start;
         obj.props = readTaggedProps(cursor, ctx, end, true);
+        obj.propsEnd = cursor.pos;
       } catch (e) {
         obj.error = (e as Error).message;
       }
@@ -184,5 +204,12 @@ export function loadPackage(bytes: Uint8Array): Package {
     fileVersionUE5: header.fileVersionUE5,
     objects,
     byPath: new Map(objects.map(o => [o.path, o])),
+    bytes,
+    offsets: {
+      exportOffset: header.exportOffset,
+      bulkDataStartOffset: Number(header.bulkDataStartOffset),
+      payloadTocOffset: Number(header.payloadTocOffset),
+      totalHeaderSize: header.totalHeaderSize,
+    },
   };
 }

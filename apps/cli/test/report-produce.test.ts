@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverKey } from "@lorehub/lore-client/server-url";
-import { keyDirSegments, validateStoredReport, type ReportKey, type StoredReport } from "@lorehub/report-store";
+import { keyDirSegments, validateStoredReport, type ReportKey, type StoredReport, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { EXIT, generateReport } from "../src/report/generate.ts";
 import { produceEnvelope, type ProduceOptions, type ProduceRequest } from "../src/report/produce.ts";
 import { WINDOWS_SPAWN_ADDS, WORKER_ENVIRONMENT, workerEnvironment } from "../src/report/worker-environment.ts";
@@ -28,7 +28,7 @@ const HARNESS = fileURLToPath(new URL("./fixtures/parent-harness.ts", import.met
 const PRELOAD = new URL("./fixtures/mark-preloaded.mjs", import.meta.url).href;
 const NODE_FLAGS = ["--experimental-strip-types", "--no-warnings"];
 const URL_ = "lore://127.0.0.1:41337/fake";
-const KEY: ReportKey = { server: serverKey("lore://127.0.0.1:41337"), repositoryId: "a".repeat(32), revision: "b".repeat(64), processorVersion: "1" };
+const KEY: ReportKey = { server: serverKey("lore://127.0.0.1:41337"), repositoryId: "a".repeat(32), revision: "b".repeat(64), processorVersion: PROCESSOR_VERSION };
 const LIMITS = { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 30_000, heapMiB: 128 };
 const FAKE_CONTROLS = ["LOREHUB_FAKE_WORKER", "LOREHUB_FAKE_PIDS"];
 const WINDOWS = process.platform === "win32";
@@ -176,7 +176,7 @@ test("with the parent's stderr on the null device, the worker still gets a pipe 
   assert.match(stdout, /^published /m);
   const inherited = JSON.parse(readFileSync(`${pids}.inherit.json`, "utf8")) as Inherited;
   assert.ok(inherited.stderr === "pipe" || inherited.stderr === "socket", `the worker's stderr is a pipe, not the parent's null device (${inherited.stderr})`);
-  assert.ok(existsSync(join(store, ...keyDirSegments({ ...KEY, server: serverKey("lore://127.0.0.1:1") }), "1.json")));
+  assert.ok(existsSync(join(store, ...keyDirSegments({ ...KEY, server: serverKey("lore://127.0.0.1:1") }), `${PROCESSOR_VERSION}.json`)));
 });
 
 // ---------------------------------------------------------------- F039: worker output and the parent's stderr
@@ -249,7 +249,7 @@ for (const reader of ["blocked", "slow"] as const) {
     assert.equal(run.timedOut, false, `the parent did not exit within ${run.ms} ms`);
     assert.equal(run.code, EXIT.published, run.stderr.slice(-2000));
     assert.match(run.stdout, /^published /m);
-    assert.ok(existsSync(join(run.store, ...keyDirSegments(HARNESS_KEY), "1.json")));
+    assert.ok(existsSync(join(run.store, ...keyDirSegments(HARNESS_KEY), `${PROCESSOR_VERSION}.json`)));
     assertNoWorkerOutput(run, run.stderr);
     assert.match(run.stderr, new RegExp(`^${5 << 20} bytes of worker output were not shown`, "m"));
   });

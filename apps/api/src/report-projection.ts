@@ -32,7 +32,7 @@ const _codes: (code: StoredCode) => ProcessingCode = code => code;
 void _codes;
 
 /** The uasset-diff result fields the API uses. Validation has checked exactly these. */
-type UassetResult = Pick<DiffResult, "changes" | "identical"> & { before?: { class?: string } | null; after?: { class?: string } | null };
+type UassetResult = Pick<DiffResult, "changes" | "identical" | "omittedChanges"> & { before?: { class?: string } | null; after?: { class?: string } | null };
 
 /** What one JSON value takes in the response. */
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
@@ -79,6 +79,8 @@ function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimi
       events: [],
       eventCount,
       eventsShown: Math.min(eventCount, limits.maxEventsPerFile),
+      // F092: the differ's own cap (validated as a count with the stored report).
+      eventsNotStored: result?.omittedChanges ?? 0,
       graphIds: graphIds(result),
       identical: result?.identical ?? null,
     };

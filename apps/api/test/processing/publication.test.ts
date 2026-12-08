@@ -10,12 +10,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportKeyOf, type JobKey } from "@lorehub/jobs";
-import { KeyLock, LOCKS_DIR, LockReleaseError, ReportStore, defaultLockEnvironment, keyDirSegments, lockFileName, lockStagingName, type LockEnvironment } from "@lorehub/report-store";
+import { KeyLock, LOCKS_DIR, LockReleaseError, ReportStore, defaultLockEnvironment, keyDirSegments, lockFileName, lockStagingName, type LockEnvironment, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { observePublication, performActions, publishResult, type PublishHooks, type PublishOutcome } from "../../src/processing/publication.ts";
 import { BASE, ID, REV, SERVER_KEYS, sha256 } from "./harness.ts";
 import { envelope, gen } from "../report-fixtures.ts";
 
-const KEY: JobKey = { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, baseline: `first-parent:${BASE}`, processorVersion: "1" };
+const KEY: JobKey = { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, baseline: `first-parent:${BASE}`, processorVersion: PROCESSOR_VERSION };
 const RK = reportKeyOf(KEY);
 const G = gen(7), OLD = gen(6);
 const ENV: LockEnvironment = { ...defaultLockEnvironment, pid: process.pid };
@@ -30,8 +30,8 @@ function setup(t: { after(fn: () => unknown): void }) {
   writeFileSync(spoolPath, bytes);
   const keyDir = join(store.root, ...keyDirSegments(RK));
   const paths = {
-    report: join(keyDir, "1.json"), lock: join(store.root, LOCKS_DIR, lockFileName(RK)),
-    temp: join(keyDir, `1.json.tmp-${G}`), staging: join(store.root, LOCKS_DIR, lockStagingName(RK, G)),
+    report: join(keyDir, `${PROCESSOR_VERSION}.json`), lock: join(store.root, LOCKS_DIR, lockFileName(RK)),
+    temp: join(keyDir, `${PROCESSOR_VERSION}.json.tmp-${G}`), staging: join(store.root, LOCKS_DIR, lockStagingName(RK, G)),
   };
   const publish = (hooks: PublishHooks = {}, replace: { replace: boolean; replaceGeneration: string | null } = { replace: false, replaceGeneration: null }) =>
     publishResult(store, { key: KEY, generation: G, spoolPath, digest: sha256(bytes), ...replace, env: ENV }, hooks);

@@ -98,7 +98,7 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 **Claim answers:**
 - 204: claim again.
 - 429: wait `Retry-After`.
-- 401 (revoked or wrong token) and 426 (another protocol): exit 3.
+- 401 (revoked or wrong token), 426 (another protocol) and 409 `processor_version_mismatch` (the API runs another processor version; since processor version 2, so a version-1 runner retries it instead; [operations.md](operations.md#upgrading-the-processor-version)): exit 3.
 - No answer or 5xx: back off (1 s doubling, up to 30 s).
 - A malformed claim answer: logged and ignored. Its lease expires on the API's side.
 
@@ -215,7 +215,7 @@ Under systemd (profile B) the service's cgroup gives a stronger bound: on stop, 
 | 0 | Stopped on request | not restarted (the API asked) |
 | 1 | Unexpected error | restarted after the backoff |
 | 2 | Usage or configuration | held: an operator must fix the configuration |
-| 3 | Refused: the work root is in use or unsafe, the token is not accepted (revoked, wrong), or the API speaks another protocol | held |
+| 3 | Refused: the work root is in use or unsafe, the token is not accepted (revoked, wrong), or the API speaks another protocol or processor version | held |
 | 4 | An operator must look: a worker that may still run has kept its work directory | held |
 
 ## Isolation

@@ -16,6 +16,7 @@ import { parseConfig } from "../src/config.ts";
 import { startApi } from "../src/main.ts";
 import { cleanupStack } from "./cleanup.ts";
 import { available } from "./report-fixtures.ts";
+import { PROCESSOR_VERSION } from "@lorehub/report-store";
 
 const URL_ = process.env.LOREHUB_LORE_URL;
 const skip = !URL_ && "set LOREHUB_LORE_URL to a repository seeded by scripts/seed-lore-test-repo.ts";
@@ -67,7 +68,7 @@ test("live: generate, look up, replace, look up again", { skip }, async t => {
 
   // Against the generator's own file: nothing lost, nothing extra.
   const serverDir = readdirSync(config.reportsDir).find(n => /^[0-9a-f]{16}$/.test(n))!;
-  const path = join(config.reportsDir, serverDir, repositoryId, revision, "1.json");
+  const path = join(config.reportsDir, serverDir, repositoryId, revision, `${PROCESSOR_VERSION}.json`);
   const stored = JSON.parse(readFileSync(path, "utf8"));
   assert.deepEqual(report.files.map(f => [f.path, f.previousPath, f.kind, f.processing, f.code, f.semantic?.eventCount ?? null]),
     stored.report.files.map((f: any) => [f.path, f.previousPath, f.kind, f.processing.status, f.processing.code ?? null, f.processing.output?.result.changes.length ?? null]));

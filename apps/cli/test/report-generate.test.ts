@@ -12,7 +12,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverKey } from "@lorehub/lore-client/server-url";
 import {
-  LOCKS_DIR, PROCESSING_MESSAGES, WORK_DIR, keyDirSegments, lockFileName, validateStoredReport,
+  LOCKS_DIR, PROCESSING_MESSAGES, PROCESSOR_VERSION, WORK_DIR, keyDirSegments, lockFileName, validateStoredReport,
   type ReportKey, type StoredReport,
 } from "@lorehub/report-store";
 import { EXIT, generateReport, type GenerateOptions, type GenerateRequest } from "../src/report/generate.ts";
@@ -22,7 +22,7 @@ const FAKE = fileURLToPath(new URL("./fixtures/fake-worker.ts", import.meta.url)
 const HARNESS = fileURLToPath(new URL("./fixtures/parent-harness.ts", import.meta.url));
 const SECRET = "SECRET-LORE-DIAGNOSTIC-7f3a"; // fake-worker.ts injects it into operational text
 const URL_ = "lore://127.0.0.1:41337/fake";
-const KEY: ReportKey = { server: serverKey("lore://127.0.0.1:41337"), repositoryId: "a".repeat(32), revision: "b".repeat(64), processorVersion: "1" };
+const KEY: ReportKey = { server: serverKey("lore://127.0.0.1:41337"), repositoryId: "a".repeat(32), revision: "b".repeat(64), processorVersion: PROCESSOR_VERSION };
 const OTHER_GENERATION = "e".repeat(32);
 
 function tempDir(t: { after(fn: () => void | Promise<void>): void }): string {
@@ -59,7 +59,7 @@ async function generate(t: { after(fn: () => void | Promise<void>): void }, mode
   return { code, logs, outs, started, store: storePath, pidFile };
 }
 
-const reportPath = (store: string) => join(store, ...keyDirSegments(KEY), "1.json");
+const reportPath = (store: string) => join(store, ...keyDirSegments(KEY), `${PROCESSOR_VERSION}.json`);
 const lockPath = (store: string) => join(store, LOCKS_DIR, lockFileName(KEY));
 const workEntries = (store: string) => (existsSync(join(store, WORK_DIR)) ? readdirSync(join(store, WORK_DIR)) : []);
 const pidsOf = (run: Run, role: string) => (existsSync(run.pidFile) ? readFileSync(run.pidFile, "utf8") : "")
@@ -101,12 +101,12 @@ test("a valid worker report is published at the key path, wrapped in a valid env
   assert.deepEqual(envelope.key, KEY);
   assert.match(envelope.generation, /^[0-9a-f]{32}$/);
   assert.deepEqual(envelope.limits, { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 30_000, heapMiB: 128 });
-  assert.deepEqual(envelope.processor, { version: "1", handlers: ["uasset-diff"], client: "@lore-vcs/sdk 0.14.0" });
+  assert.deepEqual(envelope.processor, { version: PROCESSOR_VERSION, handlers: ["uasset-diff"], client: "@lore-vcs/sdk 0.14.0" });
   assert.deepEqual(envelope.report.files.map(f => [f.path, f.processing.status, f.processing.code ?? null]), [
     ["a.fake", "skipped", "added"], ["b.fake", "error", "read_failed"], ["c.fake", "diffed", null],
     ["d.fake", "error", "handler_error"], ["e.txt", "unsupported", "no_handler"],
   ]);
-  assert.match(run.outs[0], new RegExp(`published .*1\\.json \\(generation ${envelope.generation}, status partial, 5 files`));
+  assert.match(run.outs[0], new RegExp(`published .*${PROCESSOR_VERSION}\\.json \\(generation ${envelope.generation}, status partial, 5 files`));
   assertClean(run);
 });
 
@@ -334,7 +334,7 @@ test("criterion 10: a report that appears during the run is not overwritten with
   assert.equal(run.code, EXIT.refused);
   assert.ok(run.logs.some(l => /appeared during the run; it was not replaced/.test(l)));
   assert.equal(readFileSync(reportPath(run.store), "utf8"), "planted");
-  assert.deepEqual(readdirSync(join(reportPath(run.store), "..")), ["1.json"], "the temporary file is removed");
+  assert.deepEqual(readdirSync(join(reportPath(run.store), "..")), [`${PROCESSOR_VERSION}.json`], "the temporary file is removed");
   assertClean(run);
 });
 

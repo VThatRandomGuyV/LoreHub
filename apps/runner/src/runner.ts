@@ -78,7 +78,7 @@ export const RUNNER_EXIT = {
   failed: 1,
   /** Usage or configuration. */
   usage: 2,
-  /** Refused: the work root is in use or unsafe, the token is not accepted (revoked, wrong), or the API speaks another protocol. */
+  /** Refused: the work root is in use or unsafe, the token is not accepted (revoked, wrong), or the API speaks another protocol or processor version. */
   refused: 3,
   /** An operator must look: a worker that may still run has kept its work directory. */
   operatorRequired: 4,
@@ -378,6 +378,10 @@ export class Runner {
         errors++;
         await sleep(wait, this.#stop.signal);
         continue;
+      }
+      // ES-6: the API runs another processor version, so it would never offer this runner a job.
+      if (answer.status === 409 && (answer.body as { code?: unknown } | null)?.code === "processor_version_mismatch") {
+        return { code: RUNNER_EXIT.refused, reason: `the API runs another processor version than this runner (${PROCESSOR_VERSION}); upgrade the API and its runners together` };
       }
       switch (answer.status) {
         case 200: {

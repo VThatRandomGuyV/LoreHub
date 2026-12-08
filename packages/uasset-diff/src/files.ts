@@ -5,8 +5,11 @@
 import { readFileSync } from "node:fs";
 import { loadPackage, UnsupportedPackageError } from "./uasset/package.ts";
 import { buildSnapshot, identityIssues, isSupported, type Snapshot } from "./snapshot.ts";
-import { diffSnapshots } from "./diff.ts";
-import type { Change } from "./events.ts";
+import { diffProps, diffSnapshots } from "./diff.ts";
+import { describe } from "./format.ts";
+import { compareGeneric, VERIFIED_GENERIC_CLASSES, type SideCoverage } from "./generic.ts";
+import type { Change, ChangeEvent } from "./events.ts";
+import type { Props } from "./uasset/props.ts";
 
 export type Status = "ok" | "partial" | "unsupported" | "error";
 
@@ -33,6 +36,22 @@ export interface DiffResult {
   error?: string;
   /** Status unsupported because of a package format: which side, and why (asset data only, no paths). */
   reason?: string;
+  /**
+   * Set when the asset class has no dedicated snapshot and the generic comparison ran
+   * (generic.ts, docs/format-support.md "Generic comparison").
+   */
+  comparison?: "generic";
+  /** Generic comparison, status partial: short reasons, for the summary line. Details are in `warnings`. */
+  partialReasons?: string[];
+  /** Generic comparison: what each side's bytes are and how they were compared. */
+  coverage?: { before: SideCoverage; after: SideCoverage };
+  /** Generic comparison: changes found but not listed (MAX_GENERIC_EVENTS). */
+  omittedChanges?: number;
+}
+
+export interface DiffOptions {
+  /** Full class paths whose generic result may be ok. Default VERIFIED_GENERIC_CLASSES (empty). */
+  verifiedClasses?: ReadonlySet<string>;
 }
 
 /** Exit codes of the lorehub-diff CLI by status. */
@@ -66,7 +85,7 @@ type Decoded = { snapshot: Snapshot } | { unsupported: UnsupportedPackageError }
  * read (UE 5.3 or older, newer than verified, cooked) makes it unsupported: a known limit,
  * not a failure, and no changes are claimed.
  */
-export function diffBytes(before: Uint8Array, after: Uint8Array): DiffResult {
+export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOptions = {}): DiffResult {
   const decode = (bytes: Uint8Array, side: "before" | "after"): Decoded => {
     try {
       return { snapshot: buildSnapshot(loadPackage(bytes)) };
@@ -87,11 +106,12 @@ export function diffBytes(before: Uint8Array, after: Uint8Array): DiffResult {
       .flatMap(([name, d]) => ("unsupported" in d ? [`${name}: ${d.unsupported.message}`] : []));
     return { status: "unsupported", before: side(a), after: side(b), changes: [], warnings: [], identical, reason: reasons.join("; ") };
   }
-  return compareSnapshots(a.snapshot, b.snapshot, identical);
+  return compareSnapshots(a.snapshot, b.snapshot, identical, options);
 }
 
 /** Diff two decoded snapshots. `identical` says whether the inputs' bytes are equal. */
-export function compareSnapshots(a: Snapshot, b: Snapshot, identical: boolean): DiffResult {
+export function compareSnapshots(a: Snapshot, b: Snapshot, identical: boolean, options: DiffOptions = {}): DiffResult {
+  if (a.generic || b.generic) return compareGenericSnapshots(a, b, identical, options);
   // Identity is validated here too, so a snapshot not built by buildSnapshot is held to the same rules.
   const leftOut = (s: Snapshot) => [...new Set([...s.errors, ...identityIssues(s)])];
   const la = leftOut(a), lb = leftOut(b);
@@ -111,9 +131,49 @@ export function compareSnapshots(a: Snapshot, b: Snapshot, identical: boolean): 
   return result;
 }
 
+/**
+ * The generic comparison (generic.ts). An asset class change between a dedicated class and a
+ * generic one, or between two generic classes, is reported as that alone: the contents are not
+ * compared, so the result is partial.
+ */
+function compareGenericSnapshots(a: Snapshot, b: Snapshot, identical: boolean, options: DiffOptions): DiffResult {
+  const base = { before: a.asset, after: b.asset, identical, comparison: "generic" as const };
+  const ga = a.generic, gb = b.generic;
+  if (ga?.layoutProblems.length || gb?.layoutProblems.length) {
+    const side = ga?.layoutProblems.length ? "before" : "after";
+    const problems = (ga?.layoutProblems.length ? ga : gb)!.layoutProblems;
+    return { ...base, status: "error", changes: [], warnings: [], error: `${side}: package byte layout is not valid (${problems.join("; ")})` };
+  }
+  if (!ga || !gb || a.asset.class !== b.asset.class) {
+    const changes = diffSnapshots(a, b);
+    const reason = "asset class changed: contents not compared";
+    return { ...base, status: "partial", changes, warnings: [reason], partialReasons: [reason] };
+  }
+  const verified = options.verifiedClasses ?? VERIFIED_GENERIC_CLASSES;
+  const property = (out: ChangeEvent[], path: string, x: Props, y: Props) =>
+    diffProps(out, { kind: "property", owner: { kind: "object", id: path, name: path }, unknownUnsaved: true }, x, y);
+  const c = compareGeneric(ga, gb, verified, property);
+  return {
+    ...base,
+    status: c.partial.length ? "partial" : "ok",
+    changes: c.events.map(e => ({ ...e, text: describe(e) })),
+    warnings: c.warnings,
+    ...(c.partial.length && { partialReasons: c.partial }),
+    ...(c.found > c.events.length && { omittedChanges: c.found - c.events.length }),
+    coverage: { before: ga.coverage, after: gb.coverage },
+  };
+}
+
 /** The text form: one line per change, or one line saying why there is no diff. */
 export function formatText(r: DiffResult): string[] {
   if (r.status === "error") return [`Error: ${r.error}`];
+  if (r.comparison === "generic" && r.status !== "unsupported") {
+    const lines = r.changes.map(c => c.text);
+    // "No changes" only when the bytes are equal: otherwise they differ somewhere not compared.
+    if (!lines.length) lines.push(r.identical ? "No changes" : "No semantic changes (bytes differ in data LoreHub does not compare)");
+    if (r.status === "partial") lines.push(`Partial comparison: ${(r.partialReasons ?? []).join("; ")} (see warnings)`);
+    return lines;
+  }
   if (r.status === "unsupported") {
     const bytes = r.identical ? "files are identical" : "files differ, no readable diff";
     if (r.reason) return [`Unsupported package format (${r.reason}): ${bytes}`];

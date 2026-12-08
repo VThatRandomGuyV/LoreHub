@@ -18,7 +18,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import {
-  decideReconciliation, hashToken, planPublicationRecovery, reportKeyOf, systemClock, tokenMatches,
+  decideReconciliation, hashToken, isActive, planPublicationRecovery, reportKeyOf, systemClock, tokenMatches,
   type Clock, type HostIdentity, type Job, type JobKey, type PublicationObservation, type ReportObservation, type ResultVerdict, type RunnerInfo,
   type TransitionResult, type Answer,
 } from "@lorehub/jobs";
@@ -352,6 +352,13 @@ export class Processing {
 
   /** Starts the publisher thread and the timers (sweep, reconciliation). After this, listeners may open. */
   async start(): Promise<void> {
+    // Jobs of another processor version are never claimed by this version's runners (they claim
+    // only their own version): say so at every start, so an upgrade that left jobs behind is seen.
+    const stranded = this.otherVersionJobs();
+    if (stranded.total > 0) {
+      this.#options.log("warn", { processorVersion: PROCESSOR_VERSION, ...stranded.counts },
+        `start-up: ${stranded.total} unfinished job(s) of another processor version will not be claimed; cancel them (lorehub-admin cancel) or re-enqueue chosen revisions (docs/operations.md, "Upgrading the processor version")`);
+    }
     await this.publisher.start();
     this.#timers.push(setInterval(() => this.#sweep(), SWEEP_MS).unref());
     this.#timers.push(setInterval(() => { this.#track(this.reconcile()); }, RECONCILE_MS).unref());
@@ -686,6 +693,31 @@ export class Processing {
 
   get processorVersion(): string {
     return PROCESSOR_VERSION;
+  }
+
+  /**
+   * Unfinished jobs (queued, running, publishing) of a processor version other than this API's
+   * (ES-6). This API's runners never claim them, so after an upgrade they stay until cancelled.
+   * A running one whose lease is still valid means a runner of that version may still be working:
+   * the upgrade procedure waits for none to remain. Lists at most `limit`, oldest first.
+   */
+  otherVersionJobs(limit = 50): {
+    total: number;
+    counts: Record<string, number>;
+    jobs: Array<{ id: string; state: string; processorVersion: string; leaseActive: boolean }>;
+  } {
+    const now = this.clock.now();
+    const stranded = this.jobs.list().filter(j => j.key.processorVersion !== PROCESSOR_VERSION && isActive(j.state));
+    const counts: Record<string, number> = {};
+    for (const j of stranded) counts[j.state] = (counts[j.state] ?? 0) + 1;
+    return {
+      total: stranded.length,
+      counts,
+      jobs: stranded.slice(0, limit).map(j => ({
+        id: j.id, state: j.state, processorVersion: j.key.processorVersion,
+        leaseActive: j.state === "running" && !!j.attempt && now < j.attempt.leaseExpiresAt,
+      })),
+    };
   }
 
   stats() {

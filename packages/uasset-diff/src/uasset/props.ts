@@ -85,6 +85,9 @@ function typeString(t: TypeName): string {
  * Read a None-terminated tagged-property list ending at or before `end`.
  * `isObject` is true for a UObject's own properties (they carry a one-byte
  * serialization-control preamble) and false for a struct's properties.
+ * Throws when a tag's size is negative or its value, or the list itself, would
+ * run past `end`: such bytes are not a property list, and nothing outside the
+ * range is ever read as one (F090).
  */
 export function readTaggedProps(c: Cursor, ctx: DecodeContext, end: number, isObject: boolean): Props {
   if (ctx.fileVersionUE5 < UE5_PROPERTY_TAG_COMPLETE_TYPE_NAME) {
@@ -111,6 +114,8 @@ export function readTaggedProps(c: Cursor, ctx: DecodeContext, end: number, isOb
 
     const valueStart = c.pos;
     const valueEnd = valueStart + size;
+    if (size < 0) throw new Error(`property ${name}: negative size ${size}`);
+    if (valueEnd > end) throw new Error(`property ${name}: its value runs past the end of the property data`);
     let value: Value;
     if (type.name === "BoolProperty") {
       value = (flags & TAG_BOOL_TRUE) !== 0;
@@ -126,6 +131,7 @@ export function readTaggedProps(c: Cursor, ctx: DecodeContext, end: number, isOb
     c.pos = valueEnd;
     out[arrayIndex ? `${name}[${arrayIndex}]` : name] = value;
   }
+  if (c.pos > end) throw new Error("the property list runs past the end of the property data");
   return out;
 }
 

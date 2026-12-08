@@ -11,10 +11,11 @@ import { FakeClock, InMemoryJobStore, LEASE_MS, LIMITS, type Job, type JobKey } 
 import { MAX_PROGRESS_ENTRIES, ProgressMemory, parseProgress, processingView } from "../../src/processing/status.ts";
 import { withProcessing } from "../../src/reports.ts";
 import { BASE, ID, REV, SERVER_KEYS, call, harness, resultFor, sha256, type Claim, type FakeRunner, type Harness } from "./harness.ts";
+import { PROCESSOR_VERSION } from "@lorehub/report-store";
 
 const STATUS = `/api/repos/local/game/revisions/${REV}/processing?repositoryId=${ID}`;
 const LOOKUP = `/api/repos/local/game/revisions/${REV}/report`;
-const REPORT_PATH = (h: Harness) => join(h.reportsDir, SERVER_KEYS.local, ID, REV, "1.json");
+const REPORT_PATH = (h: Harness) => join(h.reportsDir, SERVER_KEYS.local, ID, REV, `${PROCESSOR_VERSION}.json`);
 
 const status = async (h: Harness) => {
   const r = await call(h.api.url, "GET", STATUS);
@@ -47,8 +48,8 @@ test("parseProgress: exactly the two shapes; anything else is ignored", () => {
 test("processingView: every state of the lifecycle, rule E as the store applied it, progress only for its own running attempt", () => {
   const clock = new FakeClock(1_000_000);
   const store = new InMemoryJobStore({ clock });
-  const key: JobKey = { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, baseline: `first-parent:${BASE}`, processorVersion: "1" };
-  const runner = { id: "r", servers: [key.server], processorVersion: "1" };
+  const key: JobKey = { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, baseline: `first-parent:${BASE}`, processorVersion: PROCESSOR_VERSION };
+  const runner = { id: "r", servers: [key.server], processorVersion: PROCESSOR_VERSION };
   const progress = { phase: "comparing" as const, filesDone: 1, filesTotal: 2 };
   const view = (job: Job, attemptId?: string) => {
     const current = store.get(job.id)!;
@@ -279,4 +280,27 @@ test("admin status: no supervised runner reports null; the browser listener neve
   assert.equal(typeof s.progressEntries, "number");
   assert.equal((await call(h.api.url, "GET", "/admin/v1/status")).status, 404);
   assert.equal((await call(h.api.adminUrl!, "GET", "/admin/v1/status")).status, 401, "the admin token is required");
+});
+
+test("ES-6: a runner of another processor version is refused (409); jobs of another version are listed, never claimed", async t => {
+  const h = await harness(t);
+  const runner = await h.admin.addRunner();
+  const refused = await runner.post("/runner/v1/claim", { protocol: 1, processorVersion: "1", handlers: ["uasset-diff"], servers: [SERVER_KEYS.local] });
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal(refused.body.code, "processor_version_mismatch");
+
+  // A job left by an older processor version (as after an upgrade without draining), and a current one.
+  const old = h.api.processing!.jobs.enqueue({ server: SERVER_KEYS.local, repositoryId: ID, revision: "e".repeat(64), baseline: `first-parent:${BASE}`, processorVersion: "1" }, { repositoryName: "game" });
+  assert.deepEqual((await h.admin.status()).otherProcessorVersionJobs, {
+    total: 1, counts: { queued: 1 }, jobs: [{ id: old.job.id, state: "queued", processorVersion: "1", leaseActive: false }],
+  });
+  const { main: adminMain } = await import("../../../cli/src/lorehub-admin.ts");
+  const err: string[] = [];
+  const exit = await adminMain(["--url", h.api.adminUrl!, "--token-file", h.api.processing!.adminTokenPath, "status"], { env: {}, out: () => {}, err: l => err.push(l), fetch });
+  assert.equal(exit, 0);
+  assert.match(err.join("\n"), /^1 unfinished job\(s\) belong to another processor version and will not be claimed\. /m);
+  await h.admin.enqueue();
+  const c = await runner.claim();
+  assert.equal(c.job.key.processorVersion, PROCESSOR_VERSION, "the current version's job is claimed, not the old one");
+  assert.equal(h.api.processing!.jobs.get(old.job.id)!.state, "queued");
 });

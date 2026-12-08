@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "1";
+export const PROCESSOR_VERSION = "2";
 
 export const STORED_REPORT_SCHEMA = "lorehub.stored-report/v1";
 

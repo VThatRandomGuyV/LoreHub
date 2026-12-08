@@ -21,7 +21,7 @@ import { TextDiffToggle } from "../components/TextDiff.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
 import { fileTree, type TreeNode } from "../lib/filetree.ts";
-import { ABSENT, DISAGREES, entryKey, outcome, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
+import { ABSENT, changesFound, DISAGREES, entryKey, outcome, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
 import { useEntry, useIdentityAgreement, useReport, useRevision } from "../queries.ts";
@@ -108,7 +108,7 @@ export function RevisionPage() {
 /** One changed path, with its place in the list and the report entry used for it. */
 interface Row { change: ChangedPath; key: string; id: string; file: ReportFile | null }
 
-const events = (r: Row) => r.file?.semantic?.eventCount ?? 0;
+const events = (r: Row) => (r.file?.semantic ? changesFound(r.file.semantic) : 0);
 
 /**
  * The changed paths: a tree of them beside the file boxes (after GitLab's commit page), a filter

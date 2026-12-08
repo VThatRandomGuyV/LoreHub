@@ -143,6 +143,10 @@ file system errors, parse errors.
 counts, and all graph ids. Display text fills the space that is left, in path
 order. Once a piece doesn't fit, nothing more is added, and `limited` is true.
 `eventCount` is always the stored number; `eventsShown` is how many were sent.
+`eventsNotStored` is how many more changes the handler found but did not store
+(its own per-file limit, e.g. the generic comparison's 1,000; 0 when it stored
+all or did not say), so found = `eventCount` + `eventsNotStored`. It is identity:
+never cut. The page shows the three counts apart whenever one is short.
 `graphIds` lists every graph id of a file, also those whose events were cut.
 
 ## Configuration

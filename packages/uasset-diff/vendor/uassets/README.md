@@ -24,6 +24,9 @@ is the full diff against upstream.
 3. **`import { type StripFlags }`** (`assets/static-mesh.ts`): one type-only
    import marked `type`, so the code runs under Node's type stripping (Bun
    doesn't need it).
+4. **`TotalHeaderSize` is kept** (`summary.ts`): the summary returns it as
+   `totalHeaderSize`. Upstream reads and discards it. The generic comparison
+   uses it as the end of the package header (Track U, F090).
 
 To update: copy the new upstream `src/parser/**` and `src/types.ts` over these
 files, then re-apply `lorehub.patch`.

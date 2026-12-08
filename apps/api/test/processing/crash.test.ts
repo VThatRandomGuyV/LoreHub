@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportKeyOf } from "@lorehub/jobs";
-import { ReportStore, keyDirSegments, publishReport } from "@lorehub/report-store";
+import { ReportStore, keyDirSegments, publishReport, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { ApiChild, writeConfig, type Ready } from "./child.ts";
 import { AdminClient, FakeRunner, REV, call, makeConfig, openUpload, resultFor, sha256, SERVER_KEYS, ID } from "./harness.ts";
 import { envelope } from "../report-fixtures.ts";
@@ -52,8 +52,8 @@ for (const c of CASES) {
 
     // Before: an old report of the key when the case replaces one.
     const store = ReportStore.open(config.reportsDir, { create: true });
-    const rk = { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, processorVersion: "1" };
-    const reportPath = join(store.root, ...keyDirSegments(rk), "1.json");
+    const rk = { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, processorVersion: PROCESSOR_VERSION };
+    const reportPath = join(store.root, ...keyDirSegments(rk), `${PROCESSOR_VERSION}.json`);
     const oldBytes = Buffer.from(JSON.stringify(envelope(undefined, { key: rk, generation: OLD_GENERATION })));
     if (c.replace) await publishReport(store, rk, OLD_GENERATION, oldBytes, { replace: false });
 
@@ -255,7 +255,7 @@ test("kill/restart: a job store backup taken during a valid lease is restored af
   const bytes = resultFor(claim);
   assert.equal((await runner.result(claim, bytes)).status, 202);
   for (let i = 0; i < 200 && (await admin.job(job.id)).job.state !== "succeeded"; i++) await new Promise(r => setTimeout(r, 20));
-  const reportPath = join(k.config.reportsDir, SERVER_KEYS.local, ID, REV, "1.json");
+  const reportPath = join(k.config.reportsDir, SERVER_KEYS.local, ID, REV, `${PROCESSOR_VERSION}.json`);
   const published = sha256(readFileSync(reportPath));
   await k.crash(child);
   for (const suffix of ["", "-wal", "-shm"]) rmSync(join(k.config.dataDir, `jobs.db${suffix}`), { force: true });

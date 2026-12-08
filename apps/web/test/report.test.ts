@@ -9,7 +9,7 @@ import { ApiFailure, createApi } from "../src/lib/api.ts";
 import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "../src/lib/identity.ts";
 import { createQueryClient, forgetRepository, queries } from "../src/lib/query-core.ts";
 import {
-  coverageIncomplete, coverageParts, entryKey, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, opMarker, outcome, reconcile,
+  coverageIncomplete, coverageParts, entryKey, eventCountsNotice, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, opMarker, outcome, reconcile,
   textDiffSides, usedChanges, type Reconciled,
 } from "../src/lib/report.ts";
 import { available, changeOf, coded, diffed, event, gen, report, semantic } from "./report-data.ts";
@@ -72,6 +72,8 @@ test("a lookup about another revision, or of the wrong shape, is refused and est
     ["an event with a number as text", v => { v.report.files[0].semantic.events[0].text = 5; }],
     ["counts that don't fit the events", v => { v.report.files[0].semantic.eventsShown = 0; }],
     ["fewer events than shown", v => { v.report.files[0].semantic.eventCount = 0; }],
+    ["a not-stored count that is no count", v => { v.report.files[0].semantic.eventsNotStored = -1; }],
+    ["no not-stored count", v => { delete v.report.files[0].semantic.eventsNotStored; }],
     ["an event's graph that is not listed", v => { v.report.files[0].semantic.graphIds = []; }],
     ["identical as a word", v => { v.report.files[0].semantic.identical = "no"; }],
     ["an entry twice", v => { v.report.files.push(v.report.files[1]); v.report.coverage.unsupported++; }],
@@ -231,6 +233,8 @@ test("every outcome is worded by its code", () => {
   assert.equal(text(diffed("a", { identical: null })), "Compared; no change events were recorded");
   assert.equal(text(diffed("a", { status: "partial" })), "0 changes · incomplete");
   assert.equal(text(diffed("a", { status: "partial", events: one, identical: true })), "1 change · incomplete");
+  // F092: changes the differ found but did not store count too.
+  assert.equal(text(diffed("a", { status: "partial", events: one, eventCount: 1000, eventsNotStored: 10_669 })), "11,669 changes · incomplete");
   const expected: Record<ProcessingCode, string> = {
     added: "Added",
     removed: "Removed",
@@ -340,6 +344,19 @@ test("the first events are the differ's first events, whatever their groups; gra
   assert.deepEqual(shape(semantic({ events }), 2), [["Variables", ["V2"]], ["Graph One", ["V1"]]]);
   assert.equal(graphsNotSent(semantic({ events, graphIds: ["g1", "g2", "g3", "g4"], eventCount: 9 })), 2);
   assert.equal(graphsNotSent(semantic({ events })), 0);
+});
+
+test("F092: found, stored and received changes are said apart, whether or not the file has events or a summary", () => {
+  const events = Array.from({ length: 3 }, (_, n) => event(n));
+  // As the Niagara pilot file: the reader's limit cut it, and the page received all it stored.
+  assert.equal(eventCountsNotice(semantic({ status: "partial", events, eventCount: 3, eventsNotStored: 10_666, summary: ["hidden while events exist"] })),
+    "The reader found 10,669 changes and the stored report keeps only the first 3. The rest are not listed anywhere.");
+  // Both limits at once.
+  assert.equal(eventCountsNotice(semantic({ status: "partial", events, eventCount: 1000, eventsNotStored: 10_669 })),
+    "The reader found 11,669 changes and the stored report keeps only the first 1,000; this page received 3 of them. The rest are not listed anywhere.");
+  // Only the response budget: the wording as before.
+  assert.equal(eventCountsNotice(semantic({ events, eventCount: 9 })), "The page received 3 of 9 events; the stored report has 9.");
+  assert.equal(eventCountsNotice(semantic({ events })), null);
 });
 
 test("every op has a text marker, unknown ones included", () => {

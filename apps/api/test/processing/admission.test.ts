@@ -11,7 +11,7 @@ import { runInNewContext } from "node:vm";
 import { FakeClock, LEASE_MS } from "@lorehub/jobs";
 import { tmpdir } from "node:os";
 import { Capacity } from "../../src/processing/capacity.ts";
-import { MAX_STORED_BYTES } from "@lorehub/report-store";
+import { MAX_STORED_BYTES, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { BASE, REV, call, harness, headersOnly, openUpload, resultFor, sha256, until, type Claim, type FakeRunner, type Harness } from "./harness.ts";
 import { envelope, report, rev } from "../report-fixtures.ts";
 
@@ -287,7 +287,7 @@ test("A35.11: valid → 202; each refusal → 422 with its code (T28); digest mi
     ["base not the job's baseline", c => resultFor(c, { report: { ...report([]), repository: { id: c.job.key.repositoryId }, revision: { id: c.job.key.revision, number: 2, parents: ["a".repeat(64)], base: "a".repeat(64) } } }), "baseline_mismatch"],
     ["inconsistent parents", c => resultFor(c, { report: { ...report([]), repository: { id: c.job.key.repositoryId }, revision: { id: c.job.key.revision, number: 2, parents: [BASE], base: null } } }), "baseline_mismatch"],
     ["a server URL in the report", c => resultFor(c, { report: { ...report([]), repository: { id: c.job.key.repositoryId, name: "lore://lore.example.test:41337/game" }, revision: { id: c.job.key.revision, number: 2, parents: [BASE], base: BASE } } }), "forbidden_content"],
-    ["the API's data directory in the report", c => resultFor(c, { processor: { version: "1", handlers: ["uasset-diff"], client: `${h.dataDir}` } }), "forbidden_content"],
+    ["the API's data directory in the report", c => resultFor(c, { processor: { version: PROCESSOR_VERSION, handlers: ["uasset-diff"], client: `${h.dataDir}` } }), "forbidden_content"],
     ["digest header differs", c => resultFor(c), "digest_mismatch", { "x-lorehub-digest": "0".repeat(64) }],
   ];
   for (const [i, [what, make, code, over]] of cases.entries()) {
@@ -373,7 +373,7 @@ test("heartbeat, failure and claim refuse what the protocol does not allow", asy
   assert.equal((await runner.post(`/runner/v1/jobs/${claim.job.id}/heartbeat`, { leaseToken: "short" })).status, 400);
   assert.equal((await runner.post(`/runner/v1/jobs/${claim.job.id}/heartbeat`, { leaseToken: claim.leaseToken, progress: { text: "x".repeat(3000) } })).status, 400);
   assert.equal((await runner.post("/runner/v1/jobs/999/heartbeat", { leaseToken: claim.leaseToken })).status, 409);
-  assert.equal((await runner.post("/runner/v1/claim", { protocol: 2, processorVersion: "1", handlers: [], servers: [] })).status, 400);
+  assert.equal((await runner.post("/runner/v1/claim", { protocol: 2, processorVersion: PROCESSOR_VERSION, handlers: [], servers: [] })).status, 400);
   const big = await call(runner.url, "POST", "/runner/v1/claim", { headers: runner.headers(), body: { pad: "x".repeat(5000) } });
   assert.equal(big.status, 413);
   const invalid = await runner.failure(claim, "not_a_code");

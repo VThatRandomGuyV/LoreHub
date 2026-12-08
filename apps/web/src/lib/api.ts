@@ -189,6 +189,7 @@ function semanticDiff(v: unknown): SemanticDiff {
     events: arr(o.events, "events").map(semanticEvent),
     eventCount: counted(o.eventCount, "event count"),
     eventsShown: counted(o.eventsShown, "events shown"),
+    eventsNotStored: counted(o.eventsNotStored, "events not stored"),
     graphIds: strings(o.graphIds, "graph ids"),
     identical: o.identical === null ? null : bool(o.identical, "identical"),
   };
