@@ -150,7 +150,12 @@ function diffEntries(out: ChangeEvent[], scope: PropScope, entries: TopLevel[]):
       return;
     }
     if (isObj(x) && isObj(y)) {
-      for (const k of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort()) walk(`${path}.${k}`, x[k], y[k], false, variable, false);
+      // "[Name]" keys are a list keyed by name (snapshot keyOptionalPins): its entries are
+      // added and removed like array elements.
+      for (const k of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort()) {
+        const keyed = k.startsWith("[");
+        walk(keyed ? `${path}${k}` : `${path}.${k}`, x[k], y[k], keyed, variable, false);
+      }
       return;
     }
     if (Array.isArray(x) && Array.isArray(y)) {
@@ -259,7 +264,7 @@ function links(g: Graph): Set<string> {
 const countLinks = (n: GraphNode) => n.pins.reduce((sum, p) => sum + p.links.length, 0);
 
 function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: boolean): void {
-  const graph: GraphRef = { id: gb.id, name: gb.name };
+  const graph: GraphRef = { id: gb.id, name: gb.label ?? gb.name };
   const labelA = labeler(ga), labelB = labeler(gb);
   const m = unlessIncomplete(match<GraphNode>(ga.nodes, gb.nodes, n => n.id), incompleteNodes);
 
@@ -274,7 +279,10 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     const s = labelB(y);
     const who = nodeEntity(y, s);
     const owner: Owner = { kind: "node", id: y.id, name: s };
-    if (x.title !== y.title) out.push({ op: "changed", ...who, field: "title", before: labelA(x), after: s });
+    // A derived title (a state named after its graph, a transition after its states) changes
+    // with a graph rename or a link, which are reported themselves.
+    const titleChanged = x.title !== y.title && !(x.derivedTitle && y.derivedTitle);
+    if (titleChanged) out.push({ op: "changed", ...who, field: "title", before: labelA(x), after: s });
     field(out, who, "class", ...refs(x.class, y.class, x.classPath, y.classPath));
     if (x.enabled !== y.enabled) out.push({ op: "changed", ...who, field: "enabled", before: x.enabled, after: y.enabled });
     if (x.comment !== y.comment) out.push({ op: "changed", ...who, field: "comment", before: x.comment, after: y.comment });
@@ -294,7 +302,7 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     }
 
     // When the title changed, the properties it is built from changed with it: one line is enough.
-    const skip = x.title !== y.title ? TITLE_PROPS : [];
+    const skip = titleChanged ? TITLE_PROPS : [];
     const drop = (p: Props | undefined) => Object.fromEntries(Object.entries(p ?? {}).filter(([k]) => !skip.includes(k)));
     diffProps(out, { kind: "property", owner, graph }, drop(x.props), drop(y.props));
   }
@@ -436,8 +444,14 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
 
   const graphs = unlessIncomplete(match(a.graphs, b.graphs, g => g.id), incomplete("graphs"));
   const graphEntity = (g: Graph) => ({ kind: "graph" as const, id: g.id, name: g.name, type: g.kind });
-  for (const g of graphs.removed) out.push({ op: "removed", ...graphEntity(g), nodes: g.nodes.length });
-  for (const g of graphs.added) out.push({ op: "added", ...graphEntity(g), nodes: g.nodes.length });
+  // A nested graph (a state's, a transition's) whose owning node exists on one side only
+  // came or went with that node, whose own line (node added / removed, or its graph's)
+  // already says so.
+  const nodeIds = (s: NonNullable<Snapshot["blueprint"]>) => new Set(s.graphs.flatMap(g => g.nodes.map(n => n.id)));
+  const nodesA = nodeIds(a), nodesB = nodeIds(b);
+  const withOwner = (g: Graph, other: Set<string>) => !g.parent || other.has(g.parent.node);
+  for (const g of graphs.removed) if (withOwner(g, nodesB)) out.push({ op: "removed", ...graphEntity(g), nodes: g.nodes.length });
+  for (const g of graphs.added) if (withOwner(g, nodesA)) out.push({ op: "added", ...graphEntity(g), nodes: g.nodes.length });
   for (const [x, y] of graphs.pairs) {
     if (x.name !== y.name) out.push({ op: "renamed", ...graphEntity(y), before: x.name, after: y.name });
     diffProps(out, { kind: "property", owner: { kind: "graph", id: y.id, name: y.name } }, x.props, y.props);
