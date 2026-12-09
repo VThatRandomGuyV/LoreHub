@@ -1,6 +1,10 @@
 # LoreHub — Living roadmap
 Last reviewed: 2026-12-09 local · Merged baseline: `c9de4ac` (#39). Sole open #40 at `c979129`.
 
+## Deployment scope — single-host distribution (owner-directed, 2026-12-09)
+
+One Linux host and one Docker Compose configuration are the supported distribution target. Keep the API, local runner and isolated processing workers logically separate on that host; retain SQLite and persistent repository/report storage. Remove optional second-host runner deployment/validation from the active product roadmap and release gates; existing runner protocol stays intact. Separate-machine experiments may be done in the owner's homelab, outside product scope, without a support promise. No new distributed orchestration. Packaging acceptance: documented configuration and credentials, persistent data across restart, ordinary push-to-report smoke, recovery/upgrade guidance and applicable security/resource bounds. Exact container layout is a later design decision; no implementation or deployment authorized here. This overrides conflicting older remote-runner milestones; diff-first order and #40 scope are unchanged.
+
 ## Active roadmap — diff-first direction (2026-12-09)
 
 **Mission:** Make game assets as reviewable as source code. LoreHub is a free, open-source, self-hostable semantic game asset diff and analysis project. Its lightweight Lore frontend is the first practical home for the technology, not a general GitHub competitor. Owner wants a polished, usable frontend, no unrelated expansion, and no commercial hosting/subscription goal.
@@ -16,7 +20,7 @@ Current inspection: main `c9de4ac` (#39/S2 merged); sole open #40 at `c979129` (
 | 4 | Godot scene/resource diffing | Bounded .tscn/.tres slice, conservative identities, references and ordering, editor-saved fixtures. |
 | 5 | Unity serialized scene/prefab/asset diffing | Bounded text slice, stable fileIDs, conservative references/overrides, editor-saved fixtures. |
 | 6 | Advanced semantic analysis | Demand-led handlers, dependency/reference indexing and possible impact diagnostics; qualify heuristics; no speculative broad analyzer. |
-| Parallel / before distribution | Reproducible self-hosting | Single-host Docker Compose, persistent data, configuration, recovery and upgrade instructions; optional external runner as needed. Existing operational gates before real-data use/external access. Optional public sample-only demo. |
+| Parallel / before distribution | Reproducible self-hosting | Single-host Docker Compose, persistent data, configuration, recovery and upgrade instructions; local runner; remote runner is homelab-only. Existing operational gates before real-data use/external access. Optional public sample-only demo. |
 
 Stages 3–6 are reviewer-proposed sequencing, not fixed release gates or implementation authorization. Choose next highest-value bounded asset slice after integration; packaging may be scheduled earlier. G/Y and graph rendering are not mandatory for first usable Unreal release. Maintain independent local before/after differ and typed/versioned outputs, no parser dependency on Lore/web/storage. Other VCSs and integration with other projects remain possibilities, not assignments. No AWS deployment or public repository hosting authorized.
 
