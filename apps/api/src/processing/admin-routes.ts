@@ -25,12 +25,21 @@
  * an attempt in flight (409 provisioning_active). `access/stale` lists grants and community marks
  * on repository ids a fresh listing no longer shows (deleted, or not yet listed): Lore 0.15.0 lets
  * a deleted id be created again, so such a grant would apply to whatever is created under it.
+ *
+ * Discovery enrollments (self-service S3; docs/discovery.md, "Enrolled repositories"):
+ * `discovery/enrollments` lists every decision; `discovery/enroll` enrolls a repository id a
+ * fresh listing shows now, within the target limit shared with the configured targets (409
+ * discovery_full, nothing written; 409 discovery_off without automatic discovery);
+ * `discovery/unenroll` records the administrator's decision to stop (any id, listed or not, also
+ * with discovery off), which automatic enrollment never overrides. Each is one job store
+ * transaction; the next pass follows it, without a restart. `access/stale` also lists enrollments
+ * of ids the listing no longer shows.
  */
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { JOB_STATES, InvalidTransitionError, UnknownJobError, isJobState, type Job, type JobKey, type StoreEvent } from "@lorehub/jobs";
-import { GRANT_ROLES, GrantError, PROVISIONING_STATES, RUNNER_NAME, RunnerExistsError, type GrantRole, type ProvisioningIntent, type ProvisioningState } from "@lorehub/jobs-sqlite";
+import { ENROLLMENT_STATES, GRANT_ROLES, GrantError, PROVISIONING_STATES, RUNNER_NAME, RunnerExistsError, type DiscoveryEnrollment, type EnrollmentState, type GrantRole, type ProvisioningIntent, type ProvisioningState } from "@lorehub/jobs-sqlite";
 import { BrowseError } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION } from "@lorehub/report-store";
 import type { Access } from "../access.ts";
@@ -38,7 +47,7 @@ import { ProvisioningRefused, type Provisioner } from "../provisioning.ts";
 import type { RepositoryBrowser } from "../server.ts";
 import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
 import { jobView, replyOf, type Processing } from "./processing.ts";
-import type { DiscoveryStatus } from "./discovery.ts";
+import type { Discovery } from "./discovery.ts";
 import type { SupervisorStats } from "./supervisor.ts";
 
 export const MAX_ADMIN_BODY_BYTES = 4096;
@@ -60,8 +69,8 @@ export interface AdminListenerOptions {
   supervisedRunner?: (() => SupervisorStats | null) | null;
   /** The supervised runner's record name (shown before the supervisor exists). */
   supervisedRunnerName?: string;
-  /** Stage 7a: automatic discovery's status, when configured (null until it has been created). */
-  discovery?: (() => DiscoveryStatus | null) | null;
+  /** Stage 7a: automatic discovery, when configured (its status; S3: its shared limit for enrollments). */
+  discovery?: Pick<Discovery, "status" | "capacity" | "followedByConfiguration"> | null;
   /** Item 4: the browser listener's access mode, for the access endpoints (issuer default, community). */
   access?: Pick<Access, "mode" | "issuer" | "community"> | null;
   /** Self-service S2: repository creation (its intents, retry and abandon). */
@@ -252,7 +261,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
       },
       spool: { files: spoolFiles, bytes: spoolBytes },
       supervisedRunner: options.supervisedRunner ? supervisedRunnerHealth(options.supervisedRunnerName ?? "supervised", options.supervisedRunner()) : null,
-      discovery: options.discovery ? options.discovery() : null,
+      discovery: options.discovery ? options.discovery.status() : null,
       provisioning: options.provisioner ? options.provisioner.status() : null,
       // The browser's Lore activity (item 4, F079: no longer on the browser listener's health with sign-in).
       loreCalls: (({ running, queued, timedOutStillRunning }) => ({ running, queued, timedOutStillRunning }))(options.browser.stats()),
@@ -440,7 +449,9 @@ export function buildAdminListener(processing: Processing, options: AdminListene
       principal: { issuer: p.issuer, subject: p.subject, email: p.email }, repositoryId: g.repositoryId, repositoryName: g.repositoryName, role: g.role, grantedAt: g.at,
     })));
     const community = processing.jobs.communityRepositories().filter(r => r.server === server && !listed.has(r.repositoryId));
-    return reply.send({ server: serverId, serverKey: server, grants, community });
+    // S3: enrollments too (an enrolled id that is not listed fails every discovery pass).
+    const discovery = processing.jobs.discoveryEnrollments().filter(e => e.server === server && !listed.has(e.repositoryId) && e.state !== "unenrolled");
+    return reply.send({ server: serverId, serverKey: server, grants, community, discovery });
   });
 
   // ---------------------------------------------------------------- creators and provisioning (self-service S2)
@@ -454,6 +465,8 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     name: i.name, listedName: i.listedName, requester: i.requester, state: i.state, failure: i.failure, creates: i.creates,
     requestedAt: i.requestedAt, updatedAt: i.updatedAt, nextAttemptAt: i.state === "pending" ? i.nextAttemptAt : null,
     active: provisioner?.isActive(i.repositoryId) ?? false,
+    // S3: the repository's discovery enrollment (null: none decided).
+    discovery: i.state === "complete" ? processing.jobs.discoveryEnrollment({ server: i.server, repositoryId: i.repositoryId })?.state ?? null : null,
   });
   const intentId = (req: FastifyRequest) => {
     const v = (req.params as { id?: string }).id;
@@ -509,6 +522,57 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     const id = intentId(req);
     if (!provisioner) throw new ProvisioningRefused("disabled", "provisioning is not configured");
     return reply.send({ intent: intentView(provisioner.abandon(id)) });
+  });
+
+  // ---------------------------------------------------------------- discovery enrollments (self-service S3)
+
+  const discovery = options.discovery ?? null;
+  const enrollmentView = (e: DiscoveryEnrollment) => ({
+    server: processing.serverIdOf(e.server), serverKey: e.server, repositoryId: e.repositoryId, repositoryName: e.repositoryName,
+    state: e.state, decidedBy: e.decidedBy, firstSight: e.firstSight, decidedAt: e.decidedAt,
+    followedByConfiguration: discovery?.followedByConfiguration(e.server, e.repositoryId) ?? false,
+  });
+  const usage = () => (discovery ? processing.jobs.discoveryUsage(discovery.capacity()) : null);
+  /** `{ server, repositoryId }`: a configured server id and a repository id (32 hex). */
+  const enrollmentTarget = (b: Record<string, unknown>) => {
+    if (typeof b.server !== "string") throw new AdminError(400, "bad_request", "server must be a configured server id");
+    if (typeof b.repositoryId !== "string" || !REPOSITORY_ID.test(b.repositoryId)) throw new AdminError(400, "bad_request", "repositoryId must be 32 hex");
+    if (b.repository !== undefined) throw new AdminError(400, "bad_request", "name the repository by repositoryId: enrollments follow ids, never names");
+    return repositoryOf(b, false); // checks the server; no Lore call
+  };
+
+  app.get("/admin/v1/discovery/enrollments", async (req, reply) => {
+    const q = req.query as Record<string, unknown>;
+    if (q.state !== undefined && !ENROLLMENT_STATES.includes(q.state as EnrollmentState)) throw new AdminError(400, "bad_request", `state must be one of ${ENROLLMENT_STATES.join(", ")}`);
+    return reply.send({
+      discovery: discovery !== null, capacity: usage(),
+      enrollments: processing.jobs.discoveryEnrollments({ state: q.state as EnrollmentState | undefined }).map(enrollmentView),
+    });
+  });
+
+  app.post("/admin/v1/discovery/enroll", async (req, reply) => {
+    const b = body(req);
+    const target = await enrollmentTarget(b);
+    if (!discovery) throw new AdminError(409, "discovery_off", "automatic discovery is not configured (processing.discovery); enrollments are followed only while it is");
+    // The id must be listed now (a fresh listing): an enrollment names an existing repository.
+    const repository = await repositoryOf(b, true);
+    const capacity = discovery.capacity();
+    const result = processing.jobs.enrollDiscovery({ server: repository.server, repositoryId: repository.repositoryId, repositoryName: repository.repositoryName! }, capacity);
+    if (result.outcome === "full") {
+      const u = processing.jobs.discoveryUsage(capacity);
+      throw new AdminError(409, "discovery_full", `the discovery target limit is reached (${u.configured} configured + ${u.enrolled} enrolled of ${u.limit}); unenroll a repository or configure fewer targets first`);
+    }
+    req.log.info({ server: target.server, repositoryId: repository.repositoryId, outcome: result.outcome }, "enrolled a repository in automatic discovery");
+    return reply.code(result.outcome === "enrolled" ? 201 : 200).send({ enrollment: enrollmentView(result.enrollment!), changed: result.outcome === "enrolled", capacity: usage() });
+  });
+
+  app.post("/admin/v1/discovery/unenroll", async (req, reply) => {
+    const target = await enrollmentTarget(body(req));
+    const name = processing.jobs.provisioningIntent(target.repositoryId)?.listedName ?? null;
+    const result = processing.jobs.unenrollDiscovery({ server: target.server, repositoryId: target.repositoryId, repositoryName: name });
+    req.log.info({ server: target.server, repositoryId: target.repositoryId, changed: result.changed }, "unenrolled a repository from automatic discovery");
+    // A configured target still follows it: the configuration is the administrator's too, and wins.
+    return reply.send({ enrollment: enrollmentView(result.enrollment), changed: result.changed, capacity: usage() });
   });
 
   return app;

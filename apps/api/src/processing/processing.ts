@@ -691,6 +691,12 @@ export class Processing {
     return this.#options.serverKeys.get(serverId);
   }
 
+  /** The configured server id of a server key (null: no configured server has it). */
+  serverIdOf(serverKey: string): string | null {
+    for (const [id, key] of this.#options.serverKeys) if (key === serverKey) return id;
+    return null;
+  }
+
   get processorVersion(): string {
     return PROCESSOR_VERSION;
   }

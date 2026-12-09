@@ -16,6 +16,7 @@ import type { Collaborator } from "@lorehub/api-types";
 import { Box, RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
 import { PRIVACY_NOTICE, plausibleEmail, removalMessage } from "../lib/access.ts";
+import { automaticReportsMessage } from "../lib/provisioning.ts";
 import { visibleName } from "../lib/text.ts";
 import { useApi, useCollaborators, useRepositories } from "../queries.ts";
 
@@ -48,6 +49,9 @@ export function CollaboratorsPage() {
         <ErrorView error={collaborators.error} onRetry={() => collaborators.refetch()} />
       ) : (
         <>
+          {automaticReportsMessage(collaborators.data.automaticReports).tone === "attention" && (
+            <Banner variant="warning" className="mb-4" title="Automatic reports" hideTitle description={automaticReportsMessage(collaborators.data.automaticReports).text} />
+          )}
           {collaborators.data.community && (
             <Banner variant="info" className="mb-4" title="Community repository" hideTitle
               description="This is a community repository: every signed-in person can view it, whatever you change here. Ask the administrator to change that." />

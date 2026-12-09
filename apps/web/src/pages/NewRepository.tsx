@@ -10,18 +10,18 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Banner, Button, FormControl, Select, Textarea, TextInput } from "@primer/react";
-import type { ProvisioningSummary } from "@lorehub/api-types";
+import type { AutomaticReports, ProvisioningSummary } from "@lorehub/api-types";
 import { Box, linkText } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
 import { PRIVACY_NOTICE } from "../lib/access.ts";
-import { MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, nameProblem, provisioningMessage } from "../lib/provisioning.ts";
+import { MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, automaticReportsMessage, nameProblem, provisioningMessage } from "../lib/provisioning.ts";
 import { routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
 import { useApi, useServers } from "../queries.ts";
 
 const POLL_MS = 3000;
 
-type Outcome = { kind: "created"; server: string; name: string } | { kind: "request"; request: ProvisioningSummary };
+type Outcome = { kind: "created"; server: string; name: string; automaticReports: AutomaticReports } | { kind: "request"; request: ProvisioningSummary };
 
 export function NewRepositoryPage() {
   const servers = useServers();
@@ -58,7 +58,7 @@ function CreateForm({ servers, initial }: { servers: Array<{ id: string; label: 
     try {
       const answer = await api.createRepository(server, value, description.trim());
       setOutcome(answer.kind === "created"
-        ? { kind: "created", server, name: answer.repository.name }
+        ? { kind: "created", server, name: answer.repository.name, automaticReports: answer.automaticReports }
         : { kind: "request", request: answer.provisioning });
     } catch (e) {
       setError(e);
@@ -128,11 +128,17 @@ function Result({ outcome, onAgain }: { outcome: Outcome; onAgain: () => void })
     ? provisioningMessage({ name: outcome.name, state: "complete" })
     : provisioningMessage(request!);
   const variant = created ? "success" : request?.state === "pending" ? "info" : "critical";
+  // S3: whether its pushes get reports automatically (only once created).
+  const reports = outcome.kind === "created" ? outcome.automaticReports : request?.automaticReports;
+  const reportsNote = created && reports ? automaticReportsMessage(reports) : null;
 
   return (
     <>
       <h1 className="mb-4 text-2xl font-semibold">New repository</h1>
       <Banner variant={variant} title={created ? "Created" : request?.state === "pending" ? "Still being created" : "Not created"} hideTitle description={visibleName(message)} className="mb-4" />
+      {reportsNote && (
+        <Banner variant={reportsNote.tone === "success" ? "info" : "warning"} title="Automatic reports" hideTitle description={reportsNote.text} className="mb-4" />
+      )}
       {pollError !== null && <ErrorView error={pollError} />}
       <p className="flex gap-4 text-sm">
         {created && <Link className={linkText} to={routes.collaborators(server, created)}>Manage access</Link>}

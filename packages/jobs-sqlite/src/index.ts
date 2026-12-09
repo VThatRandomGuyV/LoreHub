@@ -5,12 +5,13 @@
  */
 export {
   SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, GrantError, RUNNER_NAME, PRINCIPAL_SEEN_REFRESH_MS, GRANT_ROLES,
-  ProvisioningError, PROVISIONING_STATES, DEFAULT_PROVISIONING_LIMITS, HOUR_MS,
+  ProvisioningError, PROVISIONING_STATES, DEFAULT_PROVISIONING_LIMITS, HOUR_MS, ENROLLMENT_STATES, enrollmentKey,
 } from "./sqlite-store.ts";
 export type {
   SqliteJobStoreOptions, RunnerRecord, CheckpointRef, DiscoveryCheckpoint, PrincipalRef, PrincipalRecord, PrincipalWithGrants, RepositoryKey, RepositoryEntry,
   GrantRole, GrantEntry, RepositoryAccess, ReadableRepository, Collaborator, PrincipalLookup,
   CreatorRecord, ProvisioningState, ProvisioningFailure, ProvisioningIntent, ProvisioningLimits,
+  EnrollmentState, DiscoveryEnrollment, DiscoveryCapacity, DiscoveryUsage,
 } from "./sqlite-store.ts";
 export { backupJobStore, BackupError, checkJobStoreFile } from "./backup.ts";
 export type { BackupResult, JobStoreCounts } from "./backup.ts";

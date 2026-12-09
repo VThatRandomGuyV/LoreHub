@@ -215,6 +215,51 @@ export class ProvisioningError extends Error {
   }
 }
 
+/** A repository's discovery enrollment (migration 7, self-service S3; docs/discovery.md). */
+export type EnrollmentState = "enrolled" | "not_enrolled" | "unenrolled";
+export const ENROLLMENT_STATES: readonly EnrollmentState[] = Object.freeze(["enrolled", "not_enrolled", "unenrolled"]);
+
+export interface DiscoveryEnrollment extends RepositoryKey {
+  /** The name when decided (display only). */
+  repositoryName: string | null;
+  state: EnrollmentState;
+  /** `creation`: when LoreHub completed its creation; `backlog`: decided when discovery started; `admin`. */
+  decidedBy: "creation" | "backlog" | "admin";
+  /** While the default branch has no checkpoint: enqueue its head only, or all its revisions. */
+  firstSight: "head" | "all";
+  decidedAt: number;
+}
+
+/**
+ * The one discovery target limit an enrollment must fit in, shared with the configured targets
+ * (design section 7.2): `configured` targets take one each; an enrolled repository takes one
+ * unless a configured target already follows it (`covered`, keys from `enrollmentKey`: the ids
+ * discovery last saw for its configured targets), in which case it is counted once, as the
+ * configured target.
+ */
+export interface DiscoveryCapacity {
+  limit: number;
+  configured: number;
+  covered: ReadonlySet<string>;
+}
+
+/** The key of `covered`. */
+export const enrollmentKey = (server: string, repositoryId: string): string => `${server}/${repositoryId}`;
+
+/** How a discovery capacity is used now. */
+export interface DiscoveryUsage {
+  limit: number;
+  configured: number;
+  /** Enrolled repositories that take a slot (not followed by a configured target). */
+  enrolled: number;
+  /** Enrolled repositories a configured target follows (counted once, as that target). */
+  coveredByConfiguration: number;
+  /** Slots left: limit − configured − enrolled (negative when over: discovery then leaves the newest enrollments out). */
+  free: number;
+  notEnrolled: number;
+  unenrolled: number;
+}
+
 /** How long a principal's `lastSeenAt` may lag before a request writes it again (writes stay rare). */
 export const PRINCIPAL_SEEN_REFRESH_MS = 3_600_000;
 
@@ -800,14 +845,22 @@ export class SqliteJobStore implements JobStore {
    * Completes a pending intent, in one transaction with its requester's owner grant on exactly its
    * repository id, under `listedName` (the name Lore listed the id under). False, with nothing
    * written: the intent was not pending (it ended meanwhile, and nothing is granted).
+   *
+   * S3: with `discovery` (automatic discovery is configured), the same transaction decides the
+   * repository's enrollment: `enrolled` (all revisions on first sight) when the shared target
+   * limit has room, else `not_enrolled`; the repository is created and owned either way. Without
+   * it, nothing is decided now (see enrollBacklog).
    */
-  completeProvisioning(repositoryId: string, listedName: string): boolean {
+  completeProvisioning(repositoryId: string, listedName: string, discovery: DiscoveryCapacity | null = null): boolean {
     checkRepositoryName(listedName);
+    if (discovery) checkCapacity(discovery);
     return this.#write(now => {
       const row = this.#sql("SELECT principal_id, server FROM repository_provisioning WHERE repository_id = ? AND state = 'pending'").get(repositoryId);
       if (!row) return false;
       this.#sql("UPDATE repository_provisioning SET state = 'complete', listed_name = ?, updated_at = ? WHERE repository_id = ? AND state = 'pending'").run(listedName, now, repositoryId);
-      this.#upsertGrant(row.principal_id as number, { server: row.server as string, repositoryId }, listedName, "owner", now);
+      const repository = { server: row.server as string, repositoryId };
+      this.#upsertGrant(row.principal_id as number, repository, listedName, "owner", now);
+      if (discovery && !this.#enrollment(repository)) this.#decideEnrollment(repository, listedName, discovery, "creation", "all", now);
       return true;
     });
   }
@@ -821,6 +874,118 @@ export class SqliteJobStore implements JobStore {
   /** Ends a pending intent as abandoned (the administrator; the caller checks that no attempt is active). False: it was not pending. */
   abandonProvisioning(repositoryId: string): boolean {
     return this.#pendingUpdate(repositoryId, "state = 'abandoned'", []) !== null;
+  }
+
+  // ----- discovery enrollments (migration 7, self-service S3) -----
+  // Every check of the shared target limit and the write it allows are one transaction, so two
+  // decisions (an administrator's enrollment, a creation completing) can't both take the last slot.
+
+  /** One repository's enrollment, or null when nothing has been decided for it. */
+  discoveryEnrollment(repository: RepositoryKey): DiscoveryEnrollment | null {
+    checkRepositoryKey(repository);
+    return this.#read(() => this.#enrollment(repository));
+  }
+
+  /** Enrollments (in one state when given), oldest decision first. */
+  discoveryEnrollments(filter: { state?: EnrollmentState } = {}): DiscoveryEnrollment[] {
+    if (filter.state !== undefined && !ENROLLMENT_STATES.includes(filter.state)) throw new TypeError("state must be enrolled, not_enrolled or unenrolled");
+    return this.#read(() => this.#sql("SELECT * FROM discovery_enrollments WHERE ?1 IS NULL OR state = ?1 ORDER BY decided_at, server, repository_id")
+      .all(filter.state ?? null).map(decodeEnrollment));
+  }
+
+  /** How `capacity` is used by the enrollments now. */
+  discoveryUsage(capacity: DiscoveryCapacity): DiscoveryUsage {
+    checkCapacity(capacity);
+    return this.#read(() => {
+      const rows = this.#sql("SELECT server, repository_id, state FROM discovery_enrollments").all();
+      const enrolled = rows.filter(r => r.state === "enrolled");
+      const covered = enrolled.filter(r => capacity.covered.has(enrollmentKey(r.server as string, r.repository_id as string))).length;
+      const taking = enrolled.length - covered;
+      return {
+        limit: capacity.limit, configured: capacity.configured, enrolled: taking, coveredByConfiguration: covered,
+        free: capacity.limit - capacity.configured - taking,
+        notEnrolled: rows.filter(r => r.state === "not_enrolled").length, unenrolled: rows.filter(r => r.state === "unenrolled").length,
+      };
+    });
+  }
+
+  /**
+   * The administrator enrolls a repository (first sight: head only), whatever was decided before,
+   * within the shared limit: `full` (nothing written) when there is no room; `already` when it is
+   * enrolled (nothing changes).
+   */
+  enrollDiscovery(repository: RepositoryKey & { repositoryName: string }, capacity: DiscoveryCapacity): { outcome: "enrolled" | "already" | "full"; enrollment: DiscoveryEnrollment | null } {
+    checkRepositoryKey(repository);
+    checkRepositoryName(repository.repositoryName);
+    checkCapacity(capacity);
+    return this.#write(now => {
+      const before = this.#enrollment(repository);
+      if (before?.state === "enrolled") return { outcome: "already" as const, enrollment: before };
+      if (!this.#hasRoom(repository, capacity)) return { outcome: "full" as const, enrollment: before };
+      this.#setEnrollment(repository, repository.repositoryName, "enrolled", "admin", "head", now);
+      return { outcome: "enrolled" as const, enrollment: this.#enrollment(repository) };
+    });
+  }
+
+  /**
+   * The administrator unenrolls a repository: recorded as `unenrolled` whether or not anything
+   * was decided before (also for a repository not created yet, or one LoreHub didn't create), so
+   * no automatic enrollment ever enrolls it again. `changed`: false when it was unenrolled already.
+   */
+  unenrollDiscovery(repository: RepositoryKey & { repositoryName?: string | null }): { changed: boolean; enrollment: DiscoveryEnrollment } {
+    checkRepositoryKey(repository);
+    if (repository.repositoryName !== undefined && repository.repositoryName !== null) checkRepositoryName(repository.repositoryName);
+    return this.#write(now => {
+      const before = this.#enrollment(repository);
+      if (before?.state === "unenrolled") return { changed: false, enrollment: before };
+      this.#setEnrollment(repository, repository.repositoryName ?? before?.repositoryName ?? null, "unenrolled", "admin", before?.firstSight ?? "head", now);
+      return { changed: true, enrollment: this.#enrollment(repository)! };
+    });
+  }
+
+  /**
+   * Decides every repository created through LoreHub (a complete intent) that has no enrollment
+   * yet: those completed before migration 7, or while discovery was off. Oldest completion first,
+   * each `enrolled` (head only on first sight: pushes may predate it) while there is room, else
+   * `not_enrolled`; one transaction. Repositories with a decision, the administrator's included,
+   * are left alone. Returns the decisions made.
+   */
+  enrollBacklog(capacity: DiscoveryCapacity): DiscoveryEnrollment[] {
+    checkCapacity(capacity);
+    return this.#write(now => {
+      const rows = this.#sql(`SELECT v.server, v.repository_id, v.listed_name FROM repository_provisioning v
+        WHERE v.state = 'complete' AND NOT EXISTS (SELECT 1 FROM discovery_enrollments e WHERE e.server = v.server AND e.repository_id = v.repository_id)
+        ORDER BY v.updated_at, v.repository_id`).all();
+      return rows.map(r => {
+        const repository = { server: r.server as string, repositoryId: r.repository_id as string };
+        this.#decideEnrollment(repository, r.listed_name as string, capacity, "backlog", "head", now);
+        return this.#enrollment(repository)!;
+      });
+    });
+  }
+
+  #enrollment(repository: RepositoryKey): DiscoveryEnrollment | null {
+    const row = this.#sql("SELECT * FROM discovery_enrollments WHERE server = ? AND repository_id = ?").get(repository.server, repository.repositoryId);
+    return row ? decodeEnrollment(row) : null;
+  }
+
+  /** Whether `repository` fits in `capacity` now: free when a configured target follows it, else one more slot. */
+  #hasRoom(repository: RepositoryKey, capacity: DiscoveryCapacity): boolean {
+    if (capacity.covered.has(enrollmentKey(repository.server, repository.repositoryId))) return true;
+    const taking = this.#sql("SELECT server, repository_id FROM discovery_enrollments WHERE state = 'enrolled'").all()
+      .filter(r => !capacity.covered.has(enrollmentKey(r.server as string, r.repository_id as string))).length;
+    return capacity.configured + taking + 1 <= capacity.limit;
+  }
+
+  /** Automatic enrollment of a repository without a decision: enrolled when there is room, else not_enrolled. */
+  #decideEnrollment(repository: RepositoryKey, name: string, capacity: DiscoveryCapacity, by: "creation" | "backlog", firstSight: "head" | "all", now: number): void {
+    this.#setEnrollment(repository, name, this.#hasRoom(repository, capacity) ? "enrolled" : "not_enrolled", by, firstSight, now);
+  }
+
+  #setEnrollment(repository: RepositoryKey, name: string | null, state: EnrollmentState, by: DiscoveryEnrollment["decidedBy"], firstSight: "head" | "all", now: number): void {
+    this.#sql(`INSERT INTO discovery_enrollments (server, repository_id, repository_name, state, decided_by, first_sight, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (server, repository_id) DO UPDATE SET repository_name = excluded.repository_name, state = excluded.state, decided_by = excluded.decided_by,
+        first_sight = excluded.first_sight, decided_at = excluded.decided_at`).run(repository.server, repository.repositoryId, name, state, by, firstSight, now);
   }
 
   /** `UPDATE … SET <set>, updated_at = now WHERE repository_id = ?1 AND state = 'pending'`; ?2 is now, ?3… are `params`. The updated intent, or null. */
@@ -1133,6 +1298,20 @@ function decodeIntent(row: Record<string, unknown>): ProvisioningIntent {
     state: row.state as ProvisioningState, failure: row.failure as ProvisioningFailure | null, listedName: row.listed_name as string | null,
     creates: row.creates as number, nextAttemptAt: row.next_attempt_at as number, requestedAt: row.requested_at as number, updatedAt: row.updated_at as number,
   });
+}
+
+function decodeEnrollment(row: Record<string, unknown>): DiscoveryEnrollment {
+  return deepFreeze({
+    server: row.server as string, repositoryId: row.repository_id as string, repositoryName: row.repository_name as string | null,
+    state: row.state as EnrollmentState, decidedBy: row.decided_by as DiscoveryEnrollment["decidedBy"], firstSight: row.first_sight as "head" | "all",
+    decidedAt: row.decided_at as number,
+  });
+}
+
+function checkCapacity(c: DiscoveryCapacity): void {
+  if (!Number.isSafeInteger(c?.limit) || c.limit < 0) throw new TypeError("capacity.limit must be a non-negative integer");
+  if (!Number.isSafeInteger(c.configured) || c.configured < 0) throw new TypeError("capacity.configured must be a non-negative integer");
+  if (!(c.covered instanceof Set)) throw new TypeError("capacity.covered must be a Set");
 }
 
 function decodeRunner(row: Record<string, unknown>): RunnerRecord {

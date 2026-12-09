@@ -160,7 +160,10 @@ host (profile B), is stopped by hand before the new API starts, and upgraded wit
 6. **Start the runners** of the new version.
 7. **Restore discovery** only now: put the `discovery` key back and restart the API. Its first
    pass reads back to the kept checkpoints, so revisions pushed meanwhile are enqueued under the
-   new version. Revisions discovery had already passed are not enqueued again.
+   new version. Revisions discovery had already passed are not enqueued again. Repositories
+   created through LoreHub while discovery was off have no enrollment decision; the start
+   decides them once, oldest first, within the shared limit (the log says how many did not fit;
+   [discovery.md](discovery.md#enrolled-repositories)).
 8. **Regenerate chosen revisions only**, by hand: `lorehub-admin enqueue <server> <repository>
    <revision>` enqueues a job under the new version. `lorehub-admin replace <id>` does not help
    here: it reruns that job's own key, which keeps the old version.

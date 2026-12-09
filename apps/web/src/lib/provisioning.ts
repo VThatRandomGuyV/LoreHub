@@ -5,7 +5,7 @@
  * The name rule is the API's own (apps/api/src/provisioning.ts); checking it here only catches
  * typos before a request. The API decides.
  */
-import type { ProvisioningSummary } from "@lorehub/api-types";
+import type { AutomaticReports, ProvisioningSummary } from "@lorehub/api-types";
 
 export const MAX_NAME_LENGTH = 100;
 export const MAX_DESCRIPTION_LENGTH = 1000;
@@ -21,6 +21,23 @@ export function nameProblem(value: string): string | null {
   // A name that looks like a repository id would be confused with one in addresses and commands.
   if (LOOKS_LIKE_ID.test(value)) return "A name can't be 32 hexadecimal characters.";
   return null;
+}
+
+/**
+ * Self-service S3 (docs/discovery.md, "Enrolled repositories"): what an owner is told about
+ * automatic reports for their repository. Only `on` is not a problem to act on.
+ */
+export function automaticReportsMessage(state: AutomaticReports): { tone: "success" | "attention"; text: string } {
+  switch (state) {
+    case "on":
+      return { tone: "success", text: "Automatic reports are on: LoreHub makes a report for each new revision pushed to its default branch." };
+    case "at_limit":
+      return { tone: "attention", text: "Automatic reports are not enabled for this repository: discovery is at its limit. Ask your administrator." };
+    case "turned_off":
+      return { tone: "attention", text: "Your administrator turned automatic reports off for this repository." };
+    case "unavailable":
+      return { tone: "attention", text: "Automatic reports are not set up for this repository. Ask your administrator if you need them." };
+  }
 }
 
 /**

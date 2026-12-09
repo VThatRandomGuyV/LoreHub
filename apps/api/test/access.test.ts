@@ -261,7 +261,7 @@ test("S1: lists tell owned from shared; an owner adds and removes a read collabo
   assert.equal((await w.get("/api/servers/local/repositories", w.bob)).json()[0].access, "read");
   assert.equal((await collaboratorsCall(w, "PUT", ID, w.alice, { subject: "bob" })).statusCode, 200, "already a collaborator");
   assert.deepEqual((await collaboratorsCall(w, "GET", ID, w.alice)).json(), {
-    repositoryId: ID, name: "game", community: false,
+    repositoryId: ID, name: "game", community: false, automaticReports: "unavailable",
     collaborators: [{ issuer: TEAM_DOMAIN, subject: "alice", email: "alice@example.com", role: "owner" }, { issuer: TEAM_DOMAIN, subject: "bob", email: "bob@example.com", role: "read" }],
   });
   assert.equal((await collaboratorsCall(w, "GET", OTHER_ID, w.alice)).statusCode, 404, "a community repository is not the reader's to manage");

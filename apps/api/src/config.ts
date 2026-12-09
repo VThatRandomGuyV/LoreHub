@@ -106,7 +106,7 @@ export interface ProcessingConfig {
   discovery: DiscoveryConfig | null;
 }
 
-/** One monitored repository: a configured server id, the repository's name, the branches to follow. */
+/** One configured monitored repository: a configured server id, the repository's name, the branches to follow. */
 export interface DiscoveryTarget { server: string; repository: string; branches: string[] }
 
 export interface DiscoveryConfig {
@@ -116,6 +116,10 @@ export interface DiscoveryConfig {
   revisionsPerPass: number;
   /** How many revisions a pass reads back from a branch's head looking for its checkpoint before it reports the branch as stalled. */
   historyLimit: number;
+  /**
+   * Configured targets (0–100). Self-service S3: they share MAX_DISCOVERY_TARGETS with the
+   * repositories enrolled in the job store (docs/discovery.md, "Enrolled repositories").
+   */
   targets: DiscoveryTarget[];
 }
 
@@ -380,9 +384,11 @@ function parseDiscovery(value: unknown, servers: ConfiguredServer[]): DiscoveryC
     if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) throw new ConfigError(`${where}.${name} must be an integer from ${min} to ${max}`);
     return v as number;
   };
-  const targets = value.targets;
-  if (!Array.isArray(targets) || targets.length === 0 || targets.length > MAX_DISCOVERY_TARGETS) {
-    throw new ConfigError(`${where}.targets must list 1 to ${MAX_DISCOVERY_TARGETS} repositories to monitor`);
+  // S3: targets may be left out (or empty): discovery then follows enrolled repositories only.
+  // Configured and enrolled repositories share the one limit (docs/discovery.md).
+  const targets = value.targets ?? [];
+  if (!Array.isArray(targets) || targets.length > MAX_DISCOVERY_TARGETS) {
+    throw new ConfigError(`${where}.targets must list at most ${MAX_DISCOVERY_TARGETS} repositories to monitor`);
   }
   const seen = new Set<string>();
   const parsed = targets.map((t: unknown, i: number): DiscoveryTarget => {

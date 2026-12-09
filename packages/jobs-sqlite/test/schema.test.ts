@@ -43,7 +43,7 @@ describe("a new database file", () => {
     assert.equal(one(db, "PRAGMA application_id").application_id, APPLICATION_ID);
     assert.deepEqual(db.prepare("SELECT version, name, checksum, applied_at FROM schema_migrations").all().map(r => ({ ...r })),
       MIGRATIONS.map(m => ({ version: m.version, name: m.name, checksum: checksum(m.sql), applied_at: T0 })));
-    assert.equal(SCHEMA_VERSION, 6, "migration 6 (self-service S2): repository creators and provisioning intents");
+    assert.equal(SCHEMA_VERSION, 7, "migration 7 (self-service S3): discovery enrollments");
     assert.equal(SCHEMA_VERSION, MIGRATIONS.length);
     store.enqueue(keyOf(0));
     assert.ok(existsSync(`${path}-wal`), "commits go to the WAL");

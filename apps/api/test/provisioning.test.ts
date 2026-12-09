@@ -129,7 +129,7 @@ test("S2: an eligible person with no grant sees the server, creates their first 
   const r = await w.create(w.alice, "my-game");
   assert.equal(r.statusCode, 201, r.body);
   const id = r.json().repository.id;
-  assert.deepEqual(r.json(), { repository: { server: "local", name: "my-game", id, access: "owner" } });
+  assert.deepEqual(r.json(), { repository: { server: "local", name: "my-game", id, access: "owner" }, automaticReports: "unavailable" });
   assert.deepEqual([w.repos.get("my-game"), w.state.creates.length], [id, 1], "created in Lore under LoreHub's id, once");
   assert.deepEqual((await w.send("GET", "/api/servers/local/repositories", w.alice)).json(), [{ server: "local", name: "my-game", id, access: "owner" }]);
   assert.equal((await w.send("GET", "/api/servers", w.bob)).json().length, 0, "private: another person sees neither the server nor the repository");

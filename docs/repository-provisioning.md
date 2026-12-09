@@ -105,6 +105,13 @@ as usual. `deny` lists those requests: abandon them if they are unwanted (below)
    - created: 201;
    - still being created: 202, and the web page polls `GET /api/provisioning/{id}` every 3 s;
    - failed: 409 `name_taken`, 400 `invalid_name`, or 502 for the others.
+4. **Automatic reports (S3).** With discovery on, the transaction that completes the intent
+   also enrolls the repository in discovery if the shared limit of 100 has room, or records
+   that it is not enrolled ([discovery.md](discovery.md#enrolled-repositories)). The creation
+   succeeds either way. The 201 answer, the request's status and the collaborators page carry
+   `automaticReports` (`on`, `at_limit`, `turned_off` or `unavailable`), and the web page tells
+   the owner when reports are not automatic. At the limit the API logs a warning, and
+   `lorehub-admin status` reports it. Enrollment grants no access and changes no owner.
 
 Lore names are case-sensitive (verified): `Game` and `game` are different repositories.
 
@@ -175,7 +182,10 @@ except that every admitted request counts toward the hourly rate.
 lorehub-admin provisioning list [--state pending|complete|failed|abandoned] [--limit <n>]
 lorehub-admin provisioning retry <id>     # a pending intent of an enabled server, now (joins an active attempt)
 lorehub-admin provisioning abandon <id>   # a pending intent with no attempt in flight: ends it, grants nothing
-lorehub-admin access stale <server id>    # grants and community marks whose repository id the server no longer lists
+lorehub-admin access stale <server id>    # grants, community marks and discovery enrollments whose repository id the server no longer lists
+lorehub-admin discovery list [--state enrolled|not_enrolled|unenrolled]
+lorehub-admin discovery enroll <server id> --repository-id <id>     # refused with discovery_full at the limit
+lorehub-admin discovery unenroll <server id> --repository-id <id>   # kept across restarts; never undone automatically
 lorehub-admin status                      # "provisioning": enabled servers, intents per state, active attempts, pending on disabled servers, last pass
 ```
 
@@ -183,7 +193,8 @@ The routes are:
 - `GET /admin/v1/provisioning`;
 - `POST /admin/v1/provisioning/{id}/retry|abandon`;
 - `GET|POST /admin/v1/access/creators[/allow|/deny]`;
-- `GET /admin/v1/access/stale?server=`.
+- `GET /admin/v1/access/stale?server=`;
+- `GET /admin/v1/discovery/enrollments?state=`, `POST /admin/v1/discovery/enroll|unenroll`.
 
 `access unassigned` shows the intent behind a repository LoreHub created.
 
@@ -215,7 +226,9 @@ other identity to tell the two apart, and this stage adds none.
    lorehub-admin access community <server> --repository-id <id> off
    ```
    Check that `access list` shows no grant on the id and doesn't list it as a community
-   repository. Only then delete it in Lore. Community visibility is independent of grants:
+   repository. With discovery on, also unenroll it
+   (`lorehub-admin discovery unenroll <server> --repository-id <id>`); an enrollment left on a
+   deleted id would follow a later repository created with that id. Only then delete it in Lore. Community visibility is independent of grants:
    revoking every grant leaves a community mark in force, so both steps are required.
 2. **Never reuse a repository id.** Nobody creates a Lore repository with an explicit id, by any
    tool, outside LoreHub. Above all, nobody uses the id of a repository that exists or existed.
@@ -247,7 +260,12 @@ what the server now has. **Browser access stays off until authorization is recon
      logged by issuer, subject, server key and repository id) or your own records: revocations,
      demotions, transfers, community changes, creator denials. Check with `access list` and
      `access creators list`.
-   - Run `access stale <server>` on each server, and revoke what it lists.
+   - Run `access stale <server>` on each server, and revoke what it lists. Unenroll the
+     discovery enrollments it lists.
+   - Re-apply every discovery enroll and unenroll made after the backup
+     (`discovery list` to check). Enrollment grants no access, so this is not an authorization
+     step, but a restored enrollment on a reused id would make reports for the wrong
+     repository. Unenroll every repository deleted since the backup.
    - For every repository deleted since the backup, revoke the grants on its id **and turn
      its community mark off**, even if `access stale` doesn't list it: the id may have been
      reused. Community visibility is independent of grants, so revoking grants alone leaves
@@ -291,12 +309,22 @@ intent *with* a counted create is completed by a listed id (see
   - no token appears in the API's log.
 
   The persistent pilot server was not used.
+- **S3 on a disposable Lore 0.15.0 server** (Windows build, loopback, 2026-12-09), real API and
+  LoreHub's own Lore client: a created repository is enrolled (201, `automaticReports: "on"`),
+  shows `empty` before its first push, and both revisions of its first push are enqueued
+  without a configuration change or a restart. An unenrolled repository's push is not
+  enqueued, the decision survives a restart, and re-enrolling continues from its checkpoint.
+  The limit, concurrency, rename and replacement are covered by the tests
+  ([apps/api/test/discovery-enrollment.test.ts](../apps/api/test/discovery-enrollment.test.ts),
+  [apps/api/test/processing/discovery.test.ts](../apps/api/test/processing/discovery.test.ts),
+  [packages/jobs-sqlite/test/enrollment.test.ts](../packages/jobs-sqlite/test/enrollment.test.ts)).
 
 ## Limitations
 
 - Lore's authorization is unchanged (Tier 1). Team tokens can still create repositories
-  directly, and those appear unassigned in LoreHub. Discovery of such repositories is S3;
-  native per-repository authorization is S4.
+  directly, and those appear unassigned in LoreHub. They are not enrolled in discovery
+  automatically; the administrator can enroll them by id. Native per-repository authorization
+  is S4.
 - Names are unique per server, not per person. A name in use, or pending in LoreHub, is refused.
 - The 24-hour budget doesn't bound how long an intent can stay pending while its server is
   unreachable.
