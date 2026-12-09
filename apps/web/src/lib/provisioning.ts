@@ -35,6 +35,8 @@ export function automaticReportsMessage(state: AutomaticReports): { tone: "succe
       return { tone: "attention", text: "Automatic reports are not enabled for this repository: discovery is at its limit. Ask your administrator." };
     case "turned_off":
       return { tone: "attention", text: "Your administrator turned automatic reports off for this repository." };
+    case "pending":
+      return { tone: "success", text: "Automatic reports are being set up for this repository: LoreHub decides within a few minutes. Check this page again later." };
     case "unavailable":
       return { tone: "attention", text: "Automatic reports are not set up for this repository. Ask your administrator if you need them." };
   }

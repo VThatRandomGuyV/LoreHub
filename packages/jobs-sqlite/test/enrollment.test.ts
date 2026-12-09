@@ -14,7 +14,7 @@ const T0 = Date.UTC(2026, 0, 1);
 const ISS = "https://team.cloudflareaccess.com";
 const ALICE = { issuer: ISS, subject: "alice-sub" };
 const S1 = "0123456789abcdef";
-const free = (limit: number, configured = 0, covered: string[] = []): DiscoveryCapacity => ({ limit, configured, covered: new Set(covered) });
+const free = (limit: number, configured = 0, covered: string[] = [], resolved = true): DiscoveryCapacity => ({ limit, configured, covered: new Set(covered), resolved });
 
 function open(t: { after(fn: () => void): void }) {
   const dir = mkdtempSync(join(tmpdir(), "lorehub-enrollment-"));
@@ -48,7 +48,7 @@ test("a creation completes with its enrollment in the same transaction: enrolled
   assert.deepEqual({ ...s.ref.store.discoveryEnrollment(a), decidedAt: 0 }, { ...a, repositoryName: "a", state: "enrolled", decidedBy: "creation", firstSight: "all", decidedAt: 0 });
   assert.equal(s.ref.store.provisioningIntent(c.repositoryId)!.state, "complete", "created and owned although not enrolled");
   assert.deepEqual(s.ref.store.readableRepositories(ALICE, false).length, 3);
-  assert.deepEqual(s.ref.store.discoveryUsage(capacity), { limit: 3, configured: 1, enrolled: 2, coveredByConfiguration: 0, free: 0, notEnrolled: 1, unenrolled: 0 });
+  assert.deepEqual(s.ref.store.discoveryUsage(capacity), { limit: 3, configured: 1, enrolled: 2, coveredByConfiguration: 0, free: 0, notEnrolled: 1, unenrolled: 0, undecided: 0 });
 
   // Discovery off: nothing is decided at completion.
   const d = s.created("d", null);
@@ -64,7 +64,7 @@ test("a repository a configured target follows is counted once: its enrollment t
   // The administrator enrolls a, which a configured target follows (the id discovery last saw for it): free.
   const covered = free(1, 1, [enrollmentKey(a.server, a.repositoryId)]);
   assert.equal(s.ref.store.enrollDiscovery({ ...a, repositoryName: "a" }, covered).outcome, "enrolled");
-  assert.deepEqual(s.ref.store.discoveryUsage(covered), { limit: 1, configured: 1, enrolled: 0, coveredByConfiguration: 1, free: 0, notEnrolled: 1, unenrolled: 0 });
+  assert.deepEqual(s.ref.store.discoveryUsage(covered), { limit: 1, configured: 1, enrolled: 0, coveredByConfiguration: 1, free: 0, notEnrolled: 1, unenrolled: 0, undecided: 0 });
 });
 
 test("the administrator's enroll is refused at the limit with nothing written; the last slot goes to exactly one decision", t => {

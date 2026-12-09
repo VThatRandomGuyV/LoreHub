@@ -26,4 +26,6 @@ test("S3: automaticReportsMessage tells the owner whether pushes are reported, a
     assert.equal(automaticReportsMessage(state).tone, "attention");
     assert.match(automaticReportsMessage(state).text, /administrator/);
   }
+  // F104: a decision still to come is not presented as a refusal.
+  assert.deepEqual([automaticReportsMessage("pending").tone, /being set up/.test(automaticReportsMessage("pending").text)], ["success", true]);
 });

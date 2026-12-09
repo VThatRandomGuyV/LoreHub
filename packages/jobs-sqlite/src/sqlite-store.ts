@@ -223,7 +223,7 @@ export interface DiscoveryEnrollment extends RepositoryKey {
   /** The name when decided (display only). */
   repositoryName: string | null;
   state: EnrollmentState;
-  /** `creation`: when LoreHub completed its creation; `backlog`: decided when discovery started; `admin`. */
+  /** `creation`: when LoreHub completed its creation; `backlog`: decided by a later discovery pass (enrollBacklog); `admin`. */
   decidedBy: "creation" | "backlog" | "admin";
   /** While the default branch has no checkpoint: enqueue its head only, or all its revisions. */
   firstSight: "head" | "all";
@@ -236,11 +236,18 @@ export interface DiscoveryEnrollment extends RepositoryKey {
  * unless a configured target already follows it (`covered`, keys from `enrollmentKey`: the ids
  * discovery last saw for its configured targets), in which case it is counted once, as the
  * configured target.
+ *
+ * `resolved` (F104): every configured target's coverage is known (its latest repository listing
+ * succeeded). While it is not, an automatic decision that finds no room is deferred instead of
+ * recorded as `not_enrolled`: a configured target not resolved yet may follow an enrolled
+ * repository, so the count may be too high. Enrolling while there is room is always safe (credit
+ * only lowers the count).
  */
 export interface DiscoveryCapacity {
   limit: number;
   configured: number;
   covered: ReadonlySet<string>;
+  resolved: boolean;
 }
 
 /** The key of `covered`. */
@@ -258,6 +265,8 @@ export interface DiscoveryUsage {
   free: number;
   notEnrolled: number;
   unenrolled: number;
+  /** Repositories created through LoreHub with no decision yet (deferred, or discovery was off). */
+  undecided: number;
 }
 
 /** How long a principal's `lastSeenAt` may lag before a request writes it again (writes stay rare). */
@@ -849,7 +858,8 @@ export class SqliteJobStore implements JobStore {
    * S3: with `discovery` (automatic discovery is configured), the same transaction decides the
    * repository's enrollment: `enrolled` (all revisions on first sight) when the shared target
    * limit has room, else `not_enrolled`; the repository is created and owned either way. Without
-   * it, nothing is decided now (see enrollBacklog).
+   * it, or when there is no room and `discovery.resolved` is false (F104), nothing is decided now:
+   * a later discovery pass decides it (enrollBacklog).
    */
   completeProvisioning(repositoryId: string, listedName: string, discovery: DiscoveryCapacity | null = null): boolean {
     checkRepositoryName(listedName);
@@ -898,13 +908,15 @@ export class SqliteJobStore implements JobStore {
     checkCapacity(capacity);
     return this.#read(() => {
       const rows = this.#sql("SELECT server, repository_id, state FROM discovery_enrollments").all();
+      const undecided = Number(this.#sql(`SELECT count(*) AS n FROM repository_provisioning v WHERE v.state = 'complete'
+        AND NOT EXISTS (SELECT 1 FROM discovery_enrollments e WHERE e.server = v.server AND e.repository_id = v.repository_id)`).get()!.n);
       const enrolled = rows.filter(r => r.state === "enrolled");
       const covered = enrolled.filter(r => capacity.covered.has(enrollmentKey(r.server as string, r.repository_id as string))).length;
       const taking = enrolled.length - covered;
       return {
         limit: capacity.limit, configured: capacity.configured, enrolled: taking, coveredByConfiguration: covered,
         free: capacity.limit - capacity.configured - taking,
-        notEnrolled: rows.filter(r => r.state === "not_enrolled").length, unenrolled: rows.filter(r => r.state === "unenrolled").length,
+        notEnrolled: rows.filter(r => r.state === "not_enrolled").length, unenrolled: rows.filter(r => r.state === "unenrolled").length, undecided,
       };
     });
   }
@@ -945,21 +957,25 @@ export class SqliteJobStore implements JobStore {
 
   /**
    * Decides every repository created through LoreHub (a complete intent) that has no enrollment
-   * yet: those completed before migration 7, or while discovery was off. Oldest completion first,
-   * each `enrolled` (head only on first sight: pushes may predate it) while there is room, else
-   * `not_enrolled`; one transaction. Repositories with a decision, the administrator's included,
-   * are left alone. Returns the decisions made.
+   * yet: those completed before migration 7 or while discovery was off, and those deferred
+   * (`capacity.resolved` false). Oldest completion first, each `enrolled` while there is room,
+   * else `not_enrolled` (or, while `capacity.resolved` is false, left for a later call); one
+   * transaction. Repositories with a decision, the administrator's included, are left alone.
+   *
+   * First sight: all revisions for an intent completed at or after `allSince` (its creation was
+   * deferred while discovery ran, so its whole history is new), else the head only (pushes may
+   * predate discovery). Returns the decisions made.
    */
-  enrollBacklog(capacity: DiscoveryCapacity): DiscoveryEnrollment[] {
+  enrollBacklog(capacity: DiscoveryCapacity, allSince: number = Number.POSITIVE_INFINITY): DiscoveryEnrollment[] {
     checkCapacity(capacity);
     return this.#write(now => {
-      const rows = this.#sql(`SELECT v.server, v.repository_id, v.listed_name FROM repository_provisioning v
+      const rows = this.#sql(`SELECT v.server, v.repository_id, v.listed_name, v.updated_at FROM repository_provisioning v
         WHERE v.state = 'complete' AND NOT EXISTS (SELECT 1 FROM discovery_enrollments e WHERE e.server = v.server AND e.repository_id = v.repository_id)
         ORDER BY v.updated_at, v.repository_id`).all();
-      return rows.map(r => {
+      return rows.flatMap(r => {
         const repository = { server: r.server as string, repositoryId: r.repository_id as string };
-        this.#decideEnrollment(repository, r.listed_name as string, capacity, "backlog", "head", now);
-        return this.#enrollment(repository)!;
+        const decided = this.#decideEnrollment(repository, r.listed_name as string, capacity, "backlog", (r.updated_at as number) >= allSince ? "all" : "head", now);
+        return decided ? [this.#enrollment(repository)!] : [];
       });
     });
   }
@@ -977,9 +993,15 @@ export class SqliteJobStore implements JobStore {
     return capacity.configured + taking + 1 <= capacity.limit;
   }
 
-  /** Automatic enrollment of a repository without a decision: enrolled when there is room, else not_enrolled. */
-  #decideEnrollment(repository: RepositoryKey, name: string, capacity: DiscoveryCapacity, by: "creation" | "backlog", firstSight: "head" | "all", now: number): void {
-    this.#setEnrollment(repository, name, this.#hasRoom(repository, capacity) ? "enrolled" : "not_enrolled", by, firstSight, now);
+  /**
+   * Automatic enrollment of a repository without a decision: enrolled when there is room, else
+   * not_enrolled, but only once the coverage is known (F104); false when deferred (nothing written).
+   */
+  #decideEnrollment(repository: RepositoryKey, name: string, capacity: DiscoveryCapacity, by: "creation" | "backlog", firstSight: "head" | "all", now: number): boolean {
+    const room = this.#hasRoom(repository, capacity);
+    if (!room && !capacity.resolved) return false;
+    this.#setEnrollment(repository, name, room ? "enrolled" : "not_enrolled", by, firstSight, now);
+    return true;
   }
 
   #setEnrollment(repository: RepositoryKey, name: string | null, state: EnrollmentState, by: DiscoveryEnrollment["decidedBy"], firstSight: "head" | "all", now: number): void {
@@ -1312,6 +1334,7 @@ function checkCapacity(c: DiscoveryCapacity): void {
   if (!Number.isSafeInteger(c?.limit) || c.limit < 0) throw new TypeError("capacity.limit must be a non-negative integer");
   if (!Number.isSafeInteger(c.configured) || c.configured < 0) throw new TypeError("capacity.configured must be a non-negative integer");
   if (!(c.covered instanceof Set)) throw new TypeError("capacity.covered must be a Set");
+  if (typeof c.resolved !== "boolean") throw new TypeError("capacity.resolved must be a boolean");
 }
 
 function decodeRunner(row: Record<string, unknown>): RunnerRecord {

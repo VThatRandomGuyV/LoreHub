@@ -30,11 +30,14 @@
  *   provisioning retry <id> | provisioning abandon <id>
  *   discovery list [--state enrolled|not_enrolled|unenrolled]
  *   discovery enroll|unenroll <server id> --repository-id <id>
+ *   discovery unenroll <server key> --repository-id <id>   (a server no longer configured)
  *
  * Discovery enrollments (self-service S3, docs/discovery.md): `discovery enroll` lets automatic
  * discovery follow a repository's default branch, by its id, within the target limit shared with
  * the configured targets; `discovery unenroll` stops it, and automatic enrollment never undoes
- * that. Both take effect at the next discovery pass, without a restart.
+ * that. Both take effect at the next discovery pass, without a restart. An enrollment on a server
+ * removed from the configuration still takes a slot: unenroll it by the server key `status` or
+ * `discovery list` shows, and its exact id.
  *
  * Creation (self-service S2, docs/repository-provisioning.md): `access creators` names who may
  * create repositories on a server that has provisioning enabled; `provisioning` lists creation
@@ -81,7 +84,8 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   provisioning list [--state pending|complete|failed|abandoned] [--limit <n>]
   provisioning retry <id> | provisioning abandon <id>
   discovery list [--state enrolled|not_enrolled|unenrolled]
-  discovery enroll|unenroll <server id> --repository-id <id>`;
+  discovery enroll|unenroll <server id> --repository-id <id>
+  discovery unenroll <server key> --repository-id <id>   (an enrollment on a server no longer configured)`;
 
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
@@ -220,7 +224,7 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
       const [sub, server] = args;
       if (sub === "list" && args.length === 1) return { method: "GET", path: "/admin/v1/discovery/enrollments", flags: ["--state"] };
       if ((sub === "enroll" || sub === "unenroll") && args.length === 2) return { method: "POST", path: `/admin/v1/discovery/${sub}`, body: { server }, flags: ["--repository-id"] };
-      throw new Usage("discovery list [--state <state>] | discovery enroll|unenroll <server id> --repository-id <id>");
+      throw new Usage("discovery list [--state <state>] | discovery enroll|unenroll <server id> --repository-id <id> | discovery unenroll <server key> --repository-id <id>");
     }
     default:
       throw new Usage(command ? `unknown command ${command}` : "no command");
@@ -326,7 +330,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       io.err(`${stranded.total} unfinished job(s) belong to another processor version and will not be claimed${leased ? ` (${leased} still hold a valid lease: a runner of that version may be working)` : ""}. Cancel them or re-enqueue chosen revisions; see docs/operations.md.`);
     }
     // Stage 7a: a monitored branch discovery cannot follow is said plainly too.
-    type Target = { repository?: unknown; repositoryId?: unknown; source?: unknown; skipped?: unknown; branches?: Array<{ branch?: unknown; state?: unknown; code?: unknown }> };
+    type Target = { server?: unknown; repository?: unknown; repositoryId?: unknown; source?: unknown; skipped?: unknown; branches?: Array<{ branch?: unknown; state?: unknown; code?: unknown }> };
     type Capacity = { notEnrolled?: unknown; overLimit?: unknown; free?: unknown };
     const discovery = (() => { try { return (JSON.parse(text) as { discovery?: { targets?: Target[]; capacity?: Capacity } | null }).discovery ?? null; } catch { return null; } })();
     for (const t of discovery?.targets ?? []) {
@@ -335,7 +339,10 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       if (t.skipped === "over_limit") io.err(`Discovery leaves out the enrolled repository ${which}: configured and enrolled repositories exceed the shared target limit; see docs/discovery.md.`);
       for (const b of t.branches ?? []) {
         if (b.state === "stalled") io.err(`Discovery is stalled on ${which}/${String(b.branch)}: its checkpoint is beyond processing.discovery.historyLimit; see docs/discovery.md.`);
-        else if (b.state === "failed") io.err(`Discovery could not check ${which}/${String(b.branch)} in its last pass (${String(b.code)}); it tries again next pass.`);
+        else if (b.state === "failed" && b.code === "unknown_server" && t.source === "enrollment") {
+          // F106: it still takes a slot; only the administrator's unenroll (by key and id) frees it.
+          io.err(`The enrolled repository ${which} is on a server no longer configured (server key ${String(t.server)}); it still takes a discovery slot: lorehub-admin discovery unenroll ${String(t.server)} --repository-id ${String(t.repositoryId)}.`);
+        } else if (b.state === "failed") io.err(`Discovery could not check ${which}/${String(b.branch)} in its last pass (${String(b.code)}); it tries again next pass.`);
       }
     }
     const notEnrolled = discovery?.capacity?.notEnrolled;

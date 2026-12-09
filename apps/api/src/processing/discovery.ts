@@ -40,8 +40,15 @@
  * - the enrollments that do not fit beside the configured targets (only possible when the
  *   configuration grew, or a configured name now names another repository) are left out, newest
  *   decision first, with a warning each pass and `over_limit` in the status.
- * At start(), repositories created through LoreHub with no enrollment decision yet (before
- * migration 7, or while discovery was off) are decided once: enrolled while there is room.
+ * A configured target's coverage is the id its latest successful listing resolved its name to;
+ * a successful listing that does not list the name exactly once clears it (F103), so an enrolled
+ * repository renamed away from a configured name is counted, and followed, as an enrollment.
+ * Coverage is `resolved` once every configured target's latest listing succeeded.
+ *
+ * Each pass, after the configured targets, repositories created through LoreHub with no
+ * enrollment decision yet (before migration 7, while discovery was off, or deferred because the
+ * coverage was not resolved when there was no room, F104) are decided: enrolled while there is
+ * room, `not_enrolled` only once the coverage is resolved.
  *
  * A failure (Lore unavailable, a timeout, a missing branch) changes no checkpoint: the next pass
  * starts from the same place. Passes never overlap; stop() waits for the running one.
@@ -62,7 +69,8 @@ export interface DiscoveryStore {
   discoveryEnrollment(repository: RepositoryKey): DiscoveryEnrollment | null;
   discoveryEnrollments(filter?: { state?: DiscoveryEnrollment["state"] }): DiscoveryEnrollment[];
   discoveryUsage(capacity: DiscoveryCapacity): DiscoveryUsage;
-  enrollBacklog(capacity: DiscoveryCapacity): DiscoveryEnrollment[];
+  enrollBacklog(capacity: DiscoveryCapacity, allSince?: number): DiscoveryEnrollment[];
+  provisioningIntent(repositoryId: string): { server: string; state: string } | null;
 }
 
 export interface DiscoveryOptions {
@@ -128,8 +136,11 @@ export interface DiscoveryStatus {
   passes: number;
   lastPassStartedAt: number | null;
   lastPassEndedAt: number | null;
-  /** The shared target limit and how it is used (`overLimit`: enrollments the last pass left out). */
-  capacity: DiscoveryUsage & { overLimit: number };
+  /**
+   * The shared target limit and how it is used (`overLimit`: enrollments the last pass left out;
+   * `resolved`: every configured target's coverage is known, so no-room decisions are made).
+   */
+  capacity: DiscoveryUsage & { overLimit: number; resolved: boolean };
   targets: TargetStatus[];
 }
 
@@ -149,7 +160,12 @@ export class Discovery {
   readonly #o: DiscoveryOptions;
   readonly #now: () => number;
   readonly #limit: number;
-  readonly #configured: Map<DiscoveryTarget, { statuses: Map<string, BranchStatus>; repositoryId: string | null }>;
+  /** Per configured target: its branches, the id its name last resolved to (its coverage), and whether its latest listing succeeded. */
+  readonly #configured: Map<DiscoveryTarget, { statuses: Map<string, BranchStatus>; repositoryId: string | null; listed: boolean }>;
+  /** When this Discovery was made: a deferred creation completed since then is enrolled with all its revisions. */
+  readonly #since: number;
+  /** The undecided count last logged (the backlog's deferral is logged when it changes). */
+  #deferredLogged = 0;
   /** Enrolled repositories by enrollmentKey, as of the last pass. */
   #enrolled = new Map<string, Enrolled>();
   #timer: NodeJS.Timeout | null = null;
@@ -163,22 +179,16 @@ export class Discovery {
     this.#o = options;
     this.#now = options.now ?? Date.now;
     this.#limit = options.limit ?? MAX_DISCOVERY_TARGETS;
-    this.#configured = new Map(options.config.targets.map(t => [t, { statuses: new Map(t.branches.map(b => [b, blank(b)])), repositoryId: null }]));
+    this.#configured = new Map(options.config.targets.map(t => [t, { statuses: new Map(t.branches.map(b => [b, blank(b)])), repositoryId: null, listed: false }]));
+    this.#since = this.#now();
   }
 
   /**
-   * Decides the backlog (repositories created through LoreHub with no enrollment decision), then
-   * runs a pass now and one `intervalMs` after each pass ends, until stop().
+   * Runs a pass now and one `intervalMs` after each pass ends, until stop(). Never blocks: the
+   * backlog (repositories created through LoreHub with no enrollment decision) is decided by the
+   * passes, after the configured targets have resolved their coverage.
    */
   start(): void {
-    const decided = this.#o.store.enrollBacklog(this.capacity());
-    if (decided.length > 0) {
-      const left = decided.filter(e => e.state === "not_enrolled");
-      this.#o.log(left.length > 0 ? "warn" : "info", { enrolled: decided.length - left.length, notEnrolled: left.map(e => ({ server: e.server, repositoryId: e.repositoryId, name: e.repositoryName })) },
-        left.length > 0
-          ? "discovery: decided the repositories created through LoreHub before automatic enrollment; some are not enrolled: the shared target limit is reached (lorehub-admin discovery enroll)"
-          : "discovery: enrolled the repositories created through LoreHub before automatic enrollment");
-    }
     this.#schedule(0);
   }
 
@@ -202,11 +212,13 @@ export class Discovery {
    */
   capacity(): DiscoveryCapacity {
     const covered = new Set<string>();
+    let resolved = true;
     for (const [target, state] of this.#configured) {
       const key = this.#o.serverKeyOf(target.server);
       if (key && state.repositoryId) covered.add(enrollmentKey(key, state.repositoryId));
+      if (key && !state.listed) resolved = false;
     }
-    return { limit: this.#limit, configured: this.#o.config.targets.length, covered };
+    return { limit: this.#limit, configured: this.#o.config.targets.length, covered, resolved };
   }
 
   /** Whether a configured target follows this repository (as last resolved). */
@@ -218,7 +230,11 @@ export class Discovery {
   automaticReports(server: string, repositoryId: string): AutomaticReports {
     if (this.followedByConfiguration(server, repositoryId)) return "on";
     const e = this.#o.store.discoveryEnrollment({ server, repositoryId });
-    if (!e) return "unavailable";
+    if (!e) {
+      // Created through LoreHub and not decided yet (deferred, F104): a coming pass decides it.
+      const intent = this.#o.store.provisioningIntent(repositoryId);
+      return intent?.server === server && intent.state === "complete" ? "pending" : "unavailable";
+    }
     if (e.state === "unenrolled") return "turned_off";
     if (e.state === "not_enrolled") return "at_limit";
     return this.#enrolled.get(enrollmentKey(server, repositoryId))?.skipped === "over_limit" ? "at_limit" : "on";
@@ -231,7 +247,7 @@ export class Discovery {
     return {
       intervalMs: c.intervalMs, revisionsPerPass: c.revisionsPerPass, historyLimit: c.historyLimit,
       running: this.#pass !== null, passes: this.#passes, lastPassStartedAt: this.#lastStarted, lastPassEndedAt: this.#lastEnded,
-      capacity: { ...this.#o.store.discoveryUsage(capacity), overLimit: [...this.#enrolled.values()].filter(e => e.skipped === "over_limit").length },
+      capacity: { ...this.#o.store.discoveryUsage(capacity), overLimit: [...this.#enrolled.values()].filter(e => e.skipped === "over_limit").length, resolved: capacity.resolved },
       targets: [
         ...c.targets.map((t): TargetStatus => {
           const state = this.#configured.get(t)!;
@@ -269,12 +285,31 @@ export class Discovery {
       }
     }
     try {
+      if (!this.#stopped) this.#backlog();
       if (!this.#stopped) await this.#enrollments();
     } catch (e) {
       this.#o.log("error", { error: e instanceof Error ? e.message : String(e) }, "discovery: unexpected error in the enrolled repositories");
     }
     this.#passes++;
     this.#lastEnded = this.#now();
+  }
+
+  /** Decides the repositories created through LoreHub that have no enrollment decision (F104: after the configured targets were listed). */
+  #backlog(): void {
+    const capacity = this.capacity();
+    const decided = this.#o.store.enrollBacklog(capacity, this.#since);
+    if (decided.length > 0) {
+      const left = decided.filter(e => e.state === "not_enrolled");
+      this.#o.log(left.length > 0 ? "warn" : "info", { enrolled: decided.length - left.length, notEnrolled: left.map(e => ({ server: e.server, repositoryId: e.repositoryId, name: e.repositoryName })) },
+        left.length > 0
+          ? "discovery: decided repositories created through LoreHub that had no enrollment decision; some are not enrolled: the shared target limit is reached (lorehub-admin discovery enroll)"
+          : "discovery: enrolled repositories created through LoreHub that had no enrollment decision");
+    }
+    const undecided = this.#o.store.discoveryUsage(capacity).undecided;
+    if (undecided > 0 && undecided !== this.#deferredLogged) {
+      this.#o.log("info", { undecided }, "discovery: repositories created through LoreHub wait for an enrollment decision until every configured target has been listed (the shared limit has no room for them without that)");
+    }
+    this.#deferredLogged = undecided;
   }
 
   async #target(target: DiscoveryTarget): Promise<void> {
@@ -289,14 +324,19 @@ export class Discovery {
     let repositoryId: string;
     try {
       const named = (await browser.repositories(target.server)).filter(r => r.name === target.repository);
+      // An authoritative answer: the coverage is what it says from now on (F103: a name that no
+      // longer lists exactly once follows no repository, so it covers none).
+      state.listed = true;
+      state.repositoryId = named.length === 1 ? named[0]!.id : null;
       if (named.length !== 1) {
         fail(named.length === 0 ? "repository_not_found" : "lore_error", statuses.values());
         log("warn", { server: target.server, repository: target.repository, found: named.length }, "discovery: the repository is not listed exactly once");
         return;
       }
       repositoryId = named[0]!.id;
-      state.repositoryId = repositoryId;
     } catch (e) {
+      // Not known now: the last coverage is kept, and no-room decisions wait (F104).
+      state.listed = false;
       fail(this.#codeOf(e, target), statuses.values());
       return;
     }
@@ -353,7 +393,8 @@ export class Discovery {
     const serverId = this.#o.serverIdOf(e.server);
     if (serverId === undefined) {
       fail("unknown_server");
-      this.#o.log("warn", { server: e.server, repositoryId: e.repositoryId }, "discovery: an enrolled repository's server is no longer configured (lorehub-admin discovery unenroll)");
+      this.#o.log("warn", { server: e.server, repositoryId: e.repositoryId },
+        "discovery: an enrolled repository's server is no longer configured; it still takes a slot (lorehub-admin discovery unenroll <server key> --repository-id <id>)");
       return;
     }
     // Unenrolled since this pass read the enrollments: left out from now on.

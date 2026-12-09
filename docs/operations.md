@@ -396,7 +396,11 @@ No LoreHub backup runs by itself: run `backup.sh` from root's or `lorehub`'s sch
 a systemd timer) next to the Lore backup, before every upgrade, and keep a copy off the host.
 
 **Restore** with [scripts/ops/restore.sh](../scripts/ops/restore.sh) `<backup> [state dir]`, as
-`lorehub`, with the API stopped. It runs
+`lorehub`, with the API stopped. A restored job store holds grants and discovery enrollments as
+of the backup: **before starting the API on it, take `discovery` out of the configuration**
+(and keep the tunnel stopped and provisioning off), and follow
+[repository-provisioning.md, Backup and restore](repository-provisioning.md#backup-and-restore)
+before turning them back on. It runs
 [apps/cli/src/lorehub-restore.ts](../apps/cli/src/lorehub-restore.ts), which:
 1. refuses a directory that is not a LoreHub state directory (non-empty without `data/`, or a
    link);

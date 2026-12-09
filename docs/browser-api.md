@@ -137,7 +137,9 @@ parameter may be given once.
 repository's reports automatically ([discovery.md](discovery.md#enrolled-repositories)):
 `on` (enrolled and followed, or followed by a configured target), `at_limit` (not enrolled,
 or enrolled but left out, because the shared limit of 100 is reached), `turned_off` (the
-administrator unenrolled it) or `unavailable` (discovery is off, or it has no decision yet). It
+administrator unenrolled it), `pending` (created through LoreHub; a coming discovery pass
+decides) or `unavailable` (discovery is off, or it is not a repository LoreHub created and has
+no decision). It
 grants nothing and says nothing about who can read the repository.
 
 The Lore calls behind each endpoint are listed in `docs/lore-browser-client.md`.

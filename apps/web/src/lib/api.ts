@@ -113,7 +113,7 @@ function serverSummary(v: unknown): ServerSummary {
 }
 
 const FAILURES = ["name_taken", "invalid_name", "refused", "id_taken", "retries_exhausted"] as const;
-const AUTOMATIC_REPORTS: readonly AutomaticReports[] = ["on", "at_limit", "turned_off", "unavailable"];
+const AUTOMATIC_REPORTS: readonly AutomaticReports[] = ["on", "at_limit", "turned_off", "pending", "unavailable"];
 
 function provisioningSummary(v: unknown): ProvisioningSummary {
   const o = obj(obj(v, "answer").provisioning, "provisioning");

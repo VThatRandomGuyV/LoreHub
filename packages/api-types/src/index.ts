@@ -169,9 +169,11 @@ export interface ProvisioningSummary {
  *   reported automatically.
  * - `at_limit`: not enrolled, because automatic discovery is at its limit; ask the administrator.
  * - `turned_off`: the administrator turned automatic reports off for it.
+ * - `pending`: created through LoreHub and not decided yet: a coming discovery pass decides it
+ *   (the shared limit is counted once every configured repository has been listed).
  * - `unavailable`: automatic discovery is not set up for it (or not on this LoreHub).
  */
-export type AutomaticReports = "on" | "at_limit" | "turned_off" | "unavailable";
+export type AutomaticReports = "on" | "at_limit" | "turned_off" | "pending" | "unavailable";
 
 export interface CreatedRepository { repository: RepositorySummary & { access: "owner" }; automaticReports: AutomaticReports }
 export interface ProvisioningAnswer { provisioning: ProvisioningSummary }

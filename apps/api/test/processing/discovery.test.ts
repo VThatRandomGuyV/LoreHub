@@ -126,7 +126,7 @@ function setup(t: { after(fn: () => void): void }): Setup {
   const s: Setup = {
     repo, repos: [repo], store: new SqliteJobStore({ path, clock }), warnings: [], notified: 0,
     discovery: (over, limit) => new Discovery({
-      config: config(over), browser: fakeLore(s.repos), store: s.store, ...(limit !== undefined && { limit }),
+      config: config(over), browser: fakeLore(s.repos), store: s.store, ...(limit !== undefined && { limit }), now: () => clock.now(),
       serverKeyOf: id => (id === "local" ? SERVER : undefined), serverIdOf: key => (key === SERVER ? "local" : undefined), notifyClaimable: () => { s.notified++; },
       log: (level, _fields, message) => { if (level !== "info") s.warnings.push(message); },
     }),
@@ -142,7 +142,7 @@ function setup(t: { after(fn: () => void): void }): Setup {
       s.repos.push(r);
       return r;
     },
-    reopen: () => { s.store.close(); s.store = new SqliteJobStore({ path, clock: new FakeClock(Date.UTC(2026, 0, 2)) }); },
+    reopen: () => { s.store.close(); clock.advance(86_400_000); s.store = new SqliteJobStore({ path, clock }); },
   };
   t.after(() => { s.store.close(); rmSync(dir, { recursive: true, force: true }); });
   return s;
@@ -310,7 +310,7 @@ describe("enrolled repositories (self-service S3)", () => {
       source: "enrollment", server: "local", repository: "new-game", repositoryId: created.id, skipped: null,
       branches: [{ ...enrolledTarget(d, created.id)!.branches[0]!, branch: "main", state: "current", checkpoint: n4, enqueued: 4 }],
     });
-    assert.deepEqual(d.status().capacity, { limit: 100, configured: 1, enrolled: 1, coveredByConfiguration: 0, free: 98, notEnrolled: 0, unenrolled: 0, overLimit: 0 });
+    assert.deepEqual(d.status().capacity, { limit: 100, configured: 1, enrolled: 1, coveredByConfiguration: 0, free: 98, notEnrolled: 0, unenrolled: 0, undecided: 0, overLimit: 0, resolved: true });
     assert.deepEqual(s.warnings, []);
   });
 
@@ -338,6 +338,88 @@ describe("enrolled repositories (self-service S3)", () => {
     assert.equal(d.automaticReports(SERVER, ID_B), "unavailable");
   });
 
+  test("F103: a configured name that no longer lists its repository stops covering it: the renamed repository is counted and followed as its enrollment, by id, within the limit", async t => {
+    const s = setup(t);
+    s.repo.push("main");
+    const d = s.discovery({ targets: [{ server: "local", repository: "game", branches: ["main"] }] }, 2);
+    await d.runPass(); // the configured name resolves to ID_A
+    assert.equal(s.store.enrollDiscovery({ server: SERVER, repositoryId: ID_A, repositoryName: "game" }, d.capacity()).outcome, "enrolled");
+    await d.runPass();
+    assert.equal(enrolledTarget(d, ID_A)!.skipped, "configured");
+
+    s.repo.name = "game-renamed"; // nothing is listed as "game" any more
+    const [r2] = s.repo.push("main");
+    await d.runPass();
+    const configured = d.status().targets.find(x => x.source === "configuration")!;
+    assert.deepEqual([configured.repositoryId, configured.branches[0]!.code], [null, "repository_not_found"], "no coverage left");
+    assert.deepEqual([enrolledTarget(d, ID_A)!.skipped, enrolledTarget(d, ID_A)!.repository], [null, "game-renamed"]);
+    assert.equal(jobsOf(s.store, ID_A).at(-1)!.key.revision, r2, "followed by its enrollment, from the configured target's checkpoint");
+    assert.equal(d.automaticReports(SERVER, ID_A), "on");
+    const { configured: n, enrolled, coveredByConfiguration, free, overLimit } = d.status().capacity;
+    assert.deepEqual({ n, enrolled, coveredByConfiguration, free, overLimit }, { n: 1, enrolled: 1, coveredByConfiguration: 0, free: 0, overLimit: 0 });
+
+    // Another repository made under the configured name: the configured target covers it, not ID_A.
+    const other = new FakeRepo();
+    Object.assign(other, { id: ID_B, name: "game" });
+    s.repos.push(other);
+    other.push("main");
+    await d.runPass();
+    assert.deepEqual([d.followedByConfiguration(SERVER, ID_B), d.followedByConfiguration(SERVER, ID_A), enrolledTarget(d, ID_A)!.skipped], [true, false, null]);
+  });
+
+  test("F104: at a restart, an undecided repository waits for the configured targets' coverage instead of being refused for a slot it would not take", async t => {
+    const s = setup(t);
+    s.repo.push("main");
+    const first = s.discovery({ targets: [{ server: "local", repository: "game", branches: ["main"] }] }, 2);
+    await first.runPass();
+    assert.equal(s.store.enrollDiscovery({ server: SERVER, repositoryId: ID_A, repositoryName: "game" }, first.capacity()).outcome, "enrolled", "a duplicate of the configured target");
+    const b = s.created("b", null); // created while discovery was off: no decision
+    const [, b2] = b.push("main", 2);
+
+    s.reopen();
+    const d = s.discovery({ targets: [{ server: "local", repository: "game", branches: ["main"] }] }, 2);
+    assert.equal(d.capacity().resolved, false, "the configured target is not listed yet");
+    // A creation completing now, before the first pass: no room unless ID_A is credited, so it waits.
+    const c = s.created("c", d);
+    assert.equal(s.store.discoveryEnrollment({ server: SERVER, repositoryId: c.id }), null, "deferred, not not_enrolled");
+    assert.equal(d.automaticReports(SERVER, c.id), "pending");
+    const [c1, c2] = c.push("main", 2);
+    t.after(() => d.stop());
+    d.start(); // decides nothing itself
+    assert.equal(s.store.discoveryEnrollment({ server: SERVER, repositoryId: b.id }), null);
+    await d.runPass();
+
+    // Coverage known: ID_A takes no slot, so b (older) gets the free one; c is then truly at the limit.
+    const state = (id: string) => { const e = s.store.discoveryEnrollment({ server: SERVER, repositoryId: id })!; return [e.state, e.decidedBy, e.firstSight]; };
+    assert.deepEqual([state(b.id), state(c.id)], [["enrolled", "backlog", "head"], ["not_enrolled", "backlog", "all"]]);
+    assert.deepEqual(jobsOf(s.store, b.id).map(j => j.key.revision), [b2]);
+    assert.deepEqual(d.status().capacity.resolved, true);
+    // Room again (the administrator unenrolls b): c is enrolled by the administrator, never automatically.
+    s.store.unenrollDiscovery({ server: SERVER, repositoryId: b.id });
+    await d.runPass();
+    assert.equal(s.store.discoveryEnrollment({ server: SERVER, repositoryId: c.id })!.state, "not_enrolled");
+    assert.equal(s.store.enrollDiscovery({ server: SERVER, repositoryId: c.id, repositoryName: "c" }, d.capacity()).outcome, "enrolled");
+    void c1; void c2;
+  });
+
+  test("F104: a creation deferred while the coverage was unknown is enrolled by the next pass with all its revisions", async t => {
+    const s = setup(t);
+    s.repo.push("main");
+    const first = s.discovery({ targets: [{ server: "local", repository: "game", branches: ["main"] }] }, 2);
+    await first.runPass();
+    assert.equal(s.store.enrollDiscovery({ server: SERVER, repositoryId: ID_A, repositoryName: "game" }, first.capacity()).outcome, "enrolled");
+    s.reopen();
+    const d = s.discovery({ targets: [{ server: "local", repository: "game", branches: ["main"] }] }, 2);
+    const c = s.created("c", d);
+    assert.equal(s.store.discoveryEnrollment({ server: SERVER, repositoryId: c.id }), null);
+    const revs = c.push("main", 3);
+    await d.runPass();
+    const e = s.store.discoveryEnrollment({ server: SERVER, repositoryId: c.id })!;
+    assert.deepEqual([e.state, e.decidedBy, e.firstSight], ["enrolled", "backlog", "all"]);
+    assert.deepEqual(jobsOf(s.store, c.id).map(j => j.key.revision), revs, "created empty while discovery ran: every revision");
+    assert.equal(d.automaticReports(SERVER, c.id), "on");
+  });
+
   test("a configured target and an enrollment of one repository count once, and the configured branches win; at the limit a new repository is created but not enrolled", async t => {
     const s = setup(t);
     s.repo.push("main");
@@ -352,7 +434,7 @@ describe("enrolled repositories (self-service S3)", () => {
     await d.runPass();
     assert.deepEqual(jobsOf(s.store, ID_A).map(j => j.key.revision), [dev], "only the configured branch dev; the enrollment's default branch main is not followed");
     assert.equal(enrolledTarget(d, ID_A)!.skipped, "configured");
-    assert.deepEqual(d.status().capacity, { limit: 2, configured: 1, enrolled: 1, coveredByConfiguration: 1, free: 0, notEnrolled: 1, unenrolled: 0, overLimit: 0 });
+    assert.deepEqual(d.status().capacity, { limit: 2, configured: 1, enrolled: 1, coveredByConfiguration: 1, free: 0, notEnrolled: 1, unenrolled: 0, undecided: 0, overLimit: 0, resolved: true });
   });
 
   test("never more than the limit: enrollments that no longer fit beside the configured targets are left out, newest first, with a warning", async t => {
@@ -396,18 +478,18 @@ describe("enrolled repositories (self-service S3)", () => {
     assert.deepEqual(jobsOf(s.store, a.id).map(j => j.key.revision), [r1, r2]);
   });
 
-  test("repositories created while discovery was off (or before migration 7) are enrolled when it starts, head only on first sight", async t => {
+  test("repositories created while discovery was off (or before migration 7) are enrolled by its first pass, head only on first sight", async t => {
     const s = setup(t);
     const a = s.created("a", null);
     const [, a2] = a.push("main", 2);
     assert.equal(s.store.discoveryEnrollment({ server: SERVER, repositoryId: a.id }), null);
     const d = s.discovery({ targets: [] });
-    assert.equal(d.automaticReports(SERVER, a.id), "unavailable");
+    assert.equal(d.automaticReports(SERVER, a.id), "pending", "created through LoreHub, not decided yet");
     t.after(() => d.stop());
     d.start();
+    await d.runPass();
     assert.deepEqual({ ...s.store.discoveryEnrollment({ server: SERVER, repositoryId: a.id }), decidedAt: 0 },
       { server: SERVER, repositoryId: a.id, repositoryName: "a", state: "enrolled", decidedBy: "backlog", firstSight: "head", decidedAt: 0 });
-    await d.runPass();
     assert.deepEqual(jobsOf(s.store, a.id).map(j => j.key.revision), [a2], "pushes from before its enrollment: head only, as for a configured target");
   });
 });

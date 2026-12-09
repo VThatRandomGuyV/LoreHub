@@ -423,6 +423,9 @@ export class Provisioner {
         if (enrollment?.state === "not_enrolled") {
           this.#o.log("warn", { repositoryId: intent.repositoryId, server: intent.server, name: byId.name },
             "provisioning: the repository is not enrolled in automatic discovery: the shared target limit is reached (its owner is told; lorehub-admin discovery enroll)");
+        } else if (enrollment === null && this.#o.discovery?.()) {
+          this.#o.log("info", { repositoryId: intent.repositoryId, server: intent.server, name: byId.name },
+            "provisioning: the repository's discovery enrollment waits for the next pass (not every configured target has been listed yet)");
         }
       }
       return true;

@@ -218,18 +218,23 @@ other identity to tell the two apart, and this stage adds none.
 
 **Operational rules** (required wherever provisioning or grants are used):
 
-1. **Revoke before deleting.** Before a repository is deleted with Lore's tools, revoke every
-   LoreHub grant on its id and turn its community mark off:
+1. **Revoke and unenroll before deleting.** Before a repository is deleted with Lore's tools,
+   revoke every LoreHub grant on its id, turn its community mark off, and unenroll it from
+   discovery:
    ```sh
    lorehub-admin access list                                   # the grants on the repository's id
    lorehub-admin access revoke <server> --repository-id <id> --subject <sub> [--orphan]   # each one; --orphan for the last owner
    lorehub-admin access community <server> --repository-id <id> off
+   lorehub-admin discovery unenroll <server> --repository-id <id>
    ```
    Check that `access list` shows no grant on the id and doesn't list it as a community
-   repository. With discovery on, also unenroll it
-   (`lorehub-admin discovery unenroll <server> --repository-id <id>`); an enrollment left on a
-   deleted id would follow a later repository created with that id. Only then delete it in Lore. Community visibility is independent of grants:
-   revoking every grant leaves a community mark in force, so both steps are required.
+   repository, and that `discovery list` shows it `unenrolled`. Only then delete it in Lore.
+   Community visibility is independent of grants: revoking every grant leaves a community mark
+   in force, so both steps are required. **Unenroll whether discovery is on or off** (the
+   command works either way and calls no Lore server): the decision is kept in the job store. An
+   enrollment left on a deleted id would follow a later repository created with that id, and a
+   repository created through LoreHub with no decision yet would be decided by the next
+   discovery pass.
 2. **Never reuse a repository id.** Nobody creates a Lore repository with an explicit id, by any
    tool, outside LoreHub. Above all, nobody uses the id of a repository that exists or existed.
    Lore's CLI chooses a random id when none is given. LoreHub draws ids that no intent, grant
@@ -237,23 +242,28 @@ other identity to tell the two apart, and this stage adds none.
 3. **`access stale` is a check after the fact, not a substitute for rule 1.** It lists grants
    and community marks whose id the server no longer lists. Once an id has been reused, the new
    repository lists it, so its stale grants look current. **`access stale` can't find stale
-   grants on a reused id**, and nothing in LoreHub can.
+   grants, community marks or discovery enrollments on a reused id**, and nothing in LoreHub
+   can.
 
 A repository deleted and made again under its old name gets a new id and no grants, as before.
-If an id was reused despite rule 2, revoke every grant on it by hand **and turn its community
-mark off** (`access community <server> --repository-id <id> off`). Then grant again, and mark
-it community again, only deliberately for the new repository.
+If an id was reused despite rule 2, revoke every grant on it by hand, **turn its community
+mark off** (`access community <server> --repository-id <id> off`) and **unenroll it**
+(`discovery unenroll <server> --repository-id <id>`). Then grant, mark it community and enroll
+it again only deliberately for the new repository.
 
 ## Backup and restore
 
-A restored job store holds the authorization **as of the backup**. Revocations, demotions,
-transfers, creator denials and community changes made after it are undone. Grants survive on
-repositories deleted since, whose ids may have been reused. Pending intents may be older than
-what the server now has. **Browser access stays off until authorization is reconciled.**
+A restored job store holds the authorization and the discovery decisions **as of the backup**.
+Revocations, demotions, transfers, creator denials, community changes, enrollments and
+unenrollments made after it are undone. Grants and enrollments survive on repositories deleted
+since, whose ids may have been reused. Pending intents may be older than what the server now
+has. **Browser access stays off until authorization is reconciled, and discovery stays off
+until its decisions are.**
 
 1. **Before starting the restored API:** keep the tunnel stopped (`systemctl stop cloudflared`),
    so nobody can reach the browser listener. Remove the servers from `provisioning` (or the
-   whole section).
+   whole section). **Remove `discovery` from the `processing` section**, so no pass follows a
+   restored enrollment or decides the backlog before step 3. Keep a copy to put back in step 4.
 2. Start the API. The admin listener is on loopback and works without the tunnel.
 3. **Reconcile authorization:**
    - Re-apply every access change made after the backup, from the API's log (grant changes are
@@ -262,10 +272,6 @@ what the server now has. **Browser access stays off until authorization is recon
      `access creators list`.
    - Run `access stale <server>` on each server, and revoke what it lists. Unenroll the
      discovery enrollments it lists.
-   - Re-apply every discovery enroll and unenroll made after the backup
-     (`discovery list` to check). Enrollment grants no access, so this is not an authorization
-     step, but a restored enrollment on a reused id would make reports for the wrong
-     repository. Unenroll every repository deleted since the backup.
    - For every repository deleted since the backup, revoke the grants on its id **and turn
      its community mark off**, even if `access stale` doesn't list it: the id may have been
      reused. Community visibility is independent of grants, so revoking grants alone leaves
@@ -279,14 +285,40 @@ what the server now has. **Browser access stays off until authorization is recon
      repositories were deleted since), keep the tunnel stopped. Browser access stays disabled
      until every grant and community mark has been verified by hand against who should have
      access.
-4. **Only then** start the tunnel again, and enable provisioning. Intents still pending
-   continue.
+   - **Reconcile discovery decisions** (discovery is still off; these commands call no Lore
+     server). Enrollment grants no access, but a restored enrollment on a deleted or reused id
+     would make reports for the wrong repository.
+     - For every repository deleted since the backup, run
+       `discovery unenroll <server> --repository-id <id>`, even if `access stale` doesn't list
+       it. This also stops the backlog from deciding a repository created through LoreHub that
+       has no decision.
+     - Re-apply every unenrollment made after the backup, from the API's log ("unenrolled a
+       repository from automatic discovery", by server key and id) or your own records.
+     - An enrollment on a server no longer configured: `discovery unenroll <server key>
+       --repository-id <id>`, with the key `discovery list` shows.
+     - Check with `discovery list`. Note the enrollments made after the backup ("enrolled a
+       repository in automatic discovery" in the log): they are replayed in step 4.
+     - If you can't tell which repositories were deleted since the backup, unenroll every
+       repository you are unsure of and enroll them again in step 4 once checked.
+4. **Resume discovery:** put `discovery` back and restart the API. Its passes decide the
+   repositories with no decision (oldest first, within the limit) and never change an
+   `unenrolled` one. Replay the enrollments noted in step 3 with
+   `discovery enroll <server> --repository-id <id>`, which needs discovery on and a listed id.
+   Check `discovery list` and `lorehub-admin status`.
+5. **Only then** start the tunnel again, and enable provisioning. Intents still pending
+   continue. (Steps 4 and 5 are independent: resume discovery when its decisions are
+   reconciled, the tunnel when authorization is.)
 
 An intent restored with no create counted, whose id Lore now lists, fails `id_taken`. Its
 repository is then unassigned; grant ownership by hand after checking where it came from.
 LoreHub never takes ownership of a repository it has no record of asking for. A restored
 intent *with* a counted create is completed by a listed id (see
 [What a counted create proves](#what-a-counted-create-proves)). Step 3 is where you check it.
+
+This procedure is covered by
+[apps/api/test/discovery-enrollment.test.ts](../apps/api/test/discovery-enrollment.test.ts):
+an unenrollment made with discovery off holds when it resumes (backlog and passes), an
+enrollment on a removed server is unenrolled by its key, and the decisions survive a restart.
 
 ## Verification
 

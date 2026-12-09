@@ -533,11 +533,19 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     followedByConfiguration: discovery?.followedByConfiguration(e.server, e.repositoryId) ?? false,
   });
   const usage = () => (discovery ? processing.jobs.discoveryUsage(discovery.capacity()) : null);
-  /** `{ server, repositoryId }`: a configured server id and a repository id (32 hex). */
-  const enrollmentTarget = (b: Record<string, unknown>) => {
+  /**
+   * `{ server, repositoryId }`: a configured server id and a repository id (32 hex). With
+   * `storedKey` (unenroll, F106), `server` may instead be the server key of an existing
+   * enrollment of exactly that id, for a server no longer configured: no Lore call, no name.
+   */
+  const enrollmentTarget = (b: Record<string, unknown>, storedKey = false) => {
     if (typeof b.server !== "string") throw new AdminError(400, "bad_request", "server must be a configured server id");
     if (typeof b.repositoryId !== "string" || !REPOSITORY_ID.test(b.repositoryId)) throw new AdminError(400, "bad_request", "repositoryId must be 32 hex");
     if (b.repository !== undefined) throw new AdminError(400, "bad_request", "name the repository by repositoryId: enrollments follow ids, never names");
+    if (storedKey && processing.serverKeyOf(b.server) === undefined && SERVER_KEY.test(b.server)
+      && processing.jobs.discoveryEnrollment({ server: b.server, repositoryId: b.repositoryId }) !== null) {
+      return Promise.resolve({ server: b.server, repositoryId: b.repositoryId, repositoryName: null });
+    }
     return repositoryOf(b, false); // checks the server; no Lore call
   };
 
@@ -560,14 +568,15 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     const result = processing.jobs.enrollDiscovery({ server: repository.server, repositoryId: repository.repositoryId, repositoryName: repository.repositoryName! }, capacity);
     if (result.outcome === "full") {
       const u = processing.jobs.discoveryUsage(capacity);
-      throw new AdminError(409, "discovery_full", `the discovery target limit is reached (${u.configured} configured + ${u.enrolled} enrolled of ${u.limit}); unenroll a repository or configure fewer targets first`);
+      const unresolved = capacity.resolved ? "" : "; not every configured target has been listed yet, so repositories they follow may not be credited: try again after the next pass";
+      throw new AdminError(409, "discovery_full", `the discovery target limit is reached (${u.configured} configured + ${u.enrolled} enrolled of ${u.limit})${unresolved}; unenroll a repository or configure fewer targets first`);
     }
     req.log.info({ server: target.server, repositoryId: repository.repositoryId, outcome: result.outcome }, "enrolled a repository in automatic discovery");
     return reply.code(result.outcome === "enrolled" ? 201 : 200).send({ enrollment: enrollmentView(result.enrollment!), changed: result.outcome === "enrolled", capacity: usage() });
   });
 
   app.post("/admin/v1/discovery/unenroll", async (req, reply) => {
-    const target = await enrollmentTarget(body(req));
+    const target = await enrollmentTarget(body(req), true);
     const name = processing.jobs.provisioningIntent(target.repositoryId)?.listedName ?? null;
     const result = processing.jobs.unenrollDiscovery({ server: target.server, repositoryId: target.repositoryId, repositoryName: name });
     req.log.info({ server: target.server, repositoryId: target.repositoryId, changed: result.changed }, "unenrolled a repository from automatic discovery");
