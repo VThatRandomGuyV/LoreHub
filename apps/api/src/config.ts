@@ -10,6 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { DEFAULT_PROVISIONING_LIMITS, type ProvisioningLimits } from "@lorehub/jobs-sqlite";
 import type { BrowseLimits, ServerTarget } from "@lorehub/lore-client";
 import { checkTokenServers } from "@lorehub/lore-client/credentials";
 import { MIN_REPORT_LIMITS, REPORT_LIMITS, type ReportLimits } from "./reports.ts";
@@ -50,7 +51,27 @@ export interface ApiConfig {
   loreAccessTokenFile: string | null;
   /** Who may use the browser listener (item 4, D031; docs/access-control.md). Required: no default. */
   auth: AuthConfig;
+  /**
+   * Repository creation through LoreHub (self-service S2; docs/repository-provisioning.md). Null
+   * (the key absent): creation is off everywhere. A server not listed: off there.
+   */
+  provisioning: ProvisioningConfig | null;
 }
+
+/**
+ * The servers LoreHub may create repositories on, each with its own Lore token (a separate
+ * subject with `read` only: SS-3), used for nothing but the create call; and the limits.
+ * Needs cloudflare-access mode with `auth.publicOrigin` (creation is a state-changing request;
+ * SS-12: never in development mode).
+ */
+export interface ProvisioningConfig {
+  /** Configured server id to its provisioning token file (absolute). */
+  servers: ReadonlyMap<string, { loreAccessTokenFile: string }>;
+  limits: ProvisioningLimits;
+}
+
+/** The highest value a provisioning limit may be configured to. */
+export const MAX_PROVISIONING_LIMIT = 10_000;
 
 /**
  * `cloudflare-access`: Cloudflare Access application tokens, verified against the team's keys;
@@ -162,7 +183,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile", "auth"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile", "auth", "provisioning"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -227,6 +248,8 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   }
 
   const auth = parseAuth(field(json, "auth", ""), processing !== null);
+  const provisioning = parseProvisioning(field(json, "provisioning", ""), baseDir, servers, auth,
+    tokenFile === undefined ? null : resolve(baseDir, tokenFile as string));
 
   return {
     listen: { host: host as ApiConfig["listen"]["host"], port: port as number },
@@ -239,7 +262,46 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     processing,
     loreAccessTokenFile: tokenFile === undefined ? null : resolve(baseDir, tokenFile as string),
     auth,
+    provisioning,
   };
+}
+
+function parseProvisioning(value: unknown, baseDir: string, servers: ConfiguredServer[], auth: AuthConfig, browsingTokenFile: string | null): ProvisioningConfig | null {
+  if (value === undefined) return null;
+  const where = "provisioning";
+  if (!isObject(value)) throw new ConfigError(`${where} must be an object`);
+  onlyKeys(value, ["servers", "limits"], where);
+  if (auth.mode !== "cloudflare-access") throw new ConfigError(`${where} needs auth.mode cloudflare-access: repositories are created for signed-in people only, never in development mode`);
+  if (auth.publicOrigin === undefined) throw new ConfigError(`${where} needs auth.publicOrigin: creating a repository is a state-changing request, refused without it`);
+  const list = field(value, "servers", `${where}.`);
+  if (!isObject(list) || Object.keys(list).length === 0) throw new ConfigError(`${where}.servers must map at least one configured server id to { "loreAccessTokenFile": ... }`);
+  const enabled = new Map<string, { loreAccessTokenFile: string }>();
+  for (const [id, entry] of Object.entries(list)) {
+    const at = `${where}.servers.${id}`;
+    if (!servers.some(s => s.id === id)) throw new ConfigError(`${at}: not a configured server id`);
+    if (!isObject(entry)) throw new ConfigError(`${at} must be an object`);
+    onlyKeys(entry, ["loreAccessTokenFile"], at);
+    const file = field(entry, "loreAccessTokenFile", `${at}.`);
+    if (typeof file !== "string" || file.trim() === "") throw new ConfigError(`${at}.loreAccessTokenFile must be the path of that server's provisioning token file`);
+    const path = resolve(baseDir, file);
+    if (path === browsingTokenFile) throw new ConfigError(`${at}.loreAccessTokenFile must not be loreAccessTokenFile: the provisioning token is a separate credential (docs/repository-provisioning.md)`);
+    try {
+      checkTokenServers([servers.find(s => s.id === id)!.url], `${at}.loreAccessTokenFile`);
+    } catch (e) {
+      throw new ConfigError((e as Error).message);
+    }
+    enabled.set(id, { loreAccessTokenFile: path });
+  }
+  const limitsValue = field(value, "limits", `${where}.`) ?? {};
+  if (!isObject(limitsValue)) throw new ConfigError(`${where}.limits must be an object`);
+  onlyKeys(limitsValue, Object.keys(DEFAULT_PROVISIONING_LIMITS), `${where}.limits`);
+  const limits: ProvisioningLimits = { ...DEFAULT_PROVISIONING_LIMITS };
+  for (const key of Object.keys(limitsValue) as (keyof ProvisioningLimits)[]) {
+    const v = field(limitsValue, key, `${where}.limits.`);
+    if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > MAX_PROVISIONING_LIMIT) throw new ConfigError(`${where}.limits.${key} must be an integer from 1 to ${MAX_PROVISIONING_LIMIT}`);
+    limits[key] = v as number;
+  }
+  return { servers: enabled, limits };
 }
 
 function parseAuth(value: unknown, hasProcessing: boolean): AuthConfig {

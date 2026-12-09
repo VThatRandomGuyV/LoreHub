@@ -39,6 +39,10 @@ export class LoreCallError extends Error {
 export const LoreErrorCodes = {
   /** Invalid arguments. Also what revisionTreeResolvePath returns for a path that does not exist. */
   INVALID_ARGUMENTS: 3,
+  /** Not authenticated: no token, or one the server does not accept (seen with Lore 0.15.0). */
+  UNAUTHENTICATED: 16,
+  /** Not authorized: the token lacks the action (seen with Lore 0.15.0). */
+  NOT_AUTHORIZED: 17,
   /** The server could not be reached (connection refused, unknown host). */
   DISCONNECTED: 28,
   /** Not found: an unknown revision hash, or an unknown repository name when cloning. */
@@ -216,6 +220,32 @@ const auth = (globals: LoreGlobalArgs): LoreGlobalArgs => (accessToken === null 
 export async function listRepositories(url: string, workingDirectory: string, guard?: () => void): Promise<RepositoryListing[]> {
   const events = await call("repository list", () => lore.repositoryList(auth({ workingDirectory }), { url }), guard);
   return ofTag(events, LoreEventTag.REPOSITORY_LIST_ENTRY).map(({ data: d }) => ({ id: String(d.id), name: d.name }));
+}
+
+/** What `createRepository` asks Lore for: LoreHub chooses the id, so a retry with the same id and name is idempotent in Lore. */
+export interface RepositorySpec { id: string; name: string; description: string }
+
+/**
+ * `lore_repository_create` (self-service S2, docs/repository-provisioning.md): creates repository
+ * `spec.name` with id `spec.id` on server `url` (canonical, `lore://host:port`), with `token`
+ * for this call only. The process-wide browsing token (useLoreAccessToken) is never sent here,
+ * and `token` is never set for any other call. The SDK also makes a local instance in
+ * `directory` (an empty directory, its own store), which the caller removes. A failure's
+ * detail is redacted of `token` as well as of the process token. The answer's id and name are
+ * Lore's own; the caller confirms the outcome by listing, never by this answer alone.
+ */
+export async function createRepository(url: string, directory: string, spec: RepositorySpec, token: string): Promise<RepositoryListing> {
+  try {
+    const events = await call("repository create", () => lore.repositoryCreate({ repositoryPath: directory, workingDirectory: directory, accessToken: token }, {
+      repositoryUrl: `${url}/${spec.name}`, id: spec.id, description: spec.description, useSharedStore: LoreSharedStoreMode.DISABLED,
+    }));
+    const [e] = ofTag(events, LoreEventTag.REPOSITORY_CREATE);
+    if (!e) throw new LoreCallError("repository create", -1, "no repository create event");
+    return { id: String(e.data.id), name: e.data.name };
+  } catch (e) {
+    if (e instanceof LoreCallError) throw new LoreCallError(e.operation, e.code, redactSecret(e.detail, token));
+    throw e;
+  }
 }
 
 export interface CloneOptions {

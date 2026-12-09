@@ -4,6 +4,7 @@
  *
  * Routes (docs/design/repository-browser.md, section 6):
  *   /                                    servers and repositories
+ *   /new?server=                         create a repository (self-service S2; servers where the person may create)
  *   /:server/:repo?branch=&path=         files of a branch, resolved (/resolve) to its current head on every visit
  *   /:server/:repo/tree/:rev?path=       files pinned to a revision (added in step 4 so folder links stay pinned)
  *   /:server/:repo/blob/:rev?path=       one file
@@ -22,6 +23,7 @@ import { CollaboratorsPage } from "./pages/Collaborators.tsx";
 import { FilesAtBranch, FilesAtRevision } from "./pages/Files.tsx";
 import { HistoryAtBranch, HistoryPage } from "./pages/History.tsx";
 import { Home } from "./pages/Home.tsx";
+import { NewRepositoryPage } from "./pages/NewRepository.tsx";
 import { RevisionPage } from "./pages/Revision.tsx";
 
 function NotFound() {
@@ -38,6 +40,7 @@ export function AppRoutes() {
     <Layout>
       <Routes>
         <Route path="/" element={<Home />} />
+        <Route path="/new" element={<NewRepositoryPage />} />
         <Route path="/:server/:repo" element={<RepoGuard />}>
           <Route index element={<FilesAtBranch />} />
           <Route path="tree/:rev" element={<FilesAtRevision />} />

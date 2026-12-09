@@ -23,7 +23,28 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
     processing: null,
     loreAccessTokenFile: null,
     auth: { mode: "development" },
+    provisioning: null,
   });
+});
+
+test("S2: provisioning lists configured servers, each with its own token file, and needs sign-in with a public origin", () => {
+  const cf = { mode: "cloudflare-access", teamDomain: "https://team.cloudflareaccess.com", audience: "aud", publicOrigin: "https://lorehub.example.com" };
+  const base1 = { ...minimal, auth: cf, processing: {}, loreAccessTokenFile: "lore.token" };
+  const parsed = parseConfig({ ...base1, provisioning: { servers: { local: { loreAccessTokenFile: "provisioner.token" } }, limits: { pendingPerPrincipal: 3 } } }, base).provisioning!;
+  assert.deepEqual([...parsed.servers], [["local", { loreAccessTokenFile: join(base, "provisioner.token") }]]);
+  assert.deepEqual([parsed.limits.pendingPerPrincipal, parsed.limits.ownedPerPrincipal], [3, 10]);
+  for (const [what, config, message] of [
+    ["development mode (SS-12)", { ...minimal, provisioning: { servers: { local: { loreAccessTokenFile: "p" } } } }, /cloudflare-access/],
+    ["no public origin", { ...base1, auth: { ...cf, publicOrigin: undefined }, provisioning: { servers: { local: { loreAccessTokenFile: "p" } } } }, /publicOrigin/],
+    ["an unknown server", { ...base1, provisioning: { servers: { other: { loreAccessTokenFile: "p" } } } }, /not a configured server/],
+    ["the browsing token reused", { ...base1, provisioning: { servers: { local: { loreAccessTokenFile: "lore.token" } } } }, /separate credential/],
+    ["no server", { ...base1, provisioning: { servers: {} } }, /at least one/],
+    ["an unknown limit", { ...base1, provisioning: { servers: { local: { loreAccessTokenFile: "p" } }, limits: { perDay: 1 } } }, /unknown key/],
+    ["a zero limit", { ...base1, provisioning: { servers: { local: { loreAccessTokenFile: "p" } }, limits: { perServer: 0 } } }, /from 1/],
+  ] as const) assert.throws(() => parseConfig(JSON.parse(JSON.stringify(config)), base), (e: Error) => e instanceof ConfigError && message.test(e.message), what);
+  const { loreAccessTokenFile: _, ...noBrowsingToken } = base1;
+  assert.throws(() => parseConfig({ ...noBrowsingToken, servers: [{ id: "lan", url: "lore://192.0.2.10:41337" }],
+    provisioning: { servers: { lan: { loreAccessTokenFile: "p" } } } }, base), /TLS\) or to a loopback/, "the token is sent only over TLS or loopback");
 });
 
 test("operational readiness: a Lore access token file is resolved against the file's directory, and only with loopback servers", () => {

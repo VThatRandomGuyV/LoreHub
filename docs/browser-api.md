@@ -106,15 +106,20 @@ graceful path (`startApi().stop()`) is covered by tests.
 
 ## Endpoints
 
-All under `/api`, read only. `rev` and `cursor` are full 64-character
+All under `/api`, read only except the collaborator routes (S1) and repository creation (S2),
+which take LoreHub's same-origin marks. `rev` and `cursor` are full 64-character
 lower-case hashes. Branch names and paths go in query parameters. Each
 parameter may be given once.
 
 | Endpoint | Response (`@lorehub/api-types`) |
 |---|---|
 | `GET /health` | `Health`: `{ ok: true }`; in development mode also Lore operations running, queued, and timed out but still running (with sign-in these are on the admin status only, F079) |
-| `GET /servers` | `ServerSummary[]` |
-| `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name; with sign-in each has `access`: `owner`, `read` or `community` (S1) |
+| `GET /me` | `Me`: the principal and, since S2, `capabilities.createRepositoryOn` (the server ids where they may create) |
+| `GET /servers` | `ServerSummary[]`; with sign-in, the servers they can read or create on, the latter with `canCreate: true` (S2) |
+| `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name; with sign-in each has `access`: `owner`, `read` or `community` (S1). A server they may only create on: `[]`, with no Lore call |
+| `POST /servers/{server}/repositories` | body `{ name, description? }`: creates a repository they own (S2; cloudflare-access mode, [repository-provisioning.md](repository-provisioning.md)). 201 `CreatedRepository`, or 202 `ProvisioningAnswer` while it is still being created |
+| `GET /provisioning` | `ProvisioningList`: their own creation requests, newest 20 (S2) |
+| `GET /provisioning/{id}` | `ProvisioningAnswer`: one of their own; anyone else's is 404 `not_found` (S2) |
 | `GET /servers/{server}/repositories/{id}/collaborators` | `CollaboratorList`, for an owner of repository id `{id}` only (S1; cloudflare-access mode) |
 | `PUT /servers/{server}/repositories/{id}/collaborators` | body `{ email }` or `{ subject, issuer? }`: adds a read grant; `CollaboratorChange`, 201 or 200 |
 | `DELETE /servers/{server}/repositories/{id}/collaborators` | body `{ subject, issuer? }`: removes a read grant; `CollaboratorChange` |
@@ -171,11 +176,12 @@ repository.
 
 | HTTP | Code |
 |---|---|
-| 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request |
+| 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request. `invalid_name`: a repository name LoreHub or Lore refuses (S2) |
 | 401 | `unauthenticated`: no valid Access token (cloudflare-access mode) |
-| 403 | `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured) |
+| 403 | `forbidden`: may not create repositories on this server (S2); `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured) |
 | 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found`, `principal_not_found` (nobody has signed in with that identity), `grant_not_found` |
-| 409 | `not_a_directory`, `not_a_file`, `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner) |
+| 409 | `not_a_directory`, `not_a_file`, `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner), `name_taken` (the server has a repository with this name), `provisioning_pending` (a request for this name is in progress) |
+| 429 | `quota_exceeded`: a creation limit (S2); the hourly rate with `Retry-After` |
 | 413 | `too_large` (folder entries or file size over the limits) |
 | 500 | `internal_error`: a bug, logged with details |
 | 502 | `lore_unavailable` (Lore code 28), `lore_error` (any other Lore failure) |

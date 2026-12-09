@@ -17,15 +17,24 @@
  * `to` an owner and, with `from`, removes `from`'s ownership in the same transaction; unassigned
  * lists a server's repositories without an owner. Each change is one job store transaction on
  * the repository id the request resolved.
+ *
+ * Creation (self-service S2; docs/repository-provisioning.md): `access/creators` lists, allows and
+ * denies who may create repositories on a server (denying keeps already-admitted intents pending
+ * and lists them); `provisioning` lists the creation intents, retries a pending one of an enabled
+ * server (409 provisioning_not_pending, provisioning_disabled) and abandons a pending one without
+ * an attempt in flight (409 provisioning_active). `access/stale` lists grants and community marks
+ * on repository ids a fresh listing no longer shows (deleted, or not yet listed): Lore 0.15.0 lets
+ * a deleted id be created again, so such a grant would apply to whatever is created under it.
  */
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { JOB_STATES, InvalidTransitionError, UnknownJobError, isJobState, type Job, type JobKey, type StoreEvent } from "@lorehub/jobs";
-import { GRANT_ROLES, GrantError, RUNNER_NAME, RunnerExistsError, type GrantRole } from "@lorehub/jobs-sqlite";
+import { GRANT_ROLES, GrantError, PROVISIONING_STATES, RUNNER_NAME, RunnerExistsError, type GrantRole, type ProvisioningIntent, type ProvisioningState } from "@lorehub/jobs-sqlite";
 import { BrowseError } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION } from "@lorehub/report-store";
 import type { Access } from "../access.ts";
+import { ProvisioningRefused, type Provisioner } from "../provisioning.ts";
 import type { RepositoryBrowser } from "../server.ts";
 import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
 import { jobView, replyOf, type Processing } from "./processing.ts";
@@ -55,6 +64,8 @@ export interface AdminListenerOptions {
   discovery?: (() => DiscoveryStatus | null) | null;
   /** Item 4: the browser listener's access mode, for the access endpoints (issuer default, community). */
   access?: Pick<Access, "mode" | "issuer" | "community"> | null;
+  /** Self-service S2: repository creation (its intents, retry and abandon). */
+  provisioner?: Provisioner | null;
 }
 
 /**
@@ -119,6 +130,10 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     if (error instanceof GrantError) return refuse(reply, error.code === "grant_not_found" || error.code === "principal_not_found" ? 404 : 409, error.code, error.message);
     if (error instanceof BrowseError) return refuse(reply, BROWSE_STATUS[error.code] ?? 502, error.code, error.message);
     if (error instanceof InvalidTransitionError) return refuse(reply, 409, "invalid_transition", error.message);
+    if (error instanceof ProvisioningRefused) {
+      const [status, code] = PROVISIONING_REFUSED[error.code] ?? [409, error.code];
+      return refuse(reply, status, code, error.message);
+    }
     if (error instanceof TypeError && /runner|server|repositor|name/.test(error.message)) return refuse(reply, 400, "bad_request", error.message);
     const status = (error as { statusCode?: number }).statusCode;
     if (status === 413) return refuse(reply, 413, "too_large", "the request body is too large", { close: true });
@@ -238,6 +253,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
       spool: { files: spoolFiles, bytes: spoolBytes },
       supervisedRunner: options.supervisedRunner ? supervisedRunnerHealth(options.supervisedRunnerName ?? "supervised", options.supervisedRunner()) : null,
       discovery: options.discovery ? options.discovery() : null,
+      provisioning: options.provisioner ? options.provisioner.status() : null,
       // The browser's Lore activity (item 4, F079: no longer on the browser listener's health with sign-in).
       loreCalls: (({ running, queued, timedOutStillRunning }) => ({ running, queued, timedOutStillRunning }))(options.browser.stats()),
       ...processing.stats(),
@@ -392,10 +408,15 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     const listed = await options.browser.repositories(serverId);
     const owned = processing.jobs.ownedRepositoryIds(server);
     const community = new Set(processing.jobs.communityRepositories().filter(r => r.server === server).map(r => r.repositoryId));
-    const repositories = listed.filter(r => REPOSITORY_ID.test(r.id) && !owned.has(r.id)).map(r => ({
-      name: r.name, repositoryId: r.id, community: community.has(r.id),
-      grants: processing.jobs.repositoryGrants({ server, repositoryId: r.id }),
-    }));
+    const repositories = listed.filter(r => REPOSITORY_ID.test(r.id) && !owned.has(r.id)).map(r => {
+      // S2: a LoreHub creation intent for this id is a hint (who asked, and how it ended); nothing is granted from it.
+      const intent = processing.jobs.provisioningIntent(r.id);
+      return {
+        name: r.name, repositoryId: r.id, community: community.has(r.id),
+        grants: processing.jobs.repositoryGrants({ server, repositoryId: r.id }),
+        provisioning: intent && intent.server === server ? { requester: intent.requester, state: intent.state, failure: intent.failure, requestedAt: intent.requestedAt } : null,
+      };
+    });
     return reply.send({ server: serverId, serverKey: server, repositories });
   });
 
@@ -408,5 +429,96 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     return reply.send({ community: { ...repository, enabled: b.enabled }, changed, visibilityEnabled: accessMode?.community ?? false });
   });
 
+  app.get("/admin/v1/access/stale", async (req, reply) => {
+    const serverId = (req.query as { server?: unknown }).server;
+    if (typeof serverId !== "string") throw new AdminError(400, "bad_request", "give ?server=<configured server id>");
+    const server = processing.serverKeyOf(serverId);
+    if (!server) throw new AdminError(404, "unknown_server", "unknown server");
+    // A fresh listing first: an id it does not show has no repository now (deleted, or a late creation not listed yet).
+    const listed = new Set((await options.browser.repositories(serverId)).map(r => r.id));
+    const grants = processing.jobs.principals().flatMap(p => p.grants.filter(g => g.server === server && !listed.has(g.repositoryId)).map(g => ({
+      principal: { issuer: p.issuer, subject: p.subject, email: p.email }, repositoryId: g.repositoryId, repositoryName: g.repositoryName, role: g.role, grantedAt: g.at,
+    })));
+    const community = processing.jobs.communityRepositories().filter(r => r.server === server && !listed.has(r.repositoryId));
+    return reply.send({ server: serverId, serverKey: server, grants, community });
+  });
+
+  // ---------------------------------------------------------------- creators and provisioning (self-service S2)
+
+  const provisioner = options.provisioner ?? null;
+  const serverIdOfKey = (key: string) => provisioner?.serverIdOf(key) ?? null;
+  const enabled = (key: string) => { const id = serverIdOfKey(key); return id !== null && (provisioner?.enabled(id) ?? false); };
+
+  const intentView = (i: ProvisioningIntent) => ({
+    id: i.repositoryId, server: serverIdOfKey(i.server), serverKey: i.server, serverEnabled: enabled(i.server),
+    name: i.name, listedName: i.listedName, requester: i.requester, state: i.state, failure: i.failure, creates: i.creates,
+    requestedAt: i.requestedAt, updatedAt: i.updatedAt, nextAttemptAt: i.state === "pending" ? i.nextAttemptAt : null,
+    active: provisioner?.isActive(i.repositoryId) ?? false,
+  });
+  const intentId = (req: FastifyRequest) => {
+    const v = (req.params as { id?: string }).id;
+    if (typeof v !== "string" || !REPOSITORY_ID.test(v)) throw new AdminError(400, "bad_request", "not a provisioning intent id (32 hex)");
+    return v;
+  };
+
+  app.get("/admin/v1/access/creators", async (req, reply) => {
+    const serverId = (req.query as { server?: unknown }).server;
+    if (serverId !== undefined && typeof serverId !== "string") throw new AdminError(400, "bad_request", "server must be a configured server id");
+    const key = serverId === undefined ? undefined : processing.serverKeyOf(serverId);
+    if (serverId !== undefined && !key) throw new AdminError(404, "unknown_server", "unknown server");
+    return reply.send({
+      creators: processing.jobs.creators(key).map(c => ({ ...c, serverId: serverIdOfKey(c.server), provisioningEnabled: enabled(c.server) })),
+    });
+  });
+
+  for (const action of ["allow", "deny"] as const) {
+    app.post(`/admin/v1/access/creators/${action}`, async (req, reply) => {
+      const b = body(req);
+      if (typeof b.server !== "string") throw new AdminError(400, "bad_request", "server must be a configured server id");
+      const server = processing.serverKeyOf(b.server);
+      if (!server) throw new AdminError(404, "unknown_server", "unknown server");
+      const principal = principalOf(b);
+      if (action === "allow") {
+        const result = processing.jobs.allowCreator(principal, server);
+        req.log.info({ issuer: principal.issuer, subject: principal.subject, server, created: result.created }, "allowed a repository creator");
+        return reply.code(result.created ? 201 : 200).send({ creator: { principal, server: b.server, serverKey: server }, created: result.created, provisioningEnabled: enabled(server) });
+      }
+      const result = processing.jobs.denyCreator(principal, server);
+      req.log.info({ issuer: principal.issuer, subject: principal.subject, server, removed: result.removed, pending: result.pending.length }, "denied a repository creator");
+      if (!result.removed) throw new AdminError(404, "creator_not_found", "this principal may not create on this server already");
+      // Intents already admitted stay pending and are completed as usual; abandon them if they are unwanted.
+      return reply.send({ denied: { principal, server: b.server, serverKey: server }, pendingIntents: result.pending.map(intentView) });
+    });
+  }
+
+  app.get("/admin/v1/provisioning", async (req, reply) => {
+    const q = req.query as Record<string, unknown>;
+    if (q.state !== undefined && !PROVISIONING_STATES.includes(q.state as ProvisioningState)) throw new AdminError(400, "bad_request", `state must be one of ${PROVISIONING_STATES.join(", ")}`);
+    const limit = q.limit === undefined ? 100 : Number(q.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new AdminError(400, "bad_request", "limit must be an integer from 1 to 1000");
+    return reply.send({ intents: processing.jobs.provisioningIntents({ state: q.state as ProvisioningState | undefined, limit }).map(intentView) });
+  });
+
+  app.post("/admin/v1/provisioning/:id/retry", async (req, reply) => {
+    const id = intentId(req);
+    if (!provisioner) throw new ProvisioningRefused("disabled", "provisioning is not configured");
+    return reply.send({ intent: intentView(await provisioner.retry(id)) });
+  });
+
+  app.post("/admin/v1/provisioning/:id/abandon", async (req, reply) => {
+    const id = intentId(req);
+    if (!provisioner) throw new ProvisioningRefused("disabled", "provisioning is not configured");
+    return reply.send({ intent: intentView(provisioner.abandon(id)) });
+  });
+
   return app;
 }
+
+/** Admin answers for refused provisioning operations. */
+const PROVISIONING_REFUSED: Partial<Record<ProvisioningRefused["code"], [number, string]>> = {
+  not_found: [404, "provisioning_not_found"],
+  not_pending: [409, "provisioning_not_pending"],
+  disabled: [409, "provisioning_disabled"],
+  active: [409, "provisioning_active"],
+  stopped: [503, "busy"],
+};

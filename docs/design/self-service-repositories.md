@@ -1,7 +1,9 @@
 # Self-service repository management: feasibility and design
 
-**Status: proposal for independent review and owner decision. Nothing here is implemented or
-approved.** Roadmap stage 2 of the owner-approved sequence (decisions "Owner-approved staged
+**Status: S1 implemented (PR #38); S2, repository creation, implemented on `feature/s2-provisioning`
+for review (operator guide: [repository-provisioning.md](../repository-provisioning.md)). The text
+below is the design as reviewed; the implementation's deviations are listed in that PR.**
+Originally: proposal for independent review and owner decision. Roadmap stage 2 of the owner-approved sequence (decisions "Owner-approved staged
 roadmap" and "Owner direction: self-service repositories deferred").
 Design only: no repository creation, no live repository mutation, no deployment.
 

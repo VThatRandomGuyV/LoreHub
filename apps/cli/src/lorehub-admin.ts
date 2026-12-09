@@ -23,6 +23,16 @@
  *       [(--from-subject <subject> | --from-email <email>) [--keep-read]] [--issuer <url>]
  *   access unassigned <server id>
  *   access community <server id> (<repository> | --repository-id <id>) on|off
+ *   access stale <server id>
+ *   access creators list [<server id>]
+ *   access creators allow|deny <server id> (--subject <subject> [--issuer <url>] | --email <email>)
+ *   provisioning list [--state pending|complete|failed|abandoned] [--limit <n>]
+ *   provisioning retry <id> | provisioning abandon <id>
+ *
+ * Creation (self-service S2, docs/repository-provisioning.md): `access creators` names who may
+ * create repositories on a server that has provisioning enabled; `provisioning` lists creation
+ * intents and retries or abandons a pending one (an abandoned intent never grants anything);
+ * `access stale` lists grants and community marks whose repository id the server no longer lists.
  *
  * Ownership (self-service S1, docs/access-control.md): `--role owner` makes an owner; a grant
  * without --role never lowers an owner. The last owner of a repository can't be demoted or
@@ -57,7 +67,12 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   access transfer <server id> <repository> (--to-subject <subject> | --to-email <email>)
       [(--from-subject <subject> | --from-email <email>) [--keep-read]] [--issuer <url>]
   access unassigned <server id>
-  access community <server id> (<repository> | --repository-id <id>) on|off`;
+  access community <server id> (<repository> | --repository-id <id>) on|off
+  access stale <server id>
+  access creators list [<server id>]
+  access creators allow|deny <server id> (--subject <subject> [--issuer <url>] | --email <email>)
+  provisioning list [--state pending|complete|failed|abandoned] [--limit <n>]
+  provisioning retry <id> | provisioning abandon <id>`;
 
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
@@ -169,13 +184,28 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
           flags: ["--to-subject", "--to-email", "--from-subject", "--from-email", "--keep-read", "--issuer", "--repository-id"],
         };
       }
+      if (sub === "stale" && args.length === 2) return { method: "GET", path: `/admin/v1/access/stale?${new URLSearchParams({ server: server! })}`, flags: [] };
+      if (sub === "creators") {
+        const [, action, creatorServer] = args;
+        if (action === "list" && args.length <= 3) {
+          return { method: "GET", path: `/admin/v1/access/creators${creatorServer !== undefined ? `?${new URLSearchParams({ server: creatorServer })}` : ""}`, flags: [] };
+        }
+        if ((action === "allow" || action === "deny") && args.length === 3) return { method: "POST", path: `/admin/v1/access/creators/${action}`, body: { server: creatorServer }, flags: who };
+        throw new Usage("access creators list [<server id>] | access creators allow|deny <server id> (--subject <subject> [--issuer <url>] | --email <email>)");
+      }
       if (sub === "unassigned" && args.length === 2) return { method: "GET", path: `/admin/v1/access/unassigned?${new URLSearchParams({ server: server! })}`, flags: [] };
       if (sub === "community" && (args.length === 3 || args.length === 4)) {
         const state = args.length === 4 ? extra : repository;
         if (state !== "on" && state !== "off") throw new Usage("access community <server id> (<repository> | --repository-id <id>) on|off");
         return { method: "POST", path: "/admin/v1/access/community", body: { server, ...(args.length === 4 && { repository }), enabled: state === "on" }, flags: ["--repository-id"] };
       }
-      throw new Usage("access list | grant | revoke | demote | transfer | unassigned | community ... (see usage)");
+      throw new Usage("access list | grant | revoke | demote | transfer | unassigned | community | stale | creators ... (see usage)");
+    }
+    case "provisioning": {
+      const [sub, id] = args;
+      if (sub === "list" && args.length === 1) return { method: "GET", path: "/admin/v1/provisioning", flags: ["--state", "--limit"] };
+      if ((sub === "retry" || sub === "abandon") && args.length === 2 && /^[0-9a-f]{32}$/.test(id!)) return { method: "POST", path: `/admin/v1/provisioning/${id}/${sub}`, flags: [] };
+      throw new Usage("provisioning list [--state <state>] [--limit <n>] | provisioning retry <id> | provisioning abandon <id> (an id is 32 hex)");
     }
     default:
       throw new Usage(command ? `unknown command ${command}` : "no command");
@@ -197,7 +227,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     token = readFileSync(where.tokenFile, "utf8").trim();
     const tokenFile = where.tokenFile;
     if (!/^[0-9a-f]{64}$/.test(token)) throw new Usage(`${tokenFile} does not hold an admin token`);
-    if (req.path === "/admin/v1/jobs" && req.method === "GET") {
+    if ((req.path === "/admin/v1/jobs" || req.path === "/admin/v1/provisioning") && req.method === "GET") {
       const q = new URLSearchParams();
       if (commandFlags.has("--state")) q.set("state", commandFlags.get("--state")!);
       if (commandFlags.has("--limit")) q.set("limit", commandFlags.get("--limit")!);
@@ -211,8 +241,9 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       }
       if (commandFlags.has("--orphan")) body.orphan = true;
       if (commandFlags.has("--keep-read")) body.keepRead = true;
+      const creators = req.path.startsWith("/admin/v1/access/creators/");
       if (body.repository !== undefined && body.repositoryId !== undefined) throw new Usage("give a repository name or --repository-id, not both");
-      if (body.repository === undefined && body.repositoryId === undefined) throw new Usage("name the repository, or give --repository-id");
+      if (!creators && body.repository === undefined && body.repositoryId === undefined) throw new Usage("name the repository, or give --repository-id");
       if (transfer) {
         // --issuer applies to both principals; each is named by subject or email.
         const issuer = commandFlags.get("--issuer");

@@ -103,6 +103,11 @@ access.
 - **Renamed repository:** keeps its grants (same id).
 - **Repository deleted and made again under the old name, or another repository renamed onto
   it:** new id, no grants.
+- **Repository deleted:** its grants stay, keyed by its id, until revoked. Lore 0.15.0 accepts a
+  later create with a deleted repository's id (verified), which would inherit them. **Revoke its
+  grants and community mark before deleting it, and never reuse a repository id.** `access stale`
+  finds leftovers only while the id is unused; once it is reused, nothing can
+  ([repository-provisioning.md](repository-provisioning.md#deleted-repositories-id-reuse-and-stale-grants)).
 - **Server URL changed in the configuration:** new server key, so the old grants no longer
   apply. Grant again.
 - **Revocation** deletes the grant. The next request is refused, unless the repository is
@@ -126,7 +131,13 @@ lorehub-admin access revoke main --repository-id <id> --subject <sub> --orphan  
 lorehub-admin access transfer main game --to-email bob@example.com --from-email alice@example.com [--keep-read]
 lorehub-admin access unassigned main                             # repositories with no owner, with their grants
 lorehub-admin access community main sample on|off
+lorehub-admin access stale main                                  # grants and community marks whose id the server no longer lists (S2)
+lorehub-admin access creators allow|deny main --email alice@example.com   # who may create repositories (S2)
 ```
+
+Repository creation (self-service S2) has its own page: [repository-provisioning.md](repository-provisioning.md).
+A repository created through LoreHub starts with one owner grant, for the person who asked.
+Allowing someone to create grants them no read access.
 
 To grant a person access:
 1. They open LoreHub and sign in once. LoreHub records them with no access and shows an empty

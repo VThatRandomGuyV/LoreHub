@@ -13,7 +13,12 @@
  * sends every response with `Cache-Control: no-store`.
  */
 
-export interface ServerSummary { id: string; label: string }
+/**
+ * A configured server the signed-in person can see: one where they can read a repository, or
+ * (self-service S2) one where they may create repositories (`canCreate`), even with nothing to
+ * read there yet. Being able to create shows the server, never its repositories.
+ */
+export interface ServerSummary { id: string; label: string; canCreate?: boolean }
 
 /**
  * Why the signed-in person may read a repository (self-service S1): `owner` (they own it in
@@ -117,7 +122,47 @@ export interface Health { ok: true; loreCallsRunning?: number; loreCallsQueued?:
 export interface Me {
   mode: "cloudflare-access" | "development";
   principal: { issuer: string; subject: string; email: string | null } | null;
+  /** Self-service S2: the server ids where this person may create repositories (none in development mode). */
+  capabilities: { createRepositoryOn: string[] };
 }
+
+/**
+ * Repository creation through LoreHub (self-service S2; docs/repository-provisioning.md).
+ *
+ * - `POST /api/servers/{server}/repositories`, body `{ name, description? }` (CreateRepository):
+ *   201 CreatedRepository (Lore listed it, and the person was made its owner, as of this answer);
+ *   202 ProvisioningAnswer (still being created: poll `GET /api/provisioning/{id}`);
+ *   400 `invalid_name` or `bad_request`; 403 `forbidden` (may not create here) or
+ *   `forbidden_origin`; 404 `unknown_server`; 409 `name_taken` or `provisioning_pending`;
+ *   429 `quota_exceeded` (with Retry-After for the hourly rate); 502 `lore_error`; 503 `busy`.
+ * - `GET /api/provisioning`: the person's own requests, newest 20 (ProvisioningList).
+ * - `GET /api/provisioning/{id}`: one of their own (ProvisioningAnswer); anyone else's is 404 `not_found`.
+ *
+ * Names: one segment of letters, digits, `.`, `_` and `-`, starting with a letter or digit, at
+ * most 100 characters, and not 32 hexadecimal characters. Description: at most 1000 characters.
+ */
+export interface CreateRepository { name: string; description?: string }
+
+export type ProvisioningState = "pending" | "complete" | "failed" | "abandoned";
+
+/**
+ * One creation request. `id` is the repository id LoreHub chose for it. `failure` only when
+ * failed: `name_taken` (the server has a repository with this name), `invalid_name` (Lore refused
+ * the name), `refused` (Lore refused LoreHub's request), `id_taken` or `retries_exhausted` (ask the
+ * administrator). `name` is the name Lore lists it under once complete.
+ */
+export interface ProvisioningSummary {
+  id: string;
+  server: string;
+  name: string;
+  requestedAt: number;
+  state: ProvisioningState;
+  failure?: "name_taken" | "invalid_name" | "refused" | "id_taken" | "retries_exhausted";
+}
+
+export interface CreatedRepository { repository: RepositorySummary & { access: "owner" } }
+export interface ProvisioningAnswer { provisioning: ProvisioningSummary }
+export interface ProvisioningList { provisioning: ProvisioningSummary[] }
 
 /**
  * Collaborators of a repository (self-service S1; docs/access-control.md), addressed by its
@@ -157,7 +202,8 @@ export type ErrorCode =
   | "bad_request" | "unauthenticated" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
   | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error"
-  | "forbidden_origin" | "principal_not_found" | "ambiguous_email" | "grant_not_found" | "owner_change_admin_only";
+  | "forbidden_origin" | "principal_not_found" | "ambiguous_email" | "grant_not_found" | "owner_change_admin_only"
+  | "forbidden" | "invalid_name" | "name_taken" | "provisioning_pending" | "quota_exceeded";
 
 /** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";

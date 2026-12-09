@@ -25,6 +25,11 @@
  * repositories through id-addressed routes (server.ts); each change is one job store transaction
  * that checks the owner grant on exactly that id. All of this is LoreHub's own permission: under
  * Lore's Tier 1 it does not restrict the Lore CLI (docs/access-control.md).
+ *
+ * Creation (self-service S2): a principal may create repositories on a server enabled for
+ * provisioning when the administrator has allowed it there (createServers). That shows the server
+ * to them (so a person with no grant yet can create their first repository) but lists no
+ * repository and allows no read.
  */
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import type { PrincipalRef, ReadableRepository, RepositoryAccess, SqliteJobStore } from "@lorehub/jobs-sqlite";
@@ -54,13 +59,15 @@ export class AccessError extends Error {
 
 /** What access needs of the job store: the grants (migrations 4 and 5) and the owner operations (S1). */
 export type AccessStore = Pick<SqliteJobStore,
-  "seePrincipal" | "readableRepositories" | "canReadRepository" | "collaborators" | "addCollaborator" | "removeCollaborator">;
+  "seePrincipal" | "readableRepositories" | "canReadRepository" | "collaborators" | "addCollaborator" | "removeCollaborator" | "creatorServers">;
 
 export interface AccessOptions {
   /** Configured server id to server key: grants are kept by server key. */
   serverKeys: ReadonlyMap<string, string>;
   /** The job store (opened after the browser listener is built, before anything listens). */
   store: () => AccessStore;
+  /** Self-service S2: the server ids enabled for repository creation (configuration `provisioning.servers`). */
+  provisioning?: ReadonlySet<string>;
   /** Test seam: the keys tokens are verified with, instead of the team's published key set. */
   keys?: JWTVerifyGetKey;
   log?: (fields: Record<string, unknown>, message: string) => void;
@@ -159,6 +166,19 @@ export class Access {
     if (viewer.kind === "development") return null;
     const keys = new Set(this.#readable(viewer).map(r => r.server));
     return new Set([...this.#options.serverKeys].filter(([, key]) => keys.has(key)).map(([id]) => id));
+  }
+
+  /**
+   * Self-service S2 (F093): the configured server ids where `viewer` may create repositories:
+   * enabled for provisioning, and the principal is an allowed creator there. Read from the job
+   * store now. Separate from reading: it shows a server, never a repository, and allows no read.
+   * None in development mode (SS-12).
+   */
+  createServers(viewer: Viewer): Set<string> {
+    const enabled = this.#options.provisioning;
+    if (viewer.kind === "development" || !enabled || enabled.size === 0) return new Set();
+    const keys = new Set(this.#options.store().creatorServers(viewer.principal));
+    return new Set([...enabled].filter(id => { const key = this.#options.serverKeys.get(id); return key !== undefined && keys.has(key); }));
   }
 
   /** Whether `viewer` may read repository `repositoryId` of server `serverId`, from the job store now. */

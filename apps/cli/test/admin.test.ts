@@ -138,3 +138,41 @@ test("lorehub-admin access (S1): --role owner, a grant without a role keeps the 
   assert.equal((await run("access", "grant", "local", "game", ...alice, "--role", "admin")).code, EXIT.usage);
   assert.equal((await run("access", "grant", "local", "game", ...alice, "--orphan")).code, EXIT.usage);
 });
+
+test("lorehub-admin (S2): creators allow/list/deny, provisioning list/retry/abandon, stale", async t => {
+  const h = await harness(t);
+  const flags = ["--url", h.api.adminUrl!, "--token-file", h.api.processing!.adminTokenPath];
+  const run = async (...args: string[]) => {
+    const r = io();
+    const code = await main([...flags, ...args], r.io);
+    return { code, json: r.out.length ? JSON.parse(r.out.join("\n")) : null, err: r.err.join("\n") };
+  };
+  const alice = ["--subject", "alice", "--issuer", "https://team.cloudflareaccess.com"];
+  const allowed = await run("access", "creators", "allow", "local", ...alice);
+  assert.deepEqual([allowed.code, allowed.json.created, allowed.json.provisioningEnabled], [EXIT.ok, true, false], allowed.err);
+  assert.deepEqual((await run("access", "creators", "list", "local")).json.creators.map((c: any) => [c.subject, c.serverId]), [["alice", "local"]]);
+
+  // An intent admitted earlier (as if provisioning had been enabled): listed, not retried on a disabled server, abandoned.
+  const key = allowed.json.creator.serverKey as string;
+  const intent = h.api.processing!.jobs.reserveProvisioning({
+    principal: { issuer: "https://team.cloudflareaccess.com", subject: "alice" }, server: key, name: "new-game", description: "",
+    limits: { ownedPerPrincipal: 10, pendingPerPrincipal: 2, admissionsPerHour: 10, perServer: 200, pendingPerServer: 20 },
+  });
+  assert.deepEqual((await run("provisioning", "list", "--state", "pending")).json.intents.map((i: any) => [i.id, i.name, i.serverEnabled]), [[intent.repositoryId, "new-game", false]]);
+  const retried = await run("provisioning", "retry", intent.repositoryId);
+  assert.deepEqual([retried.code, retried.json.code], [EXIT.refused, "provisioning_disabled"]);
+  const abandoned = await run("provisioning", "abandon", intent.repositoryId);
+  assert.deepEqual([abandoned.code, abandoned.json.intent.state], [EXIT.ok, "abandoned"], abandoned.err);
+
+  const denied = await run("access", "creators", "deny", "local", ...alice);
+  assert.deepEqual([denied.code, denied.json.pendingIntents], [EXIT.ok, []]);
+  assert.equal((await run("access", "creators", "deny", "local", ...alice)).json.code, "creator_not_found");
+
+  // A grant of a repository the server still lists is not stale.
+  await run("access", "grant", "local", "game", ...alice);
+  assert.deepEqual((await run("access", "stale", "local")).json.grants, []);
+
+  // Usage: a principal is needed; an intent id is 32 hex.
+  assert.equal((await run("access", "creators", "allow", "local")).code, EXIT.usage);
+  assert.equal((await run("provisioning", "retry", "42")).code, EXIT.usage);
+});
