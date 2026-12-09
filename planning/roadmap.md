@@ -1,5 +1,28 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-07 local · Merged baseline: `39cee8a` (PR #32). Open PR #33 at inspection.
+Last reviewed: 2026-12-09 local · Merged baseline: `c9de4ac` (#39). Sole open #40 at `c979129`.
+
+## Active roadmap — diff-first direction (2026-12-09)
+
+**Mission:** Make game assets as reviewable as source code. LoreHub is a free, open-source, self-hostable semantic game asset diff and analysis project. Its lightweight Lore frontend is the first practical home for the technology, not a general GitHub competitor. Owner wants a polished, usable frontend, no unrelated expansion, and no commercial hosting/subscription goal.
+
+Current inspection: main `c9de4ac` (#39/S2 merged); sole open #40 at `c979129` (S3 automatic enrollment), changes requested F103–F106. Track U generic Unreal comparison and S1 ownership/sharing are merged. Finish the existing bounded review scope before the next assignment.
+
+| Order | Work | Exit / scope |
+|---|---|---|
+| 0 | Finish S3 | Resolve F103–F106, review exact head, owner merge decision. |
+| 1 | Bounded frontend usability closure, if needed | Existing repo/history/changes/report, sharing/creation and processing flows usable; concrete fixes and representative smoke only. Skip if acceptable; no unrelated features or indefinite polish. |
+| 2 | Engine-neutral report integration | Reuse report/handler/job/API contracts; remove Unreal-specific assumptions where necessary, preserve versioning, identities, coverage and older reports; existing Unreal plus representative second-handler contract check. |
+| 3 | Deeper Unreal diffing and presentation | Candidate: graph snapshots and navigable before/after/diff/highlight visualization, separate movement from logic; controlled real fixtures, explicit partial/unsupported coverage. Dedicated asset classes evidence-driven. Scope separately. |
+| 4 | Godot scene/resource diffing | Bounded .tscn/.tres slice, conservative identities, references and ordering, editor-saved fixtures. |
+| 5 | Unity serialized scene/prefab/asset diffing | Bounded text slice, stable fileIDs, conservative references/overrides, editor-saved fixtures. |
+| 6 | Advanced semantic analysis | Demand-led handlers, dependency/reference indexing and possible impact diagnostics; qualify heuristics; no speculative broad analyzer. |
+| Parallel / before distribution | Reproducible self-hosting | Single-host Docker Compose, persistent data, configuration, recovery and upgrade instructions; optional external runner as needed. Existing operational gates before real-data use/external access. Optional public sample-only demo. |
+
+Stages 3–6 are reviewer-proposed sequencing, not fixed release gates or implementation authorization. Choose next highest-value bounded asset slice after integration; packaging may be scheduled earlier. G/Y and graph rendering are not mandatory for first usable Unreal release. Maintain independent local before/after differ and typed/versioned outputs, no parser dependency on Lore/web/storage. Other VCSs and integration with other projects remain possibilities, not assignments. No AWS deployment or public repository hosting authorized.
+
+Discovery latency follow-up (proposal only, not #40 scope): main docs/discovery.md documents a Lore 0.15 notificationSubscribe probe delivering NOTIFICATION_BRANCH_PUSHED in ~0.5 s; notifications are not durable and reconnect/auth behaviour remains unverified. Consider notification-triggered early reconciliation for enrolled/configured repositories, retaining checkpointed polling, existing immutable idempotent job keys, bounded coalescing/no overlapping passes, restart catch-up and scoped credentials. No custom hooks needed for this approach; post hooks are an alternative if justified. No implementation authorized.
+
+Preserve D028/D029/D030, safety and authorization gates, owner approval of assignments and merges. This section supersedes conflicting historical product priorities; existing technical acceptance conditions and history remain. No private assets, report regeneration, deployment or external access authorized.
 
 ## Active roadmap — small-team MVP reset (2026-12-06)
 
