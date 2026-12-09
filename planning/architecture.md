@@ -1,5 +1,11 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-07 local · Merged baseline: `39cee8a` (PR #32). Open PR #33 at inspection.
+Last reviewed: 2026-12-09 local · Merged baseline: `c9de4ac` (#39). Sole open #40 at `c979129`.
+
+## Active clarification — diff engine is the core (2026-12-09)
+
+Preserve current topology and implementation. Standalone asset handlers (currently packages/uasset-diff) and VCS-neutral packages/core contracts are the reusable foundation; local before/after comparisons and CLI must work independently of Lore, network, editor, database and UI. SDK access stays in packages/lore-client; report orchestration, job execution, access, publication and visualization consume handler outputs. Engine-neutral report integration follows in-flight S3 and any bounded usability closure. Keep versioned contracts and explicit per-format coverage. Scope graph snapshot/visualization design separately, no speculative generic graph schema.
+
+The web application is the first practical consumer, with a deliberately limited general feature set. Frontend work should normally improve semantic review or fix observed usability issues. Default distribution remains single-host Docker Compose, optional separate runner, existing SQLite/file report architecture and security/recovery contracts. Main has S1/S2 scoped ownership/sharing and explicitly enabled repository provisioning; historical read-only descriptions do not prohibit that path. S3 is still open (#40). No arbitrary writes, general CI or hosting service. Optional notification-triggered early reconciliation can reuse current checkpointed discovery and job keys; polling remains recovery authority. No current implementation assignment or deployment implied.
 
 ## Active architecture and scope — 2026-12-06
 
