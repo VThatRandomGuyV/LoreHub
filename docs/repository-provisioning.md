@@ -214,7 +214,9 @@ other identity to tell the two apart, and this stage adds none.
    lorehub-admin access revoke <server> --repository-id <id> --subject <sub> [--orphan]   # each one; --orphan for the last owner
    lorehub-admin access community <server> --repository-id <id> off
    ```
-   Check that `access list` shows no grant on the id. Only then delete it in Lore.
+   Check that `access list` shows no grant on the id and doesn't list it as a community
+   repository. Only then delete it in Lore. Community visibility is independent of grants:
+   revoking every grant leaves a community mark in force, so both steps are required.
 2. **Never reuse a repository id.** Nobody creates a Lore repository with an explicit id, by any
    tool, outside LoreHub. Above all, nobody uses the id of a repository that exists or existed.
    Lore's CLI chooses a random id when none is given. LoreHub draws ids that no intent, grant
@@ -225,8 +227,9 @@ other identity to tell the two apart, and this stage adds none.
    grants on a reused id**, and nothing in LoreHub can.
 
 A repository deleted and made again under its old name gets a new id and no grants, as before.
-If an id was reused despite rule 2, revoke every grant on it by hand. Then grant again
-deliberately for the new repository.
+If an id was reused despite rule 2, revoke every grant on it by hand **and turn its community
+mark off** (`access community <server> --repository-id <id> off`). Then grant again, and mark
+it community again, only deliberately for the new repository.
 
 ## Backup and restore
 
@@ -245,12 +248,19 @@ what the server now has. **Browser access stays off until authorization is recon
      demotions, transfers, community changes, creator denials. Check with `access list` and
      `access creators list`.
    - Run `access stale <server>` on each server, and revoke what it lists.
-   - For every repository deleted since the backup, revoke the grants on its id, even if
-     `access stale` doesn't list it: the id may have been reused.
+   - For every repository deleted since the backup, revoke the grants on its id **and turn
+     its community mark off**, even if `access stale` doesn't list it: the id may have been
+     reused. Community visibility is independent of grants, so revoking grants alone leaves
+     it readable by every signed-in person while `auth.community` is on.
    - Pending intents: run `provisioning list --state pending` and check each against the
      server with `access unassigned`, which shows the intent beside the repository. Abandon
      intents that should not continue, and grant ownership by hand where Lore has the
      repository.
+   - **If authorization can't be reconciled reliably from the records you have** (for
+     example, changes after the backup are missing from the log, or you can't tell which
+     repositories were deleted since), keep the tunnel stopped. Browser access stays disabled
+     until every grant and community mark has been verified by hand against who should have
+     access.
 4. **Only then** start the tunnel again, and enable provisioning. Intents still pending
    continue.
 

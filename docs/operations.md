@@ -412,10 +412,12 @@ a systemd timer) next to the Lore backup, before every upgrade, and keep a copy 
 Delete the `pre-restore-…` directory once the restore is confirmed. Then start the API.
 
 **With sign-in (grants)**, a restored job store holds the authorization as of the backup: later
-revocations are undone, and grants on repositories deleted since survive. Keep `cloudflared`
-stopped, and remove the servers from `provisioning` (self-service S2), **before** starting the
-restored API. Reconcile authorization on the admin listener, and only then start the tunnel and
-enable provisioning again: see
+revocations are undone, and grants and community marks on repositories deleted since survive.
+Keep `cloudflared` stopped, and remove the servers from `provisioning` (self-service S2),
+**before** starting the restored API. Reconcile authorization (grants and community marks) on the
+admin listener, and only then start the tunnel and enable provisioning again. If it can't be
+reconciled reliably from your records, keep the tunnel stopped until permissions are verified by
+hand: see
 [repository-provisioning.md](repository-provisioning.md#backup-and-restore).
 
 **If the restore says the originals "could not all be put back"**, the state directory is
