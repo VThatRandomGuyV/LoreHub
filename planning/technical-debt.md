@@ -263,3 +263,6 @@ F098/F099 open/blocking: misleading effective revocation message when community 
 
 ## PR #38 — Final S1 re-review (2026-12-08)
 F098/F099 resolved at source/reported focused-test level; close upon observed merge. Community removal message uses latest fetched community flag, which can be stale if admin changes setting during visit; explicit grant removal remains accurate, refresh follows mutation. In-flight repository listing snapshot documented. Retain stale grant cleanup, optional publicOrigin fail-closed, absent creator hint, Tier 1 trusted-team-only, single issuer CLI transfer, D030 rendered UI debt, no independent/CI/Linux evidence. Migration 5 backup and coordinated authorized upgrade not performed. S2/S3 conditions from #37, Track U partial evidence, backup adoption/off-host recovery and other operational gates retained. No more validation required for #38.
+
+## PR #38 — Observed merge (2026-12-08)
+F098/F099 closed on verified identical-tree merge 10acc945. Residual limitations and validation/deployment debt from final review unchanged; no further S1 testing required.

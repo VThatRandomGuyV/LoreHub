@@ -264,3 +264,6 @@ PR body reports owner accepted SS-1–SS-14 as recommended in implementation ses
 
 ## PR #38 — Final S1 review recommendations (2026-12-08)
 Recommend owner merge exact 1e14927c49d200f529c7a2d87f5a76a17564ea2b. F098/F099 corrections meet existing requirements, no new owner choices. Recommend accepting original S1 choices 1–10 as previously scoped. Implementer reiterates owner selected Accept all as recommended for SS-1–SS-14 in Dec 8 implementation session; reported approval, not independent confirmation or deployment authority. S2 next only after confirmed merge and explicit assignment; confirm applicable SS decisions, preserve #37 conditions. No actual deployment, pilot write, native isolation or upstream disclosure authorization inferred. D028/D029/D030 remain.
+
+## S1 merge checkpoint — 2026-12-08
+Observed owner-side merge of PR #38 at identical reviewed tree. S1 review gate closed; this does not establish deployment approval or authorize S2 implementation. No new SS decisions independently confirmed.

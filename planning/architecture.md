@@ -259,3 +259,6 @@ Retain migration 5 in existing SQLite store, verified issuer/subject, stable ser
 
 ## PR #38 — Final S1 re-review (2026-12-08)
 F098/F099 resolved at reviewed head 1e14927: explicit grants distinct from community, early server concealment gate before route-level validation plus transactional exact-id owner recheck. No architecture change, no Lore writes. Retain existing SQLite and listener boundaries. S2 separate per-server provisioning credential and durable admission/reservation, conditional completion and native settlement/single-flight in current API; prior #37 constraints retained. No new service or DB, no S3/S4 or live provisioning authorized.
+
+## S1 merge checkpoint — 2026-12-08
+Reviewed S1 tree now on main 10acc945; migration 5, grant-only owner routes and independent community access as reviewed. No architecture change from final review. No deployment verified; S2 boundaries unchanged.

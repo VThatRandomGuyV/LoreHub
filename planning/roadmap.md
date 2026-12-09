@@ -290,3 +290,6 @@ Main 82e5655 unchanged; #37 69ffc32 mergeable, docs-only. F093–F097 addressed 
 
 ## PR #38 — Final S1 re-review (2026-12-08)
 F098/F099 resolved; recommend owner merge exact 1e14927c49d200f529c7a2d87f5a76a17564ea2b, not yet merged. Next proposed assignment S2 only: explicitly enabled per-server creator eligibility, migration 6 reservation/intents and limits, separate provisioning token, ID-first single-flight bounded recovery, admin controls, create UI, docs and focused disposable-server validation; preserve #37 conditions. Confirm relevant SS acceptance and explicit assignment after merge. S3 discovery, S4 native auth, integration/G/Y, deployment and pilot mutations excluded. D028/D029/D030 unchanged.
+
+## S1 merged — 2026-12-08
+PR #38 merged as 10acc945 (tree identical to reviewed 1e14927); S1 complete on main, not evidence of deployment. F098/F099 closed. No open PRs. S2 next proposed assignment, only on explicit owner authorization with applicable SS decisions confirmed. Prior #37 constraints, D028/D029/D030 and operational gates unchanged.
