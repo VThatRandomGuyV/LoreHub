@@ -1,6 +1,10 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-09 (local).
 
+## Owner decision — single-host product deployment (2026-12-09)
+
+Owner explicitly drops two-machine diffing as a product priority in favor of one Docker Compose deployment for users. Existing local/remote-capable runner interfaces remain; no deletion or rewrite just to simplify distribution. Second-host experiments are personal homelab work, not a supported deployment, validation milestone or release gate. Reviewer working default: one Linux host, one Compose project, local runner and bounded isolated workers, persistent volumes and existing SQLite/filesystem contracts. Exact services, authentication setup and packaging design to be reviewed when assigned. Existing security/recovery gates remain. No implementation or deployment authorization implied.
+
 ## Owner clarification — diff-first, usable frontend (2026-12-09)
 
 Owner clarifies the frontend was always a delivery mechanism for semantic asset diffing; improve usability, then stop unrelated platform expansion. Diff-specific visualization remains core work. Owner intends free self-hosting, Docker-based distribution and no general repository hosting from the homelab. Maintain existing license and independent VCS-neutral contracts. No commercial feature race.
