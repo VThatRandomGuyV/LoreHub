@@ -266,3 +266,6 @@ F098/F099 resolved at source/reported focused-test level; close upon observed me
 
 ## PR #38 — Observed merge (2026-12-08)
 F098/F099 closed on verified identical-tree merge 10acc945. Residual limitations and validation/deployment debt from final review unchanged; no further S1 testing required.
+
+## PR #39 S2 merge / PR #40 S3 debt (2026-12-09)
+PR #39 is closed/merged at head 648003d725d03121dc89402b7887f4570f405f5d as main c9de4acef3c6c46bcc34b15c1b1f058d0346941d (identical trees). Its correction discussion records F100–F102: deleted-ID/provenance and fail-closed authorization restore rules, identical-token refusal, historical creation/ownership notice. Reconcile the omitted S2 checkpoint; no independent prior test execution or owner operational approval inferred. Retain known reused-ID/provenance limitations, exact-token-only checks, no independent CI/Linux verification. F103–F106 open and blocking; see reviews.md. S3 default-branch-only, stale enrollment rows/tombstones, first-sight historyLimit head-only fallback (owner choice), stale status between passes, discovery-only live enqueue not publication, synthetic Windows verification and no rendered UI evidence remain disclosed. Enrollment cannot imply native ACL isolation. Existing D030, Track U, backup adoption/off-host recovery and other real-use gates unchanged. Migration 7 upgrade not performed.

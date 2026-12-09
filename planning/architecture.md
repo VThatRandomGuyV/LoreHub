@@ -262,3 +262,6 @@ F098/F099 resolved at reviewed head 1e14927: explicit grants distinct from commu
 
 ## S1 merge checkpoint — 2026-12-08
 Reviewed S1 tree now on main 10acc945; migration 5, grant-only owner routes and independent community access as reviewed. No architecture change from final review. No deployment verified; S2 boundaries unchanged.
+
+## S2 merge / PR #40 S3 architecture review (2026-12-09)
+PR #39 is closed/merged at head 648003d725d03121dc89402b7887f4570f405f5d as main c9de4acef3c6c46bcc34b15c1b1f058d0346941d (identical trees). Its correction discussion records F100–F102: deleted-ID/provenance and fail-closed authorization restore rules, identical-token refusal, historical creation/ownership notice. Reconcile the omitted S2 checkpoint; no independent prior test execution or owner operational approval inferred. S2 credential separation is exact-token equality only, native Tier 1 remains trusted-team-only. S3 at c979129 reuses the existing SQLite store (migration 7), API discovery, checkpoints and jobs; no new service or identity model. Retain transactional admission and stable ID enrollment; fix stale coverage and startup backlog ordering (F103/F104), restore sequencing (F105) and removed-server cleanup (F106) without relaxing shared limit or admin separation. No new scheduler, native authorization or deployment.

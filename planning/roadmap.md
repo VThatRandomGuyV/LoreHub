@@ -293,3 +293,9 @@ F098/F099 resolved; recommend owner merge exact 1e14927c49d200f529c7a2d87f5a76a1
 
 ## S1 merged — 2026-12-08
 PR #38 merged as 10acc945 (tree identical to reviewed 1e14927); S1 complete on main, not evidence of deployment. F098/F099 closed. No open PRs. S2 next proposed assignment, only on explicit owner authorization with applicable SS decisions confirmed. Prior #37 constraints, D028/D029/D030 and operational gates unchanged.
+
+## PR #39 — Observed S2 merge (2026-12-09)
+PR #39 is closed/merged at head 648003d725d03121dc89402b7887f4570f405f5d as main c9de4acef3c6c46bcc34b15c1b1f058d0346941d (identical trees). Its correction discussion records F100–F102: deleted-ID/provenance and fail-closed authorization restore rules, identical-token refusal, historical creation/ownership notice. Reconcile the omitted S2 checkpoint; no independent prior test execution or owner operational approval inferred. F100–F102 closed on observed merge; S3 is the active separate implementation review.
+
+## PR #40 — S3 first review (2026-12-09)
+Main c9de4ac; sole open #40 at c97912984f5d8b849d99b8679b50155c41d6afce, mergeable. S3 scope/architecture pass; **changes requested F103–F106**: invalidate stale configured-ID coverage on authoritative name disappearance; defer irreversible backlog admission until coverage resolved; pause discovery on restore until enrollment reconciliation and require tombstones even when off; allow operator cleanup of removed-server enrollment keys. See reviews.md. Focused regressions and relevant typecheck under D028/D030, no repeated full suite. Owner decision on disclosed implementation choices remains separate. No merge, deployment, real-data use or next milestone assignment; engine-neutral integration remains subsequent separately authorized stage.
