@@ -293,6 +293,10 @@ $M --subject lorehub --actions read --days 365 \
   --out /etc/lorehub/lore.token --owner "$(id -u lorehub):$(id -g lorehub)"
 $M --subject lorehub-runner --actions read --days 365 \
   --out /etc/lorehub-runner/lore.token --owner "$(id -u lorehub-runner):$(id -g lorehub-runner)"
+# Only if repository creation is enabled (docs/repository-provisioning.md): a separate token,
+# also read only, used only for create calls.
+$M --subject lorehub-provisioner --actions read --days 365 \
+  --out /etc/lorehub/lore-provisioner.token --owner "$(id -u lorehub):$(id -g lorehub)"
 # A team member: read and write. It is a password: keep it in root's private directory and
 # hand it over privately (not by mail or chat in clear), then delete it here.
 install -d -m 0700 /root/lore-tokens
@@ -406,6 +410,11 @@ a systemd timer) next to the Lore backup, before every upgrade, and keep a copy 
    (below).
 
 Delete the `pre-restore-…` directory once the restore is confirmed. Then start the API.
+
+**With repository creation enabled** (self-service S2): remove the servers from `provisioning`
+in the configuration **before** starting the restored API. Pending creation intents in the backup
+may be older than what Lore now has. Check them, then enable provisioning again: see
+[repository-provisioning.md](repository-provisioning.md#backup-and-restore).
 
 **If the restore says the originals "could not all be put back"**, the state directory is
 inconsistent. The restore keeps three things, and the message names them:

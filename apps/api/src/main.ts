@@ -23,9 +23,10 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { LoreBrowser, LoreCredentialError, observeLoreCalls, readLoreAccessTokenFile, redactLoreToken, serverKey, useLoreAccessToken } from "@lorehub/lore-client";
+import { LoreBrowser, LoreCredentialError, observeLoreCalls, readLoreAccessTokenFile, redactLoreToken, redactSecret, serverKey, useLoreAccessToken } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
+import { DEFAULT_PROVISIONING_LIMITS } from "@lorehub/jobs-sqlite";
 import type { JWTVerifyGetKey } from "jose";
 import { Access } from "./access.ts";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
@@ -38,6 +39,7 @@ import { FAULT_ENV, parseFault, type Faults } from "./processing/faults.ts";
 import { Processing, privateDirectory } from "./processing/processing.ts";
 import { buildRunnerListener } from "./processing/runner-routes.ts";
 import { RunnerSupervisor, supervisedRunnerToken, type SupervisorOptions } from "./processing/supervisor.ts";
+import { Provisioner, type ProvisioningLore, type ProvisioningTiming } from "./provisioning.ts";
 import { ReportService } from "./reports.ts";
 import { buildServer, isLoopbackAddress, type RepositoryBrowser } from "./server.ts";
 import { loadWebApp, type WebApp } from "./web.ts";
@@ -63,6 +65,8 @@ export interface RunningApi {
   supervisor: RunnerSupervisor | null;
   /** Automatic revision discovery (stage 7a), when `processing.discovery` is configured. */
   discovery: Discovery | null;
+  /** Repository creation (self-service S2): with processing; it creates only on servers `provisioning` enables. */
+  provisioner: Provisioner | null;
   /** Whether the web app is served (false: API only, the build was not found). */
   servesWebApp: boolean;
   browser: LoreBrowser;
@@ -93,6 +97,8 @@ export interface StartOptions {
     /** The supervised runner's process (tests: another script, the environment it inherits, shorter waits). */
     supervisor?: Pick<SupervisorOptions, "script" | "execArgv" | "parentEnv" | "restartBackoffMs" | "stopWaitMs" | "killWaitMs" | "execPath" | "signal" | "proc" | "treeKill">;
   };
+  /** Self-service S2 (tests): Lore for provisioning instead of the opened LoreBrowser and the token files; shorter waits. */
+  provisioning?: { lore?: (opened: LoreBrowser) => ProvisioningLore; timing?: Partial<ProvisioningTiming> };
 }
 
 async function listenLoopback(app: FastifyInstance, host: string, port: number): Promise<string> {
@@ -123,12 +129,21 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     privateDirectory(config.reportsDir, "report directory");
   }
 
+  // Self-service S2: each enabled server's provisioning token, read now (a bad file stops the start
+  // before the data directory is locked). Used only for that server's create call; never set
+  // process-wide, never given to the runner, and redacted from every log line like the browsing token.
+  const provisioningTokens = new Map<string, string>();
+  if (config.provisioning && !startOptions.provisioning?.lore) {
+    for (const [id, { loreAccessTokenFile }] of config.provisioning.servers) provisioningTokens.set(id, readLoreAccessTokenFile(loreAccessTokenFile));
+  }
+  const redact = (text: string) => [...provisioningTokens.values()].reduce((out, token) => redactSecret(out, token), redactLoreToken(text));
+
   // LoreBrowser diagnostics go to the server's log once it exists.
-  let log = (message: string) => console.warn(redactLoreToken(message));
-  let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(redactLoreToken(`${message} ${JSON.stringify(fields)}`)); };
-  // Every log line of the three listeners, as written, is without the Lore access token (F073):
+  let log = (message: string) => console.warn(redact(message));
+  let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(redact(`${message} ${JSON.stringify(fields)}`)); };
+  // Every log line of the three listeners, as written, is without the Lore access tokens (F073):
   // Lore and SDK diagnostics can reach a log through error fields as well as messages.
-  const logger = { level: logLevel, hooks: { streamWrite: redactLoreToken } };
+  const logger = { level: logLevel, hooks: { streamWrite: redact } };
   const loreBrowser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
   const browser: RepositoryBrowser = startOptions.browser ? startOptions.browser(loreBrowser) : loreBrowser;
 
@@ -138,6 +153,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let processing: Processing | null = null;
   let supervisor: RunnerSupervisor | null = null;
   let discovery: Discovery | null = null;
+  let provisioner: Provisioner | null = null;
   let supervisedToken: string | null = null;
   let stopping: Promise<void> | null = null;
   let restoreObserver: (() => void) | null = null;
@@ -149,6 +165,8 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         await discovery?.stop();
         await supervisor?.stop();
         await Promise.all([server?.close(), runnerApp?.close(), adminApp?.close()]);
+        // S2: no new creation; every attempt in flight settles (its native call too) before the job store closes.
+        await provisioner?.stop();
       } finally {
         try {
           await processing?.close(); // lets publications finish, stops the thread, closes the job store
@@ -187,9 +205,26 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       },
       keys: startOptions.accessKeys,
       log: (fields, message) => logFields(fields, message),
+      provisioning: new Set(config.provisioning?.servers.keys() ?? []),
     });
+    // Self-service S2: with processing (its job store holds the intents), whether or not a server is
+    // enabled, so the administrator can list and abandon intents left from an earlier configuration.
+    if (config.processing) {
+      const lore: ProvisioningLore = startOptions.provisioning?.lore?.(loreBrowser) ?? {
+        list: id => browser.repositories(id),
+        create: (id, spec) => loreBrowser.createRepository(id, spec, provisioningTokens.get(id)!),
+      };
+      provisioner = new Provisioner({
+        store: () => {
+          if (!processing) throw new Error("processing is not open"); // unreachable: nothing listens or runs a pass before it is
+          return processing.jobs;
+        },
+        lore, serverKeys, enabled: new Set(config.provisioning?.servers.keys() ?? []), limits: config.provisioning?.limits ?? DEFAULT_PROVISIONING_LIMITS,
+        log: (level, fields, message) => built.log[level](fields, message), now: () => processing!.clock.now(), timing: startOptions.provisioning?.timing,
+      });
+    }
     const built = buildServer({
-      browser, servers: config.servers, port: config.listen.port, logger, reports, web, access,
+      browser, servers: config.servers, port: config.listen.port, logger, reports, web, access, provisioner,
       processingStatus: statusOf && ((server, repositoryId, revision) => statusOf({ server: serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION })),
     });
     server = built;
@@ -226,7 +261,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       await processing.start();
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
       adminApp = buildAdminListener(processing, {
-        port: p.admin.port, browser, logger, timeouts: knobs.timeouts, access,
+        port: p.admin.port, browser, logger, timeouts: knobs.timeouts, access, provisioner,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
         ...(p.discovery && { discovery: () => discovery?.status() ?? null }),
@@ -253,7 +288,9 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       });
       discovery.start();
     }
-    return { url, runnerUrl, adminUrl, processing, supervisor, discovery, servesWebApp: web !== null, browser: loreBrowser, stop };
+    // S2: recovery of pending creations runs in the background, after the listeners are up: startup never waits for Lore.
+    provisioner?.start();
+    return { url, runnerUrl, adminUrl, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
   } catch (e) {
     await stop();
     throw e;

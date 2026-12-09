@@ -231,6 +231,61 @@ ALTER TABLE repository_grants ADD COLUMN role TEXT NOT NULL DEFAULT 'read' CHECK
 CREATE INDEX repository_grants_owners ON repository_grants (server, repository_id) WHERE role = 'owner';
 `;
 
+/**
+ * Version 6 (self-service S2; docs/design/self-service-repositories.md sections 4.1–4.5,
+ * docs/repository-provisioning.md): who may create repositories through LoreHub on which server,
+ * and the creation intents.
+ *
+ * - A creator row lets one principal create on one server key (SS-1); creating also needs the
+ *   server enabled for provisioning in the configuration.
+ * - An intent is keyed by the repository id LoreHub chose for it (random, 32 hex), never by its
+ *   name. `pending` reserves the name within LoreHub (the partial unique index) and counts toward
+ *   the limits; it ends once, by a conditional update, as `complete` (Lore listed the id and the
+ *   owner grant was written in the same transaction), `failed` (with a reason) or `abandoned`
+ *   (by the administrator). An ended intent never changes and no intent is deleted: the rows are
+ *   the provenance record and the hourly admission count.
+ * - `creates` counts the native create calls made for the intent; `listed_name` is the name Lore
+ *   listed the id under at completion (the requested one, unless renamed meanwhile).
+ */
+const V6 = `
+CREATE TABLE repository_creators (
+  principal_id INTEGER NOT NULL REFERENCES principals (id),
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  allowed_at INTEGER NOT NULL CHECK (allowed_at >= 0),
+  PRIMARY KEY (principal_id, server)
+) STRICT;
+
+CREATE TABLE repository_provisioning (
+  repository_id TEXT PRIMARY KEY CHECK ${hex("repository_id", 32)},
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+  description TEXT NOT NULL CHECK (length(description) <= 1000),
+  principal_id INTEGER NOT NULL REFERENCES principals (id),
+  state TEXT NOT NULL CHECK (state IN ('pending', 'complete', 'failed', 'abandoned')),
+  failure TEXT CHECK (((state = 'failed') = (failure IS NOT NULL))
+    AND (failure IS NULL OR failure IN ('name_taken', 'invalid_name', 'refused', 'id_taken', 'retries_exhausted'))),
+  listed_name TEXT CHECK (((state = 'complete') = (listed_name IS NOT NULL)) AND (listed_name IS NULL OR length(listed_name) BETWEEN 1 AND 255)),
+  creates INTEGER NOT NULL CHECK (creates >= 0),
+  next_attempt_at INTEGER NOT NULL CHECK (next_attempt_at >= 0),
+  requested_at INTEGER NOT NULL CHECK (requested_at >= 0),
+  updated_at INTEGER NOT NULL CHECK (updated_at >= requested_at)
+) STRICT;
+
+-- At most one pending intent per name on a server: concurrent LoreHub requests can't both reserve it.
+CREATE UNIQUE INDEX provisioning_pending_name ON repository_provisioning (server, name) WHERE state = 'pending';
+CREATE INDEX provisioning_by_principal ON repository_provisioning (principal_id, requested_at);
+CREATE INDEX provisioning_by_state ON repository_provisioning (state, next_attempt_at);
+
+CREATE TRIGGER provisioning_no_delete BEFORE DELETE ON repository_provisioning BEGIN SELECT RAISE(ABORT, 'provisioning intents are kept'); END;
+CREATE TRIGGER provisioning_identity BEFORE UPDATE OF repository_id, server, name, description, principal_id, requested_at ON repository_provisioning
+  WHEN NEW.repository_id IS NOT OLD.repository_id OR NEW.server IS NOT OLD.server OR NEW.name IS NOT OLD.name
+    OR NEW.description IS NOT OLD.description OR NEW.principal_id IS NOT OLD.principal_id OR NEW.requested_at IS NOT OLD.requested_at
+  BEGIN SELECT RAISE(ABORT, 'a provisioning intent''s identity does not change'); END;
+CREATE TRIGGER provisioning_ended BEFORE UPDATE ON repository_provisioning
+  WHEN OLD.state <> 'pending'
+  BEGIN SELECT RAISE(ABORT, 'a provisioning intent that has ended never changes'); END;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
@@ -238,6 +293,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 3, name: "discovery checkpoints", sql: V3 }),
   Object.freeze({ version: 4, name: "principals and repository grants", sql: V4 }),
   Object.freeze({ version: 5, name: "repository grant roles", sql: V5 }),
+  Object.freeze({ version: 6, name: "repository creators and provisioning intents", sql: V6 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

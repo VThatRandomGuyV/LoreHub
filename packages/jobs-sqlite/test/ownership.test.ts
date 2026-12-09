@@ -54,7 +54,7 @@ test("a version-4 store is upgraded: every existing grant stays readable as read
 
   const store = new SqliteJobStore({ path, clock: new FakeClock(T0) });
   try {
-  assert.equal(inspectSchema(connectionOf(store))!.length, 5);
+  assert.equal(inspectSchema(connectionOf(store))!.length, MIGRATIONS.length);
   assert.equal(store.canReadRepository(ALICE, GAME, false), true);
   assert.deepEqual(store.readableRepositories(ALICE, false), [{ ...GAME, access: "read" }]);
   assert.deepEqual(store.principals()[0]!.grants.map(g => g.role), ["read"]);

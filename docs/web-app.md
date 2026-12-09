@@ -53,7 +53,8 @@ There is no authentication, so both servers serve this machine only:
 
 | Route | Page | API calls |
 |---|---|---|
-| `/` | Servers and their repositories | `/servers`, `/servers/{s}/repositories` per server |
+| `/` | Servers and their repositories; "New repository" on servers where the person may create (S2) | `/servers`, `/servers/{s}/repositories` per server |
+| `/new?server=` | Create a repository (S2, [repository-provisioning.md](repository-provisioning.md)): name, optional description; while it is still being created, polls every 3 s | `/servers`, `POST /servers/{s}/repositories`, `/provisioning/{id}` |
 | `/{server}/{repo}?branch=&path=` | Files of a branch (default branch when none) | `/repos/…`, `/branches`, `/tree/{hash}`, the README's `/blob/{hash}` at the root |
 | `/{server}/{repo}/tree/{rev}?path=&branch=` | Files pinned to a revision | `/branches` (for the selector), `/tree/{rev}`, the root README; with `branch`, `/resolve` (ref state) and `/history/{rev}` (revision number) |
 | `/{server}/{repo}/blob/{rev}?path=&branch=` | One file | `/blob/{rev}`, `/branches`; with `branch`, as above |
@@ -387,6 +388,8 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   files. Each render offers only the displayed file's bytes and name, read
   back from the real `blob:` URL, and previous links are revoked. Also covers
   matching by bytes and name, and the octet-stream type.
+- **`provisioning.test.ts`** (S2): the name check matches the API's rule; what each request
+  state and failure tells the person.
 - **`filetree.test.ts`:** the revision page's changed-files tree: folders and
   files from paths, single-folder chains as one step, folders first.
 - **`text-routes.test.ts`:**

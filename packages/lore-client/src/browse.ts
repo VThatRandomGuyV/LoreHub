@@ -17,14 +17,17 @@
  * a repository apart from another one later created under the same name.
  */
 import { randomBytes } from "node:crypto";
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { FileChangeKind } from "@lorehub/core";
 import { BrowseError, OperationAbandoned } from "./errors.ts";
 import { Limiter, type LimiterEvent, type LimiterStats, type Operation } from "./limiter.ts";
 import { MirrorIdentityError, MirrorStore, canonicalServerUrl, type Cloner, type LockEnvironment, type Mirror, type ServerTarget } from "./mirrors.ts";
 import { listChanges, sdkVersion } from "./revision.ts";
-import { BranchLocation, LoreCallError, LoreErrorCodes, LoreSession, listRepositories, type RepositoryListing, type RevisionWithMetadata, type TreeNode } from "./sdk.ts";
+import {
+  BranchLocation, LoreCallError, LoreErrorCodes, LoreSession, createRepository, listRepositories,
+  type RepositoryListing, type RepositorySpec, type RevisionWithMetadata, type TreeNode,
+} from "./sdk.ts";
 import { withRevisionTree } from "./tree.ts";
 
 // ---------------------------------------------------------------- configuration
@@ -73,7 +76,26 @@ export interface BrowserOptions {
   lister?: (url: string, workingDirectory: string, guard: () => void) => Promise<RepositoryListing[]>;
   /** Tests only: replaces the Lore session on a clone. */
   session?: (clonePath: string, guard: () => void) => BrowseSession;
+  /** Tests only: replaces `repositoryCreate` (createRepository). */
+  creator?: (url: string, directory: string, spec: RepositorySpec, token: string) => Promise<RepositoryListing>;
 }
+
+/**
+ * What one create call came to (self-service S2). `created`: Lore answered with the repository.
+ * `refused`: Lore refused the call definitively (`invalid_arguments`: code 3; `unauthorized`: codes
+ * 16 and 17). Anything else rejects `outcome` (a timeout, `busy`, an unreachable server, another
+ * Lore error): the outcome is unknown, and only a listing can tell whether the repository exists.
+ */
+export type CreateOutcome =
+  | { kind: "created"; id: string; name: string }
+  | { kind: "refused"; reason: "invalid_arguments" | "unauthorized"; loreCode: number; detail: string };
+
+/**
+ * A create call: `outcome` as its caller sees it (it rejects at the limiter's deadline like any
+ * operation), and `settled`, which resolves only once the native call has actually finished (or
+ * when it never started): a native call cannot be cancelled and may finish after its deadline.
+ */
+export interface CreateCall { outcome: Promise<CreateOutcome>; settled: Promise<void> }
 
 /** The LoreSession calls browsing makes on a clone. */
 export type BrowseSession = Pick<LoreSession,
@@ -297,6 +319,7 @@ export class LoreBrowser {
   private readonly log: (message: string) => void;
   private readonly lister: NonNullable<BrowserOptions["lister"]>;
   private readonly session: NonNullable<BrowserOptions["session"]>;
+  private readonly creator: NonNullable<BrowserOptions["creator"]>;
 
   private closing: Promise<void> | null = null;
 
@@ -307,6 +330,7 @@ export class LoreBrowser {
     this.log = options.log ?? (() => {});
     this.lister = options.lister ?? listRepositories;
     this.session = options.session ?? ((path, guard) => new LoreSession(path, guard));
+    this.creator = options.creator ?? createRepository;
     this.servers = new Map(options.servers.map(s => [s.id, s]));
   }
 
@@ -361,6 +385,44 @@ export class LoreBrowser {
       return list.map(r => ({ server: server.id, id: r.id, name: r.name }))
         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     });
+  }
+
+  /**
+   * Self-service S2: creates repository `spec` on server `serverId` with the provisioning `token`
+   * (that server's own; never the browsing token), through the same limiter and deadline as every
+   * browsing operation. The SDK's local instance goes in a private directory under the data
+   * directory's tmp/, removed afterwards (tmp/ is also emptied at start). Only the provisioning
+   * path calls this; it is LoreHub's one write to Lore.
+   */
+  createRepository(serverId: string, spec: RepositorySpec, token: string): CreateCall {
+    let started = false;
+    let markSettled!: () => void;
+    const settled = new Promise<void>(resolve => { markSettled = resolve; });
+    const outcome = (async () => this.server(serverId))().then(server => this.limiter.run(async (op): Promise<CreateOutcome> => {
+      started = true;
+      const directory = join(this.mirrors.tempDir, `create-${spec.id}-${randomBytes(4).toString("hex")}`);
+      try {
+        op.check();
+        mkdirSync(directory, { recursive: true, mode: 0o700 });
+        const created = await this.creator(canonicalServerUrl(server.url), directory, spec, token);
+        return { kind: "created", id: created.id, name: created.name };
+      } catch (e) {
+        if (e instanceof LoreCallError && e.code === LoreErrorCodes.INVALID_ARGUMENTS) return { kind: "refused", reason: "invalid_arguments", loreCode: e.code, detail: e.detail };
+        if (e instanceof LoreCallError && (e.code === LoreErrorCodes.UNAUTHENTICATED || e.code === LoreErrorCodes.NOT_AUTHORIZED)) {
+          return { kind: "refused", reason: "unauthorized", loreCode: e.code, detail: e.detail };
+        }
+        throw toBrowseError(e);
+      } finally {
+        try {
+          rmSync(directory, { recursive: true, force: true });
+        } catch (e) {
+          this.log(`repository create: could not remove its local instance (${(e as Error).message}); tmp/ is emptied at the next start`);
+        }
+        markSettled();
+      }
+    }, this.limits.requestTimeoutMs, "repository create"));
+    outcome.catch(() => { if (!started) markSettled(); });
+    return { outcome, settled };
   }
 
   /** `repositoryInfo` on the clone (made on first use). */

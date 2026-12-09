@@ -13,8 +13,8 @@
  * repository data: pages render them as text only.
  */
 import type {
-  BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
-  ProcessingState, ProcessingStatus, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
+  BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
@@ -45,6 +45,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "revision_not_found", "path_not_found", "not_a_directory", "not_a_file", "too_large",
   "busy", "identity_unavailable", "lore_unavailable", "lore_error", "timeout", "internal_error",
   "forbidden_origin", "principal_not_found", "ambiguous_email", "grant_not_found", "owner_change_admin_only",
+  "forbidden", "invalid_name", "name_taken", "provisioning_pending", "quota_exceeded",
 ]);
 
 const MUTATION_HEADER: MutationHeader = "x-lorehub-request";
@@ -81,6 +82,8 @@ export const apiPaths = {
     withQuery(`${apiPaths.repository(server, repo)}/blob/${seg(rev)}`, { path }),
   /** Self-service S1: addressed by the repository id, never the name. */
   collaborators: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/collaborators`,
+  /** Self-service S2: one of the person's own creation requests. */
+  provisioning: (id: string) => `/api/provisioning/${seg(id)}`,
 };
 
 /** Lore compares branch names regardless of case; so does the check of a resolve answer. */
@@ -106,8 +109,23 @@ const oneOf = <T extends string>(v: unknown, values: readonly T[], what: string)
 
 function serverSummary(v: unknown): ServerSummary {
   const o = obj(v, "server");
-  return { id: str(o.id, "server id"), label: str(o.label, "server label") };
+  return { id: str(o.id, "server id"), label: str(o.label, "server label"), ...(o.canCreate !== undefined && { canCreate: bool(o.canCreate, "canCreate") }) };
 }
+
+const FAILURES = ["name_taken", "invalid_name", "refused", "id_taken", "retries_exhausted"] as const;
+
+function provisioningSummary(v: unknown): ProvisioningSummary {
+  const o = obj(obj(v, "answer").provisioning, "provisioning");
+  const state = oneOf(o.state, ["pending", "complete", "failed", "abandoned"] as const, "provisioning state");
+  if ((state === "failed") !== (o.failure !== undefined)) fail("a failure reason outside a failed request");
+  return {
+    id: repoId(o.id, "provisioning id"), server: str(o.server, "server"), name: str(o.name, "repository name"),
+    requestedAt: num(o.requestedAt, "request time"), state, ...(o.failure !== undefined && { failure: oneOf(o.failure, FAILURES, "failure") }),
+  };
+}
+
+/** What a creation request answered: created now (201), or still being created (202). */
+export type CreateAnswer = { kind: "created"; repository: CreatedRepository["repository"] } | { kind: "pending"; provisioning: ProvisioningSummary };
 
 const ACCESS: readonly RepositoryAccess[] = ["owner", "read", "community"];
 
@@ -382,7 +400,7 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
    * A state-changing request (self-service S1): JSON, with the header the API requires of every
    * change. The browser adds the page's Origin, which the API compares with its public origin.
    */
-  async function change<T>(method: "PUT" | "DELETE", path: string, body: unknown, parse: (v: unknown) => T): Promise<T> {
+  async function change<T>(method: "PUT" | "DELETE" | "POST", path: string, body: unknown, parse: (v: unknown, status: number) => T): Promise<T> {
     let res: Response;
     try {
       res = await fetchImpl(path, {
@@ -394,7 +412,7 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
     }
     if (!res.ok) throw await failure(res);
     try {
-      return parse(JSON.parse(await res.text()));
+      return parse(JSON.parse(await res.text()), res.status);
     } catch (e) {
       if (e instanceof Shape || e instanceof SyntaxError) throw new ApiFailure("invalid_response", `Unexpected API response: ${e.message}.`, res.status);
       throw e;
@@ -546,6 +564,31 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
 
     removeCollaborator: async (server: string, repositoryId: string, who: { issuer: string; subject: string }): Promise<CollaboratorChange> =>
       sameRepository(repositoryId, await change("DELETE", apiPaths.collaborators(server, repositoryId), { subject: who.subject, issuer: who.issuer }, collaboratorChange)),
+
+    /**
+     * Asks LoreHub to create a repository (self-service S2). Created: the person owns it, and only
+     * they can view it in LoreHub. Pending: poll `provisioning(id)` until it ends.
+     */
+    createRepository: async (server: string, name: string, description: string): Promise<CreateAnswer> => {
+      const answer = await change("POST", apiPaths.repositories(server), { name, ...(description !== "" && { description }) }, (v, status): CreateAnswer => {
+        if (status === 202) return { kind: "pending", provisioning: provisioningSummary(v) };
+        const r = obj(obj(v, "answer").repository, "repository");
+        const repository = repositorySummary(r);
+        if (repository.access !== "owner") fail("a created repository that the person does not own");
+        return { kind: "created", repository: { ...repository, access: "owner" } };
+      });
+      const about = answer.kind === "created" ? answer.repository : answer.provisioning;
+      if (about.server !== server) throw mismatch("server");
+      if (answer.kind === "pending" && answer.provisioning.name !== name) throw mismatch("repository");
+      return answer;
+    },
+
+    /** One of the person's own creation requests (self-service S2). */
+    provisioning: async (id: string, signal?: AbortSignal): Promise<ProvisioningSummary> => {
+      const p = await json(apiPaths.provisioning(id), signal, provisioningSummary);
+      if (p.id !== id) throw mismatch("request");
+      return p;
+    },
 
     blob: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<FileBytes> => {
       const ticket = identities.ticket(server);

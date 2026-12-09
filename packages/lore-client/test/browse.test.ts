@@ -613,3 +613,41 @@ test("F078: an unauthorized id is refused before any clone or read, so its error
   // Without a guard (development mode), the same read answers as before.
   await rejectsWith(browser.tree("local", "game", h(3)), "too_large");
 });
+
+// ---------------------------------------------------------------- repository creation (self-service S2)
+
+test("S2: a create call outlives its caller's deadline: `settled` waits for the native call; its instance directory is removed", async t => {
+  let finish!: (v: { id: string; name: string }) => void;
+  const calls: Array<{ url: string; dir: string; token: string }> = [];
+  const { browser, dataDir } = setup(t, {
+    limits: { requestTimeoutMs: 30 },
+    creator: async (url, dir, spec, token) => {
+      calls.push({ url, dir, token });
+      assert.ok(existsSync(dir), "its own directory under the data directory");
+      return new Promise(resolve => { finish = resolve; });
+    },
+  });
+  const call = browser.createRepository("local", { id: ID_A, name: "game", description: "" }, "provisioning-token");
+  await rejectsWith(call.outcome, "timeout");
+  let settled = false;
+  void call.settled.then(() => { settled = true; });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(settled, false, "the native call is still running");
+  assert.equal(browser.stats().running, 1, "and keeps its limiter slot");
+  finish({ id: ID_A, name: "game" });
+  await call.settled;
+  assert.deepEqual(calls.map(c => [c.url, c.token]), [["lore://h:1", "provisioning-token"]]);
+  assert.ok(calls[0]!.dir.startsWith(join(dataDir, "tmp")) && !existsSync(calls[0]!.dir));
+});
+
+test("S2: a definitive refusal is classified; any other failure leaves the outcome unknown; an unknown server never calls Lore", async t => {
+  const failures = [new LoreCallError("repository create", 3, "invalid"), new LoreCallError("repository create", 17, "not authorized"), new LoreCallError("repository create", -1, "already exists")];
+  const { browser } = setup(t, { creator: async () => { throw failures.shift(); } });
+  const spec = { id: ID_A, name: "game", description: "" };
+  assert.deepEqual(await browser.createRepository("local", spec, "x").outcome, { kind: "refused", reason: "invalid_arguments", loreCode: 3, detail: "invalid" });
+  assert.equal((await browser.createRepository("local", spec, "x").outcome as { reason: string }).reason, "unauthorized");
+  await rejectsWith(browser.createRepository("local", spec, "x").outcome, "lore_error");
+  const unknown = browser.createRepository("nowhere", spec, "x");
+  await rejectsWith(unknown.outcome, "unknown_server");
+  await unknown.settled;
+});

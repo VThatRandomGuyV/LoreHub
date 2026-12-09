@@ -108,7 +108,7 @@ test("a valid identity without grants is recorded with no access and sees nothin
   const w = await world(t);
   w.publish(envelope());
   const me = await w.get("/api/me", w.bob);
-  assert.deepEqual(me.json(), { mode: "cloudflare-access", principal: { issuer: TEAM_DOMAIN, subject: "bob", email: "bob@example.com" } });
+  assert.deepEqual(me.json(), { mode: "cloudflare-access", principal: { issuer: TEAM_DOMAIN, subject: "bob", email: "bob@example.com" }, capabilities: { createRepositoryOn: [] } });
   assert.deepEqual(w.store.principals().map(p => [p.subject, p.grants.length]), [["bob", 0]]);
   assert.deepEqual((await w.get("/api/servers", w.bob)).json(), []);
   assert.deepEqual((await w.get("/api/health", w.bob)).json(), { ok: true }, "liveness only: no instance-wide Lore activity (F079)");
@@ -194,7 +194,7 @@ test("development mode needs no token and reads everything (explicitly configure
   const lore = fakeLore();
   const h = setup(t, { browser: lore.browser, access: new Access({ mode: "development" }, { serverKeys: new Map([["local", SERVER]]), store: () => { throw new Error("no store"); } }) });
   const me = await h.app.inject({ method: "GET", url: "/api/me", headers: { host: `127.0.0.1:${PORT}` } });
-  assert.deepEqual(me.json(), { mode: "development", principal: null });
+  assert.deepEqual(me.json(), { mode: "development", principal: null, capabilities: { createRepositoryOn: [] } });
   for (const url of repositoryRoutes("secret").filter(u => !u.endsWith("/report"))) {
     assert.equal((await h.app.inject({ method: "GET", url, headers: { host: `127.0.0.1:${PORT}` } })).statusCode, 200, url);
   }

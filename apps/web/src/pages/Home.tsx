@@ -2,7 +2,8 @@
  * `/`: the configured servers and the repositories on each (repository discovery). When people
  * sign in (self-service S1), each server's list is split into "Your repositories" (owned in
  * LoreHub) and "Shared with you" (read grants, and community repositories, labelled), with the
- * notice that this is LoreHub's own permission, not Lore CLI access.
+ * notice that this is LoreHub's own permission, not Lore CLI access. A server where the person may
+ * create repositories (self-service S2) is listed even with nothing to read, with "New repository".
  */
 import { Link } from "react-router";
 import type { RepositorySummary, ServerSummary } from "@lorehub/api-types";
@@ -33,9 +34,12 @@ function ServerRepositories({ server }: { server: ServerSummary }) {
   // A changed identity of any of its repositories, seen on any page, replaces the (possibly cached) list.
   const conflict = useServerConflict(server.id);
   const refresh = (
-    <Button size="small" onClick={() => repos.refetch()} disabled={repos.isFetching}>
-      {repos.isFetching && !repos.isPending ? "Refreshing…" : "Refresh"}
-    </Button>
+    <span className="flex gap-2">
+      {server.canCreate && <Link to={routes.newRepository(server.id)} className="rounded border border-line px-2 py-1 text-xs font-medium hover:bg-subtle">New repository</Link>}
+      <Button size="small" onClick={() => repos.refetch()} disabled={repos.isFetching}>
+        {repos.isFetching && !repos.isPending ? "Refreshing…" : "Refresh"}
+      </Button>
+    </span>
   );
   const title = <>{visibleName(server.label)} <span className="font-normal text-muted">({visibleName(server.id)})</span></>;
   return (
@@ -47,7 +51,7 @@ function ServerRepositories({ server }: { server: ServerSummary }) {
       ) : repos.isError ? (
         <div className="p-4"><ErrorView error={repos.error} onRetry={() => repos.refetch()} /></div>
       ) : repos.data.length === 0 ? (
-        <div className="p-4"><Empty>This server has no repositories.</Empty></div>
+        <div className="p-4"><Empty>{server.canCreate ? "You have no repositories on this server yet. Create one with New repository." : "This server has no repositories."}</Empty></div>
       ) : (
         <GroupedList server={server.id} list={repos.data} />
       )}

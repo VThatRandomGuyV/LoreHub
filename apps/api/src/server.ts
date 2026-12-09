@@ -46,16 +46,25 @@
  *   `Content-Type: application/json`, `X-LoreHub-Request: 1` and an `Origin` equal to the
  *   configured `auth.publicOrigin` (none configured: all refused). Cloudflare Access adds its
  *   token from a cookie, so a cross-site request would otherwise arrive signed in.
+ * - Creation (self-service S2; docs/repository-provisioning.md): with `provisioner`, in
+ *   cloudflare-access mode, `POST /api/servers/{server}/repositories` asks the provisioner to
+ *   create a repository the person will own, on a server where the administrator allowed them
+ *   (`access.createServers`). Such a server is listed with `canCreate`, and its repository list is
+ *   `[]` with no Lore call while they can read nothing there. A server they can neither read nor
+ *   create on stays concealed (unknown_server). `/api/provisioning[/{id}]` shows the person's own
+ *   requests only, from the job store.
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, ErrorCode, Health, HistoryPage, Me, MutationHeader, ProcessingLookup, ReportProcessing,
-  RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, ServerSummary, TreeListing,
+  ApiError, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, Health, HistoryPage, Me, MutationHeader, ProcessingLookup,
+  ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail,
+  ServerSummary, TreeListing,
 } from "@lorehub/api-types";
-import { GrantError, type PrincipalLookup, type PrincipalRef } from "@lorehub/jobs-sqlite";
+import { GrantError, type PrincipalLookup, type PrincipalRef, type ProvisioningIntent } from "@lorehub/jobs-sqlite";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode, type RepositoryGuard } from "@lorehub/lore-client";
 import { ACCESS_JWT_HEADER, AccessError, type Access, type Viewer } from "./access.ts";
 import type { ConfiguredServer } from "./config.ts";
+import { MAX_DESCRIPTION_LENGTH, ProvisioningRefused, validRepositoryName, type Provisioner } from "./provisioning.ts";
 import { BROWSER_TIMEOUTS, serverFactory, type ListenerTimeouts } from "./http-server.ts";
 import type { ReportLookups } from "./reports.ts";
 import { resolveWebRequest, WEB_CSP, type WebApp } from "./web.ts";
@@ -96,6 +105,8 @@ export interface ServerOptions {
   web?: WebApp | null;
   /** The HTTP server's timeouts (default BROWSER_TIMEOUTS: headers 10 s, request 120 s; stage 4, PD-16). */
   timeouts?: ListenerTimeouts;
+  /** Self-service S2: repository creation, when `provisioning` is configured (cloudflare-access mode only). */
+  provisioner?: Provisioner | null;
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
@@ -127,6 +138,11 @@ const STATUS: Record<ErrorCode, number> = {
   ambiguous_email: 409,
   grant_not_found: 404,
   owner_change_admin_only: 409,
+  forbidden: 403,
+  invalid_name: 400,
+  name_taken: 409,
+  provisioning_pending: 409,
+  quota_exceeded: 429,
 };
 
 // lore-client's codes are a subset of the API's; this fails to compile if they drift apart.
@@ -152,9 +168,12 @@ export function crossSiteRefusal(headers: Record<string, string | string[] | und
 
 class HttpError extends Error {
   readonly code: ErrorCode;
-  constructor(code: ErrorCode, message: string) {
+  /** Seconds, for a Retry-After header. */
+  readonly retryAfter: number | null;
+  constructor(code: ErrorCode, message: string, retryAfter: number | null = null) {
     super(message);
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -244,7 +263,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const app = fastify({
     logger: options.logger ?? false,
     trustProxy: false,
-    bodyLimit: 4096, // only collaborator changes take a body: a principal by email or subject
+    bodyLimit: 8192, // collaborator changes (a principal by email or subject) and repository creation (a name and a description of at most 1000 characters)
     maxParamLength: 300, // repository names may be up to 255 characters
     serverFactory: serverFactory(options.timeouts ?? BROWSER_TIMEOUTS),
   });
@@ -316,7 +335,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   });
 
   app.setErrorHandler((error, req, reply) => {
-    if (error instanceof HttpError) return sendError(reply, error.code, error.message);
+    if (error instanceof HttpError) {
+      if (error.retryAfter !== null) reply.header("retry-after", String(error.retryAfter));
+      return sendError(reply, error.code, error.message);
+    }
     if (error instanceof BrowseError) {
       if (error.code === "lore_error" || error.code === "lore_unavailable" || error.code === "timeout") {
         req.log.warn({ code: error.code, loreCode: error.loreCode, detail: error.detail }, error.message);
@@ -339,18 +361,30 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/api/me", async (req): Promise<Me> => {
     const viewer = viewerOf(req);
-    return { mode: access.mode, principal: viewer.kind === "principal" ? viewer.principal : null };
+    return {
+      mode: access.mode, principal: viewer.kind === "principal" ? viewer.principal : null,
+      capabilities: { createRepositoryOn: [...access.createServers(viewer)] },
+    };
   });
 
+  // The servers where the viewer can read something, and (S2, F093) those where they may create.
   app.get("/api/servers", async (req): Promise<ServerSummary[]> => {
-    const visible = access.visibleServers(viewerOf(req));
-    return visible === null ? servers : servers.filter(s => visible.has(s.id));
+    const viewer = viewerOf(req);
+    const visible = access.visibleServers(viewer);
+    const creatable = access.createServers(viewer);
+    return servers.filter(s => visible === null || visible.has(s.id) || creatable.has(s.id))
+      .map(s => (creatable.has(s.id) ? { ...s, canCreate: true } : s));
   });
 
   app.get("/api/servers/:server/repositories", async (req): Promise<RepositorySummary[]> => {
     const { server } = params(req);
-    const readable = access.readableAccess(viewerOf(req), server);
-    if (readable !== null && readable.size === 0) throw NO_SERVER();
+    const viewer = viewerOf(req);
+    const readable = access.readableAccess(viewer, server);
+    if (readable !== null && readable.size === 0) {
+      // S2 (F093): a person who may create here but reads nothing yet gets an empty list, with no Lore call.
+      if (access.createServers(viewer).has(server)) return [];
+      throw NO_SERVER();
+    }
     const list = await browser.repositories(server);
     if (readable === null) return list;
     // Readability is read from the job store before the listing is awaited. A grant revoked while the
@@ -442,6 +476,78 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       } catch (e) {
         throw refusal(e, req, server);
       }
+    });
+  }
+
+  // ---------------------------------------------------------------- repository creation (self-service S2)
+
+  if (access.mode === "cloudflare-access") {
+    const provisioner = options.provisioner ?? null;
+    const principalOf = (req: FastifyRequest): PrincipalRef => {
+      const viewer = viewerOf(req);
+      if (viewer.kind !== "principal") throw new Error("creation routes exist only with identities"); // unreachable
+      return { issuer: viewer.principal.issuer, subject: viewer.principal.subject };
+    };
+    const summaryOf = (i: ProvisioningIntent): ProvisioningSummary => ({
+      id: i.repositoryId, server: provisioner?.serverIdOf(i.server) ?? i.server, name: i.listedName ?? i.name, requestedAt: i.requestedAt, state: i.state,
+      ...(i.failure !== null && { failure: i.failure }),
+    });
+    const REFUSED: Record<ProvisioningRefused["code"], ErrorCode> = {
+      not_creator: "forbidden", name_pending: "provisioning_pending", quota_exceeded: "quota_exceeded", stopped: "busy",
+      not_found: "not_found", not_pending: "bad_request", disabled: "forbidden", active: "busy",
+    };
+
+    app.post("/api/servers/:server/repositories", async (req, reply) => {
+      const { server } = params(req);
+      const viewer = viewerOf(req);
+      const principal = principalOf(req);
+      // Concealment first, before the body is read: a server the person can neither read nor create on is missing.
+      const creatable = access.createServers(viewer);
+      if (access.serverKey(server) === undefined || (!creatable.has(server) && !access.visibleServers(viewer)?.has(server))) throw NO_SERVER();
+      if (!creatable.has(server) || !provisioner) throw new HttpError("forbidden", "you may not create repositories on this server; ask a LoreHub administrator");
+      const b = req.body;
+      if (typeof b !== "object" || b === null || Array.isArray(b) || !Object.keys(b).every(k => k === "name" || k === "description")) {
+        throw new HttpError("bad_request", "send { name, description? }");
+      }
+      const { name, description = "" } = b as { name?: unknown; description?: unknown };
+      if (!validRepositoryName(name)) {
+        throw new HttpError("invalid_name", "a repository name is 1 to 100 letters, digits, '.', '_' or '-', starting with a letter or digit, and not 32 hexadecimal characters");
+      }
+      if (typeof description !== "string" || description.length > MAX_DESCRIPTION_LENGTH) throw new HttpError("bad_request", `the description must be text of at most ${MAX_DESCRIPTION_LENGTH} characters`);
+      let intent: ProvisioningIntent;
+      try {
+        intent = await provisioner.request(principal, server, name, description);
+      } catch (e) {
+        if (e instanceof ProvisioningRefused) throw new HttpError(REFUSED[e.code], e.message, e.retryAfterMs === null ? null : Math.ceil(e.retryAfterMs / 1000));
+        throw e;
+      }
+      switch (intent.state) {
+        case "complete": {
+          const body: CreatedRepository = { repository: { server, name: intent.listedName!, id: intent.repositoryId, access: "owner" } };
+          return reply.code(201).send(body);
+        }
+        case "pending": {
+          const body: ProvisioningAnswer = { provisioning: summaryOf(intent) };
+          return reply.code(202).send(body);
+        }
+        case "failed":
+          if (intent.failure === "name_taken") throw new HttpError("name_taken", "this server already has a repository with this name");
+          if (intent.failure === "invalid_name") throw new HttpError("invalid_name", "Lore refused this repository name");
+          throw new HttpError("lore_error", "Lore did not create the repository; ask a LoreHub administrator");
+        default:
+          throw new HttpError("lore_error", "the request was ended by a LoreHub administrator");
+      }
+    });
+
+    app.get("/api/provisioning", async (req): Promise<ProvisioningList> => ({
+      provisioning: provisioner ? provisioner.intentsOf(principalOf(req), 20).map(summaryOf) : [],
+    }));
+
+    app.get("/api/provisioning/:id", async (req): Promise<ProvisioningAnswer> => {
+      const { id } = req.params as { id: string };
+      const intent = provisioner && REPOSITORY_ID.test(id) ? provisioner.intentOf(principalOf(req), id) : null;
+      if (!intent) throw new HttpError("not_found", "no such repository request");
+      return { provisioning: summaryOf(intent) };
     });
   }
 
