@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-07 (local).
+Last reviewed: 2026-12-09 (local).
+
+## Owner clarification — diff-first, usable frontend (2026-12-09)
+
+Owner clarifies the frontend was always a delivery mechanism for semantic asset diffing; improve usability, then stop unrelated platform expansion. Diff-specific visualization remains core work. Owner intends free self-hosting, Docker-based distribution and no general repository hosting from the homelab. Maintain existing license and independent VCS-neutral contracts. No commercial feature race.
+
+Reviewer working sequence: finish in-flight S3, bounded frontend closure only as needed, engine-neutral report integration, deeper Unreal/visualization and separately scoped Godot/Unity slices, demand-led advanced analysis. Exact asset/visualization priorities and distribution timing remain owner decisions. Notification-triggered early reconciliation is a proposal only: retain durable checkpoint polling and existing job keys; no new S3 scope. No implementation, deployment, hosting, cloud spend, other-project integration or report regeneration authorized. D028/D029/D030 and operational security gates unchanged.
 
 ## Owner-directed small-team delivery policy (2026-12-06)
 
