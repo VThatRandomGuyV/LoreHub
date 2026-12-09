@@ -130,7 +130,7 @@ export interface Me {
  * Repository creation through LoreHub (self-service S2; docs/repository-provisioning.md).
  *
  * - `POST /api/servers/{server}/repositories`, body `{ name, description? }` (CreateRepository):
- *   201 CreatedRepository (Lore lists it; the person is its only owner: private in LoreHub);
+ *   201 CreatedRepository (Lore listed it, and the person was made its owner, as of this answer);
  *   202 ProvisioningAnswer (still being created: poll `GET /api/provisioning/{id}`);
  *   400 `invalid_name` or `bad_request`; 403 `forbidden` (may not create here) or
  *   `forbidden_origin`; 404 `unknown_server`; 409 `name_taken` or `provisioning_pending`;

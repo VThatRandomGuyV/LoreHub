@@ -2,7 +2,7 @@
  * `/new?server=`: create a repository through LoreHub (self-service S2;
  * docs/repository-provisioning.md), for people the administrator allowed to create on a server.
  *
- * The person becomes its only owner: private in LoreHub until they share it. When the server is
+ * The person is made its owner when it is created (private in LoreHub until shared). When the server is
  * slow, the API answers that the repository is still being created; the page then asks every
  * 3 s, one request at a time, until the request ends (LoreHub finishes it in the background
  * also when the page is closed). The name is checked here only to catch typos; the API decides.
@@ -135,7 +135,7 @@ function Result({ outcome, onAgain }: { outcome: Outcome; onAgain: () => void })
       <Banner variant={variant} title={created ? "Created" : request?.state === "pending" ? "Still being created" : "Not created"} hideTitle description={visibleName(message)} className="mb-4" />
       {pollError !== null && <ErrorView error={pollError} />}
       <p className="flex gap-4 text-sm">
-        {created && <Link className={linkText} to={routes.collaborators(server, created)}>Share it</Link>}
+        {created && <Link className={linkText} to={routes.collaborators(server, created)}>Manage access</Link>}
         <Link className={linkText} to={routes.home()}>Back to the repository list</Link>
         {request?.state !== "pending" && <button type="button" className={linkText} onClick={onAgain}>Create another</button>}
       </p>

@@ -31,6 +31,9 @@ The API refuses to start if:
   without it.
 - A server id is not configured.
 - A provisioning token file is the browsing `loreAccessTokenFile`.
+- A provisioning token **is the same token** as the browsing token, or as another enabled
+  server's provisioning token, even in different files. The tokens are compared when they are
+  read at start. The message names the configuration keys only, never the token.
 - The server's URL isn't `lores://` or loopback, like every Lore token.
 - A limit is unknown, or not an integer from 1 to 10000.
 
@@ -87,9 +90,11 @@ as usual. `deny` lists those requests: abandon them if they are unwanted (below)
    that no pending request in LoreHub holds the name, and the limits. It then chooses a random
    repository id and records a *provisioning intent* (`pending`). A refusal writes nothing.
 2. **One attempt, by id first.** LoreHub lists the server fresh, then:
-   - The intent's id is listed: the intent completes. The requester's owner grant on exactly
-     that id is written in the same transaction. If LoreHub never made a create call for the
-     id, it is not LoreHub's repository: the intent fails `id_taken`, with no grant.
+   - The intent's id is listed after LoreHub counted a create call for it: the intent
+     completes. The requester's owner grant on exactly that id is written in the same
+     transaction. If no create was counted, the listed repository can't come from LoreHub's
+     call: the intent fails `id_taken`, with no grant. A counted create is not proof of
+     provenance either ([below](#what-a-counted-create-proves)).
    - The id is absent but the name is listed under another id: the intent fails `name_taken`,
      with no grant. A name collision never grants access to the other repository.
    - Otherwise the create call is counted, then made with the provisioning token. LoreHub
@@ -102,6 +107,26 @@ as usual. `deny` lists those requests: abandon them if they are unwanted (below)
    - failed: 409 `name_taken`, 400 `invalid_name`, or 502 for the others.
 
 Lore names are case-sensitive (verified): `Game` and `game` are different repositories.
+
+### What a counted create proves
+
+An intent's `creates` count records that LoreHub made a create call with that id, or was about
+to make one: it is counted before the call. It is **not proof that the repository Lore lists
+under that id came from LoreHub's call**. For example:
+- the API stopped after counting and before calling, and the id was then created by another
+  tool;
+- the job store was restored from a backup older than the server's state.
+
+LoreHub completes an intent when the id is listed after a counted create. That rests on an
+assumption: the id is a random 128-bit value that LoreHub chose and nobody else creates with.
+The operational rules below keep the assumption true. LoreHub does not check provenance in any
+other way. Lore records `lorehub-provisioner` as the creator, but under Tier 1 that is not
+authenticated per repository. Only the absence of a counted create proves something: the listed
+repository is not from this intent (`id_taken`).
+
+The intent's id is shown to its requester (the 202 answer) and to the administrator. Someone
+holding a Lore token who creates a repository with that id directly, before LoreHub does, makes
+LoreHub assign it to the requester.
 
 ### Guarantees
 
@@ -177,33 +202,63 @@ delete it with Lore's tools.
 
 Lore 0.15.0 accepts a create with the id of a **deleted** repository, under the same name or
 another (verified on a disposable server). LoreHub keys grants by id, so a grant left on a
-deleted repository's id would apply to any later repository created with that id.
+deleted repository's id applies to any later repository created with that id. LoreHub has no
+other identity to tell the two apart, and this stage adds none.
 
-- LoreHub never chooses such an id: it draws ids that no intent, grant or community mark uses.
-- A create made **outside** LoreHub can still choose a deleted repository's id on purpose.
-  Lore's CLI chooses a random one otherwise.
-- **When a repository is deleted, revoke its grants and community mark.** `lorehub-admin access
-  stale <server>` lists every grant and mark whose id the server no longer lists. Revoke them by
-  `--repository-id` (`access revoke ... --orphan` for the last owner).
-- A repository deleted and made again under its old name gets a new id and no grants,
-  as before.
+**Operational rules** (required wherever provisioning or grants are used):
+
+1. **Revoke before deleting.** Before a repository is deleted with Lore's tools, revoke every
+   LoreHub grant on its id and turn its community mark off:
+   ```sh
+   lorehub-admin access list                                   # the grants on the repository's id
+   lorehub-admin access revoke <server> --repository-id <id> --subject <sub> [--orphan]   # each one; --orphan for the last owner
+   lorehub-admin access community <server> --repository-id <id> off
+   ```
+   Check that `access list` shows no grant on the id. Only then delete it in Lore.
+2. **Never reuse a repository id.** Nobody creates a Lore repository with an explicit id, by any
+   tool, outside LoreHub. Above all, nobody uses the id of a repository that exists or existed.
+   Lore's CLI chooses a random id when none is given. LoreHub draws ids that no intent, grant
+   or community mark uses.
+3. **`access stale` is a check after the fact, not a substitute for rule 1.** It lists grants
+   and community marks whose id the server no longer lists. Once an id has been reused, the new
+   repository lists it, so its stale grants look current. **`access stale` can't find stale
+   grants on a reused id**, and nothing in LoreHub can.
+
+A repository deleted and made again under its old name gets a new id and no grants, as before.
+If an id was reused despite rule 2, revoke every grant on it by hand. Then grant again
+deliberately for the new repository.
 
 ## Backup and restore
 
-A restored job store may hold pending intents whose outcome on the server is newer than the
-backup. Before starting a restored API, **remove the server from `provisioning`** (or the whole
-section). Then:
+A restored job store holds the authorization **as of the backup**. Revocations, demotions,
+transfers, creator denials and community changes made after it are undone. Grants survive on
+repositories deleted since, whose ids may have been reused. Pending intents may be older than
+what the server now has. **Browser access stays off until authorization is reconciled.**
 
-1. Start the API and list the pending intents: `provisioning list --state pending`.
-2. For each one, check the server: `access unassigned`, with the intent shown beside the
-   repository.
-3. Abandon intents that should not continue. Grant ownership by hand where Lore has the
-   repository.
-4. Enable provisioning again. Any intents still pending continue.
+1. **Before starting the restored API:** keep the tunnel stopped (`systemctl stop cloudflared`),
+   so nobody can reach the browser listener. Remove the servers from `provisioning` (or the
+   whole section).
+2. Start the API. The admin listener is on loopback and works without the tunnel.
+3. **Reconcile authorization:**
+   - Re-apply every access change made after the backup, from the API's log (grant changes are
+     logged by issuer, subject, server key and repository id) or your own records: revocations,
+     demotions, transfers, community changes, creator denials. Check with `access list` and
+     `access creators list`.
+   - Run `access stale <server>` on each server, and revoke what it lists.
+   - For every repository deleted since the backup, revoke the grants on its id, even if
+     `access stale` doesn't list it: the id may have been reused.
+   - Pending intents: run `provisioning list --state pending` and check each against the
+     server with `access unassigned`, which shows the intent beside the repository. Abandon
+     intents that should not continue, and grant ownership by hand where Lore has the
+     repository.
+4. **Only then** start the tunnel again, and enable provisioning. Intents still pending
+   continue.
 
 An intent restored with no create counted, whose id Lore now lists, fails `id_taken`. Its
-repository is then unassigned; grant ownership by hand. This is the safe outcome: LoreHub
-never takes ownership of a repository it can't show it asked for.
+repository is then unassigned; grant ownership by hand after checking where it came from.
+LoreHub never takes ownership of a repository it has no record of asking for. A restored
+intent *with* a counted create is completed by a listed id (see
+[What a counted create proves](#what-a-counted-create-proves)). Step 3 is where you check it.
 
 ## Verification
 

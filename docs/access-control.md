@@ -104,9 +104,10 @@ access.
 - **Repository deleted and made again under the old name, or another repository renamed onto
   it:** new id, no grants.
 - **Repository deleted:** its grants stay, keyed by its id, until revoked. Lore 0.15.0 accepts a
-  later create with a deleted repository's id (verified), which would inherit them. LoreHub never
-  creates with such an id, but a direct Lore create can. Revoke the grants of deleted repositories:
-  `access stale` lists them ([repository-provisioning.md](repository-provisioning.md#deleted-repositories-id-reuse-and-stale-grants)).
+  later create with a deleted repository's id (verified), which would inherit them. **Revoke its
+  grants and community mark before deleting it, and never reuse a repository id.** `access stale`
+  finds leftovers only while the id is unused; once it is reused, nothing can
+  ([repository-provisioning.md](repository-provisioning.md#deleted-repositories-id-reuse-and-stale-grants)).
 - **Server URL changed in the configuration:** new server key, so the old grants no longer
   apply. Grant again.
 - **Revocation** deletes the grant. The next request is refused, unless the repository is

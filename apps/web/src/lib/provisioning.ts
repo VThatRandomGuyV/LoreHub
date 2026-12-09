@@ -23,13 +23,17 @@ export function nameProblem(value: string): string | null {
   return null;
 }
 
-/** What a creation request's state means for the person who asked. */
+/**
+ * What a creation request's state means for the person who asked. A complete request says what
+ * happened when it completed (F102): owners and sharing can change afterwards, so it never claims
+ * who owns or can view the repository now.
+ */
 export function provisioningMessage(p: Pick<ProvisioningSummary, "name" | "state" | "failure">): string {
   switch (p.state) {
     case "pending":
       return `LoreHub is still creating ${p.name}. You can leave this page; it is finished in the background and appears under Your repositories.`;
     case "complete":
-      return `${p.name} was created. You are its owner; only you can view it in LoreHub until you share it.`;
+      return `LoreHub created ${p.name} and made you its owner when it was created. Who can view it in LoreHub now is under Manage access.`;
     case "abandoned":
       return `The administrator stopped the request to create ${p.name}. Nothing was shared with you.`;
     case "failed":

@@ -3,13 +3,17 @@
 // create calls the test settles by hand. No Lore server: the live check is on a disposable one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InjectOptions } from "fastify";
 import { FakeClock } from "@lorehub/jobs";
 import { DEFAULT_PROVISIONING_LIMITS, SqliteJobStore } from "@lorehub/jobs-sqlite";
 import { BrowseError, serverKey, type CreateCall, type CreateOutcome, type RepositorySpec } from "@lorehub/lore-client";
 import { Access } from "../src/access.ts";
-import { Provisioner, type ProvisioningLore, type ProvisioningTiming } from "../src/provisioning.ts";
+import { checkCredentialSeparation, Provisioner, type ProvisioningLore, type ProvisioningTiming } from "../src/provisioning.ts";
+import { startApi } from "../src/main.ts";
+import { makeConfig } from "./processing/harness.ts";
 import { buildServer, type RepositoryBrowser } from "../src/server.ts";
 import { AUDIENCE, TEAM_DOMAIN, testIssuer } from "./access-fixtures.ts";
 import { ID, PORT, SERVERS, setup } from "./report-fixtures.ts";
@@ -288,4 +292,29 @@ test("S2: the hourly rate is answered 429 with Retry-After; the API shutting dow
   w.clock.advance(3_600_001);
   const stopping = await w.create(w.alice, "late");
   assert.deepEqual([stopping.statusCode, stopping.json().error.code], [503, "busy"]);
+});
+
+// F101: separate credentials by value, not only by file; no token material in the refusal.
+test("F101: the provisioning token must differ from the browsing token and between enabled servers, whatever the files", async t => {
+  const browsing = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsb3JlaHViIn0.c2lnLWJyb3dzaW5n";
+  const other = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcm92In0.c2lnLXByb3Y";
+  assert.doesNotThrow(() => checkCredentialSeparation(browsing, new Map([["a", other]])));
+  for (const [what, tokens, pattern] of [
+    ["the browsing token", new Map([["a", browsing]]), /provisioning\.servers\.a\.loreAccessTokenFile holds the same token as loreAccessTokenFile/],
+    ["one token on two servers", new Map([["a", other], ["b", other]]), /provisioning\.servers\.a and provisioning\.servers\.b hold the same token/],
+  ] as const) {
+    const e = (() => { try { checkCredentialSeparation(browsing, tokens); } catch (err) { return err as Error; } return null; })();
+    assert.match(e?.message ?? "", pattern, what);
+    assert.ok(!e!.message.includes(browsing) && !e!.message.includes(other) && !e!.message.includes("c2ln"), `${what}: no token material`);
+  }
+
+  // At startup: two different files with the same token stop the API before it listens.
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-f101-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = await makeConfig(dir);
+  const file = (name: string, token: string) => { const p = join(dir, name); writeFileSync(p, `${token}\n`, { mode: 0o600 }); return p; };
+  config.loreAccessTokenFile = file("lore.token", browsing);
+  config.auth = { mode: "cloudflare-access", teamDomain: TEAM_DOMAIN, audience: AUDIENCE, community: false, publicOrigin: ORIGIN };
+  config.provisioning = { servers: new Map([["local", { loreAccessTokenFile: file("lore-provisioner.token", browsing) }]]), limits: DEFAULT_PROVISIONING_LIMITS };
+  await assert.rejects(startApi(config, "silent"), (e: Error) => /holds the same token as loreAccessTokenFile/.test(e.message) && !e.message.includes(browsing));
 });

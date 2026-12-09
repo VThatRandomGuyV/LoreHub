@@ -10,7 +10,10 @@ test("nameProblem catches what the API refuses, and nothing it accepts", () => {
 
 test("provisioningMessage says what happened and what to do", () => {
   assert.match(provisioningMessage({ name: "g", state: "pending" }), /still creating g/);
-  assert.match(provisioningMessage({ name: "g", state: "complete" }), /only you can view it/);
+  // F102: what happened at creation, never a claim about current ownership or visibility.
+  const complete = provisioningMessage({ name: "g", state: "complete" });
+  assert.match(complete, /^LoreHub created g and made you its owner when it was created\./);
+  assert.doesNotMatch(complete, /only you|private|you are its owner|is yours/i);
   assert.match(provisioningMessage({ name: "g", state: "failed", failure: "name_taken" }), /already has a repository named g/);
   for (const failure of ["id_taken", "retries_exhausted"] as const) assert.match(provisioningMessage({ name: "g", state: "failed", failure }), /administrator/);
   assert.match(provisioningMessage({ name: "g", state: "abandoned" }), /Nothing was shared/);

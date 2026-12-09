@@ -10,10 +10,12 @@
  * directory, so no other lock is needed.
  *
  * One attempt, ID first (never by name alone):
- * 1. A fresh listing of the server. The intent's id listed (under any name) completes it: in one
- *    transaction, conditional on the intent still being pending, the intent ends `complete` and
- *    the requester's owner grant on exactly that id is written. If LoreHub has not yet made a
- *    create call for it, the id is not LoreHub's repository and the intent fails `id_taken`.
+ * 1. A fresh listing of the server. The intent's id listed (under any name) after a counted create
+ *    completes it: in one transaction, conditional on the intent still being pending, the intent
+ *    ends `complete` and the requester's owner grant on exactly that id is written. With no create
+ *    counted, the listed repository can't be from LoreHub's call: `id_taken`. A counted create is
+ *    not proof of provenance either (F100): completion relies on the id being LoreHub's random
+ *    choice and never reused (docs/repository-provisioning.md, "What a counted create proves").
  *    The id absent and the name listed under another id: `name_taken`, and nothing is granted.
  *    The listing failed: the intent stays pending, with a backoff.
  * 2. The create budget (5 calls, 24 hours from the request): spent, `retries_exhausted`. Otherwise
@@ -86,6 +88,26 @@ export function validRepositoryName(name: unknown): name is string {
 }
 
 export const MAX_DESCRIPTION_LENGTH = 1000;
+
+/**
+ * F101: the credentials themselves must be separate, not only their files. Refuses a provisioning
+ * token equal to the browsing token (`loreAccessTokenFile`), and one token used by two enabled
+ * servers, whatever files hold them. The message names configuration keys and server ids only,
+ * never token material.
+ */
+export function checkCredentialSeparation(browsing: string | null, provisioning: ReadonlyMap<string, string>): void {
+  const seen = new Map<string, string>();
+  for (const [id, token] of provisioning) {
+    if (browsing !== null && token === browsing) {
+      throw new Error(`provisioning.servers.${id}.loreAccessTokenFile holds the same token as loreAccessTokenFile: mint a separate provisioning token (docs/repository-provisioning.md)`);
+    }
+    const other = seen.get(token);
+    if (other !== undefined) {
+      throw new Error(`provisioning.servers.${other} and provisioning.servers.${id} hold the same token: each enabled server needs its own provisioning token (docs/repository-provisioning.md)`);
+    }
+    seen.set(token, id);
+  }
+}
 
 /**
  * A provisioning request or admin operation refused; nothing was written. `not_creator`,

@@ -39,7 +39,7 @@ import { FAULT_ENV, parseFault, type Faults } from "./processing/faults.ts";
 import { Processing, privateDirectory } from "./processing/processing.ts";
 import { buildRunnerListener } from "./processing/runner-routes.ts";
 import { RunnerSupervisor, supervisedRunnerToken, type SupervisorOptions } from "./processing/supervisor.ts";
-import { Provisioner, type ProvisioningLore, type ProvisioningTiming } from "./provisioning.ts";
+import { checkCredentialSeparation, Provisioner, type ProvisioningLore, type ProvisioningTiming } from "./provisioning.ts";
 import { ReportService } from "./reports.ts";
 import { buildServer, isLoopbackAddress, type RepositoryBrowser } from "./server.ts";
 import { loadWebApp, type WebApp } from "./web.ts";
@@ -135,6 +135,8 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   const provisioningTokens = new Map<string, string>();
   if (config.provisioning && !startOptions.provisioning?.lore) {
     for (const [id, { loreAccessTokenFile }] of config.provisioning.servers) provisioningTokens.set(id, readLoreAccessTokenFile(loreAccessTokenFile));
+    // F101: separate credentials, compared by value (the configuration only compared paths).
+    checkCredentialSeparation(config.loreAccessTokenFile === null ? null : readLoreAccessTokenFile(config.loreAccessTokenFile), provisioningTokens);
   }
   const redact = (text: string) => [...provisioningTokens.values()].reduce((out, token) => redactSecret(out, token), redactLoreToken(text));
 
