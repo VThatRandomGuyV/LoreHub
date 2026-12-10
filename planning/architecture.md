@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). No open PRs.
+Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). Open PR #42 under design review.
 
 ## Distribution boundary — one host (owner-directed, 2026-12-09)
 
@@ -293,3 +293,6 @@ Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11
 
 ## Item 3 — Reuse-first graph visualization design (2026-12-09)
 Owner requests existing MCP/tool research before implementation. Proposed seam: existing standalone parser and semantic events -> bounded graph snapshot -> adapter -> reusable read-only renderer, subject to feasibility. Editor exporters/MCPs may serve as development verification oracles only; production remains offline deterministic and no parsing on interactive API. Do not replace existing parser or introduce generic graph schema solely to match a renderer; evaluate source, licenses, provenance, structured input, change highlighting, navigation and resource limits. No library or storage decision finalized.
+
+## PR #42 — Revised graph design boundary (2026-12-09)
+Recommend single versioned envelope with optional graph views, bounded graph-specific server projection from stored events and same-generation route guard; no sidecars, new protocol, parsing in API, raw snapshot route or renderer-specific stored form. D7 new exposure explicitly owner-controlled. Residual F108/F111 design amendments required; preserve exact current producer sanitizer/forbidden checks, semantic report when optional views cannot fit, and incomplete/ambiguous identity rules. No architecture change merged or authorized.

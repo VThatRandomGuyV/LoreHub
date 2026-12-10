@@ -287,3 +287,6 @@ Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11
 
 ## PR #42 graph visualization proposal review (2026-12-09)
 Open design only, not merged. F108–F112 require contract corrections before implementation; see reviews.md. Retain unmaintained renderer and super-linear layout risk (300-node threshold interpolated), limited real graph sizes, unsupported node templates, font provenance and editor-oracle gap. Existing operational/Tier 1 gates unchanged; no product defect or deployment inferred.
+
+## PR #42 — Second review debt (2026-12-09)
+F109/F110/F112 resolved at design level; F108/F111 residual corrections in reviews.md. Retain exact identity, malformed-output, lowered response cap, shared read admission, generation and coverage checks as Stage 2 gates. Existing POC measurements/provenance/oracle limitations unchanged. No deployed behavior or operational gate change.

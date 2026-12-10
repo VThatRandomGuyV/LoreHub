@@ -347,3 +347,6 @@ Owner explicitly requests research of existing MCPs and tools instead of startin
 
 ## PR #42 design review gate (2026-12-09)
 Head `0193147`, main `758b3cf`. Research scope passes; request narrow design revision F108–F112 (result transport/publication, highlight identity, additional exposure, layout-only eligibility, deterministic focused-view bounds). No implementation or additional research required for correction. Owner decisions D1–D6 and corrected design require approval; Stage 2 separately assigned after reviewed merge. No report regeneration, pilot change or deployment authorized.
+
+## PR #42 — Second design review gate (2026-12-09)
+Correction efdae3f verified by exact SHA and branch comparison (two ahead); PR metadata still reports old head, recheck before merge. F109/F110/F112 design resolved; F108 single-envelope and F111 layout policy resolved, residual near-capacity/forbidden-content/sanitizer and incomplete/duplicate graph eligibility clarifications only. Request narrow docs correction, not new research or code. D1–D10 recommended subject to owner approval and F108/F111; Stage 2 only after reviewed merge and explicit assignment.
