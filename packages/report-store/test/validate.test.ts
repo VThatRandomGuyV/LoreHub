@@ -201,6 +201,28 @@ test("engine-neutral contract: godot-diff and unity-diff results are checked for
   assert.deepEqual(validateCommitReport(withOutput("other", { status: "ok", summary: ["s"], warnings: [], result: "anything" }), KEY), { ok: true, malformed: [] });
 });
 
+test("F107: godot-diff and unity-diff results that say identical bytes and list changes are malformed; uasset-diff is unchanged", () => {
+  const change = { type: "property_changed", node: "Player", property: "speed" };
+  const contradictory = (status: "ok" | "partial") =>
+    ({ status, summary: ["Player: speed changed", "a note"], warnings: [], result: { changes: [change], identical: true } });
+  const withOutput = (handler: string, output: unknown) => withFile(1, f => { f.processing = { status: "diffed", handler, output: output as never }; });
+  for (const handler of ["godot-diff", "unity-diff"]) {
+    for (const status of ["ok", "partial"] as const) {
+      const label = `${handler} ${status}`;
+      // Listed as malformed: the producer refuses to publish any report with a malformed file (produce.ts).
+      assert.deepEqual(validateCommitReport(withOutput(handler, contradictory(status)), KEY), { ok: true, malformed: ["b.uasset"] }, label);
+    }
+    // And the default "refuse" mode refuses a report of status ok with one (an ok output, so
+    // nothing but the contradiction makes the file a problem).
+    const ok = report(withOutput(handler, contradictory("ok")).files.slice(0, 2), { status: "ok" });
+    assert.equal(reason(validateCommitReport(ok, KEY)), "inconsistent_entries", handler);
+    assert.equal(reason(validateCommitReport(report(withOutput(handler, { ...contradictory("ok"), result: { changes: [change], identical: false } }).files.slice(0, 2), { status: "ok" }), KEY)), "ok", `${handler}: without the contradiction`);
+  }
+  // The legacy Unreal rules are kept exactly: identical with changes was, and stays, accepted there.
+  const unreal = withFile(1, f => { (f.processing.output!.result as Record<string, unknown>).identical = true; });
+  assert.deepEqual(validateCommitReport(unreal, KEY), { ok: true, malformed: [] });
+});
+
 test("the envelope must match the key exactly", () => {
   const envelope = (): StoredReport => ({
     schema: STORED_REPORT_SCHEMA, key: { ...KEY }, generation: "f".repeat(32),

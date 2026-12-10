@@ -142,6 +142,8 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
   - every change is a JSON object;
   - an `ok` or `partial` output says `identical` and has at least as many
     summary lines as changes;
+  - `identical: true` means no changes: a result with both is contradictory
+    and malformed (F107);
   - an `unsupported` or `error` output has no changes.
 
   Their change objects are engine-specific and never sent: `events` and

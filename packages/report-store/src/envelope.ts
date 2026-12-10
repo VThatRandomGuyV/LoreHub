@@ -270,7 +270,8 @@ export const isSemanticHandler = (handler: string | undefined): boolean => handl
  * - `changes`: one element per change. The output's summary starts with one line per
  *   change, in the same order; lines after them are the handler's notes (such as a
  *   partial-comparison line).
- * - `identical`: whether the two sides are byte-identical.
+ * - `identical`: whether the two sides are byte-identical. For godot-diff and unity-diff,
+ *   `identical: true` means `changes` is empty (F107).
  * - `before.class` / `after.class`: the asset label of each side, when known.
  */
 export interface SemanticResult {
@@ -287,7 +288,7 @@ export interface SemanticResult {
  * output's; every change is an event; `omittedChanges` is a count). The other ids follow the
  * shared contract strictly, since none of their reports exist yet: a change is an object;
  * only a comparison (ok, partial) has changes, each with its summary line, and says whether
- * the bytes are identical.
+ * the bytes are identical; identical bytes have no changes.
  */
 function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (!isObj(output) || !isStrings(output.summary) || !isStrings(output.warnings)) return false;
@@ -299,7 +300,9 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (handler !== "uasset-diff") {
     const compared = output.status === "ok" || output.status === "partial";
     if (!result.changes.every(isObj)) return false;
-    return compared ? typeof result.identical === "boolean" && result.changes.length <= output.summary.length : result.changes.length === 0;
+    if (!compared) return result.changes.length === 0;
+    // F107: byte-identical sides have no changes; a result saying both is contradictory.
+    return typeof result.identical === "boolean" && !(result.identical && result.changes.length > 0) && result.changes.length <= output.summary.length;
   }
   if (result.status !== output.status) return false;
   // Changes the differ found but did not keep (its own per-file limit): a count, when said.

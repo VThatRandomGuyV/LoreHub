@@ -336,6 +336,27 @@ describe("criterion 17: incoherent entries and malformed handler output", () => 
     }
   });
 
+  test("F107: identical bytes with listed changes is malformed_output for godot-diff and unity-diff, ok or partial; other files are kept", async t => {
+    const s = setup(t);
+    const file = (path: string, handler: string, status: "ok" | "partial", identical: boolean): FileReport => {
+      const f = diffed(path, []);
+      f.processing = { status: "diffed", handler, output: { status, summary: ["Player: speed changed"], warnings: [], result: { changes: [{ node: "Player" }], identical } } };
+      return f;
+    };
+    for (const handler of ["godot-diff", "unity-diff"]) {
+      for (const status of ["ok", "partial"] as const) {
+        const label = `${handler} ${status}`;
+        await s.publish(envelope([diffed("a.uasset", [event(1)]), file("b.tscn", handler, status, true), file("c.tscn", handler, "ok", false)]));
+        const found = available(await s.lookup());
+        assert.equal(found.status, "partial", label);
+        assert.deepEqual(found.files[1], { path: "b.tscn", kind: "modified", contentChanged: true, processing: "error", code: "malformed_output", handler, semantic: null }, label);
+        assert.equal(found.files[0]!.semantic?.eventCount, 1, `${label}: the Unreal file is kept`);
+        assert.deepEqual([found.files[2]!.processing, found.files[2]!.semantic?.eventCount, found.files[2]!.semantic?.identical], ["diffed", 1, false], `${label}: the other file of this handler is kept`);
+        assert.deepEqual(found.coverage, { diffed: 2, partial: 0, skipped: 0, unsupported: 0, error: 1, limited: 0 }, label);
+      }
+    }
+  });
+
   test("coverage is counted after the downgrade and adds up to the number of files", async t => {
     const s = setup(t);
     const files = everyOutcome();
