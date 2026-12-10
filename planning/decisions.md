@@ -301,3 +301,6 @@ Owner asks to research existing MCPs and other tools, not start from complete ze
 
 ## PR #42 — Second review recommendations (2026-12-09)
 Recommend D1–D10 in revised design efdae3f: pinned vendoring conditional on Stage 3, optional graph views in single envelope, D2/D3 conditional on F108/F111 corrections, font provenance/substitution, one owner-authorized editor oracle, keep prototype, D7(a) same audience as blob with explicit additional exposure, layout separate, measured render cap. These are recommendations, not owner acceptance. No implementation or deployment assignment.
+
+## PR #42 — Final design recommendations (2026-12-09)
+Recommend owner accept D1–D10 as in 1b72789 §9, including D7(a) same audience as blob, D8 optional E0 fallback and supervised directory configuration plus graphViews:false. D2 version bump only in separately authorized Stage 2; D3 limits provisional subject to measurements; D1 vendor conditional Stage 3; D5 one owner-authorized editor oracle; D4 resolve font provenance before adoption. No owner acceptance or operational action inferred. Recommend merge exact reviewed head, Stage 2 separately authorized.

@@ -296,3 +296,6 @@ Owner requests existing MCP/tool research before implementation. Proposed seam: 
 
 ## PR #42 — Revised graph design boundary (2026-12-09)
 Recommend single versioned envelope with optional graph views, bounded graph-specific server projection from stored events and same-generation route guard; no sidecars, new protocol, parsing in API, raw snapshot route or renderer-specific stored form. D7 new exposure explicitly owner-controlled. Residual F108/F111 design amendments required; preserve exact current producer sanitizer/forbidden checks, semantic report when optional views cannot fit, and incomplete/ambiguous identity rules. No architecture change merged or authorized.
+
+## PR #42 — Final proposed graph architecture (2026-12-09)
+At 1b72789, F108–F112 resolved in design: optional graph views within single bounded result, E0 semantic-only fallback with unchanged fail-closed publisher, exact/partial identities and layout-only eligibility, graph-specific bounded projection and fresh auth/generation, renderer-independent stored form. No sidecars, extra upload protocol, runtime editor/MCP or API asset parsing. Retain same existing single-host product boundary, optional runner protocol and engine-neutral report infrastructure. Owner approval and observed merge before Stage 2; no implementation, version bump, deployment or regeneration yet.

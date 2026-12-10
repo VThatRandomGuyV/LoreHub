@@ -290,3 +290,6 @@ Open design only, not merged. F108–F112 require contract corrections before im
 
 ## PR #42 — Second review debt (2026-12-09)
 F109/F110/F112 resolved at design level; F108/F111 residual corrections in reviews.md. Retain exact identity, malformed-output, lowered response cap, shared read admission, generation and coverage checks as Stage 2 gates. Existing POC measurements/provenance/oracle limitations unchanged. No deployed behavior or operational gate change.
+
+## PR #42 — Final design debt disposition (2026-12-09)
+F108–F112 resolved at design level at 1b72789; close design gate on observed merge, not product implementation. Retain measured renderer risk, font/license/oracle gaps, optional metadata omission and publisher mismatch refusal/manual graphViews:false fallback, worker/final size bounds, exact identities, partial extraction, actual response cap/shared read admission, malformed output and generation checks as Stage 2–3 gates. API forbidden list includes all server URLs and home/temp; supervised configuration coverage must not be overstated. No new runtime/CI evidence or operational authority.

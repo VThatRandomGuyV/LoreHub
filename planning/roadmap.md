@@ -350,3 +350,6 @@ Head `0193147`, main `758b3cf`. Research scope passes; request narrow design rev
 
 ## PR #42 — Second design review gate (2026-12-09)
 Correction efdae3f verified by exact SHA and branch comparison (two ahead); PR metadata still reports old head, recheck before merge. F109/F110/F112 design resolved; F108 single-envelope and F111 layout policy resolved, residual near-capacity/forbidden-content/sanitizer and incomplete/duplicate graph eligibility clarifications only. Request narrow docs correction, not new research or code. D1–D10 recommended subject to owner approval and F108/F111; Stage 2 only after reviewed merge and explicit assignment.
+
+## PR #42 — Final design review gate (2026-12-09)
+Verified sole open #42 head 1b7278945951e5e8f4d57b210eed25414f672ad3, main 758b3cf, three ahead/zero behind and mergeable. F108–F112 resolved at design level; recommend owner merge and D1–D10 approval (D7(a)). Stage 2 snapshot fields, bounded optional envelope views, existing producer/publisher, graph-specific read routes and identity/coverage tests is next only after observed merge and separate owner authorization; no viewer vendoring until Stage 3, no regeneration/deployment. Follow D028/D029/D030 and reviews.md implementation checkpoints.
