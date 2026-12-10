@@ -278,3 +278,6 @@ PR #39 is closed/merged at head 648003d725d03121dc89402b7887f4570f405f5d as main
 
 ## PR #40 — Second architecture review (2026-12-09)
 At d137e8b, authoritative listing invalidates obsolete coverage; deferral and pass-time backlog retain transactional admission and bounded nonblocking startup; existing enrollment cleanup by exact stored key supported. F105 residual is operational replay chronology, not a new service or architecture requirement. Preserve tombstone/administrator precedence, independently reconcile configured targets before resuming discovery. No infrastructure change needed.
+
+## PR #40 — Final S3 architecture review (2026-12-09)
+At b0a08f15c06ac68da56229ed60b93d9ade49ce8a, F103–F106 resolved; restore procedure reduces events to final decisions per stable identity, suppresses deleted/uncertain identities, reconciles configured targets and verifies capacity before/after resume. Manual, record-dependent operation, not a new recovery service. Retain existing SQLite migration 7, discovery/checkpoints/job pipeline, transactional capacity decisions, separate admin/browser/provisioning boundaries. No infrastructure change or native isolation claim. Recommend owner merge; no deployment or other stage authorized.
