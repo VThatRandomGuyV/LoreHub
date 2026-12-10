@@ -290,3 +290,6 @@ At a3aa522bcce82e73f347e4e1068f185bdfb362b9, F107 resolved by narrow validation 
 
 ## PR #41 merge / graph design boundary (2026-12-09)
 Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11df835f8c6a1a6cfaa951959a1e687bd2a identical to reviewed a3aa522. No open PRs. F107 closed. Keep shared report contract and standalone differ. Proposed next design investigates saved graph layout, existing snapshots and identity rules; no parsing on interactive API, no speculative universal graph schema, no infrastructure change. Bounded storage/retrieval and read-only UI approach to be reviewed separately.
+
+## Item 3 — Reuse-first graph visualization design (2026-12-09)
+Owner requests existing MCP/tool research before implementation. Proposed seam: existing standalone parser and semantic events -> bounded graph snapshot -> adapter -> reusable read-only renderer, subject to feasibility. Editor exporters/MCPs may serve as development verification oracles only; production remains offline deterministic and no parsing on interactive API. Do not replace existing parser or introduce generic graph schema solely to match a renderer; evaluate source, licenses, provenance, structured input, change highlighting, navigation and resource limits. No library or storage decision finalized.
