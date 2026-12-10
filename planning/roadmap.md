@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). No open PRs.
+Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). Open PR #42 under design review.
 
 ## Deployment scope — single-host distribution (owner-directed, 2026-12-09)
 
@@ -9,7 +9,7 @@ One Linux host and one Docker Compose configuration are the supported distributi
 
 **Mission:** Make game assets as reviewable as source code. LoreHub is a free, open-source, self-hostable semantic game asset diff and analysis project. Its lightweight Lore frontend is the first practical home for the technology, not a general GitHub competitor. Owner wants a polished, usable frontend, no unrelated expansion, and no commercial hosting/subscription goal.
 
-Current inspection: main `758b3cf` (#41 merged); no open PRs. F107 closed. Track U, S1–S3 and item 2 merged. Next proposed assignment: item 3 graph visualization design and feasibility.
+Current inspection: main `758b3cf` (#41 merged); open #42 design/feasibility, changes requested F108–F112. F107 closed. Track U, S1–S3 and item 2 merged. No Stage 2 authorization.
 
 | Order | Work | Exit / scope |
 |---|---|---|
@@ -344,3 +344,6 @@ Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11
 
 ## Item 3 — Reuse-first research clarification (2026-12-09)
 Owner explicitly requests research of existing MCPs and tools instead of starting from zero. Next design/feasibility assignment prioritizes existing Unreal web renderers (ueblueprint, BlueprintUE Self-Hosted, Klee/Klee Redux), React Flow as comparison/fallback, and graph extraction/MCP/offline tools. Read existing docs/mcp-research.md before extending it. Inspect pinned source and license/dependency/asset provenance, test small snapshot adapters and diff highlighting in scratch, compare against editor export oracles where useful. No renderer choice or production dependency approved; no runtime editor/MCP requirement. Recommend integration/adaptation over custom renderer when evidence supports it. Subsequent implementation remains separately authorized.
+
+## PR #42 design review gate (2026-12-09)
+Head `0193147`, main `758b3cf`. Research scope passes; request narrow design revision F108–F112 (result transport/publication, highlight identity, additional exposure, layout-only eligibility, deterministic focused-view bounds). No implementation or additional research required for correction. Owner decisions D1–D6 and corrected design require approval; Stage 2 separately assigned after reviewed merge. No report regeneration, pilot change or deployment authorized.

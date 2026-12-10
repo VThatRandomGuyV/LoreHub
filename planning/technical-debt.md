@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). No open PRs.
+Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). Open PR #42 under design review.
 
 ## Active debt triage — 2026-12-06
 
@@ -284,3 +284,6 @@ F107 resolved at a3aa522bcce82e73f347e4e1068f185bdfb362b9; close on observed mer
 
 ## PR #41 — Observed merge (2026-12-09)
 Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11df835f8c6a1a6cfaa951959a1e687bd2a identical to reviewed a3aa522. No open PRs. F107 closed. Previous residual engine-neutral limitations remain; no new engine support or deployment evidence. Graph layout/render feasibility and resource budgets to be investigated in next proposed design; no private asset commits or changes to operational gates.
+
+## PR #42 graph visualization proposal review (2026-12-09)
+Open design only, not merged. F108–F112 require contract corrections before implementation; see reviews.md. Retain unmaintained renderer and super-linear layout risk (300-node threshold interpolated), limited real graph sizes, unsupported node templates, font provenance and editor-oracle gap. Existing operational/Tier 1 gates unchanged; no product defect or deployment inferred.
