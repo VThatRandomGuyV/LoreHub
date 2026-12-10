@@ -18,6 +18,14 @@ design only; the research and the renderer recommendation are unchanged.
 
 Stages (§7) and owner decisions (§9) are updated to match.
 
+**Revision 3** (planning `7357827`, review of `efdae3f`). These are narrow corrections for the
+two residual findings. Everything else is unchanged.
+
+| Finding | Correction | Section |
+|---|---|---|
+| F108 residual | Budget clamped at zero and computed from the effective `maxStoredBytes`. The optional section can be dropped whole. Final serialized size is checked. Views pass through an explicit sanitizer and the forbidden checks, with a safe semantic-only fallback; the publisher is unchanged. | §5.4, §7 |
+| F111 residual | The differ's incomplete-collection and duplicate-GUID rules apply to eligibility and layout. A failed extraction is never read as an added or removed graph. | §5.6, §5.7, §7 |
+
 Goal: make Blueprint changes visually reviewable in LoreHub without Unreal Engine. The question
 the assignment asks is *how much of this can we get from existing implementations, and what is
 the smallest amount of new code LoreHub needs.*
@@ -439,46 +447,91 @@ a property of the HTTP API (§5.5), not of storage.
   - Only entries with `processing.handler = "uasset-diff"`, status `diffed`, and output status
     `ok` or `partial` can carry it. Added, removed and unchanged files are `skipped` and have
     no views.
-- **Production.**
-  - The uasset handler builds candidate views from the snapshots it already holds, under the
-    per-view caps (§5.7). These ride on its output as an additive field, which `lorehub-diff
-    --json` does not print.
-  - The worker assembles the envelope **without** views first and measures its serialized size
-    `S`.
-  - It then grants views a report budget
-    `B = min(VIEW_BUDGET, MAX_STORED_BYTES − S − RESERVE)` (proposed 8 MiB and 64 KiB, D3).
-  - It adds views in a fixed order and **stops at the first view that does not fit** (a
-    prefix, never skip-and-continue):
-    1. entries in report order;
-    2. within an entry, semantic graphs (§5.6, ordered by their first event's index), then
-       layout-only graphs (ordered by graph GUID).
-  - That view and every later one become per-entry omission counts, `{ reason:
-    "report_budget", count }`. These counts are charged to `RESERVE`, which is sized from the
-    file limit (`maxHandledFiles`).
-  - So the semantic report is never refused because of views. `report_too_large` keeps
-    exactly today's meaning.
-  - Worker memory is bounded:
-    - one file's candidates are capped at `VIEW_BUDGET`; any beyond it are omitted as
-      `file_budget`;
-    - candidates past `VIEW_BUDGET` in report order are dropped as `report_budget` as soon as
-      that is known.
-    - So the worker holds at most about 2 × `VIEW_BUDGET` of views.
-- **Determinism.** The order, the caps and the serialized sizes depend only on the input and
-  the recorded limits. The same input therefore gives a byte-identical `graphViews` section.
-  The caps are recorded in the section (`budget`), as `limits` already are in the envelope.
-- **Validation.**
+- **Production and budget (revised for the residual F108).** `M` is the **effective configured
+  limit**, the producer's `maxStoredBytes` (`produce.ts:81`). It defaults to, and never
+  exceeds, `MAX_STORED_BYTES`. Every budget is clamped at zero:
+  `B = max(0, min(VIEW_BUDGET, M − S − RESERVE))`.
+  1. **Worker.**
+     - The uasset handler builds candidate views from the snapshots it already holds, under the
+       per-view caps (§5.7) and the identity rules (§5.6). These ride on its output as an
+       additive field, which `lorehub-diff --json` does not print.
+     - The worker measures its own report without views, `S_w`, and keeps candidates within
+       `max(0, min(VIEW_BUDGET, M − S_w − RESERVE))`, using the prefix order below.
+     - Its report therefore stays within `M`, so the existing `report_too_large` check in
+       `worker.ts:69` keeps its meaning.
+     - Worker memory: one file's candidates are capped at `VIEW_BUDGET` (the rest are omitted as
+       `file_budget`), and candidates past the budget in report order are dropped at once. So at
+       most about 2 × `VIEW_BUDGET` is held.
+  2. **Parent producer: semantic envelope first, unchanged.**
+     - `produce.ts:498-514` builds the envelope exactly as today:
+       - `storedCommitReport` (`sanitize.ts:38`) keeps its allowlist and **does not** carry
+         graph views;
+       - `validateStoredReport`;
+       - the whole-envelope forbidden-string check;
+       - serialization and the `M` check.
+     - Every failure here keeps today's code: `invalid_report`, `forbidden_content` or
+       `report_too_large`.
+     - The result is the **semantic envelope** `E0`, of serialized size `S`.
+  3. **Parent producer: optional views.**
+     - A new allowlist sanitizer beside `storedCommitReport`, `storedGraphViews` in
+       `sanitize.ts`, rebuilds each candidate section from the worker's report field by field
+       (§5.8). Unknown fields are dropped, as for every other stored field.
+     - Each view is then validated by `report-store` and checked against the **same forbidden
+       list** the envelope check uses (`produce.ts:509-510`).
+     - A view that fails either check is omitted (`invalid_view` or `withheld`). It is never
+       substituted, and the reason is a fixed code, not the matched string.
+     - Views are added in a fixed order and **stop at the first view that does not fit** in
+       `B` (a prefix, never skip-and-continue):
+       1. entries in report order;
+       2. within an entry, semantic graphs (§5.6, ordered by their first event's index), then
+          layout-only graphs (ordered by graph GUID).
+     - That view and every later one become per-entry omission counts, `{ reason:
+       "report_budget", count }`.
+     - Sections and counts are charged to `B`. If not even an entry's section metadata fits,
+       **the whole optional section is left out** for that entry and every later one.
+  4. **Parent producer: final checks, with a fallback.**
+     - The envelope with views, `E1`, goes through the same `validateStoredReport`,
+       whole-envelope forbidden check, serialization and **actual serialized size ≤ `M`**
+       check.
+     - If any of these fails, the producer publishes `E0` instead. `E0` already passed every
+       check, and it has no graph views at all.
+     - Optional graph content therefore never causes a refusal by itself. Semantic content keeps
+       failing closed exactly as today.
+     - The fallback is logged on the operator's console only, as other diagnostics are.
+- **Determinism.** The order, the caps, the forbidden list and the serialized sizes depend only
+  on the input, the configuration and the recorded limits. The same run therefore gives a
+  byte-identical `graphViews` section. The caps are recorded in the section (`budget`), as
+  `limits` already are in the envelope.
+- **Publisher: checks preserved, and fail-closed.** `validateResult` (`publication.ts:266-281`)
+  is unchanged: size, digest, `validateStoredReport` in refusing mode and the whole-envelope
+  forbidden check with the API's own list. Bytes are digest-bound, so the publisher never edits
+  or strips content.
+  - The API's list includes its data directory, store root and spool directory
+    (`processing.ts:260`). The runner's generator does not have them today: it adds only its
+    own work root and config directory (`runner.ts:491`).
+  - So Stage 2 also passes the API's directories to a supervised runner (profile A) as
+    `privateDirectories`. This is configuration through the existing supervisor, not a
+    protocol change. The generator's list then covers the publisher's, and step 3 withholds any
+    view the publisher would refuse.
+  - For runners not supervised by the API, the operator configures the same directories
+    (documented). If the lists still differ and only view content matches, the publisher
+    refuses the result as today (`forbidden_content`, nothing published).
+  - The operator can then rerun that revision with the runner's `graphViews: false` setting,
+    which skips step 3 and publishes `E0`. This is a configuration switch with no protocol
+    change.
+- **Validation on read.**
   - `report-store` validates the section strictly, with exact keys (§5.8).
-  - The generator validates its own views before the budget step. A failing view becomes
-    `omitted` with reason `invalid_view`, and is never a reason to refuse the semantic report.
-  - On read, a section that fails validation makes only that entry's views unavailable
+  - A section that fails validation on read makes only that entry's views unavailable
     (`graph_views_invalid`). The entry's semantic status and the report status are unchanged,
     because the views are display data.
+  - An entry with no section answers `graph_view_missing` / `not_stored`. The page says "no
+    graph view was stored for this file", never "no changes".
 - **Schema.** `lorehub.stored-report/v1` stays. Today's validator checks exact keys only for
   `key` (`envelope.ts:129`). The section carries its own `version`, and the
   `PROCESSOR_VERSION` bump (§5.9) keeps old and new reports under different keys.
 - **Cost.** Uploads, spool files and the API's bounded read of a report grow by up to `B`. The
-  worst case is unchanged, because 16 MiB is already accepted today. The typical growth is
-  measured in Stage 2, and D3 lowers `B` if it matters.
+  worst case is unchanged, because `M` already bounds the report today. The typical growth is
+  measured in Stage 2, and D3 lowers `VIEW_BUDGET` if it matters.
 
 Rejected for F108 (§6): sidecar files, a second upload, or a multi-part body. Each would need
 its own digest, admission, atomic multi-file publication and partial-set recovery: a second
@@ -575,8 +628,32 @@ A graph G (by GUID) of an eligible entry gets a candidate view if any of these h
 |---|---|---|
 | S1 | a stored event has `graph.id = G` | semantic |
 | S2 | a stored event is graph-level for G: `kind: graph` with `id = G` (added, removed, renamed, `diff.ts:507-511`), or `owner.kind = graph` with `owner.id = G` (graph property, `diff.ts:512`). These carry no `graph` reference, so the existing `graphIds` misses them. | semantic |
-| S3 | G exists on one side only. This includes a nested graph whose owning node came or went, for which the differ deliberately emits no graph event (`diff.ts:501-508`). | semantic |
-| L | G exists on both sides, has no S1–S3 event, and some node matched by GUID differs in `pos` or size | layout-only |
+| S3 | G is **unmatched under the differ's matching rules** (below): its GUID is unique on both sides, it exists on one side only, and neither side marks `graphs` incomplete. This includes a nested graph whose owning node came or went, for which the differ deliberately emits no graph event (`diff.ts:501-508`). | semantic |
+| L | G is a **matched pair** (unique GUID on both sides), has no S1–S3 event, and some **comparable** node (below) differs in `pos` or size | layout-only |
+
+**Identity rules (residual F111).** Eligibility and layout comparison use exactly the differ's
+matching, `match` and `unlessIncomplete` (`diff.ts:32-47`, applied to graphs at `diff.ts:499`
+and to nodes at `diff.ts:300`). Views never infer more than the events do.
+
+- **Incomplete graph collection.** If either side lists `graphs` in `incomplete` (for example,
+  a nested graph that failed to decode, `snapshot.ts:517`), unmatched graphs are **unknown,
+  not added or removed**. They get no S3 view. Matched pairs remain eligible under S1, S2 and
+  L.
+- **Duplicate graph GUIDs.** A GUID that is not unique on either side is never paired and
+  never one-sided. It gets no view and is counted per entry as `omitted: ambiguous_identity`.
+- **Failed extraction.** A side whose snapshot failed (file status `error`) or whose asset
+  class changed (`diff.ts:536-539`) produces no views at all. So a failed extraction can never
+  appear as an added or removed graph. Only generic comparisons and `skipped` files are
+  otherwise excluded (§5.4).
+- **Incomplete node list** (`nodes:<graph id>`, `snapshot.ts:499-505`):
+  - unmatched nodes in that graph are unknown: never `added`, `removed` or `moved`;
+  - the view carries `complete: false`, and coverage says "node list incomplete".
+- **Duplicate node GUIDs.** These nodes are never paired, so they are never targets and never
+  compared for layout. They are stored only for display, flagged `ambiguousId`, and ranked
+  with nodes that have no GUID (§5.7).
+- **Comparable node, for layout.** A node is comparable only if it is paired by unique GUID in a
+  graph whose node list is complete on both sides, and has decoded on both sides. Nodes the
+  differ treats as failed (`failed(props)`, `diff.ts:306-307`) have no trusted position.
 
 - **Semantic results are untouched.** Layout data never enters `changes`, `eventCount`,
   `omittedChanges`, `status`, `identical` or the existing `graphIds`.
@@ -600,7 +677,8 @@ GUIDs on both sides:
    linked nodes by GUID ascending, skipping nodes already ranked.
 4. **All other nodes**, by GUID ascending.
 
-Nodes without a GUID are ranked last by object name and are never targets.
+Nodes without a GUID, and nodes whose GUID is duplicated on a side (§5.6), are ranked last
+by object name. They are never targets and never layout-only nodes.
 
 **Stored subset.** Each side's view stores its nodes **sorted by this rank**.
 - If the graph fits the per-side caps, it is stored whole (`mode: full`). Proposed caps (D3):
@@ -659,7 +737,7 @@ Nodes without a GUID are ranked last by object name and are never targets.
 | Level | Allowed |
 |---|---|
 | Graph | `id`, `name`, `label`, `kind`, `parent { graph, node }`, `complete` (false when the differ marked this graph's nodes incomplete) |
-| Node | `id` (GUID); `object` (the last path segment only, not the full object path); `class`; `classPath`; `title`; `pos`; `size`; `comment`; `enabled`; `advancedPinDisplay`; `commentBubbleVisible`; `rank`; `display` |
+| Node | `id` (GUID); `ambiguousId` (duplicate GUID on this side, §5.6); `object` (the last path segment only, not the full object path); `class`; `classPath`; `title`; `pos`; `size`; `comment`; `enabled`; `advancedPinDisplay`; `commentBubbleVisible`; `rank`; `display` |
 | `display` (node props, exhaustive) | the member references `EventReference`, `FunctionReference`, `VariableReference` and `DelegateReference`, each with only `MemberParent`, `MemberName`, `MemberGuid` and `bSelfContext`; `CustomFunctionName`; `DelegatePropertyName`; `ComponentPropertyName`; `OperationName`; `StructType`; `TargetType`; `bIsPureFunc`; `bDefaultsToPureFunc`; `bOverrideFunction`; `MacroGraphReference`; `CommentColor`; `FontSize`; `InputAction` |
 | Pin | `id` (PinId, same side only); `name`; `friendlyName`; `direction`; `pinType` (the existing fields); `defaultValue`; `flags { hidden, notConnectable, advanced, orphaned }`; `links` (stored same-side `{ node, pin }` only); `outside` count |
 
@@ -801,16 +879,45 @@ This follows the three-PR decomposition. Each stage needs separate owner authori
    - A version-2 report answers `no_views_in_report`.
 9. **Validation (§5.8).** Malformed sections fail validation and affect only that entry's
    views. Exact keys are enforced; links to unstored nodes are refused.
-10. **Measurement.** On a pilot-like revision: report growth, upload size and summary-lookup
+10. **Budget and sanitization boundary (residual F108).** Focused cases:
+    - **Budget clamped.** A semantic envelope with `S > M − RESERVE` clamps `B` to 0. It
+      publishes with no `graphViews` sections, byte-identical to a run with views disabled.
+    - **Effective limit.** A producer configured with `maxStoredBytes` below 16 MiB budgets
+      from that value.
+    - **No room for metadata.** When even the omission metadata does not fit, the optional
+      section is dropped whole. The final serialized size is ≤ `M`.
+    - **Final size check.** A case whose views pass the per-view checks but whose final
+      envelope would exceed `M` publishes `E0`.
+    - **Sanitizer.** An unknown field the worker adds inside a graph section never reaches the
+      stored envelope. `storedCommitReport` output is unchanged.
+    - **Forbidden content in a view.** A view containing a forbidden string (for example, the
+      work directory in a pin default) is `withheld`, and the report publishes.
+    - **Forbidden content in semantic data** still fails `forbidden_content`, exactly as on
+      main.
+    - **Publisher unchanged.** An uploaded envelope whose view holds an API-only forbidden
+      string is refused `forbidden_content`. With profile A, the API's directories appear in the
+      supervised runner's `privateDirectories`, so the generator withholds such a view first.
+      `graphViews: false` publishes `E0`.
+11. **Incomplete and duplicate identities (residual F111).** Focused cases:
+    - **`graphs` incomplete** on one side: no one-sided (S3) views. Paired graphs keep their
+      views.
+    - **Duplicate graph GUID:** no view, counted as `ambiguous_identity`.
+    - **`nodes:<id>` incomplete:** no added, removed or moved marks for unmatched nodes; the
+      view is `complete: false`.
+    - **Duplicate node GUIDs:** flagged `ambiguousId`, never targets, never layout-only.
+    - **Node that failed to decode:** excluded from layout comparison.
+    - **Failed extraction or changed asset class:** no views.
+    - Event output for all these cases is unchanged.
+12. **Measurement.** On a pilot-like revision: report growth, upload size and summary-lookup
     time before and after. If growth is material, D3 is revisited.
-11. **One controlled editor-export comparison (D5, recommended).**
+13. **One controlled editor-export comparison (D5, recommended).**
     - On one original `BP_Exp` fixture in the LoreHubTest project, export the graph with
       `FEdGraphUtilities::ExportNodesToText`, through K2-Workbench or Blueprint-Diff-Edit, as
       a development oracle only.
     - Compare pin hidden and advanced flags, friendly names, comment sizes and positions with
       our snapshot and adapter output.
     - Record the result in the PR. Commit no editor output or asset bytes.
-12. **Version.** The `PROCESSOR_VERSION` bump is approved and applied (D2).
+14. **Version.** The `PROCESSOR_VERSION` bump is approved and applied (D2).
 
 **Stage 3 — viewer** (`apps/web`). Acceptance:
 1. **Vendoring.** ueblueprint is vendored at `841b3ae`, with licence, notice and patch list.
@@ -896,11 +1003,11 @@ None of these is approved by this document. Reviewer recommendations are not own
 |---|---|---|
 | D1 | Adopt ueblueprint as the renderer, vendored at `841b3ae` with local patches (vs npm dependency, fork or React Flow) | Vendor, conditional on Stage 3 acceptance |
 | D2 | Add the five display fields to the snapshot and the `graphViews` envelope section, with a `PROCESSOR_VERSION` bump in Stage 2 | Approve for Stage 2 |
-| D3 | Budgets and caps: view budget `min(8 MiB, 16 MiB − S − 64 KiB)`, also the per-file candidate cap; per side 1,000 nodes and 1.25 MiB; 64 views per file; response within the existing 4 MiB `maxResponseBytes`; 32 MiB graph-response cache | Accept as starting values; revisit after the Stage 2 measurement |
+| D3 | Budgets and caps: view budget `max(0, min(8 MiB, M − S − 64 KiB))`, where `M` is the effective `maxStoredBytes`; 8 MiB is also the per-file candidate cap; per side 1,000 nodes and 1.25 MiB; 64 views per file; response within the existing 4 MiB `maxResponseBytes`; 32 MiB graph-response cache | Accept as starting values; revisit after the Stage 2 measurement |
 | D4 | Font handling: verify and ship the Roboto notice, or substitute a font | Verify; substitute if provenance is unclear |
 | D5 | One controlled editor-export comparison in Stage 2 (dev-only oracle, editor started on LoreHubTest by the owner) | Yes, once, in Stage 2 |
 | D6 | Keep `scripts/graph-poc/` as isolated prototype code until Stage 3 replaces it | Keep |
 | D7 | Data exposure (§5.8): (a) serve allowlisted views to every principal who can read the repository's report, community readers included, the same audience as `/blob`; or (b) narrower, for example no views for community-only readers, or unchanged nodes' defaults and comments withheld | (a) |
-| D8 | Single versioned envelope (§5.4): views inside `files[i].graphViews`, no transport change; stored-report schema string kept at v1 with a section `version` | Approve |
+| D8 | Single versioned envelope (§5.4): views inside `files[i].graphViews`; no transport change; stored-report schema string kept at v1 with a section `version`. Semantic-only fallback for optional content. API directories passed to a supervised runner as `privateDirectories`. Runner switch `graphViews: false`. | Approve |
 | D9 | Layout-only eligibility (§5.6): store views for graphs with only position/size changes, without changing semantic counts or status | Approve |
 | D10 | Render cap `R` set from the Stage 3 direct measurement (§7), not the interpolated 300 | Approve |
