@@ -367,7 +367,12 @@ export interface SemanticDiff {
   events: SemanticEvent[];
   /** Events in the stored report for this file. */
   eventCount: number;
-  /** events.length; less than eventCount when events were left out. */
+  /**
+   * Changes in this response; less than eventCount when some were left out. events.length
+   * for uasset-diff. Other engine handlers send no events (their change structures are
+   * engine-specific): their summary starts with one line per change, and this counts those
+   * lines sent, min(summary.length, eventCount).
+   */
   eventsShown: number;
   /**
    * Changes the handler found but did not store, because of its own per-file limit (0 when it

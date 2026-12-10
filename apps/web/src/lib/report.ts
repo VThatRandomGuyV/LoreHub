@@ -134,6 +134,12 @@ function diffedOutcome(semantic: SemanticDiff): Outcome {
   return { tone: "neutral", text: "Compared; no change events were recorded" };
 }
 
+/** A handler failed on the file. Only the Unreal handler's failure names a format. */
+const readFailed = (file: ReportFile): Outcome => ({
+  tone: "failed",
+  text: file.handler === "uasset-diff" ? "Failed: the file could not be read as a supported Unreal package" : "Failed: the file could not be read by its handler",
+});
+
 const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
   added: () => ({ tone: "neutral", text: "Added" }),
   removed: () => ({ tone: "neutral", text: "Removed" }),
@@ -153,8 +159,8 @@ const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
   download_limit: () => ({ tone: "not-compared", text: "Not compared: over this report's download budget" }),
   read_failed: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
   no_content: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
-  handler_threw: () => ({ tone: "failed", text: "Failed: the file could not be read as a supported Unreal package" }),
-  handler_error: () => ({ tone: "failed", text: "Failed: the file could not be read as a supported Unreal package" }),
+  handler_threw: f => readFailed(f),
+  handler_error: f => readFailed(f),
   malformed_output: () => ({ tone: "failed", text: "Failed: the stored result is malformed" }),
 };
 
