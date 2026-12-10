@@ -359,6 +359,34 @@ test("F092: found, stored and received changes are said apart, whether or not th
   assert.equal(eventCountsNotice(semantic({ events })), null);
 });
 
+test("engine-neutral handlers: a godot-diff or unity-diff entry without events is counted, filtered and worded from its counts", () => {
+  // As the API projects them: summary lines, no events, eventsShown = change lines sent.
+  const neutral = (handler: string, path: string, s: Partial<ReturnType<typeof semantic>>) =>
+    ({ ...diffed(path, { assetClass: "Node3D", events: [], graphIds: [], ...s }), handler });
+  for (const handler of ["godot-diff", "unity-diff"]) {
+    const changed = neutral(handler, "a", { summary: ["Player: speed changed", "Enemy added"], eventCount: 2, eventsShown: 2 });
+    const same = neutral(handler, "b", { identical: true });
+    const differ = neutral(handler, "c", { identical: false });
+    const partial = neutral(handler, "d", { status: "partial", summary: ["Enemy added", "Partial comparison"], eventCount: 1, eventsShown: 1, identical: false });
+    assert.deepEqual([changed, same, differ, partial].map(f => outcome(f)), [
+      { tone: "changes", text: "2 changes" },
+      { tone: "none", text: "No changes" },
+      { tone: "none", text: "No semantic changes (bytes differ in data LoreHub does not compare)" },
+      { tone: "partial", text: "1 change · incomplete" },
+    ], handler);
+    // The "With semantic changes" filter and the headline take the same count.
+    const files = [changed, same, differ, partial];
+    const r = isAvailable(reconcile(detail(files.map(changeOf)), available(ID, REV, report(BASE, files))));
+    assert.deepEqual(usedChanges(r, files.map(changeOf)), { events: 3, files: 2 }, handler);
+    // Every change line was sent: nothing to say about missing events.
+    assert.equal(eventCountsNotice(changed.semantic!), null, handler);
+    assert.equal(eventCountsNotice(neutral(handler, "e", { summary: ["one"], eventCount: 2, eventsShown: 1 }).semantic!), "The page received 1 of 2 events; the stored report has 2.");
+    // A failure names no Unreal format for another engine's handler.
+    assert.equal(outcome(coded("f", "handler_error", { handler })).text, "Failed: the file could not be read by its handler");
+    assert.equal(outcome(coded("f", "handler_threw", { handler })).text, "Failed: the file could not be read by its handler");
+  }
+});
+
 test("every op has a text marker, unknown ones included", () => {
   assert.deepEqual(["added", "removed", "renamed", "rewired", "changed", "teleported"].map(op => opMarker(op)), [
     { marker: "+", word: "added" }, { marker: "−", word: "removed" }, { marker: "→", word: "renamed" }, { marker: "→", word: "rewired" },

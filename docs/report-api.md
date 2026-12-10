@@ -115,6 +115,42 @@ file system errors, parse errors.
 - **Failed handler.** For `handler_error`, the stored summary is replaced by the
   same fixed message the generator uses.
 
+### Engine handlers (shared result contract)
+
+The API reads a handler's `result` only for the allow-listed ids in
+`SEMANTIC_HANDLERS` (`packages/report-store`): `uasset-diff`, `godot-diff` and
+`unity-diff`. Only `uasset-diff` is registered with the generator. The other two
+are recognized so that their reports work once those handlers exist. Recognizing
+an id is not a claim that LoreHub supports that engine. For any other handler id,
+`result` is never read: `eventCount` is 0, `identical` and `assetClass` are null,
+and the summary lines are still sent.
+
+The shared fields (`docs/design/engine-support-proposal.md`, section 3):
+
+| Field | Meaning | Projected as |
+|---|---|---|
+| `changes` | One element per change. The summary starts with one line per change, in the same order; any later lines are the handler's notes | `eventCount` |
+| `identical` | Whether the two sides are byte-identical | `identical` |
+| `before.class` / `after.class` | Optional asset label of each side (after preferred) | `assetClass` |
+
+- **`uasset-diff`** is validated as before: the result status equals the
+  output's, every change is an event (`op`, `kind`, `name`, `text`, optional
+  `graph`), and `omittedChanges` is a count. Its changes are also sent as
+  `events`, with `graphIds` and `eventsNotStored`.
+- **`godot-diff` and `unity-diff`** are validated strictly, because none of their
+  reports exist yet:
+  - every change is a JSON object;
+  - an `ok` or `partial` output says `identical` and has at least as many
+    summary lines as changes;
+  - an `unsupported` or `error` output has no changes.
+
+  Their change objects are engine-specific and never sent: `events` and
+  `graphIds` stay empty, `eventsNotStored` is 0, and `eventsShown` counts the
+  change lines of the summary that were sent (`min(summary.length, eventCount)`).
+  The page shows the summary lines as the change list.
+- A result that breaks these rules is malformed output (see above): the file
+  becomes `error` / `malformed_output`, and the generator refuses to publish it.
+
 **Coverage** counts every file exactly once, after the step above:
 
 | Count | Files |

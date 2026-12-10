@@ -15,7 +15,7 @@
  */
 import type { ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionReport, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
 import type { FileReport, HandlerOutput, ProcessingCode as StoredCode } from "@lorehub/core";
-import { handlerErrorSummary, type StoredReport } from "@lorehub/report-store";
+import { handlerErrorSummary, isSemanticHandler, type SemanticResult, type StoredReport } from "@lorehub/report-store";
 import type { DiffResult } from "@lorehub/uasset-diff"; // SD-6: type only, the parser is never loaded
 
 export interface ProjectionLimits {
@@ -46,6 +46,17 @@ export function cutDisplay(text: string, max: number): string {
   return `${text.slice(0, end)}…`;
 }
 
+/**
+ * The shared result fields of an allow-listed engine handler (counts, `identical`, asset
+ * class), or null for any other handler, whose result is never read.
+ */
+const semanticResult = (file: FileReport): SemanticResult | null =>
+  isSemanticHandler(file.processing.handler) ? file.processing.output!.result as SemanticResult : null;
+
+/**
+ * uasset-diff's result, whose changes are also projected as events. Other engines' change
+ * structures are engine-specific and are not: their summary lines are what people see.
+ */
 const uassetResult = (file: FileReport): UassetResult | null =>
   file.processing.handler === "uasset-diff" ? file.processing.output!.result as UassetResult : null;
 
@@ -69,7 +80,8 @@ function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimi
     semantic: null,
   };
   if (p.output && !malformed) {
-    const result = uassetResult(file);
+    const result = semanticResult(file);
+    const uasset = uassetResult(file);
     const eventCount = result?.changes.length ?? 0;
     entry.semantic = {
       status: p.output.status,
@@ -80,8 +92,8 @@ function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimi
       eventCount,
       eventsShown: Math.min(eventCount, limits.maxEventsPerFile),
       // F092: the differ's own cap (validated as a count with the stored report).
-      eventsNotStored: result?.omittedChanges ?? 0,
-      graphIds: graphIds(result),
+      eventsNotStored: uasset?.omittedChanges ?? 0,
+      graphIds: graphIds(uasset),
       identical: result?.identical ?? null,
     };
   }
@@ -151,7 +163,8 @@ function displayLines(file: FileReport, output: HandlerOutput): { summary: strin
 
 function fillSemantic(semantic: SemanticDiff, file: FileReport, filler: Filler): void {
   const output = file.processing.output!;
-  const result = uassetResult(file);
+  const result = semanticResult(file);
+  const uasset = uassetResult(file);
   const assetClass = result?.after?.class ?? result?.before?.class;
   if (assetClass !== undefined) {
     const shown = filler.cut(assetClass);
@@ -160,14 +173,16 @@ function fillSemantic(semantic: SemanticDiff, file: FileReport, filler: Filler):
   const lines = displayLines(file, output);
   filler.fill(semantic.summary, lines.summary, s => filler.cut(s));
   filler.fill(semantic.warnings, lines.warnings, s => filler.cut(s));
-  filler.fill(semantic.events, result?.changes ?? [], (e): SemanticEvent => ({
+  filler.fill(semantic.events, uasset?.changes ?? [], (e): SemanticEvent => ({
     op: filler.cut(e.op),
     kind: filler.cut(e.kind),
     name: filler.cut(e.name),
     graph: e.graph ? { id: e.graph.id, name: filler.cut(e.graph.name) } : null,
     text: filler.cut(e.text),
   }));
-  semantic.eventsShown = semantic.events.length;
+  // Changes in this response: as events (uasset-diff), or else as their summary lines, which
+  // come first in the summary, one per change.
+  semantic.eventsShown = uasset ? semantic.events.length : Math.min(semantic.summary.length, semantic.eventCount);
 }
 
 /**

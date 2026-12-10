@@ -20,7 +20,7 @@ export {
 export type { LockRecord, LockEnvironment, LockHooks, LockReleaseOptions, PublisherRecord } from "./lock.ts";
 export { forbiddenStrings, findForbidden } from "./forbidden.ts";
 export {
-  PROCESSING_MESSAGES, handlerErrorSummary, MAX_PATH_BYTES, MAX_GRAPH_ID,
+  PROCESSING_MESSAGES, handlerErrorSummary, MAX_PATH_BYTES, MAX_GRAPH_ID, SEMANTIC_HANDLERS, isSemanticHandler,
   isRepositoryPath, validateStoredReport, validateCommitReport,
 } from "./envelope.ts";
-export type { StoredReport, ReportLimits, InvalidReason, Validation, ValidationOptions } from "./envelope.ts";
+export type { StoredReport, ReportLimits, InvalidReason, Validation, ValidationOptions, SemanticResult } from "./envelope.ts";

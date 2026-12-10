@@ -252,20 +252,58 @@ function validateFiles(files: unknown[], status: "ok" | "partial", malformedOutp
 }
 
 /**
- * Handler output: the generic HandlerOutput shape, plus, for uasset-diff, the result fields a
- * reader uses (section 7.3): its status, which must be the output's, the asset class of each
- * side, `identical`, and the events.
+ * The engine handlers whose `result` LoreHub reads (docs/design/engine-support-proposal.md,
+ * section 3). Only `uasset-diff` is registered with the generator today; `godot-diff` and
+ * `unity-diff` are recognized so that their reports validate and project once their own
+ * handlers exist. Recognizing an id says nothing about support for that engine.
+ */
+export const SEMANTIC_HANDLERS: ReadonlySet<string> = new Set(["uasset-diff", "godot-diff", "unity-diff"]);
+
+/** Whether stored output of `handler` carries a validated SemanticResult. */
+export const isSemanticHandler = (handler: string | undefined): boolean => handler !== undefined && SEMANTIC_HANDLERS.has(handler);
+
+/**
+ * The result fields shared by every handler in SEMANTIC_HANDLERS, as validation has checked
+ * them. The elements of `changes` are engine-specific and only counted; for uasset-diff they
+ * are also checked (and projected) as the differ's events.
+ *
+ * - `changes`: one element per change. The output's summary starts with one line per
+ *   change, in the same order; lines after them are the handler's notes (such as a
+ *   partial-comparison line).
+ * - `identical`: whether the two sides are byte-identical.
+ * - `before.class` / `after.class`: the asset label of each side, when known.
+ */
+export interface SemanticResult {
+  changes: unknown[];
+  identical?: boolean;
+  before?: { class?: string } | null;
+  after?: { class?: string } | null;
+}
+
+/**
+ * Handler output: the generic HandlerOutput shape, plus, for a semantic handler, the result
+ * fields a reader uses (section 7.3): the asset class of each side, `identical`, and the
+ * changes. uasset-diff's results are checked as they always were (its status must be the
+ * output's; every change is an event; `omittedChanges` is a count). The other ids follow the
+ * shared contract strictly, since none of their reports exist yet: a change is an object;
+ * only a comparison (ok, partial) has changes, each with its summary line, and says whether
+ * the bytes are identical.
  */
 function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (!isObj(output) || !isStrings(output.summary) || !isStrings(output.warnings)) return false;
-  if (handler !== "uasset-diff") return true;
+  if (!isSemanticHandler(handler)) return true;
   const result = output.result;
-  if (!isObj(result) || result.status !== output.status || !Array.isArray(result.changes)) return false;
-  if (!isOptional(result.identical, "boolean")) return false;
-  // Changes the differ found but did not keep (its own per-file limit): a count, when said.
-  if (result.omittedChanges !== undefined && !(Number.isSafeInteger(result.omittedChanges) && (result.omittedChanges as number) >= 0)) return false;
+  if (!isObj(result) || !Array.isArray(result.changes) || !isOptional(result.identical, "boolean")) return false;
   const isSide = (v: unknown) => v === undefined || v === null || (isObj(v) && isOptional(v.class, "string"));
   if (!isSide(result.before) || !isSide(result.after)) return false;
+  if (handler !== "uasset-diff") {
+    const compared = output.status === "ok" || output.status === "partial";
+    if (!result.changes.every(isObj)) return false;
+    return compared ? typeof result.identical === "boolean" && result.changes.length <= output.summary.length : result.changes.length === 0;
+  }
+  if (result.status !== output.status) return false;
+  // Changes the differ found but did not keep (its own per-file limit): a count, when said.
+  if (result.omittedChanges !== undefined && !(Number.isSafeInteger(result.omittedChanges) && (result.omittedChanges as number) >= 0)) return false;
   return result.changes.every(e => isObj(e)
     && typeof e.op === "string" && typeof e.kind === "string" && typeof e.name === "string" && typeof e.text === "string"
     && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string")));

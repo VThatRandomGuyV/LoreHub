@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { FileReport } from "@lorehub/core";
 import { BrowseError, LoreBrowser } from "@lorehub/lore-client";
 import { MAX_OTHER_VERSIONS, MAX_VERSION_ENTRIES, keyDirSegments, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { buildServer } from "../src/server.ts";
@@ -115,6 +116,45 @@ describe("criterion 14: missing and available", () => {
     await publish(envelope([other], { generation: gen(2) }));
     assert.deepEqual(available(await lookup()).files[0]!.semantic,
       { status: "ok", assetClass: null, summary: ["s"], warnings: ["w"], events: [], eventCount: 0, eventsShown: 0, eventsNotStored: 0, graphIds: [], identical: null });
+  });
+
+  test("engine-neutral handlers (godot-diff, unity-diff): counts, identical, label and summary lines, never events", async t => {
+    // Synthetic results in the shared shape (engine-support-proposal.md section 3). Their
+    // engine-specific change objects carry fields that look like Unreal events: none is sent.
+    const change = (n: number) => ({ op: "changed", kind: "property", name: `p${n}`, text: `raw ${n}`, graph: { id: `g${n}`, name: "G" }, omitted: 9 });
+    const file = (path: string, handler: string, status: "ok" | "partial", changes: unknown[], summary: string[], result: Record<string, unknown> = {}): FileReport => {
+      const f = diffed(path, []);
+      f.processing = { status: "diffed", handler, output: { status, summary, warnings: status === "partial" ? ["a note"] : [], result: { changes, identical: false, ...result } } };
+      return f;
+    };
+    const files = (handler: string) => [
+      file("a", handler, "ok", [change(1), change(2)], ["Player: speed changed", "Player: name changed"], { before: { class: "Node3D" }, after: { class: "CharacterBody3D" }, omittedChanges: 5 }),
+      file("b", handler, "partial", [change(3)], ["Enemy added", "Partial comparison: one resource was not read"]),
+      file("c", handler, "ok", [], [], { identical: true, after: { class: "PackedScene" } }),
+      file("d", handler, "ok", [], []),
+    ];
+    for (const handler of ["godot-diff", "unity-diff"]) {
+      const { lookup, publish } = setup(t);
+      await publish(envelope(files(handler), { processor: { version: KEY.processorVersion, handlers: [handler], client: "@lore-vcs/sdk 0.15.0" } }));
+      const found = available(await lookup());
+      const semantic = (i: number) => found.files[i]!.semantic!;
+      const empty = { events: [], graphIds: [], eventsNotStored: 0 };
+      assert.deepEqual(semantic(0), {
+        status: "ok", assetClass: "CharacterBody3D", summary: ["Player: speed changed", "Player: name changed"], warnings: [], eventCount: 2, eventsShown: 2, identical: false, ...empty,
+      }, `${handler}: changes, the after side's label; omittedChanges is uasset-diff's own field`);
+      assert.deepEqual(semantic(1), {
+        status: "partial", assetClass: null, summary: ["Enemy added", "Partial comparison: one resource was not read"], warnings: ["a note"], eventCount: 1, eventsShown: 1, identical: false, ...empty,
+      }, `${handler}: a note line after the change lines is not counted`);
+      assert.deepEqual([semantic(2).eventCount, semantic(2).identical, semantic(2).assetClass], [0, true, "PackedScene"], `${handler}: identical bytes`);
+      assert.deepEqual([semantic(3).eventCount, semantic(3).identical, semantic(3).summary], [0, false, []], `${handler}: bytes differ, no changes recorded`);
+      assert.deepEqual([found.status, found.coverage], ["partial", { diffed: 3, partial: 1, skipped: 0, unsupported: 0, error: 0, limited: 0 }], handler);
+    }
+
+    // When the response's per-file cap cuts the summary, eventsShown counts the change lines sent.
+    const { lookup, publish } = setup(t, { limits: { maxEventsPerFile: 1 } });
+    await publish(envelope([files("godot-diff")[0]!]));
+    const cut = available(await lookup()).files[0]!.semantic!;
+    assert.deepEqual([cut.summary, cut.eventCount, cut.eventsShown], [["Player: speed changed"], 2, 1]);
   });
 });
 

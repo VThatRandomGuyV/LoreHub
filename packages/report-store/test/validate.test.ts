@@ -163,6 +163,44 @@ test("F028: a uasset result whose status or consumed fields disagree is malforme
   assert.deepEqual(validateCommitReport(sides, KEY), { ok: true, malformed: [] });
 });
 
+test("engine-neutral contract: godot-diff and unity-diff results are checked for the shared fields, other handlers are not", () => {
+  // Synthetic results in the shared shape (engine-support-proposal.md section 3); the change
+  // elements are engine-specific and only counted.
+  const neutral = (status: "ok" | "partial" | "unsupported" | "error", changes: unknown[], summary: string[], extra: Record<string, unknown> = {}) =>
+    ({ status, summary, warnings: [], result: { changes, identical: false, before: { class: "Node3D" }, after: { class: "Node3D" }, ...extra } });
+  const withOutput = (handler: string, output: unknown) => withFile(1, f => {
+    f.processing = { status: output && (output as { status: string }).status === "unsupported" ? "unsupported" : "diffed", handler, output: output as never };
+    if (f.processing.status === "unsupported") f.processing.code = "handler_unsupported";
+  });
+  const change = { type: "property_changed", node: "Player", property: "speed" };
+  for (const handler of ["godot-diff", "unity-diff"]) {
+    const valid: [string, unknown][] = [
+      ["one change, one line", neutral("ok", [change], ["Player: speed changed"])],
+      ["a note after the change lines", neutral("partial", [change], ["Player: speed changed", "Partial comparison"])],
+      ["no changes, identical", neutral("ok", [], [], { identical: true })],
+      ["no sides", neutral("ok", [change], ["l"], { before: null, after: undefined })],
+      ["unsupported, identical not said", neutral("unsupported", [], ["Unsupported"], { identical: undefined })],
+    ];
+    for (const [label, output] of valid) assert.deepEqual(validateCommitReport(withOutput(handler, output), KEY), { ok: true, malformed: [] }, `${handler}: ${label}`);
+    const malformed: [string, unknown][] = [
+      ["no result", { status: "ok", summary: [], warnings: [] }],
+      ["changes is not a list", neutral("ok", {} as never, [])],
+      ["a change is not an object", neutral("ok", ["Player: speed changed"], ["Player: speed changed"])],
+      ["more changes than summary lines", neutral("ok", [change, change], ["one line"])],
+      ["identical not said for a comparison", neutral("ok", [change], ["l"], { identical: undefined })],
+      ["identical is not a boolean", neutral("ok", [change], ["l"], { identical: "no" })],
+      ["class is not a string", neutral("ok", [change], ["l"], { after: { class: 3 } })],
+      ["changes without a comparison", neutral("unsupported", [change], ["l"])],
+    ];
+    for (const [label, output] of malformed) assert.deepEqual(validateCommitReport(withOutput(handler, output), KEY), { ok: true, malformed: ["b.uasset"] }, `${handler}: ${label}`);
+    // The generator's default refuses a report whose status is ok with such a file.
+    const ok = report(withOutput(handler, malformed[3]![1]).files.slice(0, 2), { status: "ok" });
+    assert.equal(reason(validateCommitReport(ok, KEY)), "inconsistent_entries", handler);
+  }
+  // An id that is not allow-listed: its result is never read, so never checked.
+  assert.deepEqual(validateCommitReport(withOutput("other", { status: "ok", summary: ["s"], warnings: [], result: "anything" }), KEY), { ok: true, malformed: [] });
+});
+
 test("the envelope must match the key exactly", () => {
   const envelope = (): StoredReport => ({
     schema: STORED_REPORT_SCHEMA, key: { ...KEY }, generation: "f".repeat(32),

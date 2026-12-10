@@ -310,6 +310,32 @@ describe("criterion 17: incoherent entries and malformed handler output", () => 
     }
   });
 
+  test("malformed godot-diff and unity-diff results become malformed_output the same way", async t => {
+    const s = setup(t);
+    const neutral = (handler: string, result: unknown, summary = ["line"]): FileReport => {
+      const f = diffed("b.tscn", []);
+      f.processing = { status: "diffed", handler, output: { status: "ok", summary, warnings: [], result } };
+      return f;
+    };
+    for (const handler of ["godot-diff", "unity-diff"]) {
+      const cases: [string, FileReport][] = [
+        ["no result", neutral(handler, undefined)],
+        ["changes is not a list", neutral(handler, { changes: "x", identical: false })],
+        ["a change is not an object", neutral(handler, { changes: [1], identical: false })],
+        ["more changes than summary lines", neutral(handler, { changes: [{}, {}], identical: false })],
+        ["identical not said", neutral(handler, { changes: [{}] })],
+        ["class is not a string", neutral(handler, { changes: [], identical: true, after: { class: [] } })],
+      ];
+      for (const [label, file] of cases) {
+        await s.publish(envelope([diffed("a.uasset", [event(1)]), file]));
+        const found = available(await s.lookup());
+        assert.equal(found.status, "partial", `${handler}: ${label}`);
+        assert.deepEqual(found.files[1], { path: "b.tscn", kind: "modified", contentChanged: true, processing: "error", code: "malformed_output", handler, semantic: null }, `${handler}: ${label}`);
+        assert.equal(found.files[0]!.semantic?.eventCount, 1, `${handler}: ${label}: the other file is kept`);
+      }
+    }
+  });
+
   test("coverage is counted after the downgrade and adds up to the number of files", async t => {
     const s = setup(t);
     const files = everyOutcome();
