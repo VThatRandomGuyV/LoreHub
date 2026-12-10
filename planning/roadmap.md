@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `a3aa522`.
+Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). No open PRs.
 
 ## Deployment scope — single-host distribution (owner-directed, 2026-12-09)
 
@@ -9,13 +9,13 @@ One Linux host and one Docker Compose configuration are the supported distributi
 
 **Mission:** Make game assets as reviewable as source code. LoreHub is a free, open-source, self-hostable semantic game asset diff and analysis project. Its lightweight Lore frontend is the first practical home for the technology, not a general GitHub competitor. Owner wants a polished, usable frontend, no unrelated expansion, and no commercial hosting/subscription goal.
 
-Current inspection: main `9e33a44` (#40/S3 merged); sole open #41 at `a3aa522` (engine-neutral integration), F107 resolved, recommend merge. Track U and S1–S3 are merged. Item 2 review gate satisfied, pending owner merge.
+Current inspection: main `758b3cf` (#41 merged); no open PRs. F107 closed. Track U, S1–S3 and item 2 merged. Next proposed assignment: item 3 graph visualization design and feasibility.
 
 | Order | Work | Exit / scope |
 |---|---|---|
 | 0 | Finish S3 — merged #40 | F103–F106 closed on identical-tree merge `9e33a44`. |
 | 1 | Bounded frontend usability closure, if needed | Existing repo/history/changes/report, sharing/creation and processing flows usable; concrete fixes and representative smoke only. Skip if acceptable; no unrelated features or indefinite polish. |
-| 2 | Engine-neutral report integration — #41 ready to merge | Reuse report/handler/job/API contracts; remove Unreal-specific assumptions where necessary, preserve versioning, identities, coverage and older reports; existing Unreal plus representative second-handler contract check. |
+| 2 | Engine-neutral report integration — merged #41 | Reuse report/handler/job/API contracts; remove Unreal-specific assumptions where necessary, preserve versioning, identities, coverage and older reports; existing Unreal plus representative second-handler contract check. |
 | 3 | Deeper Unreal diffing and presentation | Candidate: graph snapshots and navigable before/after/diff/highlight visualization, separate movement from logic; controlled real fixtures, explicit partial/unsupported coverage. Dedicated asset classes evidence-driven. Scope separately. |
 | 4 | Godot scene/resource diffing | Bounded .tscn/.tres slice, conservative identities, references and ordering, editor-saved fixtures. |
 | 5 | Unity serialized scene/prefab/asset diffing | Bounded text slice, stable fileIDs, conservative references/overrides, editor-saved fixtures. |
@@ -338,3 +338,6 @@ Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da53
 
 ## PR #41 — Final engine-neutral re-review (2026-12-09)
 Main 9e33a44 unchanged; sole open #41 head a3aa522bcce82e73f347e4e1068f185bdfb362b9, two ahead/zero behind, mergeable. F107 resolved at source and reported focused regression level; recommend owner merge exact reviewed head. Item 2 review gate satisfied, pending observed merge. No additional correction or test cycle under D028/D030. After merge and explicit owner assignment, recommend a bounded deeper Unreal diff/presentation slice per active roadmap item 3, with graph snapshots/visualization scoped separately; Godot/Unity and packaging sequencing remain owner-controlled. No parser registration, engine support claim, regeneration, deployment, real-data use or next-stage authorization inferred.
+
+## PR #41 merge / next proposed assignment (2026-12-09)
+Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11df835f8c6a1a6cfaa951959a1e687bd2a identical to reviewed a3aa522. No open PRs. F107 closed. Item 2 complete on main. Owner requested next prompt. Reviewer recommends item 3 first as bounded Blueprint graph visualization design/feasibility PR: audit existing graph/node/pin/link/nested snapshots, verify saved layout fields on authorized scratch assets, define conservative identity and movement-vs-logic contract, bounded report/API and read-only viewer alternatives, staged extraction/integration then UI acceptance. No production changes or dependency selection finalized by this assignment; subsequent implementation requires review and owner authorization. G/Y, packaging and operational gates retained.

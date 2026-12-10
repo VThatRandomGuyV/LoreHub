@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `a3aa522`.
+Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). No open PRs.
 
 ## Distribution boundary — one host (owner-directed, 2026-12-09)
 
@@ -9,7 +9,7 @@ Supported product topology: one Linux host, one Docker Compose project containin
 
 Preserve current topology and implementation. Standalone asset handlers (currently packages/uasset-diff) and VCS-neutral packages/core contracts are the reusable foundation; local before/after comparisons and CLI must work independently of Lore, network, editor, database and UI. SDK access stays in packages/lore-client; report orchestration, job execution, access, publication and visualization consume handler outputs. Engine-neutral report integration follows in-flight S3 and any bounded usability closure. Keep versioned contracts and explicit per-format coverage. Scope graph snapshot/visualization design separately, no speculative generic graph schema.
 
-The web application is the first practical consumer, with a deliberately limited general feature set. Frontend work should normally improve semantic review or fix observed usability issues. Supported distribution is single-host Docker Compose with a local runner, existing SQLite/file report architecture and security/recovery contracts. Main has S1/S2 scoped ownership/sharing and explicitly enabled repository provisioning; historical read-only descriptions do not prohibit that path. S3 is still open (#40). No arbitrary writes, general CI or hosting service. Optional notification-triggered early reconciliation can reuse current checkpointed discovery and job keys; polling remains recovery authority. No current implementation assignment or deployment implied.
+The web application is the first practical consumer, with a deliberately limited general feature set. Frontend work should normally improve semantic review or fix observed usability issues. Supported distribution is single-host Docker Compose with a local runner, existing SQLite/file report architecture and security/recovery contracts. Main has S1/S2 scoped ownership/sharing and explicitly enabled repository provisioning; historical read-only descriptions do not prohibit that path. S3 merged (#40); engine-neutral integration merged (#41). No arbitrary writes, general CI or hosting service. Optional notification-triggered early reconciliation can reuse current checkpointed discovery and job keys; polling remains recovery authority. No current implementation assignment or deployment implied.
 
 ## Active architecture and scope — 2026-12-06
 
@@ -287,3 +287,6 @@ Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da53
 
 ## PR #41 — Final architecture review (2026-12-09)
 At a3aa522bcce82e73f347e4e1068f185bdfb362b9, F107 resolved by narrow validation invariant for the two future engine IDs; reader/producer behavior and existing Unreal compatibility preserved. No architecture, registry, schema, API shape, runner, authorization or version change. Contract gate satisfied at source/reported-test level; no new engine implementation or support claim. Recommend owner merge, no deployment or next-stage authority.
+
+## PR #41 merge / graph design boundary (2026-12-09)
+Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11df835f8c6a1a6cfaa951959a1e687bd2a identical to reviewed a3aa522. No open PRs. F107 closed. Keep shared report contract and standalone differ. Proposed next design investigates saved graph layout, existing snapshots and identity rules; no parsing on interactive API, no speculative universal graph schema, no infrastructure change. Bounded storage/retrieval and read-only UI approach to be reviewed separately.

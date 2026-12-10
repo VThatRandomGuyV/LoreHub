@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `a3aa522`.
+Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). No open PRs.
 
 ## Active debt triage — 2026-12-06
 
@@ -281,3 +281,6 @@ Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da53
 
 ## PR #41 — Final debt disposition (2026-12-09)
 F107 resolved at a3aa522bcce82e73f347e4e1068f185bdfb362b9; close on observed merge. No new blocker. Retain positional summary correspondence, generic failure wording, missing shared omitted-change count (address before silently capping), legacy event wording for summary-only truncation, whole-response budget and real handler UI smoke follow-ups. Synthetic future-engine fixtures only. No independent execution/CI/Linux/live/rendered/deployment evidence; full suite from original head, focused correction evidence reported. D030 and earlier operational/Track U debt remain.
+
+## PR #41 — Observed merge (2026-12-09)
+Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11df835f8c6a1a6cfaa951959a1e687bd2a identical to reviewed a3aa522. No open PRs. F107 closed. Previous residual engine-neutral limitations remain; no new engine support or deployment evidence. Graph layout/render feasibility and resource budgets to be investigated in next proposed design; no private asset commits or changes to operational gates.

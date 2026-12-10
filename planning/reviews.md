@@ -1,5 +1,5 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-12-09 local. Merged baseline: `9e33a44` (PR #40). Sole open #41 at `a3aa522`. Historical entries describe state at review time.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-09 local. Merged baseline: `758b3cf` (PR #41). No open PRs. Historical entries describe state at review time.
 
 ## PR #26 — Sandbox pilot review (2026-12-06 local)
 
@@ -533,3 +533,6 @@ PR #39 is closed/merged at head 648003d725d03121dc89402b7887f4570f405f5d as main
 - F107 resolved: envelope.ts:300–305 retains existing noncomparison zero-change guard, checks boolean identity, rejects identical true with nonempty changes and retains summary-length check for new ids only. Legacy Unreal branch untouched. Validator tests cover both statuses and both IDs, report-ok refusal, valid control and legacy Unreal acceptance. HTTP tests cover all four combinations, downgrade to malformed_output with semantic null, preserve Unreal and valid same-handler sibling, and verify coverage. Producer already refuses any listed malformed path. Invariant documented in SemanticResult and report-api.md. No new findings.
 - Author reports 15/15 validator, 11/11 malformed/F107 HTTP, 1/1 engine-neutral lookup and typecheck pass; both new tests reportedly fail without the fix. Prior full suite 1203 passed/32 skipped/0 failed and web build/component results belong to da9b4c3, not revised head. No workflow runs returned; reviewer did not execute tests or verify Linux/live/rendered/deployment behavior. No full-suite repeat or web rerun required under D028/D030 for this narrow fix.
 - Recommend owner merge exact a3aa522bcce82e73f347e4e1068f185bdfb362b9. Prior choices 1–7 remain recommended; no new material decision. Known omission-count/summary correspondence/diagnostic wording limitations retained; no real Godot/Unity support implied. No formal GitHub review, implementation change, merge, deployment, regeneration or new assignment performed. Next proposed roadmap item 3 requires owner direction after merge.
+
+## PR #41 — Observed merge (2026-12-09)
+Observed PR #41 merged as 758b3cf238457715f48d58c2dfba699fcf30bd0e; tree c5d2d11df835f8c6a1a6cfaa951959a1e687bd2a identical to reviewed a3aa522. No open PRs. F107 closed. No additional testing or deployment verified; prior review evidence and limitations retained. Next prompt proposed for design/feasibility only, not implementation or deployment.
