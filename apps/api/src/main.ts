@@ -223,10 +223,13 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         },
         lore, serverKeys, enabled: new Set(config.provisioning?.servers.keys() ?? []), limits: config.provisioning?.limits ?? DEFAULT_PROVISIONING_LIMITS,
         log: (level, fields, message) => built.log[level](fields, message), now: () => processing!.clock.now(), timing: startOptions.provisioning?.timing,
+        // S3: a completion decides the repository's enrollment within discovery's shared limit (when discovery is configured).
+        discovery: () => discovery?.capacity() ?? null,
       });
     }
     const built = buildServer({
       browser, servers: config.servers, port: config.listen.port, logger, reports, web, access, provisioner,
+      automaticReports: (server, repositoryId) => discovery?.automaticReports(server, repositoryId) ?? "unavailable",
       processingStatus: statusOf && ((server, repositoryId, revision) => statusOf({ server: serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION })),
     });
     server = built;
@@ -253,6 +256,16 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         hooks: knobs.hooks,
       });
       if (processing.startup.adminTokenCreated) built.log.info({ path: processing.adminTokenPath }, "created the admin token file");
+      // Stage 7a: discovery is made now (it starts last, below), so that provisioning completions (S3
+      // enrollment within the shared limit), the browser's owner notices and the admin listener see it.
+      if (p.discovery) {
+        const opened = processing;
+        discovery = new Discovery({
+          config: p.discovery, browser, store: opened.jobs,
+          serverKeyOf: id => opened.serverKeyOf(id), serverIdOf: key => opened.serverIdOf(key) ?? undefined, notifyClaimable: () => opened.notifyClaimable(),
+          log: (level, fields, message) => built.log[level](fields, message),
+        });
+      }
       // Profile A: the supervised runner's record and token, before anything listens (a refusal stops the start).
       if (p.runner.supervise) {
         const opened = processing;
@@ -266,7 +279,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         port: p.admin.port, browser, logger, timeouts: knobs.timeouts, access, provisioner,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
-        ...(p.discovery && { discovery: () => discovery?.status() ?? null }),
+        discovery,
       });
     }
 
@@ -280,16 +293,9 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       });
       supervisor.start();
     }
-    // Stage 7a: discovery last, once everything that processes its jobs is up.
-    if (p?.discovery && processing) {
-      const opened = processing;
-      discovery = new Discovery({
-        config: p.discovery, browser, store: opened.jobs,
-        serverKeyOf: id => opened.serverKeyOf(id), notifyClaimable: () => opened.notifyClaimable(),
-        log: (level, fields, message) => built.log[level](fields, message),
-      });
-      discovery.start();
-    }
+    // Stage 7a: discovery last, once everything that processes its jobs is up. S3: it first decides
+    // the enrollment backlog (repositories created through LoreHub with no decision yet).
+    discovery?.start();
     // S2: recovery of pending creations runs in the background, after the listeners are up: startup never waits for Lore.
     provisioner?.start();
     return { url, runnerUrl, adminUrl, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
@@ -336,7 +342,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
   if (api.discovery) {
     const d = api.discovery.status();
-    console.log(`discovering new revisions of ${d.targets.reduce((n, t) => n + t.branches.length, 0)} branches every ${d.intervalMs / 1000} s (docs/discovery.md)`);
+    console.log(`discovering new revisions of ${d.capacity.configured} configured and ${d.capacity.enrolled + d.capacity.coveredByConfiguration} enrolled repositories (limit ${d.capacity.limit}) every ${d.intervalMs / 1000} s (docs/discovery.md)`);
   }
   if (api.supervisor) console.log(`supervising a runner (profile A: same OS user, development and private sandbox only; docs/runner.md), pid ${api.supervisor.stats().pid ?? "starting"}`);
   console.log(api.servesWebApp ? `LoreHub web app at ${api.url}/` : "web app not built (npm run web:build): serving the API only");

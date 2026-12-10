@@ -28,6 +28,16 @@
  *   access creators allow|deny <server id> (--subject <subject> [--issuer <url>] | --email <email>)
  *   provisioning list [--state pending|complete|failed|abandoned] [--limit <n>]
  *   provisioning retry <id> | provisioning abandon <id>
+ *   discovery list [--state enrolled|not_enrolled|unenrolled]
+ *   discovery enroll|unenroll <server id> --repository-id <id>
+ *   discovery unenroll <server key> --repository-id <id>   (a server no longer configured)
+ *
+ * Discovery enrollments (self-service S3, docs/discovery.md): `discovery enroll` lets automatic
+ * discovery follow a repository's default branch, by its id, within the target limit shared with
+ * the configured targets; `discovery unenroll` stops it, and automatic enrollment never undoes
+ * that. Both take effect at the next discovery pass, without a restart. An enrollment on a server
+ * removed from the configuration still takes a slot: unenroll it by the server key `status` or
+ * `discovery list` shows, and its exact id.
  *
  * Creation (self-service S2, docs/repository-provisioning.md): `access creators` names who may
  * create repositories on a server that has provisioning enabled; `provisioning` lists creation
@@ -72,7 +82,10 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   access creators list [<server id>]
   access creators allow|deny <server id> (--subject <subject> [--issuer <url>] | --email <email>)
   provisioning list [--state pending|complete|failed|abandoned] [--limit <n>]
-  provisioning retry <id> | provisioning abandon <id>`;
+  provisioning retry <id> | provisioning abandon <id>
+  discovery list [--state enrolled|not_enrolled|unenrolled]
+  discovery enroll|unenroll <server id> --repository-id <id>
+  discovery unenroll <server key> --repository-id <id>   (an enrollment on a server no longer configured)`;
 
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
@@ -207,6 +220,12 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
       if ((sub === "retry" || sub === "abandon") && args.length === 2 && /^[0-9a-f]{32}$/.test(id!)) return { method: "POST", path: `/admin/v1/provisioning/${id}/${sub}`, flags: [] };
       throw new Usage("provisioning list [--state <state>] [--limit <n>] | provisioning retry <id> | provisioning abandon <id> (an id is 32 hex)");
     }
+    case "discovery": {
+      const [sub, server] = args;
+      if (sub === "list" && args.length === 1) return { method: "GET", path: "/admin/v1/discovery/enrollments", flags: ["--state"] };
+      if ((sub === "enroll" || sub === "unenroll") && args.length === 2) return { method: "POST", path: `/admin/v1/discovery/${sub}`, body: { server }, flags: ["--repository-id"] };
+      throw new Usage("discovery list [--state <state>] | discovery enroll|unenroll <server id> --repository-id <id> | discovery unenroll <server key> --repository-id <id>");
+    }
     default:
       throw new Usage(command ? `unknown command ${command}` : "no command");
   }
@@ -227,7 +246,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     token = readFileSync(where.tokenFile, "utf8").trim();
     const tokenFile = where.tokenFile;
     if (!/^[0-9a-f]{64}$/.test(token)) throw new Usage(`${tokenFile} does not hold an admin token`);
-    if ((req.path === "/admin/v1/jobs" || req.path === "/admin/v1/provisioning") && req.method === "GET") {
+    if ((req.path === "/admin/v1/jobs" || req.path === "/admin/v1/provisioning" || req.path === "/admin/v1/discovery/enrollments") && req.method === "GET") {
       const q = new URLSearchParams();
       if (commandFlags.has("--state")) q.set("state", commandFlags.get("--state")!);
       if (commandFlags.has("--limit")) q.set("limit", commandFlags.get("--limit")!);
@@ -263,6 +282,12 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
         throw new Usage("give --subject or --email (one of them)");
       }
       if (body.role !== undefined && body.role !== "read" && body.role !== "owner") throw new Usage("--role must be read or owner");
+    }
+    if (req.path.startsWith("/admin/v1/discovery/") && req.method === "POST") {
+      const id = commandFlags.get("--repository-id");
+      // Enrollments follow repository ids, never names (a name can later name another repository).
+      if (id === undefined || !/^[0-9a-f]{32}$/.test(id)) throw new Usage("give --repository-id <id> (32 hex; lorehub-admin provisioning list shows the ids of repositories created through LoreHub)");
+      (req.body as Record<string, unknown>).repositoryId = id;
     }
     if (req.path === "/admin/v1/runners" && req.method === "POST") {
       const servers = commandFlags.get("--servers");
@@ -305,13 +330,24 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       io.err(`${stranded.total} unfinished job(s) belong to another processor version and will not be claimed${leased ? ` (${leased} still hold a valid lease: a runner of that version may be working)` : ""}. Cancel them or re-enqueue chosen revisions; see docs/operations.md.`);
     }
     // Stage 7a: a monitored branch discovery cannot follow is said plainly too.
-    type Target = { repository?: unknown; branches?: Array<{ branch?: unknown; state?: unknown; code?: unknown }> };
-    const targets = (() => { try { return (JSON.parse(text) as { discovery?: { targets?: Target[] } | null }).discovery?.targets ?? []; } catch { return []; } })();
-    for (const t of targets) {
+    type Target = { server?: unknown; repository?: unknown; repositoryId?: unknown; source?: unknown; skipped?: unknown; branches?: Array<{ branch?: unknown; state?: unknown; code?: unknown }> };
+    type Capacity = { notEnrolled?: unknown; overLimit?: unknown; free?: unknown };
+    const discovery = (() => { try { return (JSON.parse(text) as { discovery?: { targets?: Target[]; capacity?: Capacity } | null }).discovery ?? null; } catch { return null; } })();
+    for (const t of discovery?.targets ?? []) {
+      // S3: an enrollment is named by its id as well (its name may change).
+      const which = t.source === "enrollment" ? `${String(t.repository)} (${String(t.repositoryId)})` : String(t.repository);
+      if (t.skipped === "over_limit") io.err(`Discovery leaves out the enrolled repository ${which}: configured and enrolled repositories exceed the shared target limit; see docs/discovery.md.`);
       for (const b of t.branches ?? []) {
-        if (b.state === "stalled") io.err(`Discovery is stalled on ${String(t.repository)}/${String(b.branch)}: its checkpoint is beyond processing.discovery.historyLimit; see docs/discovery.md.`);
-        else if (b.state === "failed") io.err(`Discovery could not check ${String(t.repository)}/${String(b.branch)} in its last pass (${String(b.code)}); it tries again next pass.`);
+        if (b.state === "stalled") io.err(`Discovery is stalled on ${which}/${String(b.branch)}: its checkpoint is beyond processing.discovery.historyLimit; see docs/discovery.md.`);
+        else if (b.state === "failed" && b.code === "unknown_server" && t.source === "enrollment") {
+          // F106: it still takes a slot; only the administrator's unenroll (by key and id) frees it.
+          io.err(`The enrolled repository ${which} is on a server no longer configured (server key ${String(t.server)}); it still takes a discovery slot: lorehub-admin discovery unenroll ${String(t.server)} --repository-id ${String(t.repositoryId)}.`);
+        } else if (b.state === "failed") io.err(`Discovery could not check ${which}/${String(b.branch)} in its last pass (${String(b.code)}); it tries again next pass.`);
       }
+    }
+    const notEnrolled = discovery?.capacity?.notEnrolled;
+    if (typeof notEnrolled === "number" && notEnrolled > 0) {
+      io.err(`${notEnrolled} repositor${notEnrolled === 1 ? "y" : "ies"} created through LoreHub ${notEnrolled === 1 ? "is" : "are"} not enrolled in automatic discovery: the shared target limit was reached (lorehub-admin discovery list --state not_enrolled; discovery enroll).`);
     }
   }
   if (response.ok && req.path === "/admin/v1/runners" && req.method === "POST") io.err("The runner's token is shown only once: store it now (a file only the runner's user can read).");

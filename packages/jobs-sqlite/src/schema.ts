@@ -286,6 +286,38 @@ CREATE TRIGGER provisioning_ended BEFORE UPDATE ON repository_provisioning
   BEGIN SELECT RAISE(ABORT, 'a provisioning intent that has ended never changes'); END;
 `;
 
+/**
+ * Version 7 (self-service S3; docs/discovery.md, "Enrolled repositories"): which repositories
+ * discovery follows besides its configured targets, keyed by server key and repository id, never
+ * the name (a renamed repository stays enrolled; another one made under the name is not).
+ *
+ * - `enrolled`: discovery follows the repository's default branch; `not_enrolled`: automatic
+ *   enrollment found the shared target limit reached; `unenrolled`: the administrator turned it
+ *   off. One row per repository, rewritten only by a later decision: automatic enrollment decides
+ *   only a repository that has no row yet, so an administrator's decision is never overridden.
+ * - `decided_by`: `creation` (when LoreHub completed its creation), `backlog` (a repository
+ *   created through LoreHub before this migration, or while discovery was off, decided when
+ *   discovery started) or `admin`. The administrator never leaves a repository `not_enrolled`
+ *   (a refused enrollment writes nothing), and only the administrator unenrolls.
+ * - `first_sight`: what discovery enqueues while the default branch has no checkpoint: `head`
+ *   only (the existing rule), or `all` its revisions (a repository enrolled when LoreHub created
+ *   it, empty then, so every revision was pushed after enrollment).
+ * - `repository_name`: the name when decided (display only; null when unknown).
+ */
+const V7 = `
+CREATE TABLE discovery_enrollments (
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  repository_id TEXT NOT NULL CHECK ${hex("repository_id", 32)},
+  repository_name TEXT CHECK (repository_name IS NULL OR length(repository_name) BETWEEN 1 AND 255),
+  state TEXT NOT NULL CHECK (state IN ('enrolled', 'not_enrolled', 'unenrolled')),
+  decided_by TEXT NOT NULL CHECK (decided_by IN ('creation', 'backlog', 'admin')
+    AND (state <> 'unenrolled' OR decided_by = 'admin') AND (state <> 'not_enrolled' OR decided_by <> 'admin')),
+  first_sight TEXT NOT NULL CHECK (first_sight IN ('head', 'all')),
+  decided_at INTEGER NOT NULL CHECK (decided_at >= 0),
+  PRIMARY KEY (server, repository_id)
+) STRICT;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
@@ -294,6 +326,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 4, name: "principals and repository grants", sql: V4 }),
   Object.freeze({ version: 5, name: "repository grant roles", sql: V5 }),
   Object.freeze({ version: 6, name: "repository creators and provisioning intents", sql: V6 }),
+  Object.freeze({ version: 7, name: "discovery enrollments", sql: V7 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

@@ -13,7 +13,7 @@
  * repository data: pages render them as text only.
  */
 import type {
-  BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
@@ -113,19 +113,22 @@ function serverSummary(v: unknown): ServerSummary {
 }
 
 const FAILURES = ["name_taken", "invalid_name", "refused", "id_taken", "retries_exhausted"] as const;
+const AUTOMATIC_REPORTS: readonly AutomaticReports[] = ["on", "at_limit", "turned_off", "pending", "unavailable"];
 
 function provisioningSummary(v: unknown): ProvisioningSummary {
   const o = obj(obj(v, "answer").provisioning, "provisioning");
   const state = oneOf(o.state, ["pending", "complete", "failed", "abandoned"] as const, "provisioning state");
   if ((state === "failed") !== (o.failure !== undefined)) fail("a failure reason outside a failed request");
+  if (o.automaticReports !== undefined && state !== "complete") fail("automatic reports of a repository not created");
   return {
     id: repoId(o.id, "provisioning id"), server: str(o.server, "server"), name: str(o.name, "repository name"),
     requestedAt: num(o.requestedAt, "request time"), state, ...(o.failure !== undefined && { failure: oneOf(o.failure, FAILURES, "failure") }),
+    ...(o.automaticReports !== undefined && { automaticReports: oneOf(o.automaticReports, AUTOMATIC_REPORTS, "automatic reports") }),
   };
 }
 
 /** What a creation request answered: created now (201), or still being created (202). */
-export type CreateAnswer = { kind: "created"; repository: CreatedRepository["repository"] } | { kind: "pending"; provisioning: ProvisioningSummary };
+export type CreateAnswer = { kind: "created"; repository: CreatedRepository["repository"]; automaticReports: AutomaticReports } | { kind: "pending"; provisioning: ProvisioningSummary };
 
 const ACCESS: readonly RepositoryAccess[] = ["owner", "read", "community"];
 
@@ -147,6 +150,7 @@ function collaboratorList(v: unknown): CollaboratorList {
   return {
     repositoryId: repoId(o.repositoryId, "repository id"), name: str(o.name, "repository name"), community: bool(o.community, "community"),
     collaborators: arr(o.collaborators, "collaborators").map(collaborator),
+    automaticReports: oneOf(o.automaticReports, AUTOMATIC_REPORTS, "automatic reports"),
   };
 }
 
@@ -572,10 +576,10 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
     createRepository: async (server: string, name: string, description: string): Promise<CreateAnswer> => {
       const answer = await change("POST", apiPaths.repositories(server), { name, ...(description !== "" && { description }) }, (v, status): CreateAnswer => {
         if (status === 202) return { kind: "pending", provisioning: provisioningSummary(v) };
-        const r = obj(obj(v, "answer").repository, "repository");
-        const repository = repositorySummary(r);
+        const o = obj(v, "answer");
+        const repository = repositorySummary(obj(o.repository, "repository"));
         if (repository.access !== "owner") fail("a created repository that the person does not own");
-        return { kind: "created", repository: { ...repository, access: "owner" } };
+        return { kind: "created", repository: { ...repository, access: "owner" }, automaticReports: oneOf(o.automaticReports, AUTOMATIC_REPORTS, "automatic reports") };
       });
       const about = answer.kind === "created" ? answer.repository : answer.provisioning;
       if (about.server !== server) throw mismatch("server");

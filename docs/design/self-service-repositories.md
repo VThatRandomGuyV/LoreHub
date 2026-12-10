@@ -1,8 +1,11 @@
 # Self-service repository management: feasibility and design
 
-**Status: S1 implemented (PR #38); S2, repository creation, implemented on `feature/s2-provisioning`
-for review (operator guide: [repository-provisioning.md](../repository-provisioning.md)). The text
-below is the design as reviewed; the implementation's deviations are listed in that PR.**
+**Status: S1 implemented (PR #38); S2, repository creation, implemented (PR #39; operator guide:
+[repository-provisioning.md](../repository-provisioning.md)); S3, discovery of LoreHub-created
+repositories, implemented on `feature/s3-discovery-enrollment` for review (operator guide:
+[discovery.md](../discovery.md#enrolled-repositories)). The text below is the design as reviewed;
+each implementation's deviations are listed in its PR. S3 stores no branch: the default branch is
+read from Lore on each pass.**
 Originally: proposal for independent review and owner decision. Roadmap stage 2 of the owner-approved sequence (decisions "Owner-approved staged
 roadmap" and "Owner direction: self-service repositories deferred").
 Design only: no repository creation, no live repository mutation, no deployment.

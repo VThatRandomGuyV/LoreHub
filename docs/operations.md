@@ -160,7 +160,10 @@ host (profile B), is stopped by hand before the new API starts, and upgraded wit
 6. **Start the runners** of the new version.
 7. **Restore discovery** only now: put the `discovery` key back and restart the API. Its first
    pass reads back to the kept checkpoints, so revisions pushed meanwhile are enqueued under the
-   new version. Revisions discovery had already passed are not enqueued again.
+   new version. Revisions discovery had already passed are not enqueued again. Repositories
+   created through LoreHub while discovery was off have no enrollment decision; the start
+   decides them once, oldest first, within the shared limit (the log says how many did not fit;
+   [discovery.md](discovery.md#enrolled-repositories)).
 8. **Regenerate chosen revisions only**, by hand: `lorehub-admin enqueue <server> <repository>
    <revision>` enqueues a job under the new version. `lorehub-admin replace <id>` does not help
    here: it reruns that job's own key, which keeps the old version.
@@ -393,7 +396,14 @@ No LoreHub backup runs by itself: run `backup.sh` from root's or `lorehub`'s sch
 a systemd timer) next to the Lore backup, before every upgrade, and keep a copy off the host.
 
 **Restore** with [scripts/ops/restore.sh](../scripts/ops/restore.sh) `<backup> [state dir]`, as
-`lorehub`, with the API stopped. It runs
+`lorehub`, with the API stopped. A restored job store holds grants and discovery enrollments as
+of the backup: **before starting the API on it, take `discovery` out of the configuration**
+(and keep the tunnel stopped and provisioning off), and follow
+[repository-provisioning.md, Backup and restore](repository-provisioning.md#backup-and-restore)
+before turning them back on. Discovery is resumed only after its decisions have been reduced to
+one final decision per server key and repository id, and its configured targets reconciled
+([Reconciling discovery decisions after a restore](repository-provisioning.md#reconciling-discovery-decisions-after-a-restore)).
+It runs
 [apps/cli/src/lorehub-restore.ts](../apps/cli/src/lorehub-restore.ts), which:
 1. refuses a directory that is not a LoreHub state directory (non-empty without `data/`, or a
    link);

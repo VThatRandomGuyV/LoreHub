@@ -95,7 +95,10 @@ test("stage 7a: processing.discovery: defaults, configured servers only, each re
   const target = { server: "local", repository: "game", branches: ["main"] };
   assert.deepEqual(parse({ targets: [target] }), { intervalMs: 60_000, revisionsPerPass: 20, historyLimit: 1000, targets: [target] });
   assert.deepEqual(parse({ intervalSeconds: 5, revisionsPerPass: 1, historyLimit: 10, targets: [target] }), { intervalMs: 5000, revisionsPerPass: 1, historyLimit: 10, targets: [target] });
-  assert.throws(() => parse({ targets: [] }), /targets must list 1 to 100/);
+  // S3: no configured target (enrolled repositories only); at most 100, the limit enrollments share.
+  assert.deepEqual(parse({})!.targets, []);
+  assert.deepEqual(parse({ targets: [] })!.targets, []);
+  assert.throws(() => parse({ targets: Array.from({ length: 101 }, (_, i) => ({ ...target, repository: `r${i}` })) }), /targets must list at most 100/);
   assert.throws(() => parse({ targets: [{ ...target, server: "other" }] }), /server must be the id of a configured server/);
   assert.throws(() => parse({ targets: [{ ...target, branches: [] }] }), /branches must list 1 to 50/);
   assert.throws(() => parse({ targets: [{ ...target, branches: ["main", "Main"] }] }), /names a branch twice/);

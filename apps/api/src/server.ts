@@ -56,7 +56,7 @@
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, Health, HistoryPage, Me, MutationHeader, ProcessingLookup,
+  ApiError, AutomaticReports, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, Health, HistoryPage, Me, MutationHeader, ProcessingLookup,
   ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail,
   ServerSummary, TreeListing,
 } from "@lorehub/api-types";
@@ -107,6 +107,12 @@ export interface ServerOptions {
   timeouts?: ListenerTimeouts;
   /** Self-service S2: repository creation, when `provisioning` is configured (cloudflare-access mode only). */
   provisioner?: Provisioner | null;
+  /**
+   * Self-service S3: what owners are told of a repository's automatic reports (server key,
+   * repository id; the job store and discovery's own state, no Lore call). Default `unavailable`
+   * (no automatic discovery).
+   */
+  automaticReports?: ((server: string, repositoryId: string) => AutomaticReports) | null;
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
@@ -259,6 +265,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const { browser, port, access } = options;
   const hosts = allowedHosts(port);
   const servers: ServerSummary[] = options.servers.map(s => ({ id: s.id, label: s.label }));
+  const reportsOf = (server: string, repositoryId: string): AutomaticReports => options.automaticReports?.(server, repositoryId) ?? "unavailable";
 
   const app = fastify({
     logger: options.logger ?? false,
@@ -445,7 +452,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const { server, principal, repository } = ownerTarget(req);
       try {
         const found = access.store.collaborators(principal, repository, access.community);
-        return { repositoryId: repository.repositoryId, name: found.repositoryName, community: found.community, collaborators: found.collaborators };
+        return {
+          repositoryId: repository.repositoryId, name: found.repositoryName, community: found.community, collaborators: found.collaborators,
+          automaticReports: reportsOf(repository.server, repository.repositoryId),
+        };
       } catch (e) {
         throw refusal(e, req, server);
       }
@@ -491,6 +501,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const summaryOf = (i: ProvisioningIntent): ProvisioningSummary => ({
       id: i.repositoryId, server: provisioner?.serverIdOf(i.server) ?? i.server, name: i.listedName ?? i.name, requestedAt: i.requestedAt, state: i.state,
       ...(i.failure !== null && { failure: i.failure }),
+      ...(i.state === "complete" && { automaticReports: reportsOf(i.server, i.repositoryId) }),
     });
     const REFUSED: Record<ProvisioningRefused["code"], ErrorCode> = {
       not_creator: "forbidden", name_pending: "provisioning_pending", quota_exceeded: "quota_exceeded", stopped: "busy",
@@ -523,7 +534,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       switch (intent.state) {
         case "complete": {
-          const body: CreatedRepository = { repository: { server, name: intent.listedName!, id: intent.repositoryId, access: "owner" } };
+          const body: CreatedRepository = {
+            repository: { server, name: intent.listedName!, id: intent.repositoryId, access: "owner" }, automaticReports: reportsOf(intent.server, intent.repositoryId),
+          };
           return reply.code(201).send(body);
         }
         case "pending": {

@@ -117,10 +117,10 @@ parameter may be given once.
 | `GET /me` | `Me`: the principal and, since S2, `capabilities.createRepositoryOn` (the server ids where they may create) |
 | `GET /servers` | `ServerSummary[]`; with sign-in, the servers they can read or create on, the latter with `canCreate: true` (S2) |
 | `GET /servers/{server}/repositories` | `RepositorySummary[]`, by name; with sign-in each has `access`: `owner`, `read` or `community` (S1). A server they may only create on: `[]`, with no Lore call |
-| `POST /servers/{server}/repositories` | body `{ name, description? }`: creates a repository they own (S2; cloudflare-access mode, [repository-provisioning.md](repository-provisioning.md)). 201 `CreatedRepository`, or 202 `ProvisioningAnswer` while it is still being created |
-| `GET /provisioning` | `ProvisioningList`: their own creation requests, newest 20 (S2) |
+| `POST /servers/{server}/repositories` | body `{ name, description? }`: creates a repository they own (S2; cloudflare-access mode, [repository-provisioning.md](repository-provisioning.md)). 201 `CreatedRepository` (since S3 with `automaticReports`, below), or 202 `ProvisioningAnswer` while it is still being created |
+| `GET /provisioning` | `ProvisioningList`: their own creation requests, newest 20 (S2); a complete one has `automaticReports` (S3) |
 | `GET /provisioning/{id}` | `ProvisioningAnswer`: one of their own; anyone else's is 404 `not_found` (S2) |
-| `GET /servers/{server}/repositories/{id}/collaborators` | `CollaboratorList`, for an owner of repository id `{id}` only (S1; cloudflare-access mode) |
+| `GET /servers/{server}/repositories/{id}/collaborators` | `CollaboratorList`, for an owner of repository id `{id}` only (S1; cloudflare-access mode); with `automaticReports` (S3) |
 | `PUT /servers/{server}/repositories/{id}/collaborators` | body `{ email }` or `{ subject, issuer? }`: adds a read grant; `CollaboratorChange`, 201 or 200 |
 | `DELETE /servers/{server}/repositories/{id}/collaborators` | body `{ subject, issuer? }`: removes a read grant; `CollaboratorChange` |
 | `GET /repos/{server}/{repo}` | `RepositoryDetail` |
@@ -132,6 +132,15 @@ parameter may be given once.
 | `GET /repos/{server}/{repo}/revisions/{rev}/processing?repositoryId=` | `ProcessingLookup`: the job state of the report's key, from the job store only (stage 5; only with processing on; [report-api.md](report-api.md#processing-stage-5)) |
 | `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) |
 | `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes; header `X-LoreHub-Repository-Id` |
+
+`automaticReports` (`AutomaticReports`, S3) tells an owner whether discovery makes the
+repository's reports automatically ([discovery.md](discovery.md#enrolled-repositories)):
+`on` (enrolled and followed, or followed by a configured target), `at_limit` (not enrolled,
+or enrolled but left out, because the shared limit of 100 is reached), `turned_off` (the
+administrator unenrolled it), `pending` (created through LoreHub; a coming discovery pass
+decides) or `unavailable` (discovery is off, or it is not a repository LoreHub created and has
+no decision). It
+grants nothing and says nothing about who can read the repository.
 
 The Lore calls behind each endpoint are listed in `docs/lore-browser-client.md`.
 

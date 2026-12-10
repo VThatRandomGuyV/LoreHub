@@ -158,9 +158,24 @@ export interface ProvisioningSummary {
   requestedAt: number;
   state: ProvisioningState;
   failure?: "name_taken" | "invalid_name" | "refused" | "id_taken" | "retries_exhausted";
+  /** Only when complete (S3): whether revisions pushed to it get automatic reports. */
+  automaticReports?: AutomaticReports;
 }
 
-export interface CreatedRepository { repository: RepositorySummary & { access: "owner" } }
+/**
+ * Self-service S3 (docs/discovery.md, "Enrolled repositories"): whether LoreHub makes reports
+ * for a repository's new revisions automatically, as its owners are told.
+ * - `on`: new revisions of its default branch (or the branches the administrator configured) are
+ *   reported automatically.
+ * - `at_limit`: not enrolled, because automatic discovery is at its limit; ask the administrator.
+ * - `turned_off`: the administrator turned automatic reports off for it.
+ * - `pending`: created through LoreHub and not decided yet: a coming discovery pass decides it
+ *   (the shared limit is counted once every configured repository has been listed).
+ * - `unavailable`: automatic discovery is not set up for it (or not on this LoreHub).
+ */
+export type AutomaticReports = "on" | "at_limit" | "turned_off" | "pending" | "unavailable";
+
+export interface CreatedRepository { repository: RepositorySummary & { access: "owner" }; automaticReports: AutomaticReports }
 export interface ProvisioningAnswer { provisioning: ProvisioningSummary }
 export interface ProvisioningList { provisioning: ProvisioningSummary[] }
 
@@ -189,6 +204,8 @@ export interface CollaboratorList {
   /** Whether every signed-in person can read it anyway, as a community repository. */
   community: boolean;
   collaborators: Collaborator[];
+  /** S3: whether its new revisions are reported automatically. */
+  automaticReports: AutomaticReports;
 }
 
 export interface CollaboratorChange { repositoryId: string; collaborator: Collaborator }

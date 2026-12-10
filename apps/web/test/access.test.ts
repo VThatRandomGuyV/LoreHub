@@ -29,14 +29,15 @@ test("collaborator changes are JSON with the change header, by repository id; an
     requested.push({ url, init });
     if (url.endsWith("/repositories")) return Response.json([{ server: "local", name: "game", id: ID, access: "owner" }]);
     const collaborator = { issuer: "https://t", subject: "bob", email: "bob@example.com", role: "read" };
-    if (init.method === undefined) return Response.json({ repositoryId: answerId, name: "game", community: false, collaborators: [collaborator] });
+    if (init.method === undefined) return Response.json({ repositoryId: answerId, name: "game", community: false, automaticReports: "on", collaborators: [collaborator] });
     return Response.json({ repositoryId: answerId, collaborator }, { status: init.method === "PUT" ? 201 : 200 });
   };
   const api = createApi(fetchImpl, new RepositoryIdentities());
   assert.equal((await api.repositories("local"))[0]!.access, "owner");
   assert.equal(apiPaths.collaborators("local", ID), `/api/servers/local/repositories/${ID}/collaborators`);
 
-  assert.equal((await api.collaborators("local", ID)).collaborators[0]!.role, "read");
+  const list = await api.collaborators("local", ID);
+  assert.deepEqual([list.collaborators[0]!.role, list.automaticReports], ["read", "on"]);
   assert.equal((await api.addCollaborator("local", ID, "bob@example.com")).collaborator.subject, "bob");
   await api.removeCollaborator("local", ID, { issuer: "https://t", subject: "bob" });
   const [put, del] = requested.filter(r => r.init.method !== undefined);

@@ -37,14 +37,14 @@
  * budget is a create budget, not a promise that an intent ends within 24 hours (while Lore can't
  * be listed, an intent stays pending).
  */
-import { ProvisioningError, type PrincipalRef, type ProvisioningFailure, type ProvisioningIntent, type ProvisioningLimits, type SqliteJobStore } from "@lorehub/jobs-sqlite";
+import { ProvisioningError, type DiscoveryCapacity, type PrincipalRef, type ProvisioningFailure, type ProvisioningIntent, type ProvisioningLimits, type SqliteJobStore } from "@lorehub/jobs-sqlite";
 import type { CreateCall, CreateOutcome, RepositorySpec } from "@lorehub/lore-client";
 import type { Log } from "./processing/processing.ts";
 
 /** What provisioning needs of the job store. */
 export type ProvisioningStore = Pick<SqliteJobStore,
   | "reserveProvisioning" | "provisioningIntent" | "provisioningIntents" | "dueProvisioning" | "provisioningCounts"
-  | "recordProvisioningCreate" | "deferProvisioning" | "completeProvisioning" | "failProvisioning" | "abandonProvisioning">;
+  | "recordProvisioningCreate" | "deferProvisioning" | "completeProvisioning" | "failProvisioning" | "abandonProvisioning" | "discoveryEnrollment">;
 
 /** What provisioning needs of Lore: lore-client's LoreBrowser, the create call bound to each server's provisioning token. */
 export interface ProvisioningLore {
@@ -140,6 +140,12 @@ export interface ProvisionerOptions {
   /** The job store's clock (requests are timed by it). */
   now: () => number;
   timing?: Partial<ProvisioningTiming>;
+  /**
+   * Self-service S3: automatic discovery's shared target limit as it stands, when discovery is
+   * configured (null or absent: off, and a completed repository is left undecided until it is on).
+   * A completion decides the repository's enrollment in its own transaction.
+   */
+  discovery?: (() => DiscoveryCapacity | null) | null;
 }
 
 export interface ProvisioningStatus {
@@ -410,9 +416,17 @@ export class Provisioner {
         this.#end(intent, "id_taken");
         return true;
       }
-      if (this.#store.completeProvisioning(intent.repositoryId, byId.name)) {
+      if (this.#store.completeProvisioning(intent.repositoryId, byId.name, this.#o.discovery?.() ?? null)) {
         this.#o.log("info", { repositoryId: intent.repositoryId, server: intent.server, name: byId.name, owner: ref(intent.requester) },
           "provisioning: repository created; its requester is its owner");
+        const enrollment = this.#store.discoveryEnrollment({ server: intent.server, repositoryId: intent.repositoryId });
+        if (enrollment?.state === "not_enrolled") {
+          this.#o.log("warn", { repositoryId: intent.repositoryId, server: intent.server, name: byId.name },
+            "provisioning: the repository is not enrolled in automatic discovery: the shared target limit is reached (its owner is told; lorehub-admin discovery enroll)");
+        } else if (enrollment === null && this.#o.discovery?.()) {
+          this.#o.log("info", { repositoryId: intent.repositoryId, server: intent.server, name: byId.name },
+            "provisioning: the repository's discovery enrollment waits for the next pass (not every configured target has been listed yet)");
+        }
       }
       return true;
     }
