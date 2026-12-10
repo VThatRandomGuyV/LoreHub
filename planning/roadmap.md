@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `da9b4c3`.
+Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `a3aa522`.
 
 ## Deployment scope — single-host distribution (owner-directed, 2026-12-09)
 
@@ -9,13 +9,13 @@ One Linux host and one Docker Compose configuration are the supported distributi
 
 **Mission:** Make game assets as reviewable as source code. LoreHub is a free, open-source, self-hostable semantic game asset diff and analysis project. Its lightweight Lore frontend is the first practical home for the technology, not a general GitHub competitor. Owner wants a polished, usable frontend, no unrelated expansion, and no commercial hosting/subscription goal.
 
-Current inspection: main `9e33a44` (#40/S3 merged); sole open #41 at `da9b4c3` (engine-neutral integration), changes requested F107. Track U and S1–S3 are merged. Item 2 is in review; finish the bounded contract correction before the next assignment.
+Current inspection: main `9e33a44` (#40/S3 merged); sole open #41 at `a3aa522` (engine-neutral integration), F107 resolved, recommend merge. Track U and S1–S3 are merged. Item 2 review gate satisfied, pending owner merge.
 
 | Order | Work | Exit / scope |
 |---|---|---|
 | 0 | Finish S3 — merged #40 | F103–F106 closed on identical-tree merge `9e33a44`. |
 | 1 | Bounded frontend usability closure, if needed | Existing repo/history/changes/report, sharing/creation and processing flows usable; concrete fixes and representative smoke only. Skip if acceptable; no unrelated features or indefinite polish. |
-| 2 | Engine-neutral report integration — #41 in review | Reuse report/handler/job/API contracts; remove Unreal-specific assumptions where necessary, preserve versioning, identities, coverage and older reports; existing Unreal plus representative second-handler contract check. |
+| 2 | Engine-neutral report integration — #41 ready to merge | Reuse report/handler/job/API contracts; remove Unreal-specific assumptions where necessary, preserve versioning, identities, coverage and older reports; existing Unreal plus representative second-handler contract check. |
 | 3 | Deeper Unreal diffing and presentation | Candidate: graph snapshots and navigable before/after/diff/highlight visualization, separate movement from logic; controlled real fixtures, explicit partial/unsupported coverage. Dedicated asset classes evidence-driven. Scope separately. |
 | 4 | Godot scene/resource diffing | Bounded .tscn/.tres slice, conservative identities, references and ordering, editor-saved fixtures. |
 | 5 | Unity serialized scene/prefab/asset diffing | Bounded text slice, stable fileIDs, conservative references/overrides, editor-saved fixtures. |
@@ -335,3 +335,6 @@ Main c9de4ac unchanged; sole open #40 head b0a08f15c06ac68da56229ed60b93d9ade49c
 
 ## PR #41 — Engine-neutral report integration review (2026-12-09)
 Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da5385820ddde2ed7eef6fa1b79b961449 identical to reviewed b0a08f15. F103–F106 closed on observed merge; no deployment or migration 7 execution inferred. Sole open #41, head da9b4c3835b91a1979a778f1245c9f4eaf856ebc, one ahead/zero behind main, mergeable. Item 2 in review: architecture and scope pass; **changes requested F107** (reject byte-identical results with nonempty changes for the two new ids). Narrow validator and focused tests/documentation only, no repeated full suite under D028/D030. No processor bump, parser registration, support claim, regeneration, merge or next assignment authorized. Keep subsequent roadmap sequence owner-controlled.
+
+## PR #41 — Final engine-neutral re-review (2026-12-09)
+Main 9e33a44 unchanged; sole open #41 head a3aa522bcce82e73f347e4e1068f185bdfb362b9, two ahead/zero behind, mergeable. F107 resolved at source and reported focused regression level; recommend owner merge exact reviewed head. Item 2 review gate satisfied, pending observed merge. No additional correction or test cycle under D028/D030. After merge and explicit owner assignment, recommend a bounded deeper Unreal diff/presentation slice per active roadmap item 3, with graph snapshots/visualization scoped separately; Godot/Unity and packaging sequencing remain owner-controlled. No parser registration, engine support claim, regeneration, deployment, real-data use or next-stage authorization inferred.

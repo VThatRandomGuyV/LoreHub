@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `da9b4c3`.
+Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `a3aa522`.
 
 ## Distribution boundary — one host (owner-directed, 2026-12-09)
 
@@ -284,3 +284,6 @@ At b0a08f15c06ac68da56229ed60b93d9ade49ce8a, F103–F106 resolved; restore proce
 
 ## PR #41 — Engine-neutral contract review (2026-12-09)
 Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da5385820ddde2ed7eef6fa1b79b961449 identical to reviewed b0a08f15. F103–F106 closed on observed merge; no deployment or migration 7 execution inferred. At da9b4c3, report-store allow-list shares result validation with API projection; no raw Godot/Unity events projected, only counts, optional class and summaries. Existing Unreal event/graph fields unchanged. Existing generator rejects malformed worker reports; reader downgrades affected files only. Preserve existing size and trust boundaries, no parser import/registration, new service, schema or version bump. F107 requires rejecting contradictory byte identity and nonempty changes for future ids before integration gate closes. No support claim or next-stage implementation authorized.
+
+## PR #41 — Final architecture review (2026-12-09)
+At a3aa522bcce82e73f347e4e1068f185bdfb362b9, F107 resolved by narrow validation invariant for the two future engine IDs; reader/producer behavior and existing Unreal compatibility preserved. No architecture, registry, schema, API shape, runner, authorization or version change. Contract gate satisfied at source/reported-test level; no new engine implementation or support claim. Recommend owner merge, no deployment or next-stage authority.

@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `da9b4c3`.
+Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `a3aa522`.
 
 ## Active debt triage — 2026-12-06
 
@@ -278,3 +278,6 @@ F103–F106 resolved at source/reported regression/documentation level; close on
 
 ## PR #41 — Engine-neutral integration debt (2026-12-09)
 Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da5385820ddde2ed7eef6fa1b79b961449 identical to reviewed b0a08f15. F103–F106 closed on observed merge; no deployment or migration 7 execution inferred. F107 open/blocking on future-id contradictory identity/change results. Retain positional summary correspondence (validator checks length, not meaning), optional identical for error/unsupported, generic failure text, no shared omitted-change count, legacy event wording on truncated summary-only results; address omission handling before a new handler can silently cap stored changes. Per-file cap covered; whole-response budget for new ids and actual route/component smoke useful with real handlers. Synthetic contract fixtures only; no editor-saved Godot/Unity evidence, no independent CI/Linux/live/rendered review or deployment validation. Reported component tests stay outside npm test under D030. Earlier Track U and operational backup/off-host/recovery gates remain.
+
+## PR #41 — Final debt disposition (2026-12-09)
+F107 resolved at a3aa522bcce82e73f347e4e1068f185bdfb362b9; close on observed merge. No new blocker. Retain positional summary correspondence, generic failure wording, missing shared omitted-change count (address before silently capping), legacy event wording for summary-only truncation, whole-response budget and real handler UI smoke follow-ups. Synthetic future-engine fixtures only. No independent execution/CI/Linux/live/rendered/deployment evidence; full suite from original head, focused correction evidence reported. D030 and earlier operational/Track U debt remain.
