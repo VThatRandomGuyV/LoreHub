@@ -5,6 +5,19 @@ feasibility only. It adds no production dependency, parser change, storage chang
 processor-version bump or deployment.
 Date: 2026-12-09. Base: main `758b3cf` (PR #41 merged). Plan read at planning `f212ea6`.
 
+**Revision 2** (planning `d7e21be`, review of head `0193147`). This revision corrects the
+design only; the research and the renderer recommendation are unchanged.
+
+| Finding | Section |
+|---|---|
+| F108: storage inside the existing single-payload result | §5.4 |
+| F109: graph-specific highlight projection | §5.5 |
+| F110: data exposure, allowlist, validation, authorization | §5.8 |
+| F111: layout-only eligibility, graph-level events | §5.6 |
+| F112: deterministic focused views, overflow and coverage | §5.7 |
+
+Stages (§7) and owner decisions (§9) are updated to match.
+
 Goal: make Blueprint changes visually reviewable in LoreHub without Unreal Engine. The question
 the assignment asks is *how much of this can we get from existing implementations, and what is
 the smallest amount of new code LoreHub needs.*
@@ -17,7 +30,8 @@ the smallest amount of new code LoreHub needs.*
   already produces. A ~65-line overlay maps them onto the rendered nodes and wires.
 - The genuinely new LoreHub work is:
   1. keep five fields the parser already reads and throws away;
-  2. store a bounded per-graph view next to the report and serve it lazily;
+  2. carry bounded per-graph views inside the existing single stored report, with no
+     transport change, and serve them lazily with a server-side highlight projection;
   3. a small viewer that adds a read-only mode, the change list, navigation and size limits.
 - ueblueprint's layout cost grows super-linearly. It needs a per-view node cap (or a later
   measurement patch) for large graphs.
@@ -87,6 +101,12 @@ justified.** The only parser work is to keep about 5 fields it already decodes.
 
 So a graph view needs new stored data. It cannot be rebuilt from the current reports, and the
 API must not parse assets (architecture: "no parsing on interactive API").
+
+The stored report already holds what highlighting needs. The uasset-diff output in each entry
+keeps the full events: node GUIDs, owners and link endpoints. Blueprint events are not capped;
+`omittedChanges` applies only to generic comparisons. Only the API projection drops these
+fields. Results travel from runner to API as one digest-bound payload and are published as
+one file (§5.4).
 
 ---
 
@@ -351,20 +371,23 @@ Not adopted now:
 ### 5.1 Reuse, and what LoreHub provides
 
 ```
-uasset-diff (existing)                 report-store / generator          API                    apps/web
-snapshot + events  ──▶ graph-view projection ──▶ stored per-graph views ──▶ lazy GET ──▶ T3D adapter ─▶ ueblueprint (vendored)
-   (+5 kept fields)     (bounded, changed graphs)   (next to report)       (no parsing)    overlay from report events
+worker (existing handler run)                       one stored report (existing transport)        API (no parsing)                         apps/web
+uasset-diff snapshots + events ──▶ graph views ──▶ files[i].graphViews inside the same envelope ──▶ graph index / graph view + highlights ──▶ T3D adapter ─▶ ueblueprint (vendored)
+   (+5 kept display fields)      (eligible graphs,     (one payload, one digest, one file,           (from the same validated report,           marks applied by
+                                  bounded, ordered)     same 16 MiB cap, budgeted)                    same generation, same authorization)       GUID / pin name
 ```
 
 | Piece | Source | New LoreHub code |
 |---|---|---|
 | Node/pin/wire rendering, titles, pin colours and widgets | **ueblueprint** | none |
 | Change identity and classification | **existing events** (GUID nodes, named pins) | none |
+| Result transport, digest, publication, recovery | **existing runner protocol and report store** (§5.4) | none |
 | Missing display fields | existing parser | keep pin flags, friendly name, NodeWidth/Height, AdvancedPinDisplay, bCommentBubbleVisible (estimate 30–60 lines + tests) |
-| Bounded per-graph view | projection of existing `Graph` (no new schema) | estimate ~100 lines + tests |
-| Storage and lazy endpoint | report-store conventions, existing auth | estimate ~150 lines + tests |
+| Graph views: eligibility, ordering, caps | projection of existing `Graph` (no new schema), §5.6–5.7 | estimate 150–200 lines + tests |
+| Envelope section validation and budget | `report-store` | estimate ~150 lines + tests |
+| Graph index, graph view and highlight projection | API, from stored events (§5.5) | estimate 200–250 lines + tests |
 | T3D adapter | POC `t3d.ts` | ~110 lines (exists) |
-| Overlay and change list | POC `overlay.ts` + report events | ~65 lines (exists) |
+| Applying marks | POC `overlay.ts`, reduced to applying server-computed marks | under 65 lines (exists) |
 | Viewer: read-only, navigation, caps, graph picker | POC `page.ts` logic | estimate 200–300 lines |
 | Anim state machine / Enhanced Input titles | ueblueprint `nodeDisplayName` override with our `title` | small |
 | ueblueprint read-only patch | vendored patch | small (skip input creation / ignore events) |
@@ -393,73 +416,314 @@ a `PATCHES.md` listing each modification. `lit` comes from npm as a normal depen
 - No code is copied from licence-less projects (GeoBlueprintJson, UnrealAssetTextDiff and
   others) or from proprietary products.
 
-### 5.4 Report storage and API
+### 5.4 Storage inside the single result envelope (F108)
 
-- **What is stored:** for each graph with at least one event in a file's report entry, a
-  before and an after *graph view*. A view is the existing snapshot `Graph` reduced to:
-  - for nodes: `id`, object name, `class`, `classPath`, `title`, `pos`, size, `comment`,
-    `enabled`, and whitelisted display props;
-  - for pins: name, direction, `pinType`, default, `links`, same-side `linkedPins` and the new
-    flags/friendly name.
+**Today's contract (source, main `758b3cf`).**
+- The worker writes one stored-report envelope. `produce.ts:513` refuses it with
+  `report_too_large` above `MAX_STORED_BYTES` (16 MiB).
+- The runner uploads those bytes as **one** `application/octet-stream` body with one SHA-256
+  digest (`runner.ts:557-570`). The route admits at most 16 MiB, with `Content-Length` and the
+  digest header required (`runner-routes.ts:205-226`).
+- Publication re-reads the spooled bytes, checks the digest, takes the key lock and renames
+  **one** file onto `<processorVersion>.json` (`publication.ts:380-435`, `store.ts:330-340`).
+- Recovery reasons about that one file per generation.
 
-  It is a projection, not a new generic graph schema.
-- **Where:** next to the report under the same key, written in the same generation and
-  published atomically with it. The report keeps a small index per entry (graph id, node
-  counts, stored/truncated/omitted reason). The 16 MiB report cap and the existing report shape
-  are unaffected.
-- **API:** one new read route, e.g. `GET /api/repos/:server/:repo/revisions/:rev/report/graph`,
-  with entry and graph id as parameters.
-  - Same repository read authorization as the report route.
-  - The graph id is validated against the stored index (`MAX_GRAPH_ID`).
-  - Returns stored data only (no asset parsing) under a response byte cap.
-  - Clear `404` and `limit` outcomes.
-- **Lazy:** the report page loads views only when the user opens a graph, and loads the
-  renderer bundle only then too (~257 KB minified + CSS).
+**Proposal: graph views travel inside that same envelope.** Nothing in the runner protocol,
+digest, spool, admission reservation, publication, replacement or recovery changes. "Lazy" is
+a property of the HTTP API (§5.5), not of storage.
 
-### 5.5 Size limits (proposed defaults, owner decision D3)
+- **Placement.** An optional, versioned section on the file entry it belongs to:
+  `files[i].graphViews = { version: 1, budget, eligible, views[], omitted[] }`.
+  - It sits on the entry, not at top level. Paths are not unique (a removed file can share a
+    path with another entry), so the entry index within one generation is the binding.
+  - Only entries with `processing.handler = "uasset-diff"`, status `diffed`, and output status
+    `ok` or `partial` can carry it. Added, removed and unchanged files are `skipped` and have
+    no views.
+- **Production.**
+  - The uasset handler builds candidate views from the snapshots it already holds, under the
+    per-view caps (§5.7). These ride on its output as an additive field, which `lorehub-diff
+    --json` does not print.
+  - The worker assembles the envelope **without** views first and measures its serialized size
+    `S`.
+  - It then grants views a report budget
+    `B = min(VIEW_BUDGET, MAX_STORED_BYTES − S − RESERVE)` (proposed 8 MiB and 64 KiB, D3).
+  - It adds views in a fixed order and **stops at the first view that does not fit** (a
+    prefix, never skip-and-continue):
+    1. entries in report order;
+    2. within an entry, semantic graphs (§5.6, ordered by their first event's index), then
+       layout-only graphs (ordered by graph GUID).
+  - That view and every later one become per-entry omission counts, `{ reason:
+    "report_budget", count }`. These counts are charged to `RESERVE`, which is sized from the
+    file limit (`maxHandledFiles`).
+  - So the semantic report is never refused because of views. `report_too_large` keeps
+    exactly today's meaning.
+  - Worker memory is bounded:
+    - one file's candidates are capped at `VIEW_BUDGET`; any beyond it are omitted as
+      `file_budget`;
+    - candidates past `VIEW_BUDGET` in report order are dropped as `report_budget` as soon as
+      that is known.
+    - So the worker holds at most about 2 × `VIEW_BUDGET` of views.
+- **Determinism.** The order, the caps and the serialized sizes depend only on the input and
+  the recorded limits. The same input therefore gives a byte-identical `graphViews` section.
+  The caps are recorded in the section (`budget`), as `limits` already are in the envelope.
+- **Validation.**
+  - `report-store` validates the section strictly, with exact keys (§5.8).
+  - The generator validates its own views before the budget step. A failing view becomes
+    `omitted` with reason `invalid_view`, and is never a reason to refuse the semantic report.
+  - On read, a section that fails validation makes only that entry's views unavailable
+    (`graph_views_invalid`). The entry's semantic status and the report status are unchanged,
+    because the views are display data.
+- **Schema.** `lorehub.stored-report/v1` stays. Today's validator checks exact keys only for
+  `key` (`envelope.ts:129`). The section carries its own `version`, and the
+  `PROCESSOR_VERSION` bump (§5.9) keeps old and new reports under different keys.
+- **Cost.** Uploads, spool files and the API's bounded read of a report grow by up to `B`. The
+  worst case is unchanged, because 16 MiB is already accepted today. The typical growth is
+  measured in Stage 2, and D3 lowers `B` if it matters.
 
-| Limit | Proposed | Basis |
+Rejected for F108 (§6): sidecar files, a second upload, or a multi-part body. Each would need
+its own digest, admission, atomic multi-file publication and partial-set recovery: a second
+protocol.
+
+### 5.5 Lazy API, graph-specific highlight projection and generation binding (F109)
+
+The existing report projection (`report-projection.ts:176-185`) sends `op`, `kind`, `name`,
+`graph` and `text`, and may omit events past its limits. It deliberately has no node ids,
+owners or link endpoints. It stays exactly as it is, plus one additive count per entry:
+`graphViews: { semantic, layout }`.
+
+Graph data is served by two new read-only routes. Both read the same stored report through the
+existing lookup (§5.8) and build their response field by field.
+
+1. **Graph index:** `GET /api/repos/:server/:repo/revisions/:rev/report/graphs?generation=G&entry=i`.
+   - Returns, for one entry, the stored views' `{ graph id, name, label, kind, eligibility:
+     semantic|layout, eventCount, layout: { moved, resized }, coverage }`.
+   - Also returns the `omitted` records.
+   - Bounded by `MAX_VIEWS_PER_FILE` (proposed 64, D3); the remainder is counted.
+2. **Graph view:** `GET .../report/graphs/:graphId?generation=G&entry=i`. Returns:
+   - `before` and `after` views (null on a side without the graph) and their coverage;
+   - the **highlight projection** described below;
+   - `layout`: per matched node, `before`/`after` position and size, for layout-only marks.
+
+**Highlight projection.** A pure function computes it from the file's **stored events** and
+the stored views of the same report. It never runs the differ again or reparses anything.
+Target rules, derived only from fields the events already carry (`events.ts`):
+
+| Stored event | Targets |
+|---|---|
+| `kind: node`, op `added` / `removed` | that node GUID on the side where it exists |
+| `kind: node`, op `renamed` / `changed` | the node GUID on both sides: `modified` |
+| `kind: pin` or `property` with `owner.kind = node` | `owner.id` on both sides: `modified` |
+| `kind: link`, op `added` / `removed` | wire `(from.node, from.pin) → (to.node, to.pin)` on its side, and `rewired` on both endpoint nodes |
+| `kind: link`, op `rewired` | new endpoint on the after side; `before` endpoint on the before side |
+| `kind: graph` (id = G), or `owner.kind = graph` (owner.id = G) | **graph-level item**: listed, no node target |
+| default, variable, component, blueprint events | not graph events; not in any graph response |
+
+- **Selection.** Events belong to graph G when `graph.id = G`, or when they are graph-level for
+  G as defined in the table.
+- **Responses are bounded.**
+  - Marks reference only GUIDs present in the returned views, so there are at most `nodes +
+    wires` of the stored views.
+  - The event list reuses `maxEventsPerFile` and `maxDisplayChars`. It is filled after the
+    views and marks, with the same byte-charging rule as the summary projection.
+  - `eventsInGraph`, `eventsShown` and `eventsNotStored` (the existing `omittedChanges`) are
+    reported.
+  - The stored per-view byte caps (§5.7) are set so that two views and their maximum marks fit
+    in `maxResponseBytes` (4 MiB today) with a display reserve. Stage 2 checks this with a
+    worst-case test.
+- **Truthful per-event coverage.** Each listed event carries a `located` status:
+  - `located`: every target is in the stored view;
+  - `partial`: some targets are missing;
+  - `not_stored`: no target is in the view, because of focus caps or budget;
+  - `graph_level`;
+  - `ambiguous`: a wire endpoint whose pin name is not unique among that node's same-direction
+    pins in that side's view. The node is still marked; the wire is not.
+
+  The response never guesses.
+- **PinIds.** They never match before against after. They appear only inside one side's view,
+  to wire that side's T3D `LinkedTo`.
+- **Generation binding.**
+  - The page takes `generation` and entry indices from the summary lookup and sends them with
+    every graph request.
+  - The route answers from one read of one validated file. If that file's generation differs,
+    it answers **409 `report_replaced`** and the page reloads the summary.
+  - Views, marks and event indices therefore always come from the same report.
+- **Caching.** The existing lookup's single read and file-identity cache are reused. Per-graph
+  responses are cached in a byte-bounded LRU keyed by file identity, entry and graph id
+  (proposed 32 MiB, D3).
+- **Outcomes.**
+
+  | Outcome | Meaning |
+  |---|---|
+  | 400 | bad parameters |
+  | Report route's refusal | the repository is not authorized (§5.8) |
+  | 404 `report_missing` | no report |
+  | 404 `graph_view_missing` | with `reason`: `not_eligible`, `omitted:<reason>` or `no_views_in_report` (processor version 2) |
+  | 409 `report_replaced` | the report's generation changed |
+  | `too_large_to_show` | only if a worst-case bound is wrong; the test above guards it |
+
+- **The browser** receives marks and the event list, converts views to T3D and applies the
+  marks by GUID and pin name. It holds no raw events and no differ.
+
+### 5.6 Eligibility: semantic graphs and layout-only graphs (F111)
+
+The earlier draft stored views only for graphs with events, yet required a viewer for
+`BP_Exp-MoveNode`, which has 0 events. That was contradictory.
+
+A graph G (by GUID) of an eligible entry gets a candidate view if any of these holds:
+
+| Rule | Condition | Eligibility |
 |---|---|---|
-| Nodes stored per view (full) | 1,000 | ≈2–4 MB JSON per side at measured ~2 KB/node |
-| Above that | store changed nodes + 1-hop neighbours, marked `truncated` | keeps every changed node viewable |
-| Graph-view bytes per report | 16 MiB (separate from the report's 16 MiB) | same order as the existing cap |
-| Nodes rendered per view before switching to a focused view | 300 | interpolated ~1–1.5 s per view (§2.3) |
-| Two views vs one | two views up to the cap; single-side toggle always available | halves render cost |
+| S1 | a stored event has `graph.id = G` | semantic |
+| S2 | a stored event is graph-level for G: `kind: graph` with `id = G` (added, removed, renamed, `diff.ts:507-511`), or `owner.kind = graph` with `owner.id = G` (graph property, `diff.ts:512`). These carry no `graph` reference, so the existing `graphIds` misses them. | semantic |
+| S3 | G exists on one side only. This includes a nested graph whose owning node came or went, for which the differ deliberately emits no graph event (`diff.ts:501-508`). | semantic |
+| L | G exists on both sides, has no S1–S3 event, and some node matched by GUID differs in `pos` or size | layout-only |
 
-When any limit applies, the UI says so explicitly. It never presents missing data as "no
-changes".
+- **Semantic results are untouched.** Layout data never enters `changes`, `eventCount`,
+  `omittedChanges`, `status`, `identical` or the existing `graphIds`.
+- MoveNode stays `ok` with 0 events. Its summary shows the new `graphViews: { semantic: 0,
+  layout: 1 }`, and the UI may say "no semantic changes; layout changed in 1 graph".
+- Inside a semantic view, a matched node with a position or size difference and no event is
+  marked `moved` (dashed) and listed under "Layout only".
+- `layout` positions come from the stored views. They are display data, as positions are today.
+- Unchanged graphs get no view.
+- `identical` files and generic comparisons have no Blueprint graphs.
 
-### 5.6 Backward compatibility and processor version
+### 5.7 Focused views, caps, overflow and coverage (F112)
 
-- Storing graph views changes report output for the same input. Per `key.ts` this needs a
-  `PROCESSOR_VERSION` bump, **in the storage PR, with owner approval (D2)**. It is not bumped
-  here.
-- Existing version-2 reports stay valid and readable. The viewer shows "graph view not
-  available for this report (generated before graph views)" until a report is regenerated
-  under the new version. Regeneration follows the existing processing rules, and none is done
-  in this PR.
-- The diff's events are not changed by the new fields. Pin flags, sizes and the other added
-  fields are display data and are not compared, so event output for existing samples stays
-  byte-identical (Stage 2 acceptance).
+**Deterministic priority order.** For each eligible graph, the worker ranks the union of node
+GUIDs on both sides:
+1. **Semantic targets**, in the order they first appear in the entry's stored `changes`.
+   Within one event the order is node, owner, `from.node`, `to.node`, then the `before`
+   endpoint node. The differ's event order is already deterministic.
+2. **Layout-only nodes** (moved or resized, no event), by GUID ascending.
+3. **One-hop neighbours** of ranks 1–2 on either side: for each ranked node in order, its
+   linked nodes by GUID ascending, skipping nodes already ranked.
+4. **All other nodes**, by GUID ascending.
 
-### 5.7 Layout-only movement
+Nodes without a GUID are ranked last by object name and are never targets.
 
-- Moves and resizes are computed in the browser from the two stored views' `pos`/size for nodes
-  matched by GUID that carry no event.
-- They are shown dashed in a separate "Layout only" group. They are never added to events,
-  counts or report status.
-- This keeps the existing rule (positions not compared) and matches the competitors' "cosmetic"
-  separation.
+**Stored subset.** Each side's view stores its nodes **sorted by this rank**.
+- If the graph fits the per-side caps, it is stored whole (`mode: full`). Proposed caps (D3):
+  1,000 nodes and 1.25 MiB serialized per side.
+- Otherwise the worker stores the longest rank **prefix** that fits both sides' caps, applying
+  each node on every side where it exists (`mode: focused`). The prefix stops at the first node
+  that does not fit; it does not skip and continue.
+- Both sides therefore hold the same GUID set, wherever the nodes exist.
 
-### 5.8 Guarantees preserved
+**Connections.**
+- A wire is stored only if both endpoints are stored.
+- A wire with one stored endpoint is counted on that node's pin as `outside` and is not written
+  into T3D `LinkedTo`.
+- Totals are kept per view: `links.total`, `links.stored` and `links.outside`.
+
+**Coverage record**, per side:
+`{ mode, nodes: { total, stored }, changed: { total, stored }, layout: { total, stored }, links:
+{ total, stored, outside } }`. It is shown to the user verbatim, for example: "Showing 1,000 of
+2,400 nodes; 1,000 of 1,350 changed nodes; 37 connections lead outside this view".
+
+**Changed nodes beyond the caps.**
+- They are not stored. Their events stay in the event list with `located: not_stored`, and
+  the list stays the truthful fallback.
+- Navigation from such a row says "not in the stored graph view" rather than moving the canvas.
+- No pagination is proposed now.
+
+**Rendering (browser) uses the same order.**
+- One cap `R` applies to all nodes rendered at once; it is measured in Stage 3 (D10).
+- If both sides together fit in `R`, they are shown side by side.
+- Otherwise one side is shown first: after, or before for a removed graph. A toggle switches
+  sides.
+- On a single side with more than `R` stored nodes, the first `R` in stored order are rendered.
+- Navigating to a stored change outside the rendered set re-renders a window. The window is
+  that node plus its one-hop neighbours by GUID ascending, truncated to `R`, and is announced
+  as "focused on this change, n of N nodes".
+- If the renderer fails, the page falls back to the event list. It never shows an empty canvas
+  as "no changes".
+
+### 5.8 Data exposure, field allowlist, validation and authorization (F110)
+
+**This is new exposure, and the owner must accept it (D7).**
+- Today the report API sends event `op`/`kind`/`name`/`graph`/`text` and never sends snapshot
+  details (`docs/report-api.md`, "What is sent"). Event `text` already includes changed values,
+  such as a default changing from "ready" to "go".
+- A graph view additionally reveals decoded content of **unchanged** nodes in eligible graphs:
+  - titles and comments;
+  - pin defaults, which can contain string literals;
+  - referenced class, function, variable and asset paths;
+  - pin types;
+  - positions and connections.
+- The same principals can already download the raw `.uasset` bytes through `/blob`
+  (`docs/browser-api.md`). So the readers are not new, but the decoded form and the routes are.
+
+**Field allowlist.** Views are built and returned field by field. Nothing passes through.
+
+| Level | Allowed |
+|---|---|
+| Graph | `id`, `name`, `label`, `kind`, `parent { graph, node }`, `complete` (false when the differ marked this graph's nodes incomplete) |
+| Node | `id` (GUID); `object` (the last path segment only, not the full object path); `class`; `classPath`; `title`; `pos`; `size`; `comment`; `enabled`; `advancedPinDisplay`; `commentBubbleVisible`; `rank`; `display` |
+| `display` (node props, exhaustive) | the member references `EventReference`, `FunctionReference`, `VariableReference` and `DelegateReference`, each with only `MemberParent`, `MemberName`, `MemberGuid` and `bSelfContext`; `CustomFunctionName`; `DelegatePropertyName`; `ComponentPropertyName`; `OperationName`; `StructType`; `TargetType`; `bIsPureFunc`; `bDefaultsToPureFunc`; `bOverrideFunction`; `MacroGraphReference`; `CommentColor`; `FontSize`; `InputAction` |
+| Pin | `id` (PinId, same side only); `name`; `friendlyName`; `direction`; `pinType` (the existing fields); `defaultValue`; `flags { hidden, notConnectable, advanced, orphaned }`; `links` (stored same-side `{ node, pin }` only); `outside` count |
+
+- **Never included:** the `props` catch-all; raw values or bytes; full object paths;
+  `derivedTitle`; parse errors or warnings text; source URLs or content ids.
+- **There is no raw snapshot endpoint.**
+
+**Validation** in `report-store`, at publication by the generator and on every read:
+- exact keys at every level; `version: 1`;
+- GUIDs and PinIds of the snapshot's fixed GUID text form, at most `MAX_GRAPH_ID` characters;
+- enumerations for `direction`, `kind`, `mode` and the marks;
+- positions and sizes are safe integers within ±10⁷;
+- every count is a safe integer ≥ 0, and stored counts never exceed totals;
+- strings are bounded, in UTF-16 code units, with a `…` cut flag: names and titles 256,
+  comments 4,096, defaults 1,024, class and member paths 512;
+- every stored link resolves to a stored node and pin on the same side;
+- array lengths are within the caps.
+
+Asset strings remain untrusted in the browser. The safe-text row in §5.10 applies.
+
+**Authorization and repository identity.** Both graph routes run the report route's lookup
+unchanged (`docs/report-api.md`, "How a lookup works"; `docs/access-control.md`):
+- a full revision hash;
+- a fresh repository listing, never the 30-second name map;
+- authorization of **the resolved repository id** before the job store, report store or any
+  cache is read, with the same refusal as the report route;
+- `repositoryId` and `generation` in every answer, which the page compares with the ids it
+  shows.
+
+A repository recreated under the same name has a new id, so old views are never served for
+it.
+
+**Community and development modes.**
+- With `auth.community` on, a community repository's graph views are readable by every
+  signed-in person, exactly like its report and `/blob`.
+- Turning community off, or unmarking the repository, removes that access at the next request.
+- Development mode remains loopback-only and unauthenticated, as for every route.
+- No separate graph-view grant is proposed. If the owner wants views narrower than `/blob`
+  (for example, not for community readers), that is D7 option (b).
+
+### 5.9 Backward compatibility and processor version
+
+- Adding `graphViews` changes stored output for the same input. Per `key.ts` this needs a
+  `PROCESSOR_VERSION` bump, **in Stage 2, with owner approval (D2)**. It is not bumped here.
+- Existing version-2 reports stay valid and readable. Their summary has no `graphViews` count,
+  and the graph routes answer `graph_view_missing` / `no_views_in_report`. Regeneration follows
+  the existing processing rules, and none is done in this PR.
+- The differ's events are not changed by the new fields. Pin flags, sizes and the other added
+  fields are display data and are not compared, so `lorehub-diff --json` output stays
+  byte-identical for existing samples (Stage 2 acceptance).
+- The runner protocol, digest, publication and recovery are unchanged (§5.4), so a runner and
+  an API of the same build need no protocol version.
+
+### 5.10 Guarantees preserved
 
 | Guarantee | How |
 |---|---|
-| Identity | Highlights come only from events. Nodes are matched by GUID, pins and wires by `nodeGuid/pinName`. **PinIds are used only inside one side**, to write that side's T3D `LinkedTo`, and never to match before and after. An event whose endpoint is ambiguous (duplicate pin names, missing GUID) is listed without a highlight, not guessed. |
-| Incomplete data | Parse errors, truncated or omitted views and missing nodes are shown as such. An event whose node is not in the stored view is listed without navigation. |
-| Authorization | Same check as the report route. No new public data: views carry only what events already reveal, plus layout and pins of changed graphs. |
-| Resource limits | Stored and response byte caps; per-view render cap; lazy loading. |
-| Package boundaries | `uasset-diff` gains fields and a pure projection with no UI, Lore or renderer import. Renderer, adapter and overlay live in `apps/web` only. |
+| Identity | Marks come only from stored events (§5.5). Nodes are matched by GUID, pins and wires by `nodeGuid/pinName`. PinIds are used only within one side. Ambiguous endpoints are reported as `ambiguous`, never guessed. |
+| Semantic counts and status | Views and layout never change `changes`, counts, statuses, `identical` or `graphIds` (§5.6). An invalid views section affects only that entry's views (§5.4). |
+| Incomplete data | Per-graph `complete`, per-side coverage, per-event `located`, omission reasons, and `eventsNotStored`. No missing data is shown as "no changes". |
+| Authorization | The report route's lookup and authorization, by resolved repository id, before any read (§5.8). New exposure is explicit (D7). |
+| Resource limits | Report budget inside the existing 16 MiB cap; per-side, per-file and response caps; a bounded cache; lazy loading; render cap `R`. |
+| Transport | One envelope, one upload, one digest, one published file; no protocol change (§5.4). |
+| Package boundaries | `uasset-diff` gains fields and a pure view builder with no UI, Lore or renderer import. Section validation and the highlight function live in `report-store`, which the API already uses; the API keeps importing the differ for types only (SD-6). Renderer, adapter and mark application live in `apps/web` only. |
 | Safe text | Asset strings (comments, defaults, names) are untrusted. ueblueprint renders through Lit text bindings; its `innerHTML` uses are reads only (**source**). The adapter escapes T3D quoting, and the mount must escape the template text. Stage 3 includes a hostile-string test. |
 
 ---
@@ -473,61 +737,115 @@ changes".
 | Klee / Klee Redux | Canvas rendering means diff highlighting needs drawing-code changes. Low activity; Klee Redux has a single maintainer and 0★. Not prototyped. |
 | Replace the parser (UAssetAPI, UnrealBPInspect, K2 `rust-uasset`) | No significant benefit: the missing data is about 5 fields we already read. UAssetAPI lacks K2 pins. UnrealBPInspect's pin reader is heuristic. `rust-uasset` is a useful cross-check, not a reason to switch. |
 | Editor-rendered images (UE5_GraphCapture, editor MCPs) | Would make Unreal Editor a runtime requirement (forbidden). Allowed as a development oracle only. |
+| Sidecar files, a second upload, or a multi-part result (F108) | A second protocol: extra digests, admission, multi-file atomic publication and partial-set recovery. The single envelope achieves lazy delivery at the HTTP layer instead. |
+| A separate graph-view budget beyond 16 MiB | Would change the admitted body size and the publication cap. Views take a budgeted share of the existing cap (§5.4). |
+| Sending raw events or snapshots to the browser and computing marks there | Exposes more than needed, duplicates logic and makes bounds harder. The server computes a bounded highlight projection (§5.5). |
 | Store T3D instead of structured views | Ties storage to one renderer's input format, is harder to validate, and blocks the fallback. Browser generation costs 1–3 ms. |
 | Use a renderer's own diff | Duplicates and contradicts our identity rules. One semantic source of truth (events) is kept. |
-| New generic graph schema | Not needed. Views are a projection of the existing snapshot `Graph`. |
+| New generic graph schema | Not needed. Views are an allowlisted projection of the existing snapshot `Graph`. |
+| Counting layout-only moves as semantic events | Changes the differ's established rule and the report status. Layout stays display data (§5.6). |
 
 ---
 
 ## 7. Implementation stages
 
-This follows the reviewer's proposed three-PR decomposition. Each stage needs owner
-authorization.
+This follows the three-PR decomposition. Each stage needs separate owner authorization.
 
-**Stage 1 — this PR.** Research and feasibility. No product code changes.
+**Stage 1 — this PR.** Research and feasibility; documentation and an isolated prototype only.
 
-**Stage 2 — snapshot fields and stored graph views** (`uasset-diff`, `report-store`, generator,
-API). Acceptance:
-1. Pin flags, friendly name, `NodeWidth/Height`, `AdvancedPinDisplay` and
-   `bCommentBubbleVisible` decoded for every existing sample with no new parse errors.
-   Specifically:
-   - the KismetSystemLibrary `self` pin of Print String reads `hidden = true`;
-   - its friendly name reads `Target`, where present.
-2. `lorehub-diff --json` event output is byte-identical to main for every existing sample.
-3. Views are stored only for graphs with ≥1 event, and published atomically with the report.
-   Caps (§5.5) are enforced with explicit `truncated`/`omitted` reasons. Report status and
-   counts are unchanged.
-4. The graph route returns a stored view under the report route's authorization:
-   - `403/404` for an unauthorized user or an unknown graph;
-   - a limit outcome above the response cap;
-   - no asset read on the request path.
-5. A version-2 report still loads, and its graph route returns "not available".
-6. `PROCESSOR_VERSION` bump approved and applied (D2).
-7. Optional oracle check: at least one fixture's pin flags and friendly names compared with an
-   editor `ExportNodesToText` export.
+**Stage 2 — snapshot fields, envelope section and graph routes** (`uasset-diff`,
+`report-store`, worker, API). Acceptance:
+1. **Fields decoded.** Pin flags, friendly name, `NodeWidth/Height`, `AdvancedPinDisplay` and
+   `bCommentBubbleVisible` are decoded for every existing sample with no new parse errors.
+   - The KismetSystemLibrary `self` pin of Print String reads `hidden = true`.
+   - Its friendly name reads `Target`, where present.
+2. **Events unchanged.** `lorehub-diff --json` output is byte-identical to main for every
+   existing sample.
+3. **Transport unchanged.**
+   - `runner.ts`, `runner-routes.ts`, `publication.ts` and the publish path of `store.ts` have
+     no behavioural change.
+   - A report with views is uploaded, digested, published and recovered by the existing tests
+     and paths.
+   - For the same input, a new report with every `graphViews` field removed equals the report
+     produced without views, apart from `key.processorVersion` and generation-specific fields.
+4. **Budget.**
+   - A synthetic report whose semantic part leaves less than the view budget publishes, with
+     views omitted as `report_budget` in the §5.4 order.
+   - Views never cause `report_too_large`.
+   - Two runs on the same input produce byte-identical `graphViews` sections.
+5. **Eligibility (§5.6).**
+   - ChangeCall: one semantic view.
+   - MoveNode: one layout-only view, 0 events, status `ok`, counts unchanged.
+   - A synthetic added or removed graph (an S2 graph-level event, no `graph` reference): a
+     one-side view.
+   - A nested graph whose owner node was added (S3): a one-side view.
+   - Unchanged graphs: no view.
+6. **Focused views (§5.7).** A synthetic graph of 2,000 nodes with 1,500 changed nodes:
+   - the stored prefix equals the specified rank order;
+   - coverage counts are exact;
+   - wires with an outside endpoint are counted and not stored;
+   - changed nodes beyond the cap list as `not_stored`.
+7. **Highlights (§5.5).**
+   - Marks equal the prototype overlay's marks on ChangeCall, Multi and a rewired-link fixture.
+   - A duplicate pin name yields `ambiguous`: the node is marked, the wire is not.
+   - Graph-level events list as `graph_level`.
+8. **Routes.**
+   - Authorization matches the report route: unauthorized, community on and off, development
+     mode.
+   - The repository id comes from a fresh listing.
+   - A generation mismatch answers `409 report_replaced`.
+   - Entry and graph id are validated.
+   - No asset is read on the request path.
+   - A worst-case stored view answers within `maxResponseBytes`.
+   - The LRU stays within its byte bound.
+   - A version-2 report answers `no_views_in_report`.
+9. **Validation (§5.8).** Malformed sections fail validation and affect only that entry's
+   views. Exact keys are enforced; links to unstored nodes are refused.
+10. **Measurement.** On a pilot-like revision: report growth, upload size and summary-lookup
+    time before and after. If growth is material, D3 is revisited.
+11. **One controlled editor-export comparison (D5, recommended).**
+    - On one original `BP_Exp` fixture in the LoreHubTest project, export the graph with
+      `FEdGraphUtilities::ExportNodesToText`, through K2-Workbench or Blueprint-Diff-Edit, as
+      a development oracle only.
+    - Compare pin hidden and advanced flags, friendly names, comment sizes and positions with
+      our snapshot and adapter output.
+    - Record the result in the PR. Commit no editor output or asset bytes.
+12. **Version.** The `PROCESSOR_VERSION` bump is approved and applied (D2).
 
 **Stage 3 — viewer** (`apps/web`). Acceptance:
-1. ueblueprint vendored at `841b3ae`, with licence, notice and patch list. Font licence resolved.
-2. For ChangeCall, Multi, MoveNode and FirstPersonCharacter:
-   - the number of highlighted nodes and wires per side equals the number implied by the
-     report's events;
-   - every change-list row centres its node on the correct side;
+1. **Vendoring.** ueblueprint is vendored at `841b3ae`, with licence, notice and patch list.
+   Font licence resolved (D4).
+2. **Fixtures.** For ChangeCall, Multi, MoveNode and FirstPersonCharacter:
+   - highlighted nodes and wires per side equal the route's marks;
+   - every located change-list row centres its node on the correct side, including the
+     before-side endpoint of a rewired link;
+   - `not_stored` rows explain instead of navigating;
    - moves appear only in the layout group.
-3. Read-only: drag, delete, paste, typing into defaults and keyboard shortcuts leave the graph
-   unchanged (automated).
-4. Hidden pins are not drawn, and friendly names are shown (uses Stage 2 fields).
-5. Anim state-machine graphs show readable state and transition names via LoreHub titles, or a
-   list fallback. No overlapping unreadable boxes.
-6. A 300-node synthetic view renders in ≤2 s per view in headless Chrome on the reference
-   machine. Above the cap, the focused view opens instead.
-7. Asset strings containing `<script>`, quotes and newlines render as inert text (automated).
-8. The renderer bundle is loaded only when a graph is opened.
+3. **Graph selection.** The graph is chosen by GUID from the index, including nested graphs
+   (label as breadcrumb).
+4. **Read-only.** Drag, delete, paste, typing into defaults and keyboard shortcuts leave the
+   graph unchanged (automated).
+5. **Display fields.** Hidden pins are not drawn, and friendly names are shown.
+6. **State machines.** Anim state-machine graphs show readable state and transition names via
+   LoreHub titles, or a list fallback. No overlapping unreadable boxes.
+7. **Render cap measured directly (D10).**
+   - Single-side render time at 100, 200, 300 and 400 synthetic nodes, median of 3 runs in
+     headless Chrome on the reference machine.
+   - The same for the densest real sample (most pins and wires) available.
+   - `R` is set to the largest measured size at or under 2 s single-side.
+   - Side-by-side only when both sides fit in `R`; single side first otherwise.
+8. **Coverage text.** Coverage banners match the route's coverage exactly (focused views,
+   omitted views, outside connections).
+9. **Hostile strings.** Asset strings containing `<script>`, quotes, `"'` T3D delimiters and
+   newlines render as inert text (automated).
+10. **Lazy loading.** The renderer bundle and graph data load only when a graph is opened.
 
 **Stage 4 — optional, demand-led, not proposed for scheduling:**
-- a ueblueprint measurement patch to lift the render cap;
+- a ueblueprint measurement patch to lift `R`;
 - Material graphs (needs Material snapshotting first);
 - reroute normalization;
-- image/HTML export.
+- image/HTML export;
+- pagination of focused views.
 
 Testing follows D028:
 - targeted tests while developing;
@@ -543,13 +861,20 @@ Testing follows D028:
 - **Unmaintained renderer.** ueblueprint's author has stopped feature work. We own fixes once
   vendored. Mitigation: the source is unminified and small enough (13.6k lines), and React Flow
   remains a viable fallback over the same stored views.
-- **Super-linear layout cost.** Measured 8.7 s for one 1000-node view. Mitigated by caps and a
-  focused view. A real fix is fork-level.
+- **Super-linear layout cost.** Measured 8.7 s for one 1000-node view. Mitigated by `R`, single
+  side first and focused windows. A real fix is fork-level. The 300-node figure is interpolated
+  until Stage 3 measures it.
+- **Larger reports.** Views share the 16 MiB envelope, so uploads, publication and the summary
+  lookup's bounded read grow. The worst case is unchanged; typical growth is measured in Stage
+  2.
+- **Budget omission in big commits.** Later entries' views may be omitted as `report_budget`.
+  This is visible per entry, and events are unaffected.
+- **New data exposure.** Decoded content of unchanged nodes in eligible graphs (§5.8). The
+  readers are the same as for `/blob`, but the form is new: D7.
 - **Unsupported node kinds.** Anim states and transitions, Enhanced Input and other uncommon K2
   nodes render generically. Titles can be overridden; shapes cannot without templates.
-- **Adapter coverage.** The T3D adapter writes a whitelist of props. Nodes that need other props
-  for their look render less faithfully. This was not verified against an editor export (oracle
-  plan, §3).
+- **Adapter coverage.** The T3D adapter writes an allowlist of props. Nodes that need other props
+  for their look render less faithfully. This is not yet verified against an editor export (D5).
 - **Measurements.** One machine, one run per point, headless. The synthetic graphs are uniform
   (2 node types), so real graphs with wider nodes may cost more.
 - **Fixtures.** The largest real sample graph is 42 nodes. Performance claims above that rely on
@@ -558,16 +883,24 @@ Testing follows D028:
   BlueprintReview behaviour are claims, not tested here.
 - **Positions.** ueblueprint offsets pasted nodes to the view centre and snaps to its grid.
   Relative layout is preserved, but absolute coordinates are not displayed as saved.
+- **Pre-existing:** the summary's `graphIds` omits graph-level events (S2). This design leaves it
+  unchanged to preserve the existing response; the graph index is the complete list.
 
 ---
 
 ## 9. Decisions for the owner
 
+None of these is approved by this document. Reviewer recommendations are not owner approval.
+
 | # | Decision | Recommendation |
 |---|---|---|
-| D1 | Adopt ueblueprint as the renderer, vendored at `841b3ae` with local patches (vs npm dependency, fork or React Flow) | Vendor |
-| D2 | Add the five display fields to the snapshot and store graph views, with a `PROCESSOR_VERSION` bump in Stage 2 | Approve for Stage 2 |
-| D3 | Size limits in §5.5 | Accept as starting defaults |
+| D1 | Adopt ueblueprint as the renderer, vendored at `841b3ae` with local patches (vs npm dependency, fork or React Flow) | Vendor, conditional on Stage 3 acceptance |
+| D2 | Add the five display fields to the snapshot and the `graphViews` envelope section, with a `PROCESSOR_VERSION` bump in Stage 2 | Approve for Stage 2 |
+| D3 | Budgets and caps: view budget `min(8 MiB, 16 MiB − S − 64 KiB)`, also the per-file candidate cap; per side 1,000 nodes and 1.25 MiB; 64 views per file; response within the existing 4 MiB `maxResponseBytes`; 32 MiB graph-response cache | Accept as starting values; revisit after the Stage 2 measurement |
 | D4 | Font handling: verify and ship the Roboto notice, or substitute a font | Verify; substitute if provenance is unclear |
-| D5 | Whether to run the editor-export oracle check (needs the Unreal MCP/editor started on the test project) | Optional, in Stage 2 |
-| D6 | Commit `scripts/graph-poc/` as isolated prototype code (this PR), or drop it after review | Keep until Stage 3 replaces it |
+| D5 | One controlled editor-export comparison in Stage 2 (dev-only oracle, editor started on LoreHubTest by the owner) | Yes, once, in Stage 2 |
+| D6 | Keep `scripts/graph-poc/` as isolated prototype code until Stage 3 replaces it | Keep |
+| D7 | Data exposure (§5.8): (a) serve allowlisted views to every principal who can read the repository's report, community readers included, the same audience as `/blob`; or (b) narrower, for example no views for community-only readers, or unchanged nodes' defaults and comments withheld | (a) |
+| D8 | Single versioned envelope (§5.4): views inside `files[i].graphViews`, no transport change; stored-report schema string kept at v1 with a section `version` | Approve |
+| D9 | Layout-only eligibility (§5.6): store views for graphs with only position/size changes, without changing semantic counts or status | Approve |
+| D10 | Render cap `R` set from the Stage 3 direct measurement (§7), not the interpolated 300 | Approve |
