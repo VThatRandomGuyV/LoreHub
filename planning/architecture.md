@@ -1,5 +1,5 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-09 local · Merged baseline: `c9de4ac` (#39). Sole open #40 at `c979129`.
+Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `da9b4c3`.
 
 ## Distribution boundary — one host (owner-directed, 2026-12-09)
 
@@ -281,3 +281,6 @@ At d137e8b, authoritative listing invalidates obsolete coverage; deferral and pa
 
 ## PR #40 — Final S3 architecture review (2026-12-09)
 At b0a08f15c06ac68da56229ed60b93d9ade49ce8a, F103–F106 resolved; restore procedure reduces events to final decisions per stable identity, suppresses deleted/uncertain identities, reconciles configured targets and verifies capacity before/after resume. Manual, record-dependent operation, not a new recovery service. Retain existing SQLite migration 7, discovery/checkpoints/job pipeline, transactional capacity decisions, separate admin/browser/provisioning boundaries. No infrastructure change or native isolation claim. Recommend owner merge; no deployment or other stage authorized.
+
+## PR #41 — Engine-neutral contract review (2026-12-09)
+Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da5385820ddde2ed7eef6fa1b79b961449 identical to reviewed b0a08f15. F103–F106 closed on observed merge; no deployment or migration 7 execution inferred. At da9b4c3, report-store allow-list shares result validation with API projection; no raw Godot/Unity events projected, only counts, optional class and summaries. Existing Unreal event/graph fields unchanged. Existing generator rejects malformed worker reports; reader downgrades affected files only. Preserve existing size and trust boundaries, no parser import/registration, new service, schema or version bump. F107 requires rejecting contradictory byte identity and nonempty changes for future ids before integration gate closes. No support claim or next-stage implementation authorized.

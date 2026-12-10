@@ -1,5 +1,5 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-07 local · Merged baseline: `39cee8a` (PR #32). Open PR #33 at inspection.
+Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `da9b4c3`.
 
 ## Active debt triage — 2026-12-06
 
@@ -275,3 +275,6 @@ F103/F104/F106 resolved at source/reported tests; F105 residual replay chronolog
 
 ## PR #40 — Final S3 debt disposition (2026-12-09)
 F103–F106 resolved at source/reported regression/documentation level; close on observed merge. Restore remains manual and record-dependent: automatic backlog enrollment logs count, not per-ID; missing record/identity must suppress until checked; automatic not_enrolled absent from backup may be decided again, first pass may take capacity before replay, advance accounting and deliberate refusal resolution required. No automated chronological-reduction test or live restore drill for this procedure. Retain stale credit on failed listings, indefinite pending under unresolved coverage, first-sight all limited to same process for deferred creations, head-only fallback beyond historyLimit, configured-ID/stored-key ambiguity, default branch only, stale rows/tombstones, reused-ID inability, Tier 1 native access not isolated, no live rename/removal or independent CI/Linux/rendered UI evidence. Migration 7 upgrade not performed; backup adoption/off-host recovery, Track U evidence and prior operational gates retained.
+
+## PR #41 — Engine-neutral integration debt (2026-12-09)
+Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da5385820ddde2ed7eef6fa1b79b961449 identical to reviewed b0a08f15. F103–F106 closed on observed merge; no deployment or migration 7 execution inferred. F107 open/blocking on future-id contradictory identity/change results. Retain positional summary correspondence (validator checks length, not meaning), optional identical for error/unsupported, generic failure text, no shared omitted-change count, legacy event wording on truncated summary-only results; address omission handling before a new handler can silently cap stored changes. Per-file cap covered; whole-response budget for new ids and actual route/component smoke useful with real handlers. Synthetic contract fixtures only; no editor-saved Godot/Unity evidence, no independent CI/Linux/live/rendered review or deployment validation. Reported component tests stay outside npm test under D030. Earlier Track U and operational backup/off-host/recovery gates remain.

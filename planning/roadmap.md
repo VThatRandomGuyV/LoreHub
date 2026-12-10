@@ -1,5 +1,5 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-09 local · Merged baseline: `c9de4ac` (#39). Sole open #40 at `c979129`.
+Last reviewed: 2026-12-09 local · Merged baseline: `9e33a44` (#40). Sole open #41 at `da9b4c3`.
 
 ## Deployment scope — single-host distribution (owner-directed, 2026-12-09)
 
@@ -9,13 +9,13 @@ One Linux host and one Docker Compose configuration are the supported distributi
 
 **Mission:** Make game assets as reviewable as source code. LoreHub is a free, open-source, self-hostable semantic game asset diff and analysis project. Its lightweight Lore frontend is the first practical home for the technology, not a general GitHub competitor. Owner wants a polished, usable frontend, no unrelated expansion, and no commercial hosting/subscription goal.
 
-Current inspection: main `c9de4ac` (#39/S2 merged); sole open #40 at `c979129` (S3 automatic enrollment), changes requested F103–F106. Track U generic Unreal comparison and S1 ownership/sharing are merged. Finish the existing bounded review scope before the next assignment.
+Current inspection: main `9e33a44` (#40/S3 merged); sole open #41 at `da9b4c3` (engine-neutral integration), changes requested F107. Track U and S1–S3 are merged. Item 2 is in review; finish the bounded contract correction before the next assignment.
 
 | Order | Work | Exit / scope |
 |---|---|---|
-| 0 | Finish S3 | Resolve F103–F106, review exact head, owner merge decision. |
+| 0 | Finish S3 — merged #40 | F103–F106 closed on identical-tree merge `9e33a44`. |
 | 1 | Bounded frontend usability closure, if needed | Existing repo/history/changes/report, sharing/creation and processing flows usable; concrete fixes and representative smoke only. Skip if acceptable; no unrelated features or indefinite polish. |
-| 2 | Engine-neutral report integration | Reuse report/handler/job/API contracts; remove Unreal-specific assumptions where necessary, preserve versioning, identities, coverage and older reports; existing Unreal plus representative second-handler contract check. |
+| 2 | Engine-neutral report integration — #41 in review | Reuse report/handler/job/API contracts; remove Unreal-specific assumptions where necessary, preserve versioning, identities, coverage and older reports; existing Unreal plus representative second-handler contract check. |
 | 3 | Deeper Unreal diffing and presentation | Candidate: graph snapshots and navigable before/after/diff/highlight visualization, separate movement from logic; controlled real fixtures, explicit partial/unsupported coverage. Dedicated asset classes evidence-driven. Scope separately. |
 | 4 | Godot scene/resource diffing | Bounded .tscn/.tres slice, conservative identities, references and ordering, editor-saved fixtures. |
 | 5 | Unity serialized scene/prefab/asset diffing | Bounded text slice, stable fileIDs, conservative references/overrides, editor-saved fixtures. |
@@ -332,3 +332,6 @@ Main c9de4ac unchanged; sole open #40 head d137e8b81c92381ac130f5ef69bfa788e5306
 
 ## PR #40 — Final S3 re-review (2026-12-09)
 Main c9de4ac unchanged; sole open #40 head b0a08f15c06ac68da56229ed60b93d9ade49ce8a, three ahead/zero behind, REST mergeable clean. F103–F106 resolved; recommend owner merge exact reviewed head. Latest incremental commit changes only three documentation files and resolves F105 final-decision replay, suppression and configured-target reconciliation. No further correction or test cycle under D028/D030. After observed merge and separate explicit assignment, recommend engine-neutral report integration next per owner-approved roadmap (not Godot/Unity implementation yet); optional native S4 separately authorized if native user isolation required. No deployment, migration, report regeneration, real-data use or exposure authorized; retain operational gates.
+
+## PR #41 — Engine-neutral report integration review (2026-12-09)
+Observed #40 merged as 9e33a44c0480ca347128ac25d81e6e702f7cc5d3; tree fc2322da5385820ddde2ed7eef6fa1b79b961449 identical to reviewed b0a08f15. F103–F106 closed on observed merge; no deployment or migration 7 execution inferred. Sole open #41, head da9b4c3835b91a1979a778f1245c9f4eaf856ebc, one ahead/zero behind main, mergeable. Item 2 in review: architecture and scope pass; **changes requested F107** (reject byte-identical results with nonempty changes for the two new ids). Narrow validator and focused tests/documentation only, no repeated full suite under D028/D030. No processor bump, parser registration, support claim, regeneration, merge or next assignment authorized. Keep subsequent roadmap sequence owner-controlled.
