@@ -263,15 +263,16 @@ until its decisions are.**
 1. **Before starting the restored API:** keep the tunnel stopped (`systemctl stop cloudflared`),
    so nobody can reach the browser listener. Remove the servers from `provisioning` (or the
    whole section). **Remove `discovery` from the `processing` section**, so no pass follows a
-   restored enrollment or decides the backlog before step 3. Keep a copy to put back in step 4.
+   restored enrollment or a configured target, or decides the backlog, before step 5. Keep a
+   copy: its targets are reconciled in step 4 and it is put back in step 5.
 2. Start the API. The admin listener is on loopback and works without the tunnel.
 3. **Reconcile authorization:**
    - Re-apply every access change made after the backup, from the API's log (grant changes are
      logged by issuer, subject, server key and repository id) or your own records: revocations,
      demotions, transfers, community changes, creator denials. Check with `access list` and
      `access creators list`.
-   - Run `access stale <server>` on each server, and revoke what it lists. Unenroll the
-     discovery enrollments it lists.
+   - Run `access stale <server>` on each server, and revoke what it lists. The discovery
+     enrollments it lists are deleted repositories: they are suppressed in step 4.
    - For every repository deleted since the backup, revoke the grants on its id **and turn
      its community mark off**, even if `access stale` doesn't list it: the id may have been
      reused. Community visibility is independent of grants, so revoking grants alone leaves
@@ -285,28 +286,20 @@ until its decisions are.**
      repositories were deleted since), keep the tunnel stopped. Browser access stays disabled
      until every grant and community mark has been verified by hand against who should have
      access.
-   - **Reconcile discovery decisions** (discovery is still off; these commands call no Lore
-     server). Enrollment grants no access, but a restored enrollment on a deleted or reused id
-     would make reports for the wrong repository.
-     - For every repository deleted since the backup, run
-       `discovery unenroll <server> --repository-id <id>`, even if `access stale` doesn't list
-       it. This also stops the backlog from deciding a repository created through LoreHub that
-       has no decision.
-     - Re-apply every unenrollment made after the backup, from the API's log ("unenrolled a
-       repository from automatic discovery", by server key and id) or your own records.
-     - An enrollment on a server no longer configured: `discovery unenroll <server key>
-       --repository-id <id>`, with the key `discovery list` shows.
-     - Check with `discovery list`. Note the enrollments made after the backup ("enrolled a
-       repository in automatic discovery" in the log): they are replayed in step 4.
-     - If you can't tell which repositories were deleted since the backup, unenroll every
-       repository you are unsure of and enroll them again in step 4 once checked.
-4. **Resume discovery:** put `discovery` back and restart the API. Its passes decide the
-   repositories with no decision (oldest first, within the limit) and never change an
-   `unenrolled` one. Replay the enrollments noted in step 3 with
-   `discovery enroll <server> --repository-id <id>`, which needs discovery on and a listed id.
-   Check `discovery list` and `lorehub-admin status`.
-5. **Only then** start the tunnel again, and enable provisioning. Intents still pending
-   continue. (Steps 4 and 5 are independent: resume discovery when its decisions are
+4. **Reconcile discovery decisions, with discovery still off**
+   ([below](#reconciling-discovery-decisions-after-a-restore), steps A–E): reduce the history
+   since the backup to **one final decision per server key and repository id**, apply every
+   final unenrollment and every suppression, reconcile the configured targets in the copy kept
+   in step 1, and check the capacity. Enrollment grants no access, but a restored enrollment on
+   a deleted or reused id would make reports for the wrong repository, and replaying the
+   history in the wrong order would undo an administrator's later decision.
+5. **Resume discovery and replay** ([below](#reconciling-discovery-decisions-after-a-restore),
+   steps F–H): put the reconciled `discovery` back, restart the API, wait for its first pass,
+   enroll only the final eligible enrollments, and verify the states and the capacity.
+6. **Only then** start the tunnel again, and enable provisioning. Intents still pending
+   continue. One that completes now is decided on creation (enrolled if there is room); an id
+   unenrolled in step 4 stays unenrolled. Check `discovery list` again once they have
+   completed. (Steps 5 and 6 are independent: resume discovery when its decisions are
    reconciled, the tunnel when authorization is.)
 
 An intent restored with no create counted, whose id Lore now lists, fails `id_taken`. Its
@@ -315,10 +308,184 @@ LoreHub never takes ownership of a repository it has no record of asking for. A 
 intent *with* a counted create is completed by a listed id (see
 [What a counted create proves](#what-a-counted-create-proves)). Step 3 is where you check it.
 
-This procedure is covered by
+### Reconciling discovery decisions after a restore
+
+A decision belongs to one repository **identity**: its server key and its repository id.
+Never reconcile by name: a name can move to another repository. `discovery list` shows the
+server key; log lines name the configured server id, and `lorehub-admin status` shows which
+key each server id has.
+
+**Steps A–E run with discovery off** (step 4 above). The commands they use call no Lore server.
+
+**A. Collect every event since the backup.** Each log line carries its time.
+- **The restored decisions:** `discovery list`, as of the backup. Also run
+  `provisioning list --state complete`. A repository created through LoreHub that `discovery
+  list` doesn't show has no decision, and the backlog will decide it in step 5.
+- **The administrator's decisions:** "enrolled a repository in automatic discovery" and
+  "unenrolled a repository from automatic discovery", by server and repository id. Add any
+  you made that your own records hold and the log doesn't.
+- **Automatic decisions:**
+  - "provisioning: repository created; its requester is its owner": enrolled on creation,
+    unless a warning that it is not enrolled follows, or a line saying it waits for the next
+    pass.
+  - The backlog's log lines. They name the repositories that are not enrolled; the enrolled
+    ones are only counted.
+
+  A repository created through LoreHub after the backup has no intent in the restored store.
+  Its ownership is reconciled in step 3 (`access unassigned`).
+- **Deletions in Lore since the backup**, from your records and from `access stale`, and
+  every repository you can't account for.
+- **Changes to the `discovery` configuration since the backup**: targets added or removed,
+  and names that now name another repository.
+
+**B. Reduce each identity to one final decision.** Sort its events by time. **The last one
+wins:**
+- If an administrator enrolled a repository after the backup and unenrolled it later, the
+  final decision is `unenrolled`.
+- If the order was the reverse, the final decision is `enrolled`.
+
+Two overrides take precedence over the events, whatever their order:
+- **Deleted.** An id deleted at any time since the backup is **suppressed**, even if an event
+  after the deletion enrolled it, because the id may now name another repository.
+- **Uncertain.** An identity is **suppressed** in either of these cases:
+  - Its record since the backup may be incomplete: a rotated or lost log, or a change with no
+    record.
+  - You can't tell whether the id still names the repository its decisions were about.
+
+  A suppressed identity is unenrolled in step C. It is enrolled again only once you have
+  checked, in Lore and with its owner, that the id names the intended repository. That
+  enrollment is a new decision, made in step G.
+
+The other final decisions:
+- **`enrolled`**, on an id the server lists, with no override: **eligible**. It is enrolled in
+  step G. This includes an identity restored `enrolled` that is still meant to be (`discovery
+  enroll` then answers that it already is).
+- **`unenrolled`**: unenrolled in step C. Never enrolled in step G.
+- **`not_enrolled`** (an automatic decision at the limit): not an enrollment, and not
+  replayed. If the restored store has no decision for it, the backlog decides it again in
+  step 5 with the room there is then. Unenroll it in step C if it must stay off.
+- **No event since the backup:** the restored decision stands.
+
+Write the result down as a table, as in the [example](#worked-example) below, before running
+any command. That table is what step H checks against.
+
+**C. Apply every final unenrollment and suppression:**
+`lorehub-admin discovery unenroll <server> --repository-id <id>`. For a server no longer
+configured, give the server key `discovery list` shows. The command is idempotent.
+- It is the only command here: `discovery enroll` is refused while discovery is off
+  (`discovery_off`).
+- Also unenroll every repository created through LoreHub that has no restored decision and is
+  not meant to be enrolled. Otherwise the backlog decides it in step 5.
+
+Check with `discovery list --state unenrolled`.
+
+**D. Reconcile the configured targets** in the copy of `discovery` kept in step 1. **The
+configuration takes precedence over an unenrollment:** a configured target follows its
+repository by name whatever its enrollment says, and takes a slot of the limit.
+- **Start from the targets the administrator intends now.** Re-apply the target changes made
+  since the backup. A configuration restored with `config-backup.sh` holds the targets as of
+  that backup.
+- **Targets for repositories that must stay off.** If a target names a repository whose final
+  decision is `unenrolled` or suppressed, remove the target. If you keep it, record that you
+  did so deliberately: discovery follows that repository anyway.
+- **Targets for deleted or doubtful names.** Remove every target that names a repository
+  deleted since the backup, or a name that may now name another repository. The next
+  repository created under that name would be followed.
+
+**E. Check the capacity before resuming.** Add up:
+- the configured targets;
+- the eligible enrollments that no configured target follows;
+- the repositories created through LoreHub that you leave to the backlog.
+
+The total must not exceed 100 (`MAX_DISCOVERY_TARGETS`). If it does, decide now which to
+leave out, record the choice, and either unenroll them (step C) or remove targets (step D).
+Don't let the order of the replay or the backlog choose for you.
+
+**Steps F–H run with discovery on** (step 5 above).
+
+**F. Resume.** Put the reconciled `discovery` back and restart the API. Wait for the first
+pass to end. `lorehub-admin status` then shows at least one pass, and `capacity.resolved:
+true`. Until then, the configured targets' credit isn't known.
+
+**G. Replay the final eligible enrollments**, and nothing else:
+`lorehub-admin discovery enroll <server id> --repository-id <id>`, one per eligible identity.
+This includes the suppressed identities you have since verified. Don't replay the history
+event by event.
+- `enrolled`, or already enrolled: done.
+- **`discovery_full`** (nothing is written): see [Capacity refusal](#capacity-refusal).
+- **`repository_not_found`**: the server no longer lists the id. Treat it as deleted:
+  `discovery unenroll` it, and correct the table.
+
+**H. Verify** against the table.
+- **`discovery list`:**
+  - Every eligible identity is `enrolled`.
+  - Every final `unenrolled` and suppressed identity is `unenrolled`.
+  - No other `enrolled` row exists. If the backlog enrolled a repository the table doesn't
+    intend, unenroll it.
+- **`capacity`:**
+  - `resolved: true`, `overLimit: 0`, and `free` at least 0.
+  - `undecided: 0`, or the number you left to the backlog that it can't place yet.
+- **`lorehub-admin status`:**
+  - No `over_limit` or `unknown_server` notice.
+  - Every enrolled repository's branch is `current`, `behind` or `empty`, not
+    `failed` / `repository_not_found`.
+
+#### Capacity refusal
+
+`discovery enroll` refused with `discovery_full` writes nothing. Handle it in this order:
+1. **The message says not every configured target has been listed yet.** Wait for the next
+   pass, then retry.
+2. **An enrollment the table doesn't intend takes a slot,** usually one the backlog decided in
+   the first pass. Compare `discovery list --state enrolled` with the table, unenroll the extra
+   one, and retry.
+3. **The table itself doesn't fit,** for example because a configured name now names another
+   repository, so a credit you counted in step E is gone. Choose deliberately what to leave
+   out: unenroll an enrollment, or remove a target and restart. Record the choice, then retry.
+
+Don't retry in a loop hoping for room. A refused enrollment stays unfollowed, and its
+repository gets no automatic reports until you resolve the refusal.
+
+#### Worked example
+
+A backup was taken on Monday at 02:00, and the job store was restored from it on Tuesday. The
+server id is `studio`, and the ids are shortened. The configuration has two targets,
+`main-game` and `tools`.
+
+| Repository (id) | Restored (Mon 02:00) | Since the backup, in time order | Final decision | Step 4 (discovery off) | Step 5 (discovery on) |
+|---|---|---|---|---|---|
+| `art-tests` (`a1…`) | no decision (not created through LoreHub) | 10:05 admin enroll; 14:20 admin unenroll | `unenrolled` | `discovery unenroll studio --repository-id a1…` | nothing |
+| `levels` (`b2…`) | `unenrolled` | 11:00 admin enroll | `enrolled`, eligible | nothing | `discovery enroll studio --repository-id b2…` |
+| `prototype` (`c3…`) | `enrolled` | 12:00 admin unenroll; 12:05 deleted in Lore | suppressed (deleted) | `discovery unenroll studio --repository-id c3…` | nothing: a repository later created with this id needs its own, checked decision |
+| `audio` (`d4…`) | none: created through LoreHub at 13:00, so not in the restored store | 13:00 enrolled on creation; 15:00 admin unenroll; 16:30 admin enroll | `enrolled`, eligible | its ownership is reconciled in step 3 (`access unassigned`) | `discovery enroll studio --repository-id d4…` |
+| `vfx` (`e5…`) | `enrolled` | its owner asked on Monday to stop reports; no unenroll in the log | suppressed (uncertain) | `discovery unenroll studio --repository-id e5…` | enroll only once the owner confirms |
+| `tools` (`f6…`) | `enrolled`, covered by the target `tools` | 18:30 admin unenroll | `unenrolled` | unenroll it, and remove the target `tools` from the copy of `discovery` (step D) | nothing |
+
+**Capacity (step E):**
+- 1 configured target, `main-game`.
+- 2 eligible enrollments, `levels` and `audio`.
+- 40 enrollments with no event since the backup, still `enrolled`.
+
+That is 43 of 100, so no refusal is expected.
+
+**Expected `discovery list` after step 5:**
+- `levels` and `audio` are `enrolled` (`decidedBy: admin`).
+- `art-tests`, `prototype`, `vfx` and `tools` are `unenrolled`.
+- The 40 others are as restored.
+
+The earlier procedure re-applied every unenrollment and then replayed every enrollment. It
+would have ended with `art-tests` enrolled, against the administrator's last decision. It would
+also have left the configured target following `tools`, because the configuration takes
+precedence over the unenrollment.
+
+This procedure is partly covered by
 [apps/api/test/discovery-enrollment.test.ts](../apps/api/test/discovery-enrollment.test.ts):
-an unenrollment made with discovery off holds when it resumes (backlog and passes), an
-enrollment on a removed server is unenrolled by its key, and the decisions survive a restart.
+- an unenrollment made with discovery off holds when discovery resumes, in the backlog and in
+  passes;
+- an enrollment on a removed server is unenrolled by its key;
+- the decisions survive a restart.
+
+The chronological reduction in steps A–E is done by hand from records, and no automated test
+covers it.
 
 ## Verification
 

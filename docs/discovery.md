@@ -104,7 +104,17 @@ Configured targets and enrolled repositories share `MAX_DISCOVERY_TARGETS` = 100
 
 Enrollments are keyed by id, like grants, so the rules for deleted repositories and reused ids apply to them ([repository-provisioning.md](repository-provisioning.md#deleted-repositories-id-reuse-and-stale-grants)). **Unenroll a repository before deleting it in Lore, whether discovery is on or off**: a repository created through LoreHub with no decision would otherwise be decided by the backlog when discovery runs, and an enrollment left on a deleted id would follow a later repository created with that id. `access stale` lists enrollments whose id is no longer listed, but, as for grants, it can't find one on a reused id.
 
-Enrollments are in the job store, so a backup and restore keep them ([operations.md](operations.md)). A restored store holds the decisions **as of the backup**. **Discovery stays off until they are reconciled**, following the procedure in [repository-provisioning.md](repository-provisioning.md#backup-and-restore): start the restored API without `processing.discovery`; unenroll every repository deleted since the backup and re-apply the unenrollments made since (both work with discovery off); then put `discovery` back and restart, and only then replay the enrollments made since (`discovery enroll` needs discovery on). A backup from before migration 7 is migrated on start, and the backlog decides its repositories when discovery runs.
+Enrollments are in the job store, so a backup and restore keep them ([operations.md](operations.md)). A restored store holds the decisions **as of the backup**. **Discovery stays off until they are reconciled**, following [repository-provisioning.md](repository-provisioning.md#reconciling-discovery-decisions-after-a-restore), which has a worked example:
+
+1. Start the restored API without `processing.discovery`.
+2. Reduce the history since the backup to **one final decision per server key and repository id**. Sort its enrollments, unenrollments and automatic decisions by time; the last one wins. An id deleted since the backup, or whose record or identity is uncertain, is suppressed until verified, whatever came after.
+3. With discovery still off, unenroll every identity whose final decision is `unenrolled` or suppressed.
+4. Reconcile the configured targets before putting `discovery` back. The configuration takes precedence over an unenrollment: a target follows its name whatever the enrollment says. Remove the targets that name a repository that must stay off, was deleted, or whose name may now name another one.
+5. Check that the targets and the final enrollments fit the limit.
+6. Restart with discovery and wait for its first pass. Then enroll **only the final eligible enrollments**: don't replay the history event by event.
+7. Verify `discovery list`, `capacity` and `status` against the final decisions. A `discovery_full` refusal is resolved by a deliberate choice, never by retrying.
+
+A backup from before migration 7 is migrated on start, and the backlog decides its repositories when discovery runs.
 
 ## Why polling
 

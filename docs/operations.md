@@ -400,7 +400,10 @@ a systemd timer) next to the Lore backup, before every upgrade, and keep a copy 
 of the backup: **before starting the API on it, take `discovery` out of the configuration**
 (and keep the tunnel stopped and provisioning off), and follow
 [repository-provisioning.md, Backup and restore](repository-provisioning.md#backup-and-restore)
-before turning them back on. It runs
+before turning them back on. Discovery is resumed only after its decisions have been reduced to
+one final decision per server key and repository id, and its configured targets reconciled
+([Reconciling discovery decisions after a restore](repository-provisioning.md#reconciling-discovery-decisions-after-a-restore)).
+It runs
 [apps/cli/src/lorehub-restore.ts](../apps/cli/src/lorehub-restore.ts), which:
 1. refuses a directory that is not a LoreHub state directory (non-empty without `data/`, or a
    link);
