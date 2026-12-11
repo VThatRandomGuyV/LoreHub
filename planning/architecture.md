@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 recommended for owner merge.
+Last reviewed: 2026-12-10 local · Merged baseline: `3f2d946` (#43). No open PRs.
+
+## PR #43 — Merge reconciliation (2026-12-10)
+
+Stage 2 graph-view contracts are merged in 3f2d946, identical tree to reviewed 2cebf6b. Stage 3 should consume existing authorized graph routes and server marks, keep T3D adapter and vendored renderer in apps/web, retain event-list fallback, measure R as specified, and avoid transport/schema/semantic changes. No architecture change made by reconciliation.
 
 ## PR #43 — Stage 2 re-review (2026-12-10)
 

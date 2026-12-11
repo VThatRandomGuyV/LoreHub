@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 recommended for owner merge.
+Last reviewed: 2026-12-10 local · Merged baseline: `3f2d946` (#43). No open PRs.
+
+## PR #43 — Merge reconciliation (2026-12-10)
+
+F113–F116 closed on merged identical-tree baseline 3f2d946. Remaining Stage 3 renderer performance, licensing/font provenance, editor fields and event fallback obligations remain; no additional Stage 2 validation requested. Existing operational debt unchanged.
 
 ## PR #43 — Stage 2 re-review (2026-12-10)
 

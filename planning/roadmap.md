@@ -1,5 +1,9 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 recommended for owner merge.
+Last reviewed: 2026-12-10 local · Merged baseline: `3f2d946` (#43). No open PRs.
+
+## PR #43 — Merge reconciliation (2026-12-10)
+
+PR #43 merged into main at 3f2d946, with a tree identical to reviewed head 2cebf6b. Stage 2 complete at the reviewed source/test level. No open PRs at inspection. Next recommended assignment: Stage 3 Blueprint graph viewer, strictly per design §7, with D028/D030. The owner requested a next-task prompt; actual implementation authorization is supplied by the owner when they issue it. No deployment, regeneration, plugin installation, or Stage 4 authorization.
 
 ## PR #43 — Stage 2 re-review (2026-12-10)
 

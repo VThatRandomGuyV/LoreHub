@@ -1,6 +1,10 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-10 (local).
 
+## PR #43 — Merge reconciliation (2026-12-10)
+
+Observed merge of #43 at 3f2d946, identical reviewed tree. Previously accepted D1–D10 remain applicable; Stage 3 recommendation follows design §7, including font provenance, hostile text, read-only controls, direct R measurement and deferred editor comparison using existing read-only tools. No new owner decision inferred from requesting a prompt, no plugin installation or deployment authorized.
+
 ## PR #43 — Stage 2 re-review (2026-12-10)
 
 Implementer reports owner accepted all disclosed #43 decisions (exact forbidden-list stdin handshake, v2 read fallback, partial D5 editor oracle, graph representation/error/validation contracts). Remaining advanced flags, friendly names and comment dimensions deferred to Stage 3; no plugin installed. Accept optional nameCut in section version 1 as corrective schema detail; implementer reports no v3 report published yet. No new owner decision required by revision; D3 bounds provisional. Separate Stage 3 assignment required.
