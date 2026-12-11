@@ -33,4 +33,4 @@ export type {
   StoredNodeDisplay, StoredMemberReference, StoredPinType,
 } from "./graph-views.ts";
 export { graphHighlights, graphEventCounts, eventGraphOf } from "./graph-highlights.ts";
-export type { GraphHighlights, Located, NodeMark, WireMark, SideMarks } from "./graph-highlights.ts";
+export type { EventTarget, GraphHighlights, Located, NodeMark, WireMark, SideMarks } from "./graph-highlights.ts";

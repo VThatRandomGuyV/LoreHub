@@ -109,9 +109,9 @@ export function projectGraphView(stored: StoredReport, malformed: ReadonlySet<st
     return shown;
   };
   for (let i = 0; i < count; i++) {
-    const { index, located } = highlights.events[i]!;
+    const { index, located, target } = highlights.events[i]!;
     const e = changes[index] as Record<string, unknown>;
-    const event: GraphEvent = { index, op: cut(e.op), kind: cut(e.kind), name: cut(e.name), text: cut(e.text), located };
+    const event: GraphEvent = { index, op: cut(e.op), kind: cut(e.kind), name: cut(e.name), text: cut(e.text), located, target };
     const bytes = jsonBytes(event) + (answer.events.length ? 1 : 0);
     if (bytes > left) break;
     left -= bytes;

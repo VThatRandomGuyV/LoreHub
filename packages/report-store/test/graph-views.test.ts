@@ -137,7 +137,11 @@ test("only diffed uasset-diff output that compared may carry views", () => {
 
 test("an added node and a rewired link: the new wire added after, the old wire removed before", () => {
   const h = graphHighlights([ADDED, REWIRED], view());
-  assert.deepEqual(h.events, [{ index: 0, located: "located" }, { index: 1, located: "located" }]);
+  assert.deepEqual(h.events, [
+    { index: 0, located: "located", target: { before: null, after: G(3) } },
+    // Rewired at its "to" end: the new end (N3) after, the old end (N2) before.
+    { index: 1, located: "located", target: { before: G(2), after: G(3) } },
+  ]);
   assert.deepEqual(h.marks.after, {
     nodes: [[G(3), "added"], [G(1), "rewired"]],
     wires: [[1, 1, 0, 0, "added"]],
@@ -153,7 +157,7 @@ test("events of other graphs are ignored; graph-level events list as graph_level
   const graphLevel = { op: "modified", kind: "property", name: "Category", owner: { kind: "graph", id: GRAPH, name: "DoThing" }, text: "x" };
   const renamed = { op: "renamed", kind: "graph", id: GRAPH, name: "DoThing", before: "Old", after: "DoThing", text: "x" };
   const h = graphHighlights([other, graphLevel, renamed], view());
-  assert.deepEqual(h.events, [{ index: 1, located: "graph_level" }, { index: 2, located: "graph_level" }]);
+  assert.deepEqual(h.events, [{ index: 1, located: "graph_level", target: { before: null, after: null } }, { index: 2, located: "graph_level", target: { before: null, after: null } }]);
   assert.deepEqual(h.marks.after.nodes, []);
 });
 
@@ -161,7 +165,7 @@ test("a duplicate pin name is ambiguous: the node is marked, the wire is not", (
   const v = view();
   v.after!.nodes[1]!.pins.push({ ...pin(1, "other", "out"), name: "then" });
   const h = graphHighlights([REWIRED], v);
-  assert.deepEqual(h.events, [{ index: 0, located: "ambiguous" }]);
+  assert.deepEqual(h.events, [{ index: 0, located: "ambiguous", target: { before: G(2), after: G(3) } }]);
   assert.deepEqual(h.marks.after, { nodes: [[G(3), "rewired"], [G(1), "rewired"]], wires: [] });
 });
 
@@ -169,7 +173,7 @@ test("a target outside the stored view is not_stored, never guessed", () => {
   const missing = { ...ADDED, id: G(7) };
   const half = { op: "added", kind: "link", name: "then", graph: graphRef, from: end(1, "then"), to: end(7, "execute"), text: "x" };
   const h = graphHighlights([missing, half], view());
-  assert.deepEqual(h.events, [{ index: 0, located: "not_stored" }, { index: 1, located: "partial" }]);
+  assert.deepEqual(h.events, [{ index: 0, located: "not_stored", target: { before: null, after: null } }, { index: 1, located: "partial", target: { before: null, after: G(1) } }]);
   assert.deepEqual(h.marks.after, { nodes: [[G(1), "rewired"]], wires: [] });
 });
 
@@ -181,7 +185,7 @@ test("a node change marks both sides; layout lists mark moved and resized below 
   assert.deepEqual(validateGraphView(v), { ok: true });
   const modified = { op: "modified", kind: "pin", name: "then", owner: { kind: "node", id: G(1), name: "N1" }, graph: graphRef, text: "x" };
   const h = graphHighlights([modified], v);
-  assert.deepEqual(h.events, [{ index: 0, located: "located" }]);
+  assert.deepEqual(h.events, [{ index: 0, located: "located", target: { before: G(1), after: G(1) } }]);
   assert.deepEqual(h.marks.before.nodes, [[G(1), "modified"], [G(2), "moved"]]);
   assert.deepEqual(h.marks.after.nodes, [[G(1), "modified"], [G(2), "moved"]]);
 });
@@ -189,7 +193,7 @@ test("a node change marks both sides; layout lists mark moved and resized below 
 test("malformed event fields locate nothing and throw nothing", () => {
   const bad = [null, 3, { kind: "link", op: "added", graph: graphRef, from: "x", to: 1 }, { kind: "node", op: "added", graph: graphRef, id: 5 }];
   const h = graphHighlights(bad, view());
-  assert.deepEqual(h.events, [{ index: 2, located: "not_stored" }, { index: 3, located: "not_stored" }]);
+  assert.deepEqual(h.events, [{ index: 2, located: "not_stored", target: { before: null, after: null } }, { index: 3, located: "not_stored", target: { before: null, after: null } }]);
 });
 
 // ── review F113, F114 ───────────────────────────────────────────────────────

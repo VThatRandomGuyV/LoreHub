@@ -11,7 +11,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Button, CounterLabel, LinkButton, SegmentedControl, TreeView } from "@primer/react";
 import { FileAddedIcon, FileDiffIcon, FileMovedIcon, FileRemovedIcon, FoldIcon, UnfoldIcon, type Icon } from "@primer/octicons-react";
-import type { ChangeKind, ChangedPath, ReportFile, RevisionDetail } from "@lorehub/api-types";
+import type { ChangeKind, ChangedPath, ReportFile, RevisionDetail, SemanticDiff } from "@lorehub/api-types";
 import { CodeIcon, ChevronIcon } from "../components/Icons.tsx";
 import { RepoHeader } from "../components/Layout.tsx";
 import { ReportPanel } from "../components/ReportPanel.tsx";
@@ -21,7 +21,7 @@ import { TextDiffToggle } from "../components/TextDiff.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
 import { fileTree, type TreeNode } from "../lib/filetree.ts";
-import { ABSENT, changesFound, DISAGREES, entryKey, outcome, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
+import { ABSENT, changesFound, DISAGREES, entryKey, outcome, plural, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
 import { useEntry, useIdentityAgreement, useReport, useRevision } from "../queries.ts";
@@ -219,6 +219,25 @@ function FileTreeItem({ row, name, onOpen }: { row: Row; name: string; onOpen: (
   );
 }
 
+/** What the report stored as Blueprint graph views for a file: a line, and the way to them. */
+function GraphViewsNote({ views, events, link, bordered }: { views: NonNullable<SemanticDiff["graphViews"]>; events: number; link: string | null; bordered: boolean }) {
+  const text = views.state === "invalid"
+    ? "The stored graph views of this file failed validation, so none can be shown. The changes above are unaffected."
+    : views.semantic + views.layout === 0
+      ? `No graph view was stored for this file${views.omitted > 0 ? ` (${plural(views.omitted, "graph was", "graphs were")} left out)` : ""}.`
+      : [
+          events === 0 && views.layout > 0 ? `No semantic changes; layout changed in ${plural(views.layout, "graph")}` : null,
+          events > 0 || views.semantic > 0 ? `${plural(views.semantic, "graph")} with changes${views.layout > 0 ? `, ${views.layout} with only layout changes` : ""}` : null,
+          views.omitted > 0 ? `${views.omitted} more not stored` : null,
+        ].filter(Boolean).join("; ") + ".";
+  return (
+    <p className={`flex flex-wrap items-center gap-x-2 px-4 py-1.5 text-xs text-muted ${bordered ? "border-t border-line" : ""}`}>
+      <span>Graph views: {text}</span>
+      {link && <Link to={link} className="text-link hover:underline">Open the graph view</Link>}
+    </p>
+  );
+}
+
 /** One changed path as a file box: header bar with its kind, path and outcome, then the semantic changes and the text diff. */
 function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open, onToggle }: {
   id: string; server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined;
@@ -236,7 +255,11 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open,
   const details = matched !== null && hasDetails(matched);
   // Same condition as TextDiffToggle: an addition, removal or unchanged relocation has nothing to compare.
   const textDiff = !BINARY.test(change.path) && textDiffSides(change, detail.base, detail.revision) !== null;
-  const body = details || textDiff;
+  // Stage 3: stored Blueprint graph views, opened on their own page by the entry's index in the report.
+  const views = matched?.semantic?.graphViews;
+  const viewCount = views?.state === "stored" ? views.semantic + views.layout : 0;
+  const graphs = viewCount > 0 ? routes.graph(server, repo, detail.revision, available!.report.files.indexOf(matched!), matched!.path, null, branch) : null;
+  const body = details || textDiff || views !== undefined;
   return (
     <li id={id} className="mb-4 scroll-mt-2 rounded-md border border-line">
       <div className={`sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-t-md bg-subtle px-3 py-2 ${open && body ? "border-b border-line" : "rounded-b-md"}`}>
@@ -257,12 +280,14 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open,
         </span>
         <span className="ml-auto flex items-center gap-2">
           {label2 && <OutcomeLabel value={label2} />}
+          {graphs && <LinkButton as={Link} to={graphs} size="small">View graphs</LinkButton>}
           {at && <LinkButton as={Link} to={routes.blob(server, repo, at, change.path, branch)} size="small">View file</LinkButton>}
         </span>
       </div>
       {/* Keyed by generation: a replaced report starts closed. */}
       <div hidden={!open}>
         {details && <FileChanges key={available!.report.generation} file={matched!} label={label} />}
+        {views !== undefined && <GraphViewsNote views={views} events={matched!.semantic!.eventCount} link={graphs} bordered={details} />}
         {textDiff && (
           <div className={`px-3 py-2 empty:hidden ${details ? "border-t border-line" : ""}`}>
             <TextDiffToggle server={server} repo={repo} branch={branch} repositoryId={detail.repositoryId} label={label} change={change} base={detail.base} revision={detail.revision} />

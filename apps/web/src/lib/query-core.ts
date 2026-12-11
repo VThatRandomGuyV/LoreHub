@@ -78,6 +78,12 @@ export function queries(api: Api) {
 
     report: (server: string, repo: string, rev: string, entry: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "report", rev, entry], queryFn: ({ signal }) => api.report(server, repo, rev, signal), ...perVisit }),
+    // A graph answer belongs to one report generation, which never changes: cached by it. A
+    // replaced report answers 409 report_replaced, and the page looks the report up again.
+    graphIndex: (server: string, repo: string, rev: string, generation: string, entry: number, path: string) =>
+      queryOptions({ queryKey: [...repoKey(server, repo), "live", "graphs", rev, generation, entry, path], queryFn: ({ signal }) => api.graphIndex(server, repo, rev, generation, entry, path, signal) }),
+    graphView: (server: string, repo: string, rev: string, generation: string, entry: number, path: string, graphId: string) =>
+      queryOptions({ queryKey: [...repoKey(server, repo), "live", "graphs", rev, generation, entry, path, graphId], queryFn: ({ signal }) => api.graphView(server, repo, rev, generation, entry, path, graphId, signal) }),
 
     tree: (server: string, repo: string, rev: string, path: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "rev", rev, "tree", path], queryFn: ({ signal }) => api.tree(server, repo, rev, path, signal) }),

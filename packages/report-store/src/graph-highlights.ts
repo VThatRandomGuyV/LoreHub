@@ -32,9 +32,15 @@ export interface SideMarks {
   /** [from node index, from pin index, to node index, to pin index, mark], indexes into this side's stored `nodes` and their `pins`. */
   wires: [number, number, number, number, WireMark][];
 }
+/**
+ * The stored node a change-list row of this event centres on, per side: one of its own targets,
+ * present in that side's view, by the same identity rules as the marks. Null where the event has
+ * none there. A rewired link's before side names its old end, its after side its new end.
+ */
+export interface EventTarget { before: string | null; after: string | null }
 export interface GraphHighlights {
-  /** The events of this graph, in stored order: their index in the entry's `changes` and how far they are located. */
-  events: { index: number; located: Located }[];
+  /** The events of this graph, in stored order: their index in the entry's `changes`, how far they are located, and where a row of it goes. */
+  events: { index: number; located: Located; target: EventTarget }[];
   marks: { before: SideMarks; after: SideMarks };
 }
 
@@ -135,20 +141,25 @@ export function graphHighlights(changes: readonly unknown[], view: StoredGraphVi
   };
   const sides = (["before", "after"] as const).filter(s => index[s]);
 
+  /** The first of these node GUIDs stored on side `s`, or null. */
+  const stored = (s: Side, ...guids: (string | undefined)[]): string | null =>
+    guids.find(g => g !== undefined && index[s]?.nodes.has(g)) ?? null;
+
   const events: GraphHighlights["events"] = [];
   changes.forEach((e, i) => {
     if (!isObj(e) || eventGraphOf(e) !== view.id) return;
-    if (isGraphLevel(e)) { events.push({ index: i, located: "graph_level" }); return; }
+    if (isGraphLevel(e)) { events.push({ index: i, located: "graph_level", target: { before: null, after: null } }); return; }
     const results: boolean[] = [];
+    const target: EventTarget = { before: null, after: null };
     let ambiguous = false, partialWire = false;
     const kind = e.kind, op = e.op;
     if (kind === "node") {
       const id = text(e.id);
-      if (op === "added") results.push(node("after", id, "added"));
-      else if (op === "removed") results.push(node("before", id, "removed"));
-      else for (const s of sides) results.push(node(s, id, "modified"));
+      if (op === "added") { results.push(node("after", id, "added")); target.after = stored("after", id); }
+      else if (op === "removed") { results.push(node("before", id, "removed")); target.before = stored("before", id); }
+      else for (const s of sides) { results.push(node(s, id, "modified")); target[s] = stored(s, id); }
     } else if ((kind === "pin" || kind === "property") && isObj(e.owner) && e.owner.kind === "node") {
-      for (const s of sides) results.push(node(s, text(e.owner.id), "modified"));
+      for (const s of sides) { results.push(node(s, text(e.owner.id), "modified")); target[s] = stored(s, text(e.owner.id)); }
     } else if (kind === "link") {
       const from = endpoint(e.from), to = endpoint(e.to);
       const record = (r: ReturnType<typeof wire>) => {
@@ -156,20 +167,24 @@ export function graphHighlights(changes: readonly unknown[], view: StoredGraphVi
         if (r === "partial") partialWire = true;
         results.push(r === "found");
       };
-      if (op === "added") record(wire("after", from, to, "added"));
-      else if (op === "removed") record(wire("before", from, to, "removed"));
+      if (op === "added") { record(wire("after", from, to, "added")); target.after = stored("after", from?.node, to?.node); }
+      else if (op === "removed") { record(wire("before", from, to, "removed")); target.before = stored("before", from?.node, to?.node); }
       else if (op === "rewired") {
         const before = endpoint(e.before);
         record(wire("after", from, to, "added"));
         const old = e.end === "from" ? [before, to] : e.end === "to" ? [from, before] : [undefined, undefined];
         record(wire("before", old[0], old[1], "removed"));
+        // The end that moved first: its new node after, its old node before; the other end otherwise.
+        const [moved, kept] = e.end === "from" ? [from, to] : e.end === "to" ? [to, from] : [undefined, undefined];
+        target.after = stored("after", moved?.node, kept?.node);
+        target.before = stored("before", before?.node, kept?.node);
       }
     }
     const found = results.filter(Boolean).length;
     const located: Located = ambiguous ? "ambiguous"
       : found > 0 && found === results.length ? "located"
       : found > 0 || partialWire ? "partial" : "not_stored";
-    events.push({ index: i, located });
+    events.push({ index: i, located, target });
   });
 
   // Layout only: comparable nodes the worker found moved or resized with no event.

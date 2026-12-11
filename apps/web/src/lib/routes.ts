@@ -27,6 +27,13 @@ export const routes = {
     withQuery(`${base(server, repo)}/history/${rev}`, { cursor: opt(cursor), branch: opt(branch) }),
   revision: (server: string, repo: string, rev: string, branch?: string | null) =>
     withQuery(`${base(server, repo)}/revision/${rev}`, { branch: opt(branch) }),
+  /**
+   * Blueprint graph views of one report entry (Stage 3). `entry` is the entry's index in the report
+   * and `path` its path, which the page checks against the report it looks up; `graph` a graph
+   * GUID (the first stored view when absent).
+   */
+  graph: (server: string, repo: string, rev: string, entry: number, path: string, graph?: string | null, branch?: string | null) =>
+    withQuery(`${base(server, repo)}/revision/${rev}/graph`, { entry, path, graph: opt(graph), branch: opt(branch) }),
   /** Who can view a repository in LoreHub (its owners only; self-service S1). The page finds the id in the server's list. */
   collaborators: (server: string, repo: string) => `${base(server, repo)}/collaborators`,
 };

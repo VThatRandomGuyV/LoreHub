@@ -1,0 +1,258 @@
+diff --git upstream/js/Blueprint.js lorehub/js/Blueprint.js
+index 7160003..5803ca4 100644
+--- upstream/js/Blueprint.js
++++ lorehub/js/Blueprint.js
+@@ -109,6 +109,12 @@ export default class Blueprint extends IElement {
+         // Initialized in the constructor, this method does nothing
+     }
+ 
++    // LoreHub patch 1 (read-only mode): set by the data-readonly attribute in the element's markup.
++    // Read when the inputs are set up, after the element is connected.
++    get readonly() {
++        return this.hasAttribute("data-readonly")
++    }
++
+     getGridDOMElement() {
+         return this.template.gridElement
+     }
+diff --git upstream/js/input/common/Paste.js lorehub/js/input/common/Paste.js
+index c4197e8..de0cdf1 100644
+--- upstream/js/input/common/Paste.js
++++ lorehub/js/input/common/Paste.js
+@@ -54,9 +54,18 @@ export default class Paste extends IInput {
+             this.blueprint.unselectAll()
+         }
+         let mousePosition = this.blueprint.mousePosition
++        // LoreHub patch 4 (read-only layout): a read-only blueprint shows saved positions, so its
++        // nodes all move by one whole-unit offset and are not snapped to the grid one by one
++        // (snapping floors each node separately, which changes their relative offsets). Editing
++        // keeps upstream's snapping.
++        const readonly = this.blueprint.readonly
++        const dx = readonly ? Math.round(mousePosition[0] - left) : mousePosition[0] - left
++        const dy = readonly ? Math.round(mousePosition[1] - top) : mousePosition[1] - top
+         for (const node of nodes) {
+-            node.addLocation(mousePosition[0] - left, mousePosition[1] - top)
+-            node.snapToGrid()
++            node.addLocation(dx, dy)
++            if (!readonly) {
++                node.snapToGrid()
++            }
+             node.setSelected(true)
+         }
+         this.blueprint.addGraphElement(...nodes)
+diff --git upstream/js/template/BlueprintTemplate.js lorehub/js/template/BlueprintTemplate.js
+index ae543f1..3ad459a 100644
+--- upstream/js/template/BlueprintTemplate.js
++++ lorehub/js/template/BlueprintTemplate.js
+@@ -1,4 +1,5 @@
+ import { html } from "lit"
++import { cssProperties } from "./cssProperties.js" // LoreHub patch 2 (CSP)
+ import Configuration from "../Configuration.js"
+ import Shortcuts from "../Shortcuts.js"
+ import Utility from "../Utility.js"
+@@ -134,6 +135,30 @@ export default class BlueprintTemplate extends ITemplate {
+         ]
+     }
+ 
++    // LoreHub patch 1 (read-only mode): pan by dragging with either mouse button, and zoom with the
++    // wheel. Copy, paste and zoom objects are still made, for the getters (a page pastes its graph
++    // through getPasteInputObject().pasted()), but only zoom listens: no paste, copy, cut, delete,
++    // duplicate, select-all or selection input exists.
++    createReadonlyInputObjects() {
++        const gridElement = this.element.getGridDOMElement()
++        this.#copyInputObject = new Copy(gridElement, this.blueprint)
++        this.#pasteInputObject = new Paste(gridElement, this.blueprint)
++        this.#zoomInputObject = new Zoom(gridElement, this.blueprint)
++        return [
++            this.#zoomInputObject,
++            new MouseScrollGraph(gridElement, this.blueprint, {
++                clickButton: Configuration.mouseClickButton,
++                exitAnyButton: false,
++                moveEverywhere: true,
++            }),
++            new MouseScrollGraph(gridElement, this.blueprint, {
++                clickButton: Configuration.mouseRightClickButton,
++                exitAnyButton: false,
++                moveEverywhere: true,
++            }),
++        ]
++    }
++
+     render() {
+         return html`
+             <div class="ueb-viewport-header">
+@@ -149,10 +174,19 @@ export default class BlueprintTemplate extends ITemplate {
+             <div class="ueb-viewport-type">${this.blueprint.blueprintType}</div>
+             <div class="ueb-viewport-body">
+                 <div class="ueb-grid"
+-                    style="--ueb-additional-x: ${Math.round(this.blueprint.translateX)}; --ueb-additional-y: ${Math.round(this.blueprint.translateY)}; --ueb-translate-x: ${Math.round(this.blueprint.translateX)}; --ueb-translate-y: ${Math.round(this.blueprint.translateY)};">
++                    style="${cssProperties({
++                        // LoreHub patch 2 (CSP): set through the CSSOM, not a style attribute,
++                        // which a Content-Security-Policy without 'unsafe-inline' refuses.
++                        "--ueb-additional-x": `${Math.round(this.blueprint.translateX)}`,
++                        "--ueb-additional-y": `${Math.round(this.blueprint.translateY)}`,
++                        "--ueb-translate-x": `${Math.round(this.blueprint.translateX)}`,
++                        "--ueb-translate-y": `${Math.round(this.blueprint.translateY)}`,
++                    })}">
+                     <div class="ueb-grid-content">
+-                        <div data-links></div>
+-                        <div data-nodes></div>
++                        <!-- LoreHub patch 1 (read-only mode): inert, so nothing in a node, pin or link
++                             can be focused, clicked or typed into; the grid under them still pans. -->
++                        <div data-links ?inert="${this.blueprint.readonly}"></div>
++                        <div data-nodes ?inert="${this.blueprint.readonly}"></div>
+                         <ueb-selector></ueb-selector>
+                     </div>
+                 </div>
+diff --git upstream/js/template/ITemplate.js lorehub/js/template/ITemplate.js
+index f195149..4ae3eb7 100644
+--- upstream/js/template/ITemplate.js
++++ lorehub/js/template/ITemplate.js
+@@ -25,6 +25,12 @@ export default class ITemplate {
+         return /** @type {IInput[]} */([])
+     }
+ 
++    // LoreHub patch 1 (read-only mode): the inputs of an element in a read-only blueprint. None by
++    // default, so nodes, pins, links, knots and resize handles take no input at all.
++    createReadonlyInputObjects() {
++        return /** @type {IInput[]} */([])
++    }
++
+     setup() {
+         this.#inputObjects.forEach(v => v.setup())
+     }
+@@ -54,6 +60,7 @@ export default class ITemplate {
+     }
+ 
+     inputSetup() {
+-        this.#inputObjects = this.createInputObjects()
++        // LoreHub patch 1 (read-only mode)
++        this.#inputObjects = this.blueprint?.readonly ? this.createReadonlyInputObjects() : this.createInputObjects()
+     }
+ }
+diff --git upstream/js/template/cssProperties.js lorehub/js/template/cssProperties.js
+new file mode 100644
+index 0000000..095d7ba
+--- /dev/null
++++ lorehub/js/template/cssProperties.js
+@@ -0,0 +1,33 @@
++// LoreHub patch 2 (CSP): a new file, not in upstream ueblueprint.
++//
++// Sets style properties through the CSSOM only. Lit's styleMap writes a style attribute on its
++// first render, which a Content-Security-Policy without 'unsafe-inline' for styles refuses (the
++// LoreHub web app's policy); CSSOM writes are allowed. Bind it to an element's style attribute:
++// style="${cssProperties({ "--name": value, visibility: "hidden" })}". Names are CSS property
++// names as written in CSS; a property left out of a later render keeps its earlier value.
++import { noChange } from "lit"
++import { Directive, PartType, directive } from "lit/directive.js"
++
++class CssPropertiesDirective extends Directive {
++
++    constructor(partInfo) {
++        super(partInfo)
++        if (partInfo.type !== PartType.ATTRIBUTE || partInfo.name !== "style" || partInfo.strings?.length > 2) {
++            throw new Error("cssProperties must be the whole value of a style attribute")
++        }
++    }
++
++    render(properties) {
++        return noChange
++    }
++
++    update(part, [properties]) {
++        const style = part.element.style
++        for (const [name, value] of Object.entries(properties)) {
++            style.setProperty(name, value)
++        }
++        return noChange
++    }
++}
++
++export const cssProperties = directive(CssPropertiesDirective)
+diff --git upstream/js/template/pin/DropdownTemplate.js lorehub/js/template/pin/DropdownTemplate.js
+index f902518..f7dccf0 100644
+--- upstream/js/template/pin/DropdownTemplate.js
++++ lorehub/js/template/pin/DropdownTemplate.js
+@@ -1,4 +1,5 @@
+ import { html } from "lit"
++import { cssProperties } from "../cssProperties.js" // LoreHub patch 2 (CSP)
+ import MouseIgnore from "../../input/mouse/MouseIgnore.js"
+ import ITemplate from "../ITemplate.js"
+ 
+@@ -22,7 +23,7 @@ export default class DropdownTemplate extends ITemplate {
+                     <option value="${k}" ?selected="${k === this.element.selectedOption}">${v}</option>
+                 `)}
+             </select>
+-            <select style="visibility: hidden; position: fixed;">
++            <select style="${cssProperties({ visibility: "hidden", position: "fixed" }) /* LoreHub patch 2 (CSP) */}">
+                 <option>${this.element.selectedOption}</option>
+             </select>
+         `
+diff --git upstream/js/template/pin/LinearColorPinTemplate.js lorehub/js/template/pin/LinearColorPinTemplate.js
+index 0e5bee7..7cead0f 100644
+--- upstream/js/template/pin/LinearColorPinTemplate.js
++++ lorehub/js/template/pin/LinearColorPinTemplate.js
+@@ -1,4 +1,5 @@
+ import { html, nothing } from "lit"
++import { cssProperties } from "../cssProperties.js" // LoreHub patch 2 (CSP)
+ import Configuration from "../../Configuration.js"
+ import ElementFactory from "../../element/ElementFactory.js"
+ import ColorPickerWindowTemplate from "../window/ColorPickerWindowTemplate.js"
+@@ -45,7 +46,7 @@ export default class LinearColorPinTemplate extends PinTemplate {
+             <span class="ueb-pin-input-wrapper ueb-pin-input"
+                 data-linear-color="${this.element.getDefaultValue()?.toString() ?? nothing}"
+                 @click="${this.#launchColorPickerWindow}"
+-                style="--ueb-linear-color: rgba(${this.element.getDefaultValue()?.toString() ?? nothing})">
++                style="${cssProperties({ "--ueb-linear-color": `rgba(${this.element.getDefaultValue()?.toString() ?? ""})` }) /* LoreHub patch 2 (CSP) */}">
+             </span>
+         `
+     }
+diff --git upstream/scss/style.scss lorehub/scss/style.scss
+index ff3df72..2ad9479 100644
+--- upstream/scss/style.scss
++++ lorehub/scss/style.scss
+@@ -1,14 +1,6 @@
+-@font-face {
+-    font-family: "Roboto";
+-    font-weight: normal;
+-    src: url("../font/roboto-regular.woff2") format("woff2");
+-}
+-
+-@font-face {
+-    font-family: "Roboto";
+-    font-stretch: condensed;
+-    src: url("../font/roboto-condensed-regular.woff2") format("woff2");
+-}
++/* LoreHub patch 3 (fonts): the two Roboto @font-face rules are removed; the font files are not
++   vendored (their upstream release and licence notice could not be verified). The font-family
++   list below falls back to the system's fonts. */
+ 
+ ueb-blueprint {
+     --ueb-scale: 1;
+diff --git upstream/ueb-style.css lorehub/ueb-style.css
+index 8283405..69b4cbb 100644
+--- upstream/ueb-style.css
++++ lorehub/ueb-style.css
+@@ -1,13 +1,6 @@
+-@font-face {
+-  font-family: "Roboto";
+-  font-weight: normal;
+-  src: url("../font/roboto-regular.woff2") format("woff2");
+-}
+-@font-face {
+-  font-family: "Roboto";
+-  font-stretch: condensed;
+-  src: url("../font/roboto-condensed-regular.woff2") format("woff2");
+-}
++/* LoreHub patch 3 (fonts): the two Roboto @font-face rules are removed; the font files are not
++   vendored (their upstream release and licence notice could not be verified). The font-family
++   list below falls back to the system's fonts. */
+ ueb-blueprint {
+   --ueb-scale: 1;
+   --ueb-grid-actual-size: var(--ueb-grid-size);
+@@ -1384,4 +1377,4 @@ ueb-ui-slider {
+   text-shadow: none !important;
+ }
+ 
+-/*# sourceMappingURL=ueb-style.css.map */
++/* LoreHub patch 3: the source map comment is removed (the map is not vendored). */

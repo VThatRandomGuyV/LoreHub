@@ -14,6 +14,7 @@
  */
 import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing,
 } from "@lorehub/api-types";
@@ -27,11 +28,14 @@ export class ApiFailure extends Error {
   readonly code: FailureCode;
   /** HTTP status, or null when no response arrived. */
   readonly status: number | null;
-  constructor(code: FailureCode, message: string, status: number | null) {
+  /** The error's `reason`, when the API gave one (graph routes: why no view; report_invalid: why). */
+  readonly reason: string | null;
+  constructor(code: FailureCode, message: string, status: number | null, reason: string | null = null) {
     super(message);
     this.name = "ApiFailure";
     this.code = code;
     this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -46,6 +50,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "busy", "identity_unavailable", "lore_unavailable", "lore_error", "timeout", "internal_error",
   "forbidden_origin", "principal_not_found", "ambiguous_email", "grant_not_found", "owner_change_admin_only",
   "forbidden", "invalid_name", "name_taken", "provisioning_pending", "quota_exceeded",
+  "report_missing", "report_invalid", "report_replaced", "graph_view_missing",
 ]);
 
 const MUTATION_HEADER: MutationHeader = "x-lorehub-request";
@@ -74,6 +79,11 @@ export const apiPaths = {
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
   revision: (server: string, repo: string, rev: string) => `${apiPaths.repository(server, repo)}/revisions/${seg(rev)}`,
   report: (server: string, repo: string, rev: string) => `${apiPaths.revision(server, repo, rev)}/report`,
+  /** Graph views (docs/report-api.md, "Graph views"): bound to the report's generation and the entry's index. */
+  graphIndex: (server: string, repo: string, rev: string, generation: string, entry: number) =>
+    withQuery(`${apiPaths.report(server, repo, rev)}/graphs`, { generation, entry }),
+  graphView: (server: string, repo: string, rev: string, generation: string, entry: number, graphId: string) =>
+    withQuery(`${apiPaths.report(server, repo, rev)}/graphs/${seg(graphId)}`, { generation, entry }),
   processing: (server: string, repo: string, rev: string, repositoryId: string) =>
     withQuery(`${apiPaths.revision(server, repo, rev)}/processing`, { repositoryId }),
   tree: (server: string, repo: string, rev: string, path: string) =>
@@ -243,6 +253,12 @@ function semanticDiff(v: unknown): SemanticDiff {
     graphIds: strings(o.graphIds, "graph ids"),
     identical: o.identical === null ? null : bool(o.identical, "identical"),
   };
+  if (o.graphViews !== undefined) {
+    const g = obj(o.graphViews, "graph views");
+    s.graphViews = g.state === "invalid" ? { state: "invalid" }
+      : g.state === "stored" ? { state: "stored", semantic: counted(g.semantic, "graph views"), layout: counted(g.layout, "graph views"), omitted: counted(g.omitted, "graph views") }
+      : fail("graph views state is not stored or invalid");
+  }
   if (s.eventsShown !== s.events.length || s.eventsShown > s.eventCount) fail("the event counts do not fit the events");
   const graphs = new Set(s.graphIds);
   if (s.events.some(e => e.graph !== null && !graphs.has(e.graph.id))) fail("an event names a graph that is not listed");
@@ -289,6 +305,213 @@ function revisionReport(v: unknown): RevisionReport {
     files,
     limited: bool(o.limited, "limited"),
   };
+}
+
+// ---------------------------------------------------------------- graph views
+// docs/report-api.md, "Graph views". Every string in a view is repository content.
+
+const GRAPH_GUID = /^[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$/;
+const guid = (v: unknown, what: string): string => GRAPH_GUID.test(str(v, what)) ? v as string : fail(`${what} is not a GUID`);
+const nullableGuid = (v: unknown, what: string): string | null => v === null ? null : guid(v, what);
+const GRAPH_KINDS = Object.keys({
+  event_graph: 0, function: 0, macro: 0, delegate: 0, state_machine: 0, state: 0, transition: 0, conduit: 0, subgraph: 0,
+} satisfies Record<GraphKind, 0>) as GraphKind[];
+const OMIT_REASONS = Object.keys({
+  ambiguous_identity: 0, no_identity: 0, max_views: 0, file_budget: 0, report_budget: 0, invalid_view: 0, withheld: 0,
+} satisfies Record<GraphOmitReason, 0>) as GraphOmitReason[];
+const NODE_MARKS = ["added", "removed", "modified", "rewired", "moved", "resized"] as const;
+const WIRE_MARKS = ["added", "removed"] as const;
+const LOCATED = ["located", "partial", "not_stored", "graph_level", "ambiguous"] as const;
+const optional = <T>(v: unknown, parse: (v: unknown) => T): T | undefined => (v === undefined ? undefined : parse(v));
+const point = (v: unknown, what: string): [number, number] => {
+  const a = arr(v, what);
+  return a.length === 2 ? [num(a[0], what), num(a[1], what)] : fail(`${what} is not a pair`);
+};
+
+function graphCoverage(v: unknown): GraphCoverage {
+  const o = obj(v, "coverage");
+  const part = (x: unknown, what: string) => {
+    const p = obj(x, what);
+    const total = counted(p.total, what), stored = counted(p.stored, what);
+    return stored <= total ? { total, stored } : fail(`${what}: more stored than in all`);
+  };
+  const l = obj(o.links, "links");
+  return {
+    mode: oneOf(o.mode, ["full", "focused"] as const, "coverage mode"),
+    nodes: part(o.nodes, "node coverage"), changed: part(o.changed, "changed coverage"), layout: part(o.layout, "layout coverage"),
+    links: { total: counted(l.total, "links"), stored: counted(l.stored, "links"), outside: counted(l.outside, "links") },
+  };
+}
+
+function graphHeader(o: Record<string, unknown>): GraphHeader {
+  const parent = o.parent === null ? null : obj(o.parent, "graph parent");
+  return {
+    id: guid(o.id, "graph id"), name: str(o.name, "graph name"), label: nullableStr(o.label, "graph label"),
+    kind: oneOf(o.kind, GRAPH_KINDS, "graph kind"),
+    parent: parent === null ? null : { graph: guid(parent.graph, "parent graph"), node: guid(parent.node, "parent node") },
+    complete: bool(o.complete, "complete"),
+    eligibility: oneOf(o.eligibility, ["semantic", "layout"] as const, "eligibility"),
+  };
+}
+
+function graphPin(v: unknown): GraphPinView {
+  const o = obj(v, "pin");
+  const t = o.pinType === undefined ? undefined : obj(o.pinType, "pin type");
+  const typeOf = (x: Record<string, unknown>) => ({
+    category: str(x.category, "pin category"), subCategory: str(x.subCategory, "pin sub-category"), subCategoryObject: str(x.subCategoryObject, "pin type object"),
+  });
+  const f = o.flags === undefined ? undefined : obj(o.flags, "pin flags");
+  return {
+    ...(o.id !== undefined && { id: guid(o.id, "pin id") }),
+    name: str(o.name, "pin name"),
+    ...(o.nameCut === true && { nameCut: true as const }),
+    ...(o.friendlyName !== undefined && { friendlyName: str(o.friendlyName, "pin friendly name") }),
+    direction: oneOf(o.direction, ["in", "out"] as const, "pin direction"),
+    ...(t && {
+      pinType: {
+        ...typeOf(t), container: num(t.container, "pin container"), isReference: bool(t.isReference, "pin type"), isConst: bool(t.isConst, "pin type"),
+        ...(t.value !== undefined && { value: typeOf(obj(t.value, "pin value type")) }),
+      },
+    }),
+    defaultValue: str(o.defaultValue, "pin default"),
+    ...(f && { flags: { hidden: bool(f.hidden, "pin flag"), notConnectable: bool(f.notConnectable, "pin flag"), advanced: bool(f.advanced, "pin flag"), orphaned: bool(f.orphaned, "pin flag") } }),
+    links: arr(o.links, "pin links").map(l => { const x = obj(l, "pin link"); return { node: guid(x.node, "linked node"), pin: guid(x.pin, "linked pin") }; }),
+    ...(o.outside !== undefined && { outside: counted(o.outside, "outside links") }),
+    ...(o.cut === true && { cut: true as const }),
+  };
+}
+
+function graphDisplay(v: unknown): GraphNodeView["display"] {
+  const o = obj(v, "node display");
+  const out: NonNullable<GraphNodeView["display"]> = {};
+  for (const key of ["EventReference", "FunctionReference", "VariableReference", "DelegateReference"] as const) {
+    if (o[key] === undefined) continue;
+    const m = obj(o[key], "member reference");
+    out[key] = {
+      ...(m.MemberParent !== undefined && { MemberParent: str(m.MemberParent, "member") }),
+      ...(m.MemberName !== undefined && { MemberName: str(m.MemberName, "member") }),
+      ...(m.MemberGuid !== undefined && { MemberGuid: str(m.MemberGuid, "member") }),
+      ...(m.bSelfContext !== undefined && { bSelfContext: bool(m.bSelfContext, "member") }),
+    };
+  }
+  for (const key of ["CustomFunctionName", "DelegatePropertyName", "ComponentPropertyName", "OperationName", "StructType", "TargetType", "InputAction"] as const) {
+    if (o[key] !== undefined) out[key] = str(o[key], "node setting");
+  }
+  for (const key of ["bIsPureFunc", "bDefaultsToPureFunc", "bOverrideFunction"] as const) {
+    if (o[key] !== undefined) out[key] = bool(o[key], "node setting");
+  }
+  if (o.MacroGraphReference !== undefined) {
+    const m = obj(o.MacroGraphReference, "macro reference");
+    out.MacroGraphReference = {
+      ...(m.MacroGraph !== undefined && { MacroGraph: str(m.MacroGraph, "macro") }),
+      ...(m.GraphBlueprint !== undefined && { GraphBlueprint: str(m.GraphBlueprint, "macro") }),
+      ...(m.GraphGuid !== undefined && { GraphGuid: str(m.GraphGuid, "macro") }),
+    };
+  }
+  if (o.CommentColor !== undefined) {
+    const c = obj(o.CommentColor, "comment colour");
+    out.CommentColor = { R: num(c.R, "colour"), G: num(c.G, "colour"), B: num(c.B, "colour"), A: num(c.A, "colour") };
+  }
+  if (o.FontSize !== undefined) out.FontSize = num(o.FontSize, "font size");
+  return out;
+}
+
+function graphNode(v: unknown): GraphNodeView {
+  const o = obj(v, "node");
+  return {
+    ...(o.id !== undefined && { id: guid(o.id, "node id") }),
+    ...(o.ambiguousId === true && { ambiguousId: true as const }),
+    object: str(o.object, "node object"), class: str(o.class, "node class"),
+    ...(o.classPath !== undefined && { classPath: str(o.classPath, "node class path") }),
+    title: str(o.title, "node title"), pos: point(o.pos, "node position"),
+    ...(o.size !== undefined && { size: point(o.size, "node size") }),
+    comment: str(o.comment, "node comment"), enabled: bool(o.enabled, "node enabled"),
+    ...(o.advancedPinDisplay !== undefined && { advancedPinDisplay: oneOf(o.advancedPinDisplay, ["NoPins", "Shown", "Hidden"] as const, "advanced pin display") }),
+    ...(o.commentBubbleVisible !== undefined && { commentBubbleVisible: bool(o.commentBubbleVisible, "comment bubble") }),
+    rank: counted(o.rank, "node rank"),
+    ...(o.display !== undefined && { display: graphDisplay(o.display) }),
+    pins: arr(o.pins, "pins").map(graphPin),
+    ...(o.cut === true && { cut: true as const }),
+  };
+}
+
+function graphSide(v: unknown): GraphSideView | null {
+  if (v === null) return null;
+  const o = obj(v, "graph side");
+  const side = { coverage: graphCoverage(o.coverage), nodes: arr(o.nodes, "nodes").map(graphNode) };
+  if (side.coverage.nodes.stored !== side.nodes.length) fail("the coverage does not count the stored nodes");
+  return side;
+}
+
+function graphMarks(v: unknown, side: GraphSideView | null): GraphSideMarks {
+  const o = obj(v, "marks");
+  const nodes = arr(o.nodes, "node marks").map(m => {
+    const a = arr(m, "node mark");
+    return [guid(a[0], "marked node"), oneOf(a[1], NODE_MARKS, "node mark")] as [string, typeof NODE_MARKS[number]];
+  });
+  const wires = arr(o.wires, "wire marks").map(m => {
+    const a = arr(m, "wire mark");
+    const [fi, fp, ti, tp] = [0, 1, 2, 3].map(i => counted(a[i], "wire end")) as [number, number, number, number];
+    // Indexes into this side's stored nodes and their pins.
+    if (!side || side.nodes[fi]?.pins[fp] === undefined || side.nodes[ti]?.pins[tp] === undefined) fail("a wire mark names no stored pin");
+    return [fi, fp, ti, tp, oneOf(a[4], WIRE_MARKS, "wire mark")] as [number, number, number, number, typeof WIRE_MARKS[number]];
+  });
+  return { nodes, wires };
+}
+
+function graphEvent(v: unknown): GraphEvent {
+  const o = obj(v, "graph event");
+  const t = obj(o.target, "event target");
+  return {
+    index: counted(o.index, "event index"), op: str(o.op, "event op"), kind: str(o.kind, "event kind"), name: str(o.name, "event name"), text: str(o.text, "event text"),
+    located: oneOf(o.located, LOCATED, "event location"),
+    target: { before: nullableGuid(t.before, "event target"), after: nullableGuid(t.after, "event target") },
+  };
+}
+
+const graphIdentity = (o: Record<string, unknown>) => ({
+  repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision"),
+  generation: GENERATION.test(str(o.generation, "generation")) ? o.generation as string : fail("the generation is not an id"),
+  processorVersion: str(o.processorVersion, "processor version"), entry: counted(o.entry, "entry"), path: str(o.path, "path"),
+});
+
+function graphIndex(v: unknown): GraphIndex {
+  const o = obj(v, "graph index");
+  const eligible = obj(o.eligible, "eligible");
+  return {
+    ...graphIdentity(o),
+    eligible: { semantic: counted(eligible.semantic, "eligible"), layout: counted(eligible.layout, "eligible") },
+    views: arr(o.views, "views").map((x): GraphIndexEntry => {
+      const e = obj(x, "view");
+      const layout = obj(e.layout, "layout"), c = obj(e.coverage, "coverage");
+      return {
+        ...graphHeader(e), eventCount: counted(e.eventCount, "event count"),
+        layout: { moved: counted(layout.moved, "moved"), resized: counted(layout.resized, "resized") },
+        coverage: { before: c.before === null ? null : graphCoverage(c.before), after: c.after === null ? null : graphCoverage(c.after) },
+      };
+    }),
+    omitted: arr(o.omitted, "omitted").map(x => { const m = obj(x, "omission"); return { reason: oneOf(m.reason, OMIT_REASONS, "omission reason"), count: counted(m.count, "omission count") }; }),
+  };
+}
+
+function graphView(v: unknown): GraphViewAnswer {
+  const o = obj(v, "graph view");
+  const g = obj(o.graph, "graph");
+  const layout = obj(g.layout, "layout");
+  const before = graphSide(o.before), after = graphSide(o.after);
+  if (!before && !after) fail("a graph view has no side");
+  const marks = obj(o.marks, "marks");
+  const answer: GraphViewAnswer = {
+    ...graphIdentity(o),
+    graph: { ...graphHeader(g), layout: { moved: arr(layout.moved, "moved").map(x => guid(x, "moved node")), resized: arr(layout.resized, "resized").map(x => guid(x, "resized node")) } },
+    before, after,
+    marks: { before: graphMarks(marks.before, before), after: graphMarks(marks.after, after) },
+    events: arr(o.events, "events").map(graphEvent),
+    eventsInGraph: counted(o.eventsInGraph, "events in graph"), eventsShown: counted(o.eventsShown, "events shown"),
+    eventsNotStored: counted(o.eventsNotStored, "events not stored"), limited: bool(o.limited, "limited"),
+  };
+  if (answer.eventsShown !== answer.events.length || answer.eventsShown > answer.eventsInGraph) fail("the event counts do not fit the events");
+  return answer;
 }
 
 // ---------------------------------------------------------------- report processing (stage 5)
@@ -380,9 +603,9 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
     } catch {
       body = null;
     }
-    const error = typeof body === "object" && body !== null ? (body as { error?: { code?: unknown; message?: unknown } }).error : undefined;
+    const error = typeof body === "object" && body !== null ? (body as { error?: { code?: unknown; message?: unknown; reason?: unknown } }).error : undefined;
     if (error && typeof error.code === "string" && ERROR_CODES.has(error.code) && typeof error.message === "string") {
-      return new ApiFailure(error.code as ErrorCode, error.message, res.status);
+      return new ApiFailure(error.code as ErrorCode, error.message, res.status, typeof error.reason === "string" ? error.reason : null);
     }
     return new ApiFailure("invalid_response", `The API answered with HTTP ${res.status} and no LoreHub error.`, res.status);
   }
@@ -524,6 +747,35 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       if (lookup.revision !== rev) throw mismatch("revision");
       identities.check(server, repo, lookup.repositoryId, ticket);
       return lookup;
+    },
+
+    /**
+     * One report entry's stored graph views (docs/report-api.md, "Graph views"), for the report
+     * generation the page holds. 409 report_replaced when the stored report changed since.
+     */
+    graphIndex: async (server: string, repo: string, rev: string, generation: string, entry: number, path: string, signal?: AbortSignal): Promise<GraphIndex> => {
+      const ticket = identities.ticket(server);
+      const g = await json(apiPaths.graphIndex(server, repo, rev, generation, entry), signal, graphIndex);
+      if (g.revision !== rev) throw mismatch("revision");
+      if (g.generation !== generation) throw mismatch("report generation");
+      if (g.entry !== entry) throw mismatch("report entry");
+      // F120: the entry must still be the file the page shows (the report's entry path).
+      if (g.path !== path) throw mismatch("file");
+      identities.check(server, repo, g.repositoryId, ticket);
+      return g;
+    },
+
+    /** One stored graph view: its sides, the server's highlight marks, and its events. */
+    graphView: async (server: string, repo: string, rev: string, generation: string, entry: number, path: string, graphId: string, signal?: AbortSignal): Promise<GraphViewAnswer> => {
+      const ticket = identities.ticket(server);
+      const g = await json(apiPaths.graphView(server, repo, rev, generation, entry, graphId), signal, graphView);
+      if (g.revision !== rev) throw mismatch("revision");
+      if (g.generation !== generation) throw mismatch("report generation");
+      if (g.entry !== entry) throw mismatch("report entry");
+      if (g.path !== path) throw mismatch("file");
+      if (g.graph.id !== graphId) throw mismatch("graph");
+      identities.check(server, repo, g.repositoryId, ticket);
+      return g;
     },
 
     /**
