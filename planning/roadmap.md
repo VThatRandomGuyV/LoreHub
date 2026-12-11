@@ -1,5 +1,9 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-10 local · Merged baseline: `3f2d946` (#43). No open PRs.
+Last reviewed: 2026-12-11 local · Merged baseline: `3f2d946` (#43). Sole open PR #44.
+
+## PR #44 — Stage 3 review (2026-12-11)
+
+Main 3f2d946 unchanged; sole open #44 Stage 3 head 29f70a3. Changes requested F117–F118 (single-side rewire focus and saved relative positions); F119/F120 defensive follow-ups. Correct existing branch with focused regressions under D028/D030; no routine repeat full suite. Recommend R=300, owner decides and accepts disclosed choices. Stage 3 not complete until re-review and owner merge. No Stage 4 assignment, deployment, regeneration or editor plugin installation.
 
 ## PR #43 — Merge reconciliation (2026-12-10)
 
