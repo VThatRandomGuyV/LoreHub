@@ -77,6 +77,11 @@ export const useBlob = (server: string, repo: string, rev: string, path: string,
 export const useHistory = (server: string, repo: string, rev: string, cursor: string | null, enabled = true) => useQuery({ ...useServices().q.history(server, repo, rev, cursor), enabled });
 export const useRevision = (server: string, repo: string, rev: string, enabled = true) => useQuery({ ...useServices().q.revision(server, repo, rev), enabled });
 export const useReport = (server: string, repo: string, rev: string, entry: string, enabled = true) => useQuery({ ...useServices().q.report(server, repo, rev, entry), enabled });
+/** Graph views of one report entry (generation-bound); disabled until the report lookup gave the generation. */
+export const useGraphIndex = (server: string, repo: string, rev: string, generation: string | undefined, entry: number) =>
+  useQuery({ ...useServices().q.graphIndex(server, repo, rev, generation ?? "", entry), enabled: generation !== undefined });
+export const useGraphView = (server: string, repo: string, rev: string, generation: string | undefined, entry: number, graphId: string | undefined) =>
+  useQuery({ ...useServices().q.graphView(server, repo, rev, generation ?? "", entry, graphId ?? ""), enabled: generation !== undefined && graphId !== undefined });
 
 /**
  * The conflict when data that should be about the same repository carries two ids, else null.

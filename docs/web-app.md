@@ -61,6 +61,7 @@ There is no authentication, so both servers serve this machine only:
 | `/{server}/{repo}/history?branch=` | Commits of a branch (default branch when none), from its current head | `/repos/…`, `/resolve`, `/branches`, `/history/{hash}` |
 | `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve` |
 | `/{server}/{repo}/revision/{rev}?branch=` | A revision, its changed paths and its semantic report | `/revisions/{rev}`, `/revisions/{rev}/report`; `/blob` twice per opened text diff |
+| `/{server}/{repo}/revision/{rev}/graph?entry=&path=&graph=&branch=` | Stage 3: the stored Blueprint graph views of one report entry, drawn read-only before and after (see "Graph views") | `/revisions/{rev}/report`, then `/report/graphs?generation=&entry=` and `/report/graphs/{graphId}?generation=&entry=` |
 | `/{server}/{repo}/collaborators` | An owner's repository: its collaborators (S1) and, since S3, a warning when its reports are not automatic | `/servers/{s}/repositories/{id}/collaborators` |
 
 The `/tree/{rev}` route is an addition to the design's table. It keeps folder
@@ -235,6 +236,14 @@ repository and are handled as untrusted data:
   `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. The build has no
   inline script or style (`assetsInlineLimit: 0`, no module-preload
   polyfill), so it needs no `unsafe-inline`.
+- **Graph views.** Graph text is repository content too. The renderer gets it as Unreal
+  clipboard text that LoreHub writes (`src/lib/t3d.ts`), never as HTML:
+  - free text is only written inside quoted strings, escaped as the renderer unescapes it;
+  - unquoted positions hold only constants, numbers, stored-form GUIDs and plain class paths;
+  - object names are synthetic (`LoreHubNode_<i>`).
+
+  The renderer draws strings with Lit text bindings. See "Graph views" for the read-only
+  mode and the checks.
 - **No other origins.** Requests go to the same origin only (`/api`), with
   `cache: "no-store"`, and redirects are refused.
 
@@ -274,6 +283,11 @@ configured `webDir`.
 | `src/lib/refstate.ts` | Branch-following versus pinned ref state, the historical banner text, the Commits tab and history page links (item 3a). |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
 | `src/lib/filetree.ts` | The changed-files tree of the revision page. |
+| `src/pages/Graph.tsx` | Stage 3: the graph page (loaded only when a graph is opened): graph list, breadcrumb, coverage, sides, change list. |
+| `src/graph/renderer.ts`, `src/graph/graph.css` | The renderer chunk (loaded only when a side is drawn): mounts the vendored ueblueprint read-only and applies the route's marks. |
+| `src/lib/graph.ts`, `src/lib/t3d.ts` | Pure: the render cap R, layout and focus windows, coverage wording, breadcrumbs; a stored side as clipboard text for the renderer. |
+| `vendor/ueblueprint/` | The vendored renderer at `841b3ae` with its licence, `NOTICE.md`, `PATCHES.md` and `lorehub.patch`. |
+| `public/third-party-notices.txt` | The renderer's licence notices, served as `/third-party-notices.txt`. |
 | `src/index.css` | Primer tokens and Tailwind; the CSS layer order (see "Look and known UI issues"). |
 | `src/components/` | Layout, repository header and tabs, breadcrumbs, states, file text, and the revision page's parts ([revision-report.md](revision-report.md)). |
 | `src/pages/` | Home, Files (branch and pinned), Blob, History (branch and pinned), Revision. |
@@ -391,6 +405,17 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   matching by bytes and name, and the octet-stream type.
 - **`provisioning.test.ts`** (S2): the name check matches the API's rule; what each request
   state and failure tells the person; what each `automaticReports` value tells the owner (S3).
+- **`graph.test.ts`** (Stage 3):
+  - the T3D adapter keeps hostile names, titles, comments, defaults and paths inside quoted
+    strings (HTML, quotes, `"'`, `End Object`, newlines and tabs);
+  - unsafe class paths fall back to a generic class, and only links to drawn nodes are written;
+  - ambiguous GUIDs are never node GUIDs or link targets; size and pin flags are written;
+  - unevaluated FText friendly names are left out;
+  - layout (side by side or one side, the first R), focus windows, highlights from the route,
+    first change, row targets;
+  - coverage, omission and event wording, breadcrumbs;
+  - the API client refuses a graph view with a bad target, a wire mark naming no stored pin,
+    another graph or generation, or inconsistent counts.
 - **`filetree.test.ts`:** the revision page's changed-files tree: folders and
   files from paths, single-folder chains as one step, folders first.
 - **`text-routes.test.ts`:**
@@ -467,6 +492,144 @@ the first mount's requests are cancelled and asked again.
 (`apps/web/tsconfig.json`, DOM and JSX) and the Vite and Vitest configuration
 (`tsconfig.node.json`). `npm run web:build` builds it.
 
+## Graph views (Stage 3)
+
+The design is [design/blueprint-graph-visualization.md](design/blueprint-graph-visualization.md)
+(Stage 3). The revision page's semantic box offers "View graphs" for an entry whose stored
+report has graph views. That opens `/{server}/{repo}/revision/{rev}/graph?entry=&path=&graph=`.
+
+**Loading.** The page (`Graph-*.js`) is a lazy route. The renderer (`renderer-*.js`, ueblueprint
+and lit, about 270 KB, plus 28 KB of CSS) loads only when a side is drawn. The revision page
+loads neither, and a listed state machine loads no renderer.
+
+**Data.** The page looks up the report on every entry (as the revision page does). It binds
+every graph request to that report's generation and the entry's index, and checks that the
+entry's path is still the one in the address. A `409 report_replaced` looks the report up
+again, once per generation, and says so. Graphs are chosen by GUID from the entry's index. A
+nested graph's label is its breadcrumb, with links to ancestor views that are stored.
+Highlights, row targets and `located` come from the route; the page compares nothing itself.
+
+**Read-only** (vendored patch 1):
+- The renderer's only inputs are panning (drag with either mouse button) and wheel zoom.
+- No selection, drag, delete, copy, cut, paste, duplicate, undo or keyboard shortcut input
+  exists.
+- The node and link layers are `inert`, so no pin default can be focused or typed into.
+- The renderer zooms out from 1:1 but not further in (upstream behaviour).
+- A node's advanced-pin arrow does not open (it is inert).
+
+**What is drawn:**
+- **Side by side** when both sides together have at most R nodes.
+- **Otherwise one side**: after first, or before for a removed graph, with a Before/After
+  toggle when both exist. A side with more than R stored nodes draws its first R in stored
+  (rank) order, the changes first, and says so.
+- **Focused window.** A row whose node is not drawn opens a focused window: that node and its
+  one-hop neighbours by GUID ascending, at most R. It is announced as "Focused on this change:
+  n of N stored nodes", with a way back to the first R.
+- **Rows.** A row centres its target on every drawn side that has one, switching sides when
+  only the other side has it. Rows that can't be located explain why instead of navigating.
+- **Layout only.** Moves and resizes are listed apart, as "Layout only (not counted as
+  changes)".
+- **Coverage.** Each side's text is the route's coverage (focused views, changed and
+  layout-only counts, connections leading outside the view). The graph list states omitted
+  views by reason.
+
+**State machines are listed, not drawn.** ueblueprint has no state-machine shapes. Drawn as
+Blueprint nodes, a machine's states and transitions overlap (checked on the
+`ABP_ExpSM-StateMachine` sample). So a `state_machine` graph shows each side as a list of its
+nodes: LoreHub's titles ("State Idle", "Transition Idle to Walk / Run", "Entry"), the route's
+marks, and the change rows scrolling to an item. This is the design's list fallback
+(criterion 6). State and transition-rule graphs inside a machine are ordinary graphs and are
+drawn. Anim and Enhanced Input node classes the renderer cannot title get LoreHub's title.
+
+**Fallback.** The change list is always shown. When a side fails to draw, or the renderer chunk
+fails to load, the page says so and the list remains. The revision page's event list is
+unchanged.
+
+**CSP** (vendored patch 2). The page runs under the API's policy without `'unsafe-inline'`
+styles. The renderer's style attributes are set through the CSSOM instead. The browser checks
+record no CSP violation.
+
+**Fonts** (vendored patch 3). ueblueprint's Roboto files are not shipped, because their licence
+notice could not be verified (D4). The renderer uses the system's fonts.
+
+### Render cap R (D10)
+
+R is `RENDER_CAP` in `src/lib/graph.ts`: **400**. It was measured in headless Chrome on a
+Windows 11 development machine. One side was drawn in a 1000×520 host, timed from `mountSide`
+(T3D, paste, render, marks) through two animation frames, as the median of three runs. The
+synthetic graphs are POC-style (`scripts/graph-poc/synth.mjs`): Print String-like calls fed by
+variable getters, exec-chained.
+
+| Nodes on one side | Median | Runs |
+|---|---|---|
+| 100 | 0.22 s | 0.22, 0.23, 0.19 |
+| 200 | 0.45 s | 0.50, 0.45, 0.44 |
+| 300 | 0.80 s | 0.80, 0.80, 0.78 |
+| **400** | **1.25 s** | 1.28, 1.22, 1.25 |
+| 600 | 2.80 s | 2.55, 2.83, 2.80 |
+| 1,000 | 7.39 s | 7.37, 7.39, 7.53 |
+| Densest sample side (`ABP_Unarmed-UE56` EventGraph, 42 nodes, 38 links) | 0.07 s | 0.11, 0.07, 0.07 |
+
+400 is the largest measured size within 2 s.
+- **Six runs at 400 nodes** (each a median of three):
+  - on a quiet machine: 1.49, 1.23 and 1.25 s;
+  - with other applications holding the CPU at about 70%: 2.02, 1.86 and 1.77 s.
+- **300 nodes** stayed within 1.3 s in every run.
+
+The timings vary with machine load. R = 300 would keep a margin under load; this is noted for
+the owner.
+
+### Browser checks (`scripts/graph-viewer`, development only)
+
+`serve.ts` runs the real API (development access, loopback only, the built app under its real
+CSP) over a temporary report store with one processor-version-3 report:
+- the local `samples/` pairs, run through the uasset handler and the report generator's own
+  sanitizing and graph-section steps;
+- a synthetic hostile-string graph;
+- synthetic graphs of 100 to 1,000 nodes.
+
+`check.mjs` drives headless Chrome over the DevTools protocol. It writes `results.json` and
+screenshots (screenshots of sample assets stay local) and checks:
+- lazy loading, and no CSP violation;
+- for every sample view: drawn marks equal the route's marks, node and wire counts, coverage
+  text, and that every change row centres its target on the right side (the rewired
+  before-side end included) or explains itself;
+- layout-only rows apart;
+- state machines listed with readable titles;
+- read-only behaviour: dragging a node pans and moves nothing; Delete, Backspace, Ctrl+A, C,
+  X, V, D, Z and Y, a paste event carrying a node, and typing into a pin default change no
+  node, link or default; nothing is selected; zoom still works;
+- hostile strings: no script runs, no element is made from asset text, every stored node is
+  drawn and no other, and the title, comment and pin name show as literal text;
+- hidden pins not drawn, friendly names shown;
+- the cap: 100 + 100 drawn side by side; 600 drawn as one side, the first 400, with the toggle;
+- the timings above.
+
+```sh
+npm run web:build
+node --experimental-strip-types --no-warnings scripts/graph-viewer/serve.ts > serve.out &
+node scripts/graph-viewer/check.mjs serve.out <out dir>   # CHROME=<path> if not found
+```
+
+### Editor comparison
+
+Remaining deferred display fields were checked against the editor where its read-only MCP
+tools allow; no plugin was installed. The tools were `BlueprintTools.get_node_infos` and
+`ObjectTools.get_properties`, on the test project's own Blueprints.
+- **Visible pins and positions agree.** Over 118 nodes in three Blueprints, every node's
+  visible pins equal the parser's pins without `bHidden` (50 hidden pins left out), and every
+  position is equal.
+- **Not verifiable:**
+  - advanced pin flags (`bAdvancedView`) and `AdvancedPinDisplay`, friendly names, and comment
+    sizes (`NodeWidth`/`NodeHeight`): the tools don't expose them;
+  - comment, state and transition nodes: `get_node_infos` can't read them at all.
+
+  These fields remain as decoded and as checked in Stage 2.
+- **Found:** a friendly name saved as an FText format (Enhanced Input's split `ActionValue_X`)
+  is stored by the parser as its unevaluated pattern and arguments (by design, see
+  `readText`). The viewer does not show such a name; the renderer names the pin from its pin
+  name ("Action Value X").
+
 ## Known limitations
 
 - **No authentication.** Loopback only.
@@ -491,5 +654,11 @@ the first mount's requests are cancelled and asked again.
   and Lore provides no author ("Author not recorded by Lore").
 - **Dev server CSP.** The Vite dev server sends no CSP (its hot reload uses
   inline scripts); the production build served by the API does.
+- **Graph views:**
+  - the render cap is a fixed constant measured on one machine;
+  - the advanced-pin expander is not interactive;
+  - zoom stops at 1:1;
+  - the densest real sample available is small (42 nodes);
+  - the renderer chunk is about 270 KB.
 - **Not tested on Linux** (T004) or against an authenticated Lore server
   (T003).

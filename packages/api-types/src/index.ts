@@ -534,6 +534,12 @@ export interface GraphEvent {
   name: string;
   text: string;
   located: GraphEventLocated;
+  /**
+   * The node GUID a row of this event centres on, per side: one of the event's own targets that
+   * is stored in that side's view, else null. A rewired link names its old end on the before
+   * side and its new end on the after side.
+   */
+  target: { before: string | null; after: string | null };
 }
 
 /** `GET /api/repos/{server}/{repo}/revisions/{rev}/report/graphs/{graphId}?generation=&entry=` */

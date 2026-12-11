@@ -197,7 +197,8 @@ included; the repository id comes from a fresh listing, as for the report.
   and the section's omission counts by reason.
 - **View** (`GraphViewAnswer`): the header with its layout-only node GUIDs, the stored `before`
   and `after` sides (null for a side without the graph), the highlight marks of each side, and
-  the graph's events while they fit (`index`, display `op`, `kind`, `name`, `text`, `located`),
+  the graph's events while they fit (`index`, display `op`, `kind`, `name`, `text`, `located`,
+  `target`),
   with `eventsInGraph`, `eventsShown`, `eventsNotStored` and `limited`.
 
 **Marks** are computed here from the stored events and the stored view (design 5.5):
@@ -213,6 +214,15 @@ included; the repository id comes from a fresh listing, as for the report.
   not). Nothing is guessed: a node without a GUID, or with a duplicated one, is never a target and
   never a wire end. A PinId is stored only when no other pin of its node has it, and a link is
   stored only when both of its ends are identified that way; validation refuses anything else.
+- `target` per event (Stage 3): the node GUID a change-list row centres on, per side (`before`,
+  `after`), or null. It is one of the event's own targets that is stored in that side's view:
+  - an added node: after; a removed one: before;
+  - a changed or renamed node, or its pin or property: both;
+  - an added link: an end on the after side; a removed one: an end on the before side;
+  - a rewired link: the new end on the after side, the old end on the before side;
+  - graph-level events: neither.
+
+  Computed with the marks (`graphHighlights`), so the viewer locates nothing itself.
 
 **Errors.**
 

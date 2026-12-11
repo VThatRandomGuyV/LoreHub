@@ -1,6 +1,7 @@
 // Vite configuration for the LoreHub web app (docs/web-app.md).
 //   npm run web:dev    dev server on http://127.0.0.1:5173, /api proxied to the API
 //   npm run web:build  production build into dist/, served by the API (B-5)
+import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -21,6 +22,10 @@ const api = loopbackApiOrigin(process.env.LOREHUB_API_URL);
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), loopbackOnly()],
+  resolve: {
+    // The vendored Blueprint graph renderer (vendor/ueblueprint/NOTICE.md), loaded only by the graph page.
+    alias: { ueblueprint: fileURLToPath(new URL("./vendor/ueblueprint/js/export.js", import.meta.url)) },
+  },
   server: {
     host: "127.0.0.1",
     port: 5173,

@@ -56,7 +56,10 @@ describe("graph index and graph view", () => {
     const body = r.json() as GraphViewAnswer;
     assert.deepEqual(body.marks.after.nodes, [[G(1), "modified"], [G(3), "modified"]]);
     assert.deepEqual(body.marks.before.nodes, [[G(1), "modified"], [G(3), "modified"]]);
-    assert.deepEqual(body.events.map(e => [e.index, e.located, e.text]), [[0, "located", "Pin changed on Call 1"], [2, "located", "Pin changed on Call 3"]]);
+    assert.deepEqual(body.events.map(e => [e.index, e.located, e.text, e.target]), [
+      [0, "located", "Pin changed on Call 1", { before: G(1), after: G(1) }],
+      [2, "located", "Pin changed on Call 3", { before: G(3), after: G(3) }],
+    ]);
     assert.deepEqual([body.eventsInGraph, body.eventsShown, body.eventsNotStored, body.limited], [2, 2, 0, false]);
     assert.deepEqual(body.after, chainSide(4, 2));
     assert.deepEqual(body.graph.layout, { moved: [], resized: [] });
