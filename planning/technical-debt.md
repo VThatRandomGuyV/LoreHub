@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-10 local · Merged baseline: `3f2d946` (#43). No open PRs.
+Last reviewed: 2026-12-11 local · Merged baseline: `3f2d946` (#43). Sole open PR #44.
+
+## PR #44 — Stage 3 review (2026-12-11)
+
+Active #44 blockers F117/F118: preserve both side focus/windows even in single-side layout; preserve relative stored positions without per-node snapping. F119 defensive degraded-render/focus feedback and F120 graph answer path agreement nonblocking. Residual: super-linear vendor renderer, R provisional on one Windows development machine, real densest sample 42 nodes, partial editor comparison (advanced flags, friendly names, comment sizes), renderer maintenance and parsernostrum license metadata mismatch. Full gate one runner heartbeat timeout passed isolated; no suite repeat required under D028. No Linux/deployment verification; prior operational debt unchanged.
 
 ## PR #43 — Merge reconciliation (2026-12-10)
 
