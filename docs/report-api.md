@@ -209,8 +209,10 @@ included; the repository id comes from a fresh listing, as for the report.
   side; a rewired link is both (the new wire added, the old one removed).
 - `located` per event: `located` (every target stored), `partial`, `not_stored` (outside a
   focused view), `graph_level` (about the graph itself), `ambiguous` (a pin name that names more
-  than one pin: the node is marked, the wire is not). Nothing is guessed: a node without a GUID,
-  or with a duplicated one, is never a target and never a wire end.
+  than one pin, or that a pin's cut name (`nameCut`) might be: the node is marked, the wire is
+  not). Nothing is guessed: a node without a GUID, or with a duplicated one, is never a target and
+  never a wire end. A PinId is stored only when no other pin of its node has it, and a link is
+  stored only when both of its ends are identified that way; validation refuses anything else.
 
 **Errors.**
 

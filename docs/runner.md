@@ -75,7 +75,7 @@ The token is never taken from argv or the environment (A36.2).
 | `loreAccessTokenFile` | Optional. The Lore access token (operations.md). |
 | `servers` | The Lore servers this runner reads, each `{ "url": "lore://host:port" }` or `lores://` (verified TLS). The API sends server keys only, never a Lore URL or credential (§12); the runner maps each key to a URL given here and claims only jobs of these servers. |
 | `limits` | `maxHandledFiles`, `maxFileMiB` (the stage 1 core pre-checks), `maxDownloadMiB` (PD-10 download budget per job, default 2048), `heapMiB` (the worker's `--max-old-space-size`), `minFreeMiB` (no claim with less free disk on the work root, §11). |
-| `graphViews` | Optional, default `true`. Whether reports carry optional Blueprint graph views ([report-api.md](report-api.md#graph-views)). `false`: the producer stores the semantic report only (`E0`). Use it to publish a revision whose views the API refuses (below). |
+| `graphViews` | Optional, default `true`. Whether reports carry optional Blueprint graph views ([report-api.md](report-api.md#graph-views)). `false`: the worker builds no views at all and the producer stores the semantic report only (`E0`). Use it to publish a revision whose views the API refuses (below), or to spare the time and memory views take. |
 
 Relative paths are relative to the configuration file. A supervised runner's configuration must not contain `api` or `tokenFile` **[4b]**: the API gives both on stdin.
 

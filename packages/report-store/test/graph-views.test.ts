@@ -191,3 +191,40 @@ test("malformed event fields locate nothing and throw nothing", () => {
   const h = graphHighlights(bad, view());
   assert.deepEqual(h.events, [{ index: 2, located: "not_stored" }, { index: 3, located: "not_stored" }]);
 });
+
+// ── review F113, F114 ───────────────────────────────────────────────────────
+
+test("F113: a pin whose default (not name) was cut still counts: two pins with the name stay ambiguous", () => {
+  // The review's case: two same-direction pins named "then", one with a cut default. Before, the cut
+  // pin was skipped and the wire resolved to the other one.
+  const v = view();
+  v.before!.nodes[0]!.pins.push({ ...pin(1, "other", "out"), name: "then", defaultValue: "x…", cut: true });
+  const h = graphHighlights([REWIRED], v);
+  assert.equal(h.events[0]!.located, "ambiguous");
+  assert.deepEqual(h.marks.before.wires, [], "the old wire is not guessed");
+  assert.deepEqual(h.marks.after.wires, [[1, 1, 0, 0, "added"]], "the after side is unaffected");
+});
+
+test("F113: a cut default alone doesn't make a single pin ambiguous; a cut name that could match does", () => {
+  const v = view();
+  v.before!.nodes[0]!.pins[1] = { ...v.before!.nodes[0]!.pins[1]!, defaultValue: "x…", cut: true };
+  assert.equal(graphHighlights([REWIRED], v).events[0]!.located, "located");
+
+  const long = "L".repeat(300);
+  const cutName = `${"L".repeat(255)}…`;
+  const w = view();
+  w.after!.nodes[0]!.pins.push({ ...pin(3, "other", "in"), name: cutName, nameCut: true, cut: true });
+  assert.deepEqual(validateGraphView(w), { ok: true });
+  const toLong = { ...REWIRED, to: end(3, long) };
+  assert.equal(graphHighlights([toLong], w).events[0]!.located, "ambiguous", "a long name may be the cut pin's");
+  assert.equal(graphHighlights([REWIRED], w).events[0]!.located, "located", "a cut name that can't match doesn't block another pin");
+  // nameCut is only valid on a cut name.
+  const bad = view();
+  bad.after!.nodes[0]!.pins[0] = { ...bad.after!.nodes[0]!.pins[0]!, nameCut: true };
+  assert.match((validateGraphView(bad) as { detail: string }).detail, /cut name must be marked cut/);
+});
+
+test("F114: PinIds are unique within a node, and a stored link starts at a pin with an id", () => {
+  fails(mutate(s => { s.views[0]!.after!.nodes[2]!.pins[1]!.id = s.views[0]!.after!.nodes[2]!.pins[0]!.id; }), /duplicate pin id in a node/);
+  fails(mutate(s => { delete s.views[0]!.after!.nodes[1]!.pins[1]!.id; s.views[0]!.after!.nodes[0]!.pins[0]!.links = []; }), /a link from a pin without an id/);
+});

@@ -467,9 +467,11 @@ export interface GraphIndex extends GraphAnswerIdentity {
 }
 
 export interface GraphPinView {
-  /** PinId: meaningful within this side only. */
+  /** PinId: meaningful within this side only, and unique among its node's pins. */
   id?: string;
   name: string;
+  /** `name` was cut to its bound: it may not be the full name, so it never identifies the pin. */
+  nameCut?: true;
   friendlyName?: string;
   direction: "in" | "out";
   pinType?: { category: string; subCategory: string; subCategoryObject: string; container: number; isReference: boolean; isConst: boolean; value?: { category: string; subCategory: string; subCategoryObject: string } };
@@ -479,7 +481,7 @@ export interface GraphPinView {
   links: { node: string; pin: string }[];
   /** Links not stored here (their other end is outside this view). */
   outside?: number;
-  /** A string here was cut to its bound (the name then identifies nothing). */
+  /** A string here was cut to its bound (see nameCut for the name). */
   cut?: true;
 }
 

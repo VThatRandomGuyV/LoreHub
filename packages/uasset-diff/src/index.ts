@@ -16,4 +16,4 @@ export { describe } from "./format.ts";
 export { buildSnapshot, identityIssues, isSupported } from "./snapshot.ts";
 export type { Snapshot } from "./snapshot.ts";
 export type { Change, ChangeEvent, Opaque } from "./events.ts";
-export { uassetHandler } from "./handler.ts";
+export { createUassetHandler, uassetHandler } from "./handler.ts";

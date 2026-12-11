@@ -20,7 +20,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCommitReport, type CommitReport } from "@lorehub/core";
 import { LoreCallError, LoreErrorCodes, openRevision, RevisionOpenError, useLoreAccessToken } from "@lorehub/lore-client";
-import { HANDLERS } from "./handlers.ts";
+import { reportHandlers } from "./handlers.ts";
 import { ProgressWriter } from "./progress.ts";
 import { REPORT_FILE, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
 import { runWorker, WorkerFailure } from "./worker-runtime.ts";
@@ -40,7 +40,7 @@ export async function buildJobReport(
   try {
     log(`worker: ${open.changes.length} changed files listed; comparing`);
     // Candidate graph views are bounded as they come (worker-views.ts), or dropped when the job says so.
-    const report = await buildCommitReport(open, boundedViewHandlers(HANDLERS, job.graphViews !== false), {
+    const report = await buildCommitReport(open, boundedViewHandlers(reportHandlers(job.graphViews !== false), job.graphViews !== false), {
       maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes,
       ...(job.maxDownloadBytes !== undefined && { maxDownloadBytes: job.maxDownloadBytes }),
       onProgress: p => progress.comparing(p.filesDone, p.filesTotal),

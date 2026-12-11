@@ -114,9 +114,11 @@ export interface ViewNode {
 }
 
 export interface ViewPin {
-  /** PinId, meaningful on this side only. */
+  /** PinId, meaningful on this side only. Absent when the pin has none, or shares it with another pin of its node. */
   id?: string;
   name: string;
+  /** `name` was cut (VIEW_TEXT.name): it may not be the pin's full name, so it never identifies the pin. */
+  nameCut?: true;
   friendlyName?: string;
   direction: "in" | "out";
   pinType?: PinType;
@@ -220,6 +222,18 @@ function pinTypeOf(t: PinType | undefined, c: Cutter): PinType | undefined {
 
 const inc = (s: Snapshot, scope: string) => !!s.incomplete?.includes(scope);
 
+type PinIdOf = (n: GraphNode, p: GraphPin) => string | undefined;
+/** For one view build: a pin's PinId when it identifies the pin (GUID form, and no other pin of its node has it). */
+function pinIdResolver(): PinIdOf {
+  const duplicates = new Map<GraphNode, Set<string>>();
+  return (n, p) => {
+    if (p.id === undefined || !GUID_FORM.test(p.id)) return undefined;
+    let dup = duplicates.get(n);
+    if (!dup) duplicates.set(n, dup = duplicateIds(n.pins.flatMap(x => (x.id !== undefined ? [x.id] : []))));
+    return dup.has(p.id) ? undefined : p.id;
+  };
+}
+
 /** The graph a stored event belongs to: its `graph`, or, for graph-level events, the graph itself (S2). */
 export function eventGraphId(e: ChangeEvent): string | undefined {
   if (e.graph) return e.graph.id;
@@ -273,6 +287,7 @@ function buildView(c: Candidate, a: Snapshot, b: Snapshot, events: readonly Chan
   const sides = (["before", "after"] as const).filter(s => graphs[s]);
   const nodeDup = new Set(sides.flatMap(s => [...duplicateIds(graphs[s]!.nodes.map(n => n.id))]));
   const usable = (id: string) => GUID_FORM.test(id) && !nodeDup.has(id);
+  const uniquePinId = pinIdResolver();
   const byGuid: Record<Side, Map<string, GraphNode>> = { before: new Map(), after: new Map() };
   for (const s of sides) for (const n of graphs[s]!.nodes) if (usable(n.id)) byGuid[s].set(n.id, n);
   const exists = (id: string) => byGuid.before.has(id) || byGuid.after.has(id);
@@ -310,7 +325,7 @@ function buildView(c: Candidate, a: Snapshot, b: Snapshot, events: readonly Chan
   const refOf = (r: Ranked, s: Side): GraphNode | undefined => ("guid" in r ? byGuid[s].get(r.guid) : r.side === s ? r.node : undefined);
   // An upper bound: every saved link counted as stored. A link left out saves more bytes than the
   // `outside` count it adds (at most 16 bytes for 10,000 links), so the real side is never larger.
-  const estimate = (n: GraphNode, rank: number) => jsonBytes(viewNode(n, rank, usable, () => true, nodeDup)) + 1;
+  const estimate = (n: GraphNode, rank: number) => jsonBytes(viewNode(n, rank, usable, uniquePinId, () => true, nodeDup)) + 1;
   const used: Record<Side, { nodes: number; bytes: number }> = { before: { nodes: 0, bytes: SIDE_OVERHEAD }, after: { nodes: 0, bytes: SIDE_OVERHEAD } };
   const stored: Record<Side, Set<GraphNode>> = { before: new Set(), after: new Set() };
   let full = true;
@@ -331,9 +346,12 @@ function buildView(c: Candidate, a: Snapshot, b: Snapshot, events: readonly Chan
     // Stored nodes a link can name: usable GUID, stored on this side.
     const linkable = new Map<string, GraphNode>();
     for (const n of keep) if (usable(n.id)) linkable.set(n.id, n);
-    const pinIds = new Map([...linkable].map(([id, n]) => [id, new Set(n.pins.map(p => p.id).filter((x): x is string => !!x && GUID_FORM.test(x)))]));
-    const storable = (from: GraphNode, l: { node: string; pinId: string }) => linkable.has(from.id) && linkable.get(from.id) === from && !!pinIds.get(l.node)?.has(l.pinId);
-    const nodes = [...keep].sort((x, y) => rankOf.get(x)! - rankOf.get(y)!).map(n => viewNode(n, rankOf.get(n)!, usable, l => storable(n, l), nodeDup));
+    // Both ends must be identified on this side: a stored node with a usable GUID, and a PinId no other
+    // pin of that node shares (F114). Anything else is counted as outside, never guessed.
+    const pinIds = new Map([...linkable].map(([id, n]) => [id, new Set(n.pins.flatMap(p => { const pid = uniquePinId(n, p); return pid ? [pid] : []; }))]));
+    const storable = (from: GraphNode, fromPin: GraphPin, l: { node: string; pinId: string }) =>
+      linkable.get(from.id) === from && uniquePinId(from, fromPin) !== undefined && !!pinIds.get(l.node)?.has(l.pinId);
+    const nodes = [...keep].sort((x, y) => rankOf.get(x)! - rankOf.get(y)!).map(n => viewNode(n, rankOf.get(n)!, usable, uniquePinId, (p, l) => storable(n, p, l), nodeDup));
     // Wires counted once, from their output pins.
     const storedIds = new Set([...keep].map(n => n.id));
     let total = 0, wired = 0, outside = 0;
@@ -341,7 +359,7 @@ function buildView(c: Candidate, a: Snapshot, b: Snapshot, events: readonly Chan
       if (p.direction !== "out") continue;
       for (const l of p.linkedPins ?? []) {
         total++;
-        if (keep.has(n) && storable(n, l)) wired++;
+        if (keep.has(n) && storable(n, p, l)) wired++;
         else if (keep.has(n) || storedIds.has(l.node)) outside++;
       }
     }
@@ -384,10 +402,12 @@ function buildView(c: Candidate, a: Snapshot, b: Snapshot, events: readonly Chan
   return { view, bytes: jsonBytes(view) };
 }
 
-/** One node as a view shows it. `storable` says which of its saved links are stored. */
-function viewNode(n: GraphNode, rank: number, usable: (id: string) => boolean, storable: (l: { node: string; pinId: string }) => boolean, dup: Set<string>): ViewNode {
+type Storable = (pin: GraphPin, l: { node: string; pinId: string }) => boolean;
+
+/** One node as a view shows it. `storable` says which of its pins' saved links are stored. */
+function viewNode(n: GraphNode, rank: number, usable: (id: string) => boolean, uniquePinId: PinIdOf, storable: Storable, dup: Set<string>): ViewNode {
   const c = new Cutter();
-  const pins: ViewPin[] = n.pins.map(p => viewPin(p, storable));
+  const pins: ViewPin[] = n.pins.map(p => viewPin(p, uniquePinId(n, p), l => storable(p, l)));
   const display = nodeDisplay(n, c);
   const out: ViewNode = {
     ...(usable(n.id) && { id: n.id }),
@@ -410,14 +430,16 @@ function viewNode(n: GraphNode, rank: number, usable: (id: string) => boolean, s
   return out;
 }
 
-function viewPin(p: GraphPin, storable: (l: { node: string; pinId: string }) => boolean): ViewPin {
+function viewPin(p: GraphPin, id: string | undefined, storable: (l: { node: string; pinId: string }) => boolean): ViewPin {
   const c = new Cutter();
   const saved = p.linkedPins ?? [];
   const links = saved.filter(storable).map(l => ({ node: l.node, pin: l.pinId }));
   const pinType = pinTypeOf(p.pinType, c);
+  const name = c.text(p.name, VIEW_TEXT.name);
   const out: ViewPin = {
-    ...(p.id !== undefined && GUID_FORM.test(p.id) && { id: p.id }),
-    name: c.text(p.name, VIEW_TEXT.name),
+    ...(id !== undefined && { id }),
+    name,
+    ...(name !== p.name && { nameCut: true as const }),
     ...(p.friendlyName && { friendlyName: c.text(p.friendlyName, VIEW_TEXT.name) }),
     direction: p.direction,
     ...(pinType && { pinType }),

@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { diffEvents } from "../src/diff.ts";
 import { diffFiles } from "../src/files.ts";
-import { uassetHandler } from "../src/handler.ts";
+import { createUassetHandler, uassetHandler } from "../src/handler.ts";
 import { buildGraphViews, cutText, GRAPH_VIEW_CAPS, VIEW_TEXT, type GraphView, type GraphViewCaps, type GraphViewSection } from "../src/graph-views.ts";
 import type { HandlerOutput } from "@lorehub/core";
 import type { Graph, GraphNode, GraphPin, Snapshot } from "../src/snapshot.ts";
@@ -351,4 +351,44 @@ test("1,500 changed nodes of 2,000: the first 1,000 targets in event order are s
     assert.deepEqual(ids(s), order.slice(0, 1000));
     assert.deepEqual(s.nodes.map(n => n.rank), Array.from({ length: 1000 }, (_, i) => i));
   }
+});
+
+// ── review F113, F114, F116 ─────────────────────────────────────────────────
+
+test("F114: a PinId shared by two pins of a node identifies neither; links through them are outside, never guessed", () => {
+  const a = chain(), b = chain();
+  b.blueprint!.graphs[0]!.nodes[0]!.comment = "changed";
+  for (const s of [a, b]) {
+    const middle = s.blueprint!.graphs[0]!.nodes[1]!;
+    middle.pins.push({ ...pin(middle.id, "extra", "in"), id: middle.pins[0]!.id }); // the same PinId as "execute"
+  }
+  const v = views(a, b)!.views[0]!;
+  for (const side of [v.before!, v.after!]) {
+    const middle = side.nodes.find(n => n.id === G(2))!;
+    assert.deepEqual(middle.pins.filter(p => p.name === "execute" || p.name === "extra").map(p => p.id), [undefined, undefined]);
+    assert.deepEqual(middle.pins.find(p => p.name === "execute")!.links, [], "no link from a pin without an identity");
+    const then = side.nodes.find(n => n.id === G(1))!.pins.find(p => p.name === "then")!;
+    assert.deepEqual([then.links, then.outside], [[], 1], "no link to it either");
+    assert.deepEqual(side.coverage.links, { total: 2, stored: 1, outside: 1 });
+  }
+});
+
+test("F113: a cut pin name is marked nameCut; other cut text marks only cut", () => {
+  const a = chain(), b = chain();
+  const begin = b.blueprint!.graphs[0]!.nodes[0]!;
+  begin.comment = "changed";
+  begin.pins.push({ ...pin(begin.id, "long", "in"), name: "N".repeat(300) }, { ...pin(begin.id, "dflt", "in"), defaultValue: "d".repeat(2000) });
+  const n = views(a, b)!.views[0]!.after!.nodes.find(x => x.id === G(1))!;
+  const long = n.pins.find(p => p.name.startsWith("NNN"))!, dflt = n.pins.find(p => p.name === "dflt")!;
+  assert.deepEqual([long.nameCut, long.cut, long.name.length], [true, true, VIEW_TEXT.name]);
+  assert.deepEqual([dflt.nameCut, dflt.cut], [undefined, true]);
+});
+
+sampleTest("F116: with graph views off the handler builds none, and its result is the same", "BP_Exp-ChangeCall", (before, after) => {
+  const off = createUassetHandler({ graphViews: false }).diff(readFileSync(before), readFileSync(after), before) as HandlerOutput;
+  const on = handle(before, after);
+  assert.equal("graphViews" in off, false);
+  assert.ok(on.graphViews);
+  assert.equal(JSON.stringify(off.result), JSON.stringify(on.result));
+  assert.deepEqual([off.status, off.summary, off.warnings], [on.status, on.summary, on.warnings]);
 });

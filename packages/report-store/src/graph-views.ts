@@ -58,7 +58,8 @@ export interface StoredNodeDisplay {
   FontSize?: number;
 }
 export interface StoredViewPin {
-  id?: string; name: string; friendlyName?: string; direction: "in" | "out"; pinType?: StoredPinType; defaultValue: string;
+  /** Unique among its node's pins (F114). */
+  id?: string; name: string; nameCut?: true; friendlyName?: string; direction: "in" | "out"; pinType?: StoredPinType; defaultValue: string;
   flags?: { hidden: boolean; notConnectable: boolean; advanced: boolean; orphaned: boolean };
   links: { node: string; pin: string }[]; outside?: number; cut?: true;
 }
@@ -121,7 +122,7 @@ const DISPLAY = obj({
   FontSize: opt({ t: "int", min: -10_000, max: 10_000 }),
 });
 const PIN = obj({
-  id: opt(GUID), name: req(str(VIEW_TEXT.name)), friendlyName: opt(str(VIEW_TEXT.name)), direction: req({ t: "enum", values: ["in", "out"] }),
+  id: opt(GUID), name: req(str(VIEW_TEXT.name)), nameCut: opt(TRUE), friendlyName: opt(str(VIEW_TEXT.name)), direction: req({ t: "enum", values: ["in", "out"] }),
   pinType: opt(obj({ ...typeBase, container: req({ t: "int", min: 0, max: 3 }), isReference: req(BOOL), isConst: req(BOOL), value: opt(obj(typeBase)) })),
   defaultValue: req(str(VIEW_TEXT.defaultValue)),
   flags: opt(obj({ hidden: req(BOOL), notConnectable: req(BOOL), advanced: req(BOOL), orphaned: req(BOOL) })),
@@ -216,14 +217,23 @@ function checkSide(side: StoredSideView, where: string, maxNodes: number, view: 
     if (n.rank <= lastRank) bad(`${where}.nodes[${i}]`, "nodes are not in rank order");
     lastRank = n.rank;
     if (n.id !== undefined && n.ambiguousId) bad(`${where}.nodes[${i}]`, "an ambiguous node has no id");
+    // A PinId names exactly one pin of its node, so both ends of a stored link are unambiguous (F114).
+    const ids = new Set<string>();
+    n.pins.forEach((p, j) => {
+      if (p.nameCut && !(p.cut && p.name.endsWith("…"))) bad(`${where}.nodes[${i}].pins[${j}]`, "a cut name must be marked cut and end with …");
+      if (p.id === undefined) return;
+      if (ids.has(p.id)) bad(`${where}.nodes[${i}].pins[${j}]`, "duplicate pin id in a node");
+      ids.add(p.id);
+    });
     if (n.id !== undefined) {
       if (pinIds.has(n.id)) bad(`${where}.nodes[${i}]`, "duplicate node id");
-      pinIds.set(n.id, new Set(n.pins.flatMap(p => (p.id !== undefined ? [p.id] : []))));
+      pinIds.set(n.id, ids);
     }
   });
   let wires = 0;
   side.nodes.forEach((n, i) => n.pins.forEach((p, j) => {
     if (p.links.length && n.id === undefined) bad(`${where}.nodes[${i}].pins[${j}]`, "a link from a node without an id");
+    if (p.links.length && p.id === undefined) bad(`${where}.nodes[${i}].pins[${j}]`, "a link from a pin without an id");
     for (const l of p.links) if (!pinIds.get(l.node)?.has(l.pin)) bad(`${where}.nodes[${i}].pins[${j}]`, "a link to a node or pin not stored on this side");
     if (p.direction === "out") wires += p.links.length;
   }));

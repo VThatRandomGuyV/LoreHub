@@ -19,6 +19,7 @@ import * as store from "@lorehub/report-store";
 import { serverKey } from "@lorehub/lore-client/server-url";
 import { attachGraphViews, viewBudget } from "../src/report/graph-section.ts";
 import { storedCommitReport } from "../src/report/sanitize.ts";
+import { HANDLERS, reportHandlers } from "../src/report/handlers.ts";
 import { boundedViewHandlers, workerReportText } from "../src/report/worker-views.ts";
 import { produceEnvelope, type ProduceOptions, type ProduceRequest } from "../src/report/produce.ts";
 import { blueprint, viewOutput } from "./fixtures/graph-fixture.ts";
@@ -255,4 +256,37 @@ test("producer: forbidden content in semantic data still fails forbidden_content
   const production = await produceEnvelope(request(t), options("views-leak"));
   assert.equal(production.ok, false);
   assert.equal(!production.ok && production.message, "the report contains a server URL or a local directory; nothing was published");
+});
+
+// ── review F114, F115, F116 ─────────────────────────────────────────────────
+
+test("F115: the worker's bound is one prefix of the report: after a view that doesn't fit, a later smaller one is left out too", async () => {
+  const outputs = [viewOutput({ graphs: 1, nodes: 3, file: 0 }), viewOutput({ graphs: 1, nodes: 60, file: 1 }), viewOutput({ graphs: 1, nodes: 3, file: 2 })];
+  const size = (o: HandlerOutput) => Buffer.byteLength(JSON.stringify((o.graphViews as { views: unknown[] }).views[0])) + 1;
+  const budget = size(outputs[0]!) + size(outputs[2]!) + 10; // room for both small views, not the large one
+  assert.ok(size(outputs[1]!) > budget - size(outputs[0]!));
+  const handler: FileHandler = { id: "uasset-diff", accepts: () => true, diff: (_a, b) => structuredClone(outputs[Number(new TextDecoder().decode(b))]!) };
+  const [bounded] = boundedViewHandlers([handler], true, budget);
+  const sections: StoredGraphViewSection[] = [];
+  for (const i of [0, 1, 2]) sections.push((await bounded!.diff(new Uint8Array(), new TextEncoder().encode(String(i)), "x")).graphViews as StoredGraphViewSection);
+  assert.deepEqual(sections.map(s => s.views.length), [1, 0, 0]);
+  assert.deepEqual(sections.map(s => s.omitted), [[], [{ reason: "report_budget", count: 1 }], [{ reason: "report_budget", count: 1 }]]);
+});
+
+test("F114: differ output with a PinId shared by two pins validates in the store, with that link outside", () => {
+  const a = blueprint({ graphs: 1, nodes: 3, changed: false }), b = blueprint({ graphs: 1, nodes: 3, changed: true });
+  for (const s of [a, b]) {
+    const middle = s.blueprint!.graphs[0]!.nodes[1]!;
+    middle.pins[2]!.id = middle.pins[0]!.id; // "Value" now shares "execute"'s PinId
+  }
+  const section = differ.buildGraphViews(a, b, differ.compareSnapshots(a, b, false).changes)!;
+  assert.deepEqual(validateGraphViewSection(section), { ok: true });
+  assert.deepEqual(section.views[0]!.after!.coverage.links, { total: 2, stored: 1, outside: 1 });
+});
+
+test("F116: the worker's handlers without views have the same ids and build none", () => {
+  assert.equal(reportHandlers(true), HANDLERS);
+  const off = reportHandlers(false);
+  assert.deepEqual(off.map(h => h.id), HANDLERS.map(h => h.id));
+  assert.notEqual(off[0], HANDLERS[0]);
 });

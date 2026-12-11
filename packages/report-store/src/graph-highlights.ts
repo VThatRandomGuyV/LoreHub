@@ -72,14 +72,19 @@ class SideIndex {
     this.side = side;
     side.nodes.forEach((n, i) => { if (n.id !== undefined) this.nodes.set(n.id, i); });
   }
-  /** The pin of `node` with this name and direction: its index, "ambiguous", or undefined when none. */
+  /**
+   * The pin of `node` with this name and direction: its index, "ambiguous", or undefined when none.
+   * Only the name's own cut counts (F113): a pin whose default or type text was cut still has its
+   * full name. A pin whose name was cut may be the one named, so any such pin that could match
+   * makes the answer ambiguous, as do two pins with the name.
+   */
   pin(node: number, direction: "in" | "out", name: string): number | "ambiguous" | undefined {
     const pins = this.side.nodes[node]!.pins;
     let found: number | undefined;
     let count = 0, maybeCut = false;
     pins.forEach((p, i) => {
       if (p.direction !== direction) return;
-      if (p.cut) { if (name.length >= VIEW_TEXT.name) maybeCut = true; return; }
+      if (p.nameCut) { if (name.length >= VIEW_TEXT.name && name.startsWith(p.name.slice(0, -1))) maybeCut = true; return; }
       if (p.name === name) { found = i; count++; }
     });
     if (count > 1 || maybeCut) return "ambiguous";

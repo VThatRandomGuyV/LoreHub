@@ -3,9 +3,10 @@
  * section 5.4, step 1). Views are optional: nothing here can make a report that would be valid
  * without them fail.
  *
- * - While files are compared, at most `viewBudget` bytes of candidate views are kept: a file's
- *   views that would go past it are dropped at once and counted `report_budget` (the handler
- *   already caps one file at `viewBudget`), so about twice the budget is held at most.
+ * - While files are compared, at most `viewBudget` bytes of candidate views are kept, as one prefix
+ *   in report order: the first view that would go past it and every later one are dropped at once
+ *   and counted `report_budget` (the handler already caps one file at `viewBudget`), so about twice
+ *   the budget is held at most.
  * - At the end the views are trimmed to max(0, min(viewBudget, M − S_w − reserve)), S_w being the
  *   report's size without them, in report order and stopping at the first that doesn't fit.
  * - If the report text would still be larger than M, every view is left out; only a report too
@@ -34,10 +35,14 @@ const sectionOf = (output: HandlerOutput | undefined) =>
 
 /**
  * The handlers with their candidate views bounded as they come. `enabled` false (a runner's
- * `graphViews: false`): every candidate is dropped.
+ * `graphViews: false`): every candidate is dropped (the worker also uses handlers that build none).
+ * The bound is one prefix of the whole report (F115): core calls handlers one file at a time in
+ * report order, and once a view doesn't fit, it and every later view, in this file or a later
+ * one, are left out (`report_budget`), even a smaller one that would still fit.
  */
 export function boundedViewHandlers(handlers: FileHandler[], enabled: boolean, viewBudget: number = GRAPH_VIEW_LIMITS.viewBudget): FileHandler[] {
   let held = 0;
+  let stopped = false;
   return handlers.map(h => ({
     id: h.id,
     accepts: path => h.accepts(path),
@@ -52,8 +57,9 @@ export function boundedViewHandlers(handlers: FileHandler[], enabled: boolean, v
       const views = section.views as unknown[];
       let keep = 0;
       for (const v of views) {
+        if (stopped) break;
         const size = bytesOf(v) + 1;
-        if (held + size > viewBudget) break;
+        if (held + size > viewBudget) { stopped = true; break; }
         held += size;
         keep++;
       }
