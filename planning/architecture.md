@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 changes requested.
+Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 recommended for owner merge.
+
+## PR #43 — Stage 2 re-review (2026-12-10)
+
+Revised #43 head 2cebf6b preserves optional graph sections, semantic E0, generation-bound authorization, shared admission, publication and package boundaries. F113 nameCut distinguishes name truncation; F114 pin identity unique within each node and both wire endpoints required; F115 report-wide prefix latch across sequential sorted file processing; F116 graphViews:false selects a handler that bypasses view construction. No new architecture or transport. Recommend owner merge, not deployment.
 
 ## PR #43 — Stage 2 review (2026-12-10)
 

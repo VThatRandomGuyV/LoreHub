@@ -1,5 +1,9 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 changes requested.
+Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 recommended for owner merge.
+
+## PR #43 — Stage 2 re-review (2026-12-10)
+
+PR #43 revised head 2cebf6b: recommend owner merge Stage 2; F113–F116 resolved at source and regression-test level. No new blockers or test rounds requested. Main e440025 unchanged; Stage 3 still requires separate owner assignment after merge. No deployment, report regeneration or plugin installation. Historical current-state references below superseded.
 
 ## PR #43 — Stage 2 review (2026-12-10)
 

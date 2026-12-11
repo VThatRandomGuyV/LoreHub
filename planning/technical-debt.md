@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 changes requested.
+Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 recommended for owner merge.
+
+## PR #43 — Stage 2 re-review (2026-12-10)
+
+F113–F116 resolved in 2cebf6b; no additional blocker identified. F113 exact-name versus cut-name ambiguity, F114 both endpoints unique in node, F115 global prefix, F116 bypass graph construction. Residual debt unchanged: partial D5 oracle, offline-only performance evidence, Stage 3 renderer/font/license and bounded rendering checks, standalone runner forbidden-list mismatch, existing operational gates. No additional routine testing requested.
 
 ## PR #43 — Stage 2 review (2026-12-10)
 
