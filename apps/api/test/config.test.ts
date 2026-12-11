@@ -119,8 +119,12 @@ test("the report store is resolved against the file's directory, and report limi
   assert.equal(config.reportsDir, join(base, "reports"));
   assert.deepEqual(config.reportLimits, limits);
   assert.deepEqual(parseConfig({ ...minimal, reportLimits: REPORT_LIMITS }, base).reportLimits, REPORT_LIMITS);
-  const approved = { maxStoredBytes: 16 * 2 ** 20, maxResponseBytes: 4 * 2 ** 20, maxEventsPerFile: 1000, maxDisplayChars: 2000, maxQueuedReads: 4, cacheBytes: 32 * 2 ** 20 };
+  const approved = {
+    maxStoredBytes: 16 * 2 ** 20, maxResponseBytes: 4 * 2 ** 20, maxEventsPerFile: 1000, maxDisplayChars: 2000, maxQueuedReads: 4, cacheBytes: 32 * 2 ** 20,
+    graphCacheBytes: 32 * 2 ** 20, // blueprint-graph-visualization.md, section 5.5
+  };
   assert.deepEqual(REPORT_LIMITS, approved, "the approved provisional limits (design, section 8)");
+  assert.throws(() => parseConfig({ ...minimal, reportLimits: { graphCacheBytes: 32 * 2 ** 20 + 1 } }, base), /graphCacheBytes/, "the graph cache can't be raised either");
 });
 
 test("the example configuration is valid", () => {
