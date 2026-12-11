@@ -1,6 +1,10 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-11 (local).
 
+## PR #44 — Stage 3 re-review (2026-12-11)
+
+Reviewer recommends accepting the corrective vendor patch 4 (uniform whole-unit offset, no individual snap in read-only mode; editor mode unchanged). F117–F120 resolved. Earlier recommended choices remain pending owner acceptance, including additive event target, state-machine list, fonts, CSP, read-only design, synthetic names, debug attributes, scripts/notices and parsernostrum metadata discrepancy. R=400 unchanged; reviewer recommends 300, owner may accept measured tradeoff. If R changes, align cap-specific smoke checks and docs. No new owner decision inferred. No repeat full suite required under D028/D030.
+
 ## PR #44 — Stage 3 review (2026-12-11)
 
 PR #44 recommendations (not owner approval): accept additive server event target (no stored schema or differ change), state-machine list fallback, system fonts instead of unverified Roboto, CSSOM CSP patch, read-only input whitelist/inert, synthetic object names, data attributes, dev-only smoke and notices. Recommend R=300 (all reported medians <=1.3s; 400 once 2.02s), owner may choose 400 with documented tradeoff. Parsernostrum shipped MIT versus ISC metadata noted, not independently verified. D5 partial oracle retained, no new plugin installation or broader verification requested. F117/F118 corrections before merge.
