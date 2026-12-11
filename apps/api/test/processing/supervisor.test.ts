@@ -78,11 +78,16 @@ test("A36.1 and A36.2: the runner child gets only the allow-list (no NODE_OPTION
   const { h, config } = await supervised(t, { mode: "inspect" }, { parentEnv });
   const inspectPath = join(config, "..", "inspect.json");
   await until(() => existsSync(inspectPath), "the child to report what it inherited");
-  const seen = JSON.parse(readFileSync(inspectPath, "utf8")) as { argv: string[]; execArgv: string[]; env: Record<string, string>; handshake: { api: string; token: string } };
+  const seen = JSON.parse(readFileSync(inspectPath, "utf8")) as { argv: string[]; execArgv: string[]; env: Record<string, string>; handshake: { api: string; token: string; forbidden?: string[] } };
   const token = readFileSync(join(h.dataDir, SUPERVISED_TOKEN_FILE), "utf8").trim();
 
   assert.equal(seen.handshake.token, token, "the token arrives on stdin");
   assert.equal(seen.handshake.api, h.api.runnerUrl);
+  // Graph views: the API's own forbidden strings (its directories, server URLs), so the runner's producer withholds
+  // a view the publisher would refuse (design 5.4). On stdin like the token, never in argv or the environment.
+  assert.deepEqual(seen.handshake.forbidden, [...h.api.processing!.forbiddenStrings]);
+  assert.ok(seen.handshake.forbidden!.includes(h.dataDir.replace(/[\\/]+$/, "")), "the data directory is in the list");
+  for (const text of [...seen.argv, ...seen.execArgv, ...Object.values(seen.env)]) assert.ok(!text.includes(h.dataDir), "the list is not in argv or the environment");
   for (const text of [...seen.argv, ...seen.execArgv, ...Object.values(seen.env)]) assert.ok(!text.includes(token), "never in argv or the environment");
   assert.deepEqual(seen.argv.slice(2), ["--supervised"]);
 

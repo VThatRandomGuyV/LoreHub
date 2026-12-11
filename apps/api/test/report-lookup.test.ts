@@ -49,7 +49,8 @@ describe("criterion 14: missing and available", () => {
   test("the listing of other versions is bounded", async t => {
     const { lookup, store } = setup(t);
     const dir = store.ensureDir(keyDirSegments(KEY));
-    for (let v = 3; v < 3 + MAX_VERSION_ENTRIES + 50; v++) writeFileSync(join(dir, `${v}.json`), "");
+    const first = Number(PROCESSOR_VERSION) + 1; // other versions than this one
+    for (let v = first; v < first + MAX_VERSION_ENTRIES + 50; v++) writeFileSync(join(dir, `${v}.json`), "");
     const found = await lookup();
     assert.equal(found.state === "missing" && found.otherProcessorVersions.length, MAX_OTHER_VERSIONS);
   });

@@ -213,14 +213,23 @@ export interface CollaboratorChange { repositoryId: string; collaborator: Collab
 /** The request header every state-changing browser request must carry, with the value "1". */
 export type MutationHeader = "x-lorehub-request";
 
-export interface ApiError { error: { code: ErrorCode; message: string } }
+export interface ApiError {
+  error: {
+    code: ErrorCode;
+    message: string;
+    /** graph_view_missing: GraphViewMissingReason; report_invalid: InvalidReason; too_large: "too_large_to_show". */
+    reason?: string;
+  };
+}
 
 export type ErrorCode =
   | "bad_request" | "unauthenticated" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
   | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
   | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error"
   | "forbidden_origin" | "principal_not_found" | "ambiguous_email" | "grant_not_found" | "owner_change_admin_only"
-  | "forbidden" | "invalid_name" | "name_taken" | "provisioning_pending" | "quota_exceeded";
+  | "forbidden" | "invalid_name" | "name_taken" | "provisioning_pending" | "quota_exceeded"
+  /** Graph routes (docs/report-api.md, "Graph views"). */
+  | "report_missing" | "report_invalid" | "report_replaced" | "graph_view_missing";
 
 /** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";
@@ -384,6 +393,162 @@ export interface SemanticDiff {
   graphIds: string[];
   /** Whether both sides are byte-identical, when the handler said so. */
   identical: boolean | null;
+  /**
+   * Blueprint graph views stored for this file (processor version 3 on). Absent: none were stored
+   * (an older report, another handler, or views left out); that never means "no changes".
+   * `invalid`: the stored views failed validation, so none is served; the semantic result above
+   * is unaffected. Counts are stored views by eligibility, and graphs without a stored view.
+   */
+  graphViews?: { state: "stored"; semantic: number; layout: number; omitted: number } | { state: "invalid" };
+}
+
+// ---------------------------------------------------------------- graph views
+// docs/design/blueprint-graph-visualization.md, sections 5.5–5.8; docs/report-api.md, "Graph views".
+
+/** Why a graph route has no view to answer with (404 graph_view_missing, `reason`). */
+export type GraphViewMissingReason =
+  | "no_such_entry" | "not_eligible" | "malformed_output" | "no_views_in_report" | "not_stored" | "graph_views_invalid";
+
+export type GraphKind = "event_graph" | "function" | "macro" | "delegate" | "state_machine" | "state" | "transition" | "conduit" | "subgraph";
+export type GraphOmitReason = "ambiguous_identity" | "no_identity" | "max_views" | "file_budget" | "report_budget" | "invalid_view" | "withheld";
+
+export interface GraphCoverage {
+  /** full: every node of this side is stored; focused: a priority-ordered prefix (docs: "Focused views"). */
+  mode: "full" | "focused";
+  nodes: { total: number; stored: number };
+  /** Nodes the stored events target. */
+  changed: { total: number; stored: number };
+  /** Nodes with only a position or size change. */
+  layout: { total: number; stored: number };
+  /** Wires on this side; `outside`: not stored, with one end stored. */
+  links: { total: number; stored: number; outside: number };
+}
+
+/** Header of one stored view, the same in the index and in a view. Names are repository content. */
+export interface GraphHeader {
+  /** The graph GUID: never cut. */
+  id: string;
+  name: string;
+  label: string | null;
+  kind: GraphKind;
+  parent: { graph: string; node: string } | null;
+  /** False when a side's node list was not fully decoded: unmatched nodes are unknown, not added or removed. */
+  complete: boolean;
+  eligibility: "semantic" | "layout";
+}
+
+export interface GraphIndexEntry extends GraphHeader {
+  /** Stored events of this graph. */
+  eventCount: number;
+  /** Stored nodes with only a position (moved) or size (resized) change. */
+  layout: { moved: number; resized: number };
+  coverage: { before: GraphCoverage | null; after: GraphCoverage | null };
+}
+
+/** Fields every graph answer carries, to check against the summary it came from. */
+export interface GraphAnswerIdentity {
+  repositoryId: string;
+  revision: string;
+  /** The report's generation; a route asked for another one answers 409 report_replaced. */
+  generation: string;
+  processorVersion: string;
+  /** The file entry's index in the report (paths are not unique). */
+  entry: number;
+  path: string;
+}
+
+/** `GET /api/repos/{server}/{repo}/revisions/{rev}/report/graphs?generation=&entry=` */
+export interface GraphIndex extends GraphAnswerIdentity {
+  /** Eligible graphs with a usable identity, stored or omitted. */
+  eligible: { semantic: number; layout: number };
+  /** At most 64. */
+  views: GraphIndexEntry[];
+  omitted: { reason: GraphOmitReason; count: number }[];
+}
+
+export interface GraphPinView {
+  /** PinId: meaningful within this side only. */
+  id?: string;
+  name: string;
+  friendlyName?: string;
+  direction: "in" | "out";
+  pinType?: { category: string; subCategory: string; subCategoryObject: string; container: number; isReference: boolean; isConst: boolean; value?: { category: string; subCategory: string; subCategoryObject: string } };
+  defaultValue: string;
+  flags?: { hidden: boolean; notConnectable: boolean; advanced: boolean; orphaned: boolean };
+  /** Stored links of this side: the linked node's GUID and pin's PinId. */
+  links: { node: string; pin: string }[];
+  /** Links not stored here (their other end is outside this view). */
+  outside?: number;
+  /** A string here was cut to its bound (the name then identifies nothing). */
+  cut?: true;
+}
+
+export interface GraphNodeView {
+  id?: string;
+  ambiguousId?: true;
+  object: string;
+  class: string;
+  classPath?: string;
+  title: string;
+  pos: [number, number];
+  size?: [number, number];
+  comment: string;
+  enabled: boolean;
+  advancedPinDisplay?: "NoPins" | "Shown" | "Hidden";
+  commentBubbleVisible?: boolean;
+  rank: number;
+  /** Allow-listed node settings. Repository content. */
+  display?: GraphNodeDisplay;
+  pins: GraphPinView[];
+  cut?: true;
+}
+
+export interface GraphMemberReference { MemberParent?: string; MemberName?: string; MemberGuid?: string; bSelfContext?: boolean }
+export interface GraphNodeDisplay {
+  EventReference?: GraphMemberReference; FunctionReference?: GraphMemberReference; VariableReference?: GraphMemberReference; DelegateReference?: GraphMemberReference;
+  CustomFunctionName?: string; DelegatePropertyName?: string; ComponentPropertyName?: string; OperationName?: string;
+  StructType?: string; TargetType?: string; InputAction?: string;
+  bIsPureFunc?: boolean; bDefaultsToPureFunc?: boolean; bOverrideFunction?: boolean;
+  MacroGraphReference?: { MacroGraph?: string; GraphBlueprint?: string; GraphGuid?: string };
+  CommentColor?: { R: number; G: number; B: number; A: number };
+  FontSize?: number;
+}
+
+export interface GraphSideView { coverage: GraphCoverage; nodes: GraphNodeView[] }
+
+export type GraphNodeMark = "added" | "removed" | "modified" | "rewired" | "moved" | "resized";
+/** A rewired link: the new wire `added` on the after side, the old one `removed` on the before side. */
+export type GraphWireMark = "added" | "removed";
+/** [node GUID, mark]; [from node index, from pin index, to node index, to pin index, mark] into this side's `nodes`. */
+export interface GraphSideMarks { nodes: [string, GraphNodeMark][]; wires: [number, number, number, number, GraphWireMark][] }
+
+export type GraphEventLocated = "located" | "partial" | "not_stored" | "graph_level" | "ambiguous";
+export interface GraphEvent {
+  /** The event's index in the file's stored events. */
+  index: number;
+  /** Display text, may be cut. */
+  op: string;
+  kind: string;
+  name: string;
+  text: string;
+  located: GraphEventLocated;
+}
+
+/** `GET /api/repos/{server}/{repo}/revisions/{rev}/report/graphs/{graphId}?generation=&entry=` */
+export interface GraphViewAnswer extends GraphAnswerIdentity {
+  graph: GraphHeader & { layout: { moved: string[]; resized: string[] } };
+  /** Null on a side without the graph. */
+  before: GraphSideView | null;
+  after: GraphSideView | null;
+  marks: { before: GraphSideMarks; after: GraphSideMarks };
+  /** This graph's events in stored order, while they fit the response limits. */
+  events: GraphEvent[];
+  eventsInGraph: number;
+  eventsShown: number;
+  /** Changes the handler found but did not store (its own per-file limit). */
+  eventsNotStored: number;
+  /** Some events or display text were left out to keep to the response limits. */
+  limited: boolean;
 }
 
 export interface SemanticEvent {

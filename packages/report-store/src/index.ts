@@ -7,7 +7,7 @@
  * Node filesystem only: no Lore SDK, no parser.
  */
 export {
-  PROCESSOR_VERSION, STORED_REPORT_SCHEMA, MAX_STORED_BYTES, PATTERNS, LOCKS_DIR, WORK_DIR,
+  PROCESSOR_VERSION, COMPATIBLE_PROCESSOR_VERSIONS, STORED_REPORT_SCHEMA, MAX_STORED_BYTES, PATTERNS, LOCKS_DIR, WORK_DIR,
   InvalidKeyError, isReportKey, isGeneration, checkKey, checkGeneration, keyDirSegments, reportFileName, lockFileName,
 } from "./key.ts";
 export type { ReportKey } from "./key.ts";
@@ -24,3 +24,13 @@ export {
   isRepositoryPath, validateStoredReport, validateCommitReport,
 } from "./envelope.ts";
 export type { StoredReport, ReportLimits, InvalidReason, Validation, ValidationOptions, SemanticResult } from "./envelope.ts";
+export {
+  GRAPH_VIEW_LIMITS, GRAPH_SECTION_VERSION, GRAPH_KINDS, OMIT_REASONS, VIEW_TEXT, MAX_COORDINATE, GUID_FORM,
+  validateGraphView, validateGraphViewSection, rebuildGraphView, rebuildSectionMeta, omissionRecords, mayCarryGraphViews,
+} from "./graph-views.ts";
+export type {
+  GraphOmitReason, GraphValidation, StoredGraphView, StoredGraphViewSection, StoredSideView, StoredViewNode, StoredViewPin, StoredCoverage,
+  StoredNodeDisplay, StoredMemberReference, StoredPinType,
+} from "./graph-views.ts";
+export { graphHighlights, graphEventCounts, eventGraphOf } from "./graph-highlights.ts";
+export type { GraphHighlights, Located, NodeMark, WireMark, SideMarks } from "./graph-highlights.ts";

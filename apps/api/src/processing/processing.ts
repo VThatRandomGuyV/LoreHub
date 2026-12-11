@@ -264,6 +264,15 @@ export class Processing {
   }
 
   /**
+   * The strings the publisher refuses in a result (section 10.1): this API's server URLs and its
+   * own directories. A supervised runner gets them in its handshake, so that its producer withholds
+   * an optional graph view the publisher would refuse instead of the whole result being refused.
+   */
+  get forbiddenStrings(): readonly string[] {
+    return this.#forbidden;
+  }
+
+  /**
    * The start-up sequence of section 10.3. The data directory must already be locked by this
    * process (LoreBrowser's DataDirLock). Throws StartupRefusedError (or the underlying error);
    * then nothing is listening and the caller releases the data directory.

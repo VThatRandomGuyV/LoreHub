@@ -13,7 +13,8 @@ import { Access } from "../src/access.ts";
 import type { AuthConfig } from "../src/config.ts";
 import type { RepositoryBrowser } from "../src/server.ts";
 import { AUDIENCE, TEAM_DOMAIN, testIssuer, type TestIssuer } from "./access-fixtures.ts";
-import { ID, OTHER_ID, PORT, REV, SERVERS, envelope, setup } from "./report-fixtures.ts";
+import { ID, KEY, OTHER_ID, PORT, REV, SERVERS, envelope, gen, setup } from "./report-fixtures.ts";
+import { GRAPH, chainView, pinEvent, section, viewFile } from "./graph-fixtures.ts";
 
 const SERVER = serverKey(SERVERS[0]!.url);
 const GAME = { server: SERVER, repositoryId: ID, repositoryName: "game" };
@@ -188,6 +189,55 @@ test("community repositories: readable by any signed-in principal only when enab
   assert.equal((await on.get(`/api/repos/local/secret/blob/${REV}?path=a.txt`, on.bob)).statusCode, 200);
   assert.equal((await on.get("/api/repos/local/game", on.bob)).statusCode, 404, "only the marked repository");
   assert.equal((await on.get("/api/repos/local/secret")).statusCode, 401, "no anonymous community access");
+});
+
+/** Graph routes of `repo` (D7(a): the report's readers, community readers included). */
+const graphRoutes = (repo: string) => [
+  `/api/repos/local/${repo}/revisions/${REV}/report/graphs?generation=${gen(1)}&entry=0`,
+  `/api/repos/local/${repo}/revisions/${REV}/report/graphs/${GRAPH}?generation=${gen(1)}&entry=0`,
+];
+/** A report with one graph view for each repository. */
+function publishGraphs(w: { publish(stored: unknown, key?: typeof KEY): unknown }) {
+  const files = [viewFile("Content/BP.uasset", [pinEvent(1)], section([chainView(GRAPH, 2)]))];
+  for (const repositoryId of [ID, OTHER_ID]) {
+    const key = { ...KEY, repositoryId };
+    w.publish(envelope(files, { key }), key);
+  }
+}
+
+test("graph routes are authorized exactly like the report route: grants, community on and off, no token, development mode", async t => {
+  const w = await world(t);
+  w.store.grantRepository(ALICE, GAME);
+  w.store.grantRepository(BOB, { ...SECRET, repositoryId: "e".repeat(32), repositoryName: "unrelated" }); // bob sees the server only
+  publishGraphs(w);
+  const missing = (await w.get("/api/repos/local/no-such-repo", w.alice)).json();
+  for (const url of graphRoutes("game")) {
+    assert.equal((await w.get(url, w.alice)).statusCode, 200, url);
+    assert.equal((await w.get(url)).statusCode, 401, `${url}: no token`);
+    const other = await w.get(url, w.bob);
+    assert.deepEqual([other.statusCode, other.json()], [404, missing], `${url}: like a missing repository`);
+  }
+  for (const url of graphRoutes("secret")) assert.deepEqual((await w.get(url, w.alice)).json(), missing, url);
+  // Revocation applies to the next request, cached answer or not.
+  w.store.revokeRepository(ALICE, GAME);
+  for (const url of graphRoutes("game")) assert.equal((await w.get(url, w.alice)).statusCode, 404, url);
+
+  const off = await world(t);
+  off.store.setCommunityRepository(SECRET, true);
+  publishGraphs(off);
+  for (const url of graphRoutes("secret")) assert.equal((await off.get(url, off.bob)).statusCode, 404, `${url}: community off`);
+  const on = await world(t, { community: true });
+  on.store.setCommunityRepository(SECRET, true);
+  publishGraphs(on);
+  for (const url of graphRoutes("secret")) assert.equal((await on.get(url, on.bob)).statusCode, 200, `${url}: community on`);
+  for (const url of graphRoutes("game")) assert.equal((await on.get(url, on.bob)).statusCode, 404, `${url}: only the marked repository`);
+  assert.deepEqual(on.lore.state.reads, [], "no repository content was read: graph answers come from the stored report");
+
+  const dev = setup(t, { browser: fakeLore().browser, access: new Access({ mode: "development" }, { serverKeys: new Map([["local", SERVER]]), store: () => { throw new Error("no store"); } }) });
+  publishGraphs(dev);
+  for (const url of graphRoutes("secret")) {
+    assert.equal((await dev.app.inject({ method: "GET", url, headers: { host: `127.0.0.1:${PORT}` } })).statusCode, 200, `${url}: development mode`);
+  }
 });
 
 test("development mode needs no token and reads everything (explicitly configured only)", async t => {

@@ -108,6 +108,12 @@ export interface RunnerOptions extends Pick<ProduceOptions, "workerScript" | "wo
   now?: () => number;
   /** Observes what the runner does (tests). Synchronous; a throw is ignored. */
   onEvent?: (event: RunnerEvent) => void;
+  /**
+   * Strings that must never appear in a result, besides the runner's own (a supervising API's
+   * forbidden list, from its handshake), so that the worker's producer withholds a graph view the
+   * API's publisher would refuse. Default: none.
+   */
+  forbiddenStrings?: string[];
 }
 
 export type RunnerEvent =
@@ -489,6 +495,8 @@ export class Runner {
       maxStoredBytes: job.maxReportBytes,
       maxDownloadBytes: this.#config.limits.maxDownloadBytes,
       privateDirectories: [this.#work.root, this.#config.dir],
+      ...(this.#options.forbiddenStrings && { forbiddenStrings: this.#options.forbiddenStrings }),
+      graphViews: this.#config.graphViews,
     }, {
       ...(this.#options.loreAccessToken !== undefined && { loreAccessToken: this.#options.loreAccessToken }),
       log: line => this.#log(`runner: job ${job.jobId}: ${line}`),

@@ -14,14 +14,15 @@
  * after a replacement never gets the older report.
  */
 import { setImmediate as nextTurn } from "node:timers/promises";
-import type { InvalidReason, ReportLookup, ReportProcessing, RepositorySummary } from "@lorehub/api-types";
+import type { GraphViewMissingReason, InvalidReason, ReportLookup, ReportProcessing, RepositorySummary } from "@lorehub/api-types";
 import { BrowseError, serverKey } from "@lorehub/lore-client";
 import {
-  MAX_STORED_BYTES, PATTERNS, PROCESSOR_VERSION, ReportStore, StoreError, keyDirSegments, readBounded, validateStoredReport,
+  COMPATIBLE_PROCESSOR_VERSIONS, MAX_STORED_BYTES, PATTERNS, PROCESSOR_VERSION, ReportStore, StoreError, keyDirSegments, readBounded, validateStoredReport,
   type BoundedReadOptions, type ConditionalRead, type FileIdentity, type InvalidReason as StoreInvalidReason, type ReportKey, type StoredReport,
 } from "@lorehub/report-store";
 import type { ConfiguredServer } from "./config.ts";
 import { projectReport, type ProjectionLimits } from "./report-projection.ts";
+import { projectGraphIndex, projectGraphView, type GraphAnswer } from "./graph-projection.ts";
 
 export interface ReportLimits extends ProjectionLimits {
   /** The largest stored report that is read. */
@@ -30,6 +31,8 @@ export interface ReportLimits extends ProjectionLimits {
   maxQueuedReads: number;
   /** Bytes held by the cache of response bodies, bookkeeping included. 0: no cache. */
   cacheBytes: number;
+  /** Bytes held by the cache of graph index and graph view answers, bookkeeping included. 0: no cache. */
+  graphCacheBytes: number;
 }
 
 /** Provisional (SD-10). The configuration can lower these, not raise them. */
@@ -40,11 +43,12 @@ export const REPORT_LIMITS: Readonly<ReportLimits> = {
   maxDisplayChars: 2000,
   maxQueuedReads: 4,
   cacheBytes: 32 * 1024 * 1024,
+  graphCacheBytes: 32 * 1024 * 1024,
 };
 
 /** The smallest configurable value of each limit. */
 export const MIN_REPORT_LIMITS: Readonly<ReportLimits> = {
-  maxStoredBytes: 1024, maxResponseBytes: 4096, maxEventsPerFile: 0, maxDisplayChars: 1, maxQueuedReads: 0, cacheBytes: 0,
+  maxStoredBytes: 1024, maxResponseBytes: 4096, maxEventsPerFile: 0, maxDisplayChars: 1, maxQueuedReads: 0, cacheBytes: 0, graphCacheBytes: 0,
 };
 
 // The two lists of reasons are the same; fails to compile if they drift apart.
@@ -87,10 +91,10 @@ class ReadQueue {
 /** What one cache entry costs besides its body and key: a generous guess, so that many small entries are bounded too. */
 export const CACHE_ENTRY_OVERHEAD = 512;
 
-/** Least recently used response bodies, at most one per report key, within a byte budget. */
+/** Least recently used response bodies, at most one per cache key, within a byte budget. A body may carry a short `tag`. */
 export class ProjectionCache {
   bytes = 0;
-  private readonly entries = new Map<string, { identity: string; body: Buffer; cost: number }>();
+  private readonly entries = new Map<string, { identity: string; body: Buffer; tag: string; cost: number }>();
   private readonly maxBytes: number;
 
   constructor(maxBytes: number) {
@@ -103,6 +107,11 @@ export class ProjectionCache {
 
   /** The body made from exactly this file. An entry made from another file under the key is dropped. */
   get(key: string, identity: string): Buffer | null {
+    return this.getEntry(key, identity)?.body ?? null;
+  }
+
+  /** The body and its tag made from exactly this file. */
+  getEntry(key: string, identity: string): { body: Buffer; tag: string } | null {
     const entry = this.entries.get(key);
     if (!entry) return null;
     this.entries.delete(key);
@@ -111,18 +120,18 @@ export class ProjectionCache {
       return null;
     }
     this.entries.set(key, entry); // now the most recently used
-    return entry.body;
+    return entry;
   }
 
-  set(key: string, identity: string, body: Buffer): void {
+  set(key: string, identity: string, body: Buffer, tag = ""): void {
     this.delete(key);
-    const cost = body.length + 2 * (key.length + identity.length) + CACHE_ENTRY_OVERHEAD;
+    const cost = body.length + 2 * (key.length + identity.length + tag.length) + CACHE_ENTRY_OVERHEAD;
     if (cost > this.maxBytes) return;
     for (const oldest of this.entries.keys()) {
       if (this.bytes + cost <= this.maxBytes) break;
       this.delete(oldest);
     }
-    this.entries.set(key, { identity, body, cost });
+    this.entries.set(key, { identity, body, tag, cost });
     this.bytes += cost;
   }
 
@@ -140,8 +149,34 @@ type Found =
   | { kind: "missing" }
   | { kind: "invalid"; reason: InvalidReason; detail: string };
 
+/** A graph read: one answer with its report's generation, or why the report itself can't be used. */
+type GraphRead =
+  | { kind: "answer"; generation: string; answer: GraphAnswer }
+  | { kind: "missing" }
+  | { kind: "invalid"; reason: InvalidReason; detail: string };
+
+/** A cached graph answer: its body, and in its tag the generation, kind and reason. */
+function fromCache(entry: { body: Buffer; tag: string }): GraphRead {
+  const t = JSON.parse(entry.tag) as { generation: string; kind: GraphAnswer["kind"]; reason?: GraphViewMissingReason };
+  const answer: GraphAnswer = t.kind === "body" ? { kind: "body", body: entry.body }
+    : t.kind === "too_large" ? { kind: "too_large" } : { kind: "graph_missing", reason: t.reason! };
+  return { kind: "answer", generation: t.generation, answer };
+}
+
 /** A lookup's response: its state, and the serialized ReportLookup. */
 export interface ReportResponse { state: ReportLookup["state"]; body: Buffer }
+
+/** Which graph answer: one entry's index (`graph` null), or one of its views. */
+export interface GraphRequest { generation: string; entry: number; graph: string | null }
+
+/** A graph route's outcome. `detail` of an invalid report is for the server's log only. */
+export type GraphResponse =
+  | { kind: "body"; body: Buffer }
+  | { kind: "report_missing" }
+  | { kind: "report_invalid"; reason: InvalidReason }
+  | { kind: "report_replaced" }
+  | { kind: "graph_missing"; reason: GraphViewMissingReason }
+  | { kind: "too_large" };
 
 /** The API's view of stored reports, as the route needs it. */
 export interface ReportLookups {
@@ -150,6 +185,11 @@ export interface ReportLookups {
    * job store, the report store or the cache is read; a throw ends the lookup.
    */
   lookup(server: string, repository: string, revision: string, authorize?: (repositoryId: string) => void): Promise<ReportResponse>;
+  /**
+   * A graph index or view of the report the summary lookup would serve, by the same fresh listing
+   * and authorization; answered only from the report of `request.generation`.
+   */
+  graph(server: string, repository: string, revision: string, request: GraphRequest, authorize?: (repositoryId: string) => void): Promise<GraphResponse>;
 }
 
 export interface ReportServiceOptions {
@@ -217,8 +257,12 @@ export class ReportService implements ReportLookups {
   private readonly serverKeys: Map<string, string>;
   private readonly queue: ReadQueue;
   private readonly cache: ProjectionCache;
+  /** Graph answers, tagged with their report's generation and kind. */
+  private readonly graphCache: ProjectionCache;
   /** Reads in progress or waiting, by report key and file identity: at most 1 + maxQueuedReads. */
   private readonly flights = new Map<string, Promise<Found>>();
+  /** Graph reads in progress or waiting, by answer and file identity (the same read queue). */
+  private readonly graphFlights = new Map<string, Promise<GraphRead>>();
   /** Set once the store could be opened; its root is then fixed. */
   private store: ReportStore | null = null;
 
@@ -229,6 +273,7 @@ export class ReportService implements ReportLookups {
     this.serverKeys = new Map(options.servers.map(s => [s.id, serverKey(s.url)]));
     this.queue = new ReadQueue(this.limits.maxQueuedReads);
     this.cache = new ProjectionCache(this.limits.cacheBytes);
+    this.graphCache = new ProjectionCache(this.limits.graphCacheBytes);
     // Opened now so that its root is resolved at startup. A store that is missing or not
     // trusted doesn't stop the server: browsing works without reports, and each lookup says why.
     try {
@@ -241,7 +286,10 @@ export class ReportService implements ReportLookups {
   }
 
   stats() {
-    return { active: this.queue.active, waiting: this.queue.waiting, flights: this.flights.size, cacheBytes: this.cache.bytes, cacheEntries: this.cache.size };
+    return {
+      active: this.queue.active, waiting: this.queue.waiting, flights: this.flights.size + this.graphFlights.size,
+      cacheBytes: this.cache.bytes, cacheEntries: this.cache.size, graphCacheBytes: this.graphCache.bytes, graphCacheEntries: this.graphCache.size,
+    };
   }
 
   async lookup(server: string, repository: string, revision: string, authorize?: (repositoryId: string) => void): Promise<ReportResponse> {
@@ -251,7 +299,15 @@ export class ReportService implements ReportLookups {
     // The job first, then the report (stage 5): a job read as `succeeded` has published before
     // this read, so the report found below is that one or a newer one, never an older one.
     const processing = this.options.processing?.(key) ?? null;
-    const found = await this.find(key);
+    let found = await this.find(key);
+    // No report of this version yet: an older compatible version's report is served as it is (its
+    // `processor.version` says which), until this version's report exists (section 5.9).
+    if (found.kind === "missing") {
+      for (const version of COMPATIBLE_PROCESSOR_VERSIONS) {
+        const older = await this.find({ ...key, processorVersion: version });
+        if (older.kind === "available") { found = older; break; }
+      }
+    }
     const json = (lookup: ReportLookup): ReportResponse => ({ state: lookup.state, body: Buffer.from(JSON.stringify(processing ? { ...lookup, processing } : lookup), "utf8") });
     switch (found.kind) {
       case "available": return { state: "available", body: processing ? withProcessing(found.body, processing) : found.body };
@@ -260,6 +316,82 @@ export class ReportService implements ReportLookups {
         this.options.log?.({ key: keyText(key), reason: found.reason, detail: found.detail }, "a stored report can't be used");
         return json({ state: "invalid", repositoryId, revision, reason: found.reason });
     }
+  }
+
+  async graph(server: string, repository: string, revision: string, request: GraphRequest, authorize?: (repositoryId: string) => void): Promise<GraphResponse> {
+    const repositoryId = await this.freshId(server, repository);
+    authorize?.(repositoryId);
+    const key: ReportKey = { server: this.serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION };
+    let read = await this.findGraph(key, request);
+    // The report the summary lookup serves: this version's, or else an older compatible one that is usable.
+    if (read.kind === "missing") {
+      for (const version of COMPATIBLE_PROCESSOR_VERSIONS) {
+        const older = await this.findGraph({ ...key, processorVersion: version }, request);
+        if (older.kind === "answer") { read = older; break; }
+      }
+    }
+    switch (read.kind) {
+      case "missing": return { kind: "report_missing" };
+      case "invalid":
+        this.options.log?.({ key: keyText(key), reason: read.reason, detail: read.detail }, "a stored report can't be used");
+        return { kind: "report_invalid", reason: read.reason };
+      case "answer":
+        if (read.generation !== request.generation) return { kind: "report_replaced" };
+        return read.answer.kind === "body" ? { kind: "body", body: read.answer.body } : read.answer;
+    }
+  }
+
+  /** One graph answer from the key's file: cached for exactly this file, else read under the shared queue. */
+  private async findGraph(key: ReportKey, request: GraphRequest): Promise<GraphRead> {
+    const answerId = `${keyText(key)}\0${request.entry}\0${request.graph ?? ""}`;
+    let identity = "";
+    const located = this.open(key, i => { identity = identityText(i); return true; });
+    if (located.kind !== "skipped") {
+      this.graphCache.delete(answerId);
+      return located.kind === "ok" ? { kind: "invalid", reason: "unreadable", detail: "not identified" } : located;
+    }
+    const cached = this.graphCache.getEntry(answerId, identity);
+    if (cached) return fromCache(cached);
+    const flightId = `${answerId}\0${identity}`;
+    let flight = this.graphFlights.get(flightId);
+    if (!flight) {
+      flight = this.queue.run(() => this.readGraph(key, answerId, request)).finally(() => { this.graphFlights.delete(flightId); });
+      this.graphFlights.set(flightId, flight);
+    }
+    return flight;
+  }
+
+  /** Reads, parses and validates the report, then answers from it alone. Runs in the read queue. */
+  private async readGraph(key: ReportKey, answerId: string, request: GraphRequest): Promise<GraphRead> {
+    await this.options.hooks?.beforeRead?.(key);
+    let cached: { body: Buffer; tag: string } | null = null;
+    const file = this.open(key, i => {
+      cached = this.graphCache.getEntry(answerId, identityText(i));
+      return cached !== null;
+    });
+    if (cached) return fromCache(cached);
+    if (file.kind === "skipped") throw new Error("unreachable: skipped without a cached answer");
+    if (file.kind !== "ok") return file;
+    await nextTurn();
+    this.options.hooks?.onParse?.(key);
+    let value: unknown;
+    try {
+      value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(file.bytes));
+    } catch {
+      return { kind: "invalid", reason: "malformed_json", detail: "not UTF-8 JSON" };
+    }
+    await nextTurn();
+    const checked = validateStoredReport(value, key, { malformedOutput: "list" });
+    if (!checked.ok) return { kind: "invalid", reason: checked.reason, detail: checked.detail };
+    await nextTurn();
+    const stored = value as StoredReport;
+    const malformed = new Set(checked.malformed);
+    const answer = request.graph === null
+      ? projectGraphIndex(stored, malformed, request.entry, this.limits)
+      : projectGraphView(stored, malformed, request.entry, request.graph, this.limits);
+    const tag = JSON.stringify({ generation: stored.generation, kind: answer.kind, ...(answer.kind === "graph_missing" && { reason: answer.reason }) });
+    this.graphCache.set(answerId, identityText(file.identity), answer.kind === "body" ? answer.body : Buffer.alloc(0), tag);
+    return { kind: "answer", generation: stored.generation, answer };
   }
 
   /** The repository's id from a listing made for this lookup (F020): the name map's TTL must never serve an old id. */

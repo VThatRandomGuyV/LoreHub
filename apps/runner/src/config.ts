@@ -9,7 +9,8 @@
  *     "workRoot": "runner-work",               work directories, owned by this runner alone
  *     "servers": [{ "url": "lore://127.0.0.1:41337" }],
  *     "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "maxDownloadMiB": 2048, "heapMiB": 1024, "minFreeMiB": 2048 },
- *     "loreAccessTokenFile": "lore.token"    optional: a Lore access token (JWT), 0600; loopback servers only
+ *     "loreAccessTokenFile": "lore.token",   optional: a Lore access token (JWT), 0600; loopback servers only
+ *     "graphViews": true                     optional: false publishes reports without Blueprint graph views
  *   }
  *
  * Supervised (profile A, section 13.2): the API starts the runner and writes the API's address and
@@ -57,6 +58,11 @@ export interface RunnerConfig {
   limits: RunnerLimits;
   /** The Lore access token file (docs/operations.md), or null: the workers send no token. */
   loreAccessTokenFile: string | null;
+  /**
+   * Whether reports may carry optional Blueprint graph views (default true). false publishes the
+   * semantic report only: the operator's way to publish a revision whose views the API refuses.
+   */
+  graphViews: boolean;
 }
 
 export const DEFAULT_RUNNER_LIMITS: RunnerLimits = Object.freeze({
@@ -95,7 +101,8 @@ function integer(v: unknown, where: string, min: number, max: number): number {
 /** Parses a configuration object; `dir` resolves relative paths. `supervised`: the API gives the address and token. */
 export function parseRunnerConfig(json: unknown, dir: string, supervised: boolean): RunnerConfig {
   if (!isObject(json)) throw new RunnerConfigError("the runner configuration must be a JSON object");
-  onlyKeys(json, ["api", "tokenFile", "workRoot", "servers", "limits", "loreAccessTokenFile"], "");
+  onlyKeys(json, ["api", "tokenFile", "workRoot", "servers", "limits", "loreAccessTokenFile", "graphViews"], "");
+  if (json.graphViews !== undefined && typeof json.graphViews !== "boolean") throw new RunnerConfigError("graphViews must be true or false");
   const path = (v: unknown, where: string) => {
     if (typeof v !== "string" || v.length === 0) throw new RunnerConfigError(`${where} must be a path`);
     return isAbsolute(v) ? v : resolve(dir, v);
@@ -147,7 +154,7 @@ export function parseRunnerConfig(json: unknown, dir: string, supervised: boolea
       throw new RunnerConfigError((e as Error).message);
     }
   }
-  return { dir, api, tokenFile, workRoot, servers, limits, loreAccessTokenFile };
+  return { dir, api, tokenFile, workRoot, servers, limits, loreAccessTokenFile, graphViews: json.graphViews !== false };
 }
 
 export function loadRunnerConfig(file: string, supervised: boolean): RunnerConfig {
