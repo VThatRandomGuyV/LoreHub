@@ -117,6 +117,9 @@ export interface ServerOptions {
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
 const REPOSITORY_ID = /^[0-9a-f]{32}$/;
+const GENERATION = /^[0-9a-f]{32}$/;
+/** A graph id as stored views have it (the snapshot's GUID text form). */
+const GRAPH_ID = /^[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$/;
 const NO_STORE = "no-store";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -149,6 +152,10 @@ const STATUS: Record<ErrorCode, number> = {
   name_taken: 409,
   provisioning_pending: 409,
   quota_exceeded: 429,
+  report_missing: 404,
+  report_invalid: 422,
+  report_replaced: 409,
+  graph_view_missing: 404,
 };
 
 // lore-client's codes are a subset of the API's; this fails to compile if they drift apart.
@@ -176,10 +183,13 @@ class HttpError extends Error {
   readonly code: ErrorCode;
   /** Seconds, for a Retry-After header. */
   readonly retryAfter: number | null;
-  constructor(code: ErrorCode, message: string, retryAfter: number | null = null) {
+  /** A machine-readable reason sent with the code (graph routes). */
+  readonly reason: string | null;
+  constructor(code: ErrorCode, message: string, retryAfter: number | null = null, reason: string | null = null) {
     super(message);
     this.code = code;
     this.retryAfter = retryAfter;
+    this.reason = reason;
   }
 }
 
@@ -195,8 +205,8 @@ export function allowedHosts(port: number): Set<string> {
   return new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
 }
 
-function sendError(reply: FastifyReply, code: ErrorCode, message: string): FastifyReply {
-  const body: ApiError = { error: { code, message } };
+function sendError(reply: FastifyReply, code: ErrorCode, message: string, reason: string | null = null): FastifyReply {
+  const body: ApiError = { error: { code, message, ...(reason !== null && { reason }) } };
   reply.header("cache-control", NO_STORE);
   if (code === "busy" || code === "identity_unavailable") reply.header("retry-after", "1");
   return reply.code(STATUS[code]).type("application/json; charset=utf-8").send(body);
@@ -344,7 +354,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof HttpError) {
       if (error.retryAfter !== null) reply.header("retry-after", String(error.retryAfter));
-      return sendError(reply, error.code, error.message);
+      return sendError(reply, error.code, error.message, error.reason);
     }
     if (error instanceof BrowseError) {
       if (error.code === "lore_error" || error.code === "lore_unavailable" || error.code === "timeout") {
@@ -619,6 +629,34 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
       return reply.type("application/json; charset=utf-8").send(body); // already serialized, within its byte budget
     });
+
+    // Graph views (docs/report-api.md, "Graph views"): the same lookup and authorization as the report,
+    // answered only from the report of the generation the page holds. Read only; no asset is parsed.
+    const graphRoute = async (req: FastifyRequest, reply: FastifyReply, graph: string | null) => {
+      const rev = hashParam(params(req).rev, "revision");
+      const generation = stringParam(query(req).generation, "generation");
+      if (!GENERATION.test(generation)) throw new HttpError("bad_request", "generation must be the report's 32-character lower-case hex generation");
+      const entryText = stringParam(query(req).entry, "entry");
+      if (!/^(0|[1-9]\d{0,6})$/.test(entryText)) throw new HttpError("bad_request", "entry must be a file entry's index, a non-negative integer");
+      if (graph !== null && !GRAPH_ID.test(graph)) throw new HttpError("bad_request", "graphId must be a graph GUID (four groups of 8 upper-case hex digits)");
+      const { server, repo } = params(req);
+      const viewer = viewerOf(req);
+      const readable = access.readableIds(viewer, server);
+      if (readable !== null && readable.size === 0) throw NO_SERVER();
+      const answer = await reports.graph(server, repo, rev, { generation, entry: Number(entryText), graph }, repositoryId => {
+        if (!access.canRead(viewer, server, repositoryId)) throw NO_REPOSITORY();
+      });
+      switch (answer.kind) {
+        case "body": return reply.type("application/json; charset=utf-8").send(answer.body); // serialized within its byte budget
+        case "report_missing": throw new HttpError("report_missing", "no stored report for this revision");
+        case "report_invalid": throw new HttpError("report_invalid", "the stored report can't be used", null, answer.reason);
+        case "report_replaced": throw new HttpError("report_replaced", "the report was replaced; load the report again");
+        case "graph_missing": throw new HttpError("graph_view_missing", "no graph view was stored for this", null, answer.reason);
+        case "too_large": throw new HttpError("too_large", "the graph view is larger than this server's response limit", null, "too_large_to_show");
+      }
+    };
+    app.get("/api/repos/:server/:repo/revisions/:rev/report/graphs", (req, reply) => graphRoute(req, reply, null));
+    app.get("/api/repos/:server/:repo/revisions/:rev/report/graphs/:graphId", (req, reply) => graphRoute(req, reply, stringParam((req.params as { graphId?: unknown }).graphId, "graphId")));
   }
 
   const processingStatus = options.processingStatus ?? null;

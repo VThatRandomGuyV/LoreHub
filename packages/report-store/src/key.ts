@@ -17,7 +17,16 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "2";
+export const PROCESSOR_VERSION = "3";
+
+/**
+ * Older processor versions whose stored reports the API may serve while no report of
+ * PROCESSOR_VERSION exists for a revision: their semantic content is what PROCESSOR_VERSION
+ * produces for the same input. Version 3 only added optional Blueprint graph views
+ * (docs/design/blueprint-graph-visualization.md, section 5.9); its events are byte-identical to
+ * version 2's. A version-2 report has no views (`no_views_in_report`).
+ */
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["2"];
 
 export const STORED_REPORT_SCHEMA = "lorehub.stored-report/v1";
 

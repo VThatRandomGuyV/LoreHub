@@ -47,6 +47,7 @@ import {
 import { HANDLERS } from "./handlers.ts";
 import { FAILURE_FILE, REPORT_FILE, WORKER_FAILURES, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
 import { findForbidden, forbiddenStrings, storedCommitReport } from "./sanitize.ts";
+import { attachGraphViews } from "./graph-section.ts";
 import { workerEnvironment } from "./worker-environment.ts";
 
 export interface ProduceRequest {
@@ -67,6 +68,16 @@ export interface ProduceRequest {
   maxDownloadBytes?: number;
   /** Local directories that must not appear in the envelope, besides the work directory and the home and temp directories (a report store, for example). */
   privateDirectories?: string[];
+  /**
+   * Strings that must not appear in the envelope, used as given (a supervising API's own forbidden
+   * list, so that a view the API's publisher would refuse is withheld here first). Default: none.
+   */
+  forbiddenStrings?: string[];
+  /**
+   * Whether optional Blueprint graph views may be added (docs/design/blueprint-graph-visualization.md,
+   * section 5.4). false: the semantic envelope only, as before views existed. Default true.
+   */
+  graphViews?: boolean;
 }
 
 /** Defaults are the production values; tests change them. */
@@ -445,6 +456,7 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
         maxHandledFiles: limits.maxHandledFiles, maxFileBytes: limits.maxFileBytes, maxStoredBytes,
         ...(request.maxDownloadBytes !== undefined && { maxDownloadBytes: request.maxDownloadBytes }),
         ...(options.loreAccessToken !== undefined && { accessToken: options.loreAccessToken }),
+        ...(request.graphViews === false && { graphViews: false }),
       };
       const started = performance.now();
       const policy = options.workerOutput ? { write: options.workerOutput, refused: null } : defaultWorkerOutput();
@@ -507,10 +519,21 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
         return fail(`the stored report would be invalid (${final.ok ? "malformed output" : `${final.reason}: ${final.detail}`})`, "invalid_report");
       }
       const forbidden = forbiddenStrings({ url, serverUrl, directories: [workDir, ...(request.privateDirectories ?? []), homedir(), tmpdir()] });
+      for (const s of request.forbiddenStrings ?? []) if (s.length > 0) forbidden.push(s);
       if (options.loreAccessToken !== undefined) forbidden.push(options.loreAccessToken); // never published, whatever a handler wrote
       if (findForbidden(envelope, forbidden) !== null) return fail("the report contains a server URL or a local directory; nothing was published", "forbidden_content");
       const bytes = Buffer.from(JSON.stringify(envelope), "utf8");
       if (bytes.length > maxStoredBytes) return fail(`the stored report would be ${bytes.length} bytes, more than ${maxStoredBytes}`, "report_too_large");
+      // The semantic envelope (E0) has passed every check above, exactly as before graph views.
+      // Optional views are added only if the result passes the same checks again; otherwise E0 stands.
+      if (request.graphViews !== false) {
+        const withViews = attachGraphViews(envelope, workerReport as CommitReport, maxStoredBytes, forbidden);
+        if (withViews.kind === "views") {
+          log(`graph views: ${withViews.views} in ${withViews.sections} file(s)`);
+          return { ok: true as const, envelope: withViews.envelope, bytes: withViews.bytes, durationMs };
+        }
+        if (withViews.reason !== "no_views") log(`graph views left out (${withViews.reason}); the semantic report is published without them`);
+      }
       return { ok: true as const, envelope, bytes, durationMs };
     })();
   } catch (e) {

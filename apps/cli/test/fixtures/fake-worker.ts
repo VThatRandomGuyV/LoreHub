@@ -28,6 +28,10 @@
  *                stdout and stderr are) and a marker line to its stdout and its stderr
  *   leak-token   (F073) writes its job's access token to stderr and stdout, split across
  *                separate writes, then fails with an error whose message holds the token
+ *   views        (graph views) three uasset-diff entries with synthetic graph views, written
+ *                through the real worker's view bounds (worker-views.ts). LOREHUB_FAKE_VIEW_VALUE
+ *                is a pin default shown only in the views; "workdir" means the job's work directory
+ *   views-leak   views, plus the job's work directory in a semantic event's text
  *
  *   noisy        writes 4 MiB to stderr and 1 MiB to stdout (waiting for each pipe to drain),
  *                then valid
@@ -48,6 +52,8 @@ import { buildCommitReport, type CommitReport, type FileChange, type FileHandler
 import { runWorker, WorkerFailure } from "../../src/report/worker-runtime.ts";
 import { REPORT_FILE, type WorkerJob } from "../../src/report/protocol.ts";
 import { ProgressWriter } from "../../src/report/progress.ts";
+import { boundedViewHandlers, workerReportText } from "../../src/report/worker-views.ts";
+import { viewOutput } from "./graph-fixture.ts";
 
 export const BASE = "c".repeat(64);
 export const SECRET = "SECRET-LORE-DIAGNOSTIC-7f3a";
@@ -144,9 +150,40 @@ export async function largeReport(job: WorkerJob, mib: number): Promise<CommitRe
   return build(perFile);
 }
 
+/** "views": three uasset-diff entries, each with two graphs of four nodes and one event per graph. */
+export async function viewsReport(job: WorkerJob, value: string): Promise<CommitReport> {
+  const bytes = (s: string) => new TextEncoder().encode(s);
+  const handler: FileHandler = {
+    id: "uasset-diff",
+    accepts: p => p.endsWith(".uasset"),
+    diff: (_a, b) => viewOutput({ graphs: 2, nodes: 4, value, file: Number(new TextDecoder().decode(b)) }),
+  };
+  const version = (path: string, content: string) => ({ path, contentId: `${"9".repeat(64)}-ctx`, size: async () => 10, read: async () => bytes(content) });
+  return buildCommitReport({
+    source: { system: "lore", client: "@lore-vcs/sdk 0.15.0", server: job.url.replace(/\/[^/]*$/, ""), access: "temporary bare clone" },
+    repository: { id: job.repositoryId, name: "fake", url: job.url, defaultBranch: "main" },
+    revision: { id: job.revision, number: 2, parents: [BASE], base: BASE, requested: job.revision },
+    warnings: [],
+    changes: [1, 2, 3].map(f => {
+      const path = `Content/BP_${f}.uasset`;
+      return { path, kind: "modified", contentChanged: true, before: version(path, "0"), after: version(path, String(f)) };
+    }) as FileChange[],
+  }, boundedViewHandlers([handler], job.graphViews !== false), { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
+}
+
 async function run(job: WorkerJob): Promise<void> {
   const write = (report: unknown) => writeFileSync(join(job.workDir, REPORT_FILE), JSON.stringify(report), { flag: "wx" });
   switch (mode) {
+    case "views":
+    case "views-leak": {
+      const env = process.env.LOREHUB_FAKE_VIEW_VALUE ?? "";
+      const report = await viewsReport(job, env === "workdir" ? join(job.workDir, "Saved", "x.txt") : env);
+      if (mode === "views-leak") report.warnings.push(`Content/x: see ${job.workDir}`);
+      const text = workerReportText(report, job.maxStoredBytes);
+      if (text === null) throw new WorkerFailure("report_too_large", "too large");
+      writeFileSync(join(job.workDir, REPORT_FILE), text, { flag: "wx" });
+      return;
+    }
     case "hang": return forever();
     case "progress": {
       const progress = new ProgressWriter(job.workDir, { intervalMs: 0 });

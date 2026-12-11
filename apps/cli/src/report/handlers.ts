@@ -1,5 +1,8 @@
 /** The file handlers reports are built with. Their ids are recorded in stored reports. */
 import type { FileHandler } from "@lorehub/core";
-import { uassetHandler } from "@lorehub/uasset-diff";
+import { createUassetHandler, uassetHandler } from "@lorehub/uasset-diff";
 
 export const HANDLERS: FileHandler[] = [uassetHandler];
+
+/** HANDLERS with or without graph views (a runner's `graphViews`): the same ids, so the same reports otherwise. */
+export const reportHandlers = (graphViews: boolean): FileHandler[] => (graphViews ? HANDLERS : [createUassetHandler({ graphViews: false })]);

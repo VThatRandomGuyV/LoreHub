@@ -12,6 +12,8 @@ Unreal file.
 ```text
 GET /api/repos/{server}/{repo}/revisions/{rev}/report                       → ReportLookup
 GET /api/repos/{server}/{repo}/revisions/{rev}/processing?repositoryId=     → ProcessingLookup   (stage 5, with processing on)
+GET /api/repos/{server}/{repo}/revisions/{rev}/report/graphs?generation=&entry=             → GraphIndex
+GET /api/repos/{server}/{repo}/revisions/{rev}/report/graphs/{graphId}?generation=&entry=   → GraphViewAnswer
 ```
 
 ## What a lookup answers
@@ -22,7 +24,7 @@ and `revision`.
 | `state` | Meaning | Also carries |
 |---|---|---|
 | `available` | A usable report | `report` |
-| `missing` | No report for this revision from this processor version | `otherProcessorVersions`: highest first, at most 20 |
+| `missing` | No report for this revision from this processor version, or from a compatible older one ([operations.md](operations.md#upgrading-the-processor-version)) | `otherProcessorVersions`: highest first, at most 20 |
 | `invalid` | A report exists but can't be used | `reason`, one of the codes below |
 
 Errors (bad revision, unknown repository, Lore failures, `busy`) use the same
@@ -164,6 +166,76 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
 | `limited` | `file_limit`, `size_limit`, `download_limit` (PD-10) |
 | `error` | Every other error, including `size_unknown` and `malformed_output` |
 
+## Graph views
+
+Processor version 3 stores optional Blueprint graph views in the report: one section per
+uasset-diff file entry, `files[i].graphViews`
+([design/blueprint-graph-visualization.md](design/blueprint-graph-visualization.md), sections 5.4
+to 5.8). The two graph routes answer from that stored section only. They never read an asset,
+Lore content or a raw snapshot, and never send stored events as they are.
+
+**Summary.** `semantic.graphViews` on an entry of the report lookup says what is stored:
+`{ state: "stored", semantic, layout, omitted }` (view counts; `omitted` sums the section's
+omission counts), or `{ state: "invalid" }` when the section fails validation. Absent: no
+section (a version-2 report, or nothing eligible was stored for that entry).
+
+**Requests.**
+- `generation`: the report's generation, from the summary the page holds (32 lower-case hex).
+  When the stored report now has another one, the answer is **409 `report_replaced`**: load the
+  report again.
+- `entry`: the file entry's index in the report (paths are not unique).
+- `graphId`: a graph GUID (four groups of 8 upper-case hex digits).
+
+Anything else is 400 `bad_request`, before Lore or the store is read. Authorization is the
+report route's (D7(a)): whoever may read the report may read its views, community readers
+included; the repository id comes from a fresh listing, as for the report.
+
+**Answers.**
+- **Index** (`GraphIndex`): the entry's identity (repository, revision, generation, processor
+  version, entry, path), `eligible` counts, each stored view's header (id, name, kind, parent,
+  `complete`, eligibility), its event count, layout-only node counts and each side's coverage,
+  and the section's omission counts by reason.
+- **View** (`GraphViewAnswer`): the header with its layout-only node GUIDs, the stored `before`
+  and `after` sides (null for a side without the graph), the highlight marks of each side, and
+  the graph's events while they fit (`index`, display `op`, `kind`, `name`, `text`, `located`),
+  with `eventsInGraph`, `eventsShown`, `eventsNotStored` and `limited`.
+
+**Marks** are computed here from the stored events and the stored view (design 5.5):
+- nodes: `added` (after side), `removed` (before side), `modified` (both sides; pin and property
+  changes too), `rewired` (link ends), `moved` and `resized` (layout-only, no event). One mark per
+  node; a semantic mark wins.
+- wires `[from node, from pin, to node, to pin, mark]` as indexes into that side's stored nodes
+  and pins: an added link is `added` on the after side, a removed one `removed` on the before
+  side; a rewired link is both (the new wire added, the old one removed).
+- `located` per event: `located` (every target stored), `partial`, `not_stored` (outside a
+  focused view), `graph_level` (about the graph itself), `ambiguous` (a pin name that names more
+  than one pin, or that a pin's cut name (`nameCut`) might be: the node is marked, the wire is
+  not). Nothing is guessed: a node without a GUID, or with a duplicated one, is never a target and
+  never a wire end. A PinId is stored only when no other pin of its node has it, and a link is
+  stored only when both of its ends are identified that way; validation refuses anything else.
+
+**Errors.**
+
+| Status | `code` | `reason` | When |
+|---|---|---|---|
+| 404 | `report_missing` | | No stored report (of this or a compatible version) |
+| 422 | `report_invalid` | the report lookup's reasons | The stored report can't be used |
+| 409 | `report_replaced` | | The report's generation is not the one asked for |
+| 404 | `graph_view_missing` | `no_such_entry` | No entry with that index |
+| | | `not_eligible` | Not a compared uasset-diff entry (added, removed, other handler, failed) |
+| | | `malformed_output` | The entry's handler output is malformed |
+| | | `no_views_in_report` | The report has no graph views at all (a version-2 report, or views disabled) |
+| | | `not_stored` | The entry, or that graph, has no stored view |
+| | | `graph_views_invalid` | The entry's section fails validation; other entries and the report are unaffected |
+| 413 | `too_large` | `too_large_to_show` | The view's sides and marks alone exceed the response limit |
+
+**Bounds.** Each answer is measured against `maxResponseBytes`. Events are added in stored order
+while they fit (display strings cut to `maxDisplayChars`, at most `maxEventsPerFile`); the sides
+and marks are never cut. A stored side is at most 1,000 nodes and 1.25 MiB (checked on every
+read), so a view answers within the default 4 MiB. Graph answers share the report lookup's read
+queue (one read at a time, `busy` beyond it) and have their own cache, `graphCacheBytes`
+(32 MiB), least recently used first, one entry per report file, entry and graph.
+
 ## Limits
 
 | Limit | Value | How it is enforced |
@@ -175,6 +247,7 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
 | Display string | 2,000 characters | Counted with the final `…`; a character pair is never split |
 | Reads at a time | 1 active, 4 waiting | One more lookup gets `busy` (503, `Retry-After: 1`). Not configurable |
 | Cache | 32 MiB | Response bytes, keys and 512 bytes per entry; least recently used goes first; one entry per report |
+| Graph cache | 32 MiB | The same, for graph index and view answers: one entry per report file, entry and graph |
 | Other versions | 256 folder entries looked at, 20 returned | Nothing is opened |
 
 **Identity** is: paths, previous paths, kinds, statuses, codes, handlers, event
@@ -192,7 +265,7 @@ never cut. The page shows the three counts apart whenever one is short.
 | Key | Default | Rule |
 |---|---|---|
 | `reportsDir` | `.lorehub-reports` | Relative to the configuration file's folder. It need not exist; the API never creates it |
-| `reportLimits` | the limits above | `maxStoredBytes`, `maxResponseBytes`, `maxEventsPerFile`, `maxDisplayChars`, `maxQueuedReads`, `cacheBytes`. Each can be lowered, not raised |
+| `reportLimits` | the limits above | `maxStoredBytes`, `maxResponseBytes`, `maxEventsPerFile`, `maxDisplayChars`, `maxQueuedReads`, `cacheBytes`, `graphCacheBytes`. Each can be lowered, not raised |
 
 The store's real path is fixed the first time it can be opened: at startup, or
 at the first lookup after it appears. A missing or untrusted store doesn't stop
@@ -220,6 +293,8 @@ the server. Browsing works without reports, and lookups say what is wrong.
 | `packages/report-store` | Store layout, folder checks, bounded read, validation (shared with the generator) |
 | `apps/api/src/reports.ts` | Fresh id, lookup, queue, cache |
 | `apps/api/src/report-projection.ts` | Response and byte budget |
+| `apps/api/src/graph-projection.ts` | Graph index and view answers |
+| `packages/report-store/src/graph-views.ts`, `graph-highlights.ts` | Section validation (exact keys), the sanitizer's allow-list, highlight projection |
 
 | Test | Covers |
 |---|---|
@@ -227,6 +302,8 @@ the server. Browsing works without reports, and lookups say what is wrong.
 | `apps/api/test/report-invalid.test.ts` | Criteria 16 and 17 |
 | `apps/api/test/report-budget.test.ts` | Criteria 18 and 19; F064 (the largest `processing` member within its reserve; at 4 KiB, 64 KiB and 4 MiB limits every job state fits, from one cached projection; without processing the whole budget is used) |
 | `apps/api/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): generate with the real CLI, look up over HTTP, replace, look up again |
-| `packages/report-store/test` | Identity without reading, root check, version listing, the two validation modes |
+| `packages/report-store/test` | Identity without reading, root check, version listing, the two validation modes; graph section validation and highlights |
+| `apps/api/test/report-graphs.test.ts` | Graph routes: answers, 409, missing reasons, validation of parameters, fresh id, version-2 fallback, worst-case view within the limit, 413, the graph cache's bound |
+| `apps/api/test/access.test.ts` | Graph routes authorized like the report: grants, revocation, community on and off, no token, development mode |
 
 All but the live test use reports made up in `apps/api/test/report-fixtures.ts`.

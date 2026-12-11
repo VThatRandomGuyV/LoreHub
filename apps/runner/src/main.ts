@@ -28,7 +28,10 @@ const POSIX = process.platform !== "win32";
 export const RUNNER_TOKEN = /^[0-9a-f]{64}$/;
 /** The supervising API's handshake must arrive this soon, and be at most this long. */
 const HANDSHAKE_MS = 10_000;
-const HANDSHAKE_BYTES = 4096;
+const HANDSHAKE_BYTES = 256 * 1024;
+/** The supervising API's forbidden strings in the handshake: at most this many, each at most MAX_FORBIDDEN_CHARS. */
+const MAX_FORBIDDEN = 4096;
+const MAX_FORBIDDEN_CHARS = 8192;
 
 export class TokenError extends Error {}
 
@@ -52,12 +55,12 @@ export function readTokenFile(path: string): string {
 }
 
 /** Reads the supervising API's one-line handshake from stdin, then calls `onEnd` when stdin ends. */
-export function readHandshake(input: NodeJS.ReadableStream, onEnd: () => void): Promise<{ api: string; token: string }> {
+export function readHandshake(input: NodeJS.ReadableStream, onEnd: () => void): Promise<{ api: string; token: string; forbidden: string[] }> {
   return new Promise((resolve, reject) => {
     let buffered = "";
     let done = false;
     const timer = setTimeout(() => finish(new TokenError("the supervising API sent no handshake on stdin")), HANDSHAKE_MS);
-    const finish = (result: { api: string; token: string } | Error) => {
+    const finish = (result: { api: string; token: string; forbidden: string[] } | Error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -74,9 +77,14 @@ export function readHandshake(input: NodeJS.ReadableStream, onEnd: () => void): 
         return;
       }
       try {
-        const v = JSON.parse(buffered.slice(0, nl)) as { api?: unknown; token?: unknown };
+        const v = JSON.parse(buffered.slice(0, nl)) as { api?: unknown; token?: unknown; forbidden?: unknown };
         if (typeof v.token !== "string" || !RUNNER_TOKEN.test(v.token)) throw new TokenError("the handshake on stdin holds no runner token");
-        finish({ api: checkApiUrl(v.api, "the handshake's api"), token: v.token });
+        // The API's own forbidden strings (its directories and server URLs), so the producer withholds
+        // a graph view the API's publisher would refuse. Optional: an older API sends none.
+        const forbidden = v.forbidden ?? [];
+        if (!Array.isArray(forbidden) || forbidden.length > MAX_FORBIDDEN
+          || !forbidden.every(s => typeof s === "string" && s.length > 0 && s.length <= MAX_FORBIDDEN_CHARS)) throw new TokenError("the handshake's forbidden list is not a list of strings");
+        finish({ api: checkApiUrl(v.api, "the handshake's api"), token: v.token, forbidden: forbidden as string[] });
       } catch (e) {
         finish(e instanceof Error ? e : new TokenError(String(e)));
       }
@@ -133,9 +141,10 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   };
 
   let api: string, token: string, loreAccessToken: string | undefined;
+  let forbiddenStrings: string[] | undefined;
   try {
     if (args.supervised) {
-      ({ api, token } = await readHandshake(process.stdin, () => stop("the supervising API closed stdin")));
+      ({ api, token, forbidden: forbiddenStrings } = await readHandshake(process.stdin, () => stop("the supervising API closed stdin")));
     } else {
       api = config.api!;
       token = readTokenFile(config.tokenFile!);
@@ -163,7 +172,9 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
   try {
-    runner = new Runner(config, new RunnerClient(api, token), work, { ...options, log, ...(loreAccessToken !== undefined && { loreAccessToken }) });
+    runner = new Runner(config, new RunnerClient(api, token), work, {
+      ...options, log, ...(loreAccessToken !== undefined && { loreAccessToken }), ...(forbiddenStrings?.length && { forbiddenStrings }),
+    });
     if (stopReason !== null) runner.stop(stopReason);
     log(`runner: started (work root ${config.workRoot}; ${config.servers.length} Lore server${config.servers.length === 1 ? "" : "s"}; API ${api}${args.supervised ? ", supervised" : ""})`);
     const outcome = await runner.run();

@@ -52,6 +52,10 @@ const TITLES: Record<FailureCode, string> = {
   name_taken: "The server already has a repository with this name",
   provisioning_pending: "A repository with this name is already being created",
   quota_exceeded: "You have reached a creation limit",
+  report_missing: "No stored report for this revision",
+  report_invalid: "The stored report can't be used",
+  report_replaced: "The report was replaced",
+  graph_view_missing: "No graph view was stored for this",
   network: "The LoreHub API can't be reached",
   invalid_response: "The API sent an unexpected response",
 };

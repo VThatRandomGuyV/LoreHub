@@ -224,14 +224,26 @@ describe("the runner token (A36.2): a file or the supervising API's stdin, never
     let ended = false;
     const got = readHandshake(input, () => { ended = true; });
     input.write(`${JSON.stringify({ api: "http://127.0.0.1:4301", token: TOKEN })}\n`);
-    assert.deepEqual(await got, { api: "http://127.0.0.1:4301", token: TOKEN });
+    assert.deepEqual(await got, { api: "http://127.0.0.1:4301", token: TOKEN, forbidden: [] });
     assert.equal(ended, false);
     input.end();
     await new Promise(r => setImmediate(r));
     assert.equal(ended, true);
   });
-  test("handshake: a malformed line or a non-loopback API is refused", async () => {
-    for (const line of ["{", JSON.stringify({ api: "http://127.0.0.1:1", token: "short" }), JSON.stringify({ api: "http://10.1.1.1:1", token: TOKEN })]) {
+  test("handshake: the supervising API's forbidden strings are passed on", async () => {
+    const input = new PassThrough();
+    const got = readHandshake(input, () => {});
+    const forbidden = ["/srv/lorehub/data", "lore://127.0.0.1:41337"];
+    input.write(`${JSON.stringify({ api: "http://127.0.0.1:4301", token: TOKEN, forbidden })}\n`);
+    assert.deepEqual(await got, { api: "http://127.0.0.1:4301", token: TOKEN, forbidden });
+    input.end();
+  });
+  test("handshake: a malformed line, a non-loopback API or a malformed forbidden list is refused", async () => {
+    for (const line of [
+      "{", JSON.stringify({ api: "http://127.0.0.1:1", token: "short" }), JSON.stringify({ api: "http://10.1.1.1:1", token: TOKEN }),
+      JSON.stringify({ api: "http://127.0.0.1:1", token: TOKEN, forbidden: "not a list" }), JSON.stringify({ api: "http://127.0.0.1:1", token: TOKEN, forbidden: [1] }),
+      JSON.stringify({ api: "http://127.0.0.1:1", token: TOKEN, forbidden: [""] }),
+    ]) {
       const input = new PassThrough();
       const got = readHandshake(input, () => {});
       input.write(`${line}\n`);

@@ -155,6 +155,8 @@ export interface SupervisorOptions {
   /** The API's runner listener, e.g. http://127.0.0.1:4301. */
   api: string;
   token: string;
+  /** The API's forbidden strings (Processing.forbiddenStrings), sent in the handshake. Default: none. */
+  forbidden?: readonly string[];
   log: Log;
   /** Test seams. */
   script?: string;
@@ -614,7 +616,7 @@ export class RunnerSupervisor {
       else o.log("warn", { runner: o.name, pid: child.pid, error: e.message }, "the supervised runner's process reported an error");
     });
     if (child.pid !== undefined) {
-      child.stdin!.write(`${JSON.stringify({ api: o.api, token: o.token })}\n`);
+      child.stdin!.write(`${JSON.stringify({ api: o.api, token: o.token, ...(o.forbidden?.length && { forbidden: o.forbidden }) })}\n`);
       this.#stats.state = "running";
     }
   }

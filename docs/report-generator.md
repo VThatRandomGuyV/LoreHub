@@ -142,7 +142,20 @@ for its exit, step 15)
     file whose handler output is malformed; `malformed` lists them.)
 13. Build the stored report (diagnostic rules, below), wrap it in the
     envelope, validate the envelope, search it for forbidden strings, and check
-    its size (16 MiB).
+    its size (16 MiB). This semantic envelope (`E0`) fails closed exactly as
+    before graph views.
+    **Graph views** (processor version 3; design/blueprint-graph-visualization.md
+    section 5.4): only then are the worker's candidate views added. Each is
+    rebuilt from an allow-list (`storedGraphViews` in `sanitize.ts`), validated,
+    and searched for the same forbidden strings; a view that fails is left out
+    (`invalid_view`, `withheld`). Views are added in report order within
+    `B = max(0, min(8 MiB, maxStoredBytes − size(E0) − 64 KiB))`, stopping at the
+    first that doesn't fit (`report_budget`); an entry whose section metadata
+    doesn't fit gets no section, nor does any later one. The result goes through
+    the same validation, forbidden check and size check; if any fails, `E0` is
+    published instead (logged on the console). The worker bounds its own
+    candidates the same way, so its `report.json` stays within the limit.
+    Views never make a run fail.
 14. Check that the lock file still holds this generation. Publish: write
     `<version>.json.tmp-<generation>` exclusively, `fsync`, check again under
     the lock that no report exists (without `--replace`), then rename. On
@@ -385,5 +398,6 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 | `apps/cli/test/report-args.test.ts` | Criterion 1; forbidden-string matching; path rule parity with the browser. |
 | `apps/cli/test/report-generate.test.ts` | Criteria 6–13 with a fake worker (`test/fixtures/fake-worker.ts`): tree kill, fail-closed lock on a surviving worker, failing or hanging kill command, cleanup retries and leftovers, parent kill, locks, replacement, errors before and after the rename, diagnostics, key checks, store links. |
 | `apps/cli/test/report-produce.test.ts` | Stage 1 (b)–(d): the environment allow-list (A36.1, with a `NODE_OPTIONS` preload that would mark the worker), stdout and stderr as drained pipes, a parent whose stderr is the null device, and the producer alone (envelope for the key and generation, no store or lock touched, abort, surviving worker, no throw); F039: a worker writing megabytes, or without end, with the parent's stderr (a pipe) unread or read slowly, or (POSIX) filled until it takes nothing more before the run (separate parent process): published or killed at the wall clock, the parent exits by itself, no worker byte in its stderr and the loss counted; a stderr that is a regular file gets at most 32 KiB; F040: a throwing output sink, before and after the outcome, a start hook that never settles or rejects late, no sink calls after the producer returns. Every test that starts processes kills them and waits for them to be gone before it removes their directories, also when it fails. |
+| `apps/cli/test/graph-section.test.ts` | Graph views at the producer: constants shared with uasset-diff, sections that validate, E1 without views equals E0, byte-identical reruns, the budget (clamp, effective limit, prefix order, metadata drop), the final size check, the sanitizer, withheld and invalid views, the worker's own bounds; with the fake worker: `graphViews: false`, a caller's forbidden strings, forbidden semantic content still refused. |
 | `apps/cli/test/report-exit.test.ts` | F026, with a real parent process and a blocked worker that survives the kill: the process exits 4 by itself and keeps the lock and work directory. One case runs the unmodified CLI with its 30 s wait. |
 | `apps/cli/test/report-live.test.ts` | Live (`LOREHUB_LORE_URL`): criteria 2 and 3, budgets preventing downloads (counted with `observeLoreCalls`), kills mid-run, the real CLI with its stderr on the null device. |

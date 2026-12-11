@@ -15,7 +15,10 @@
  */
 import type { ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionReport, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
 import type { FileReport, HandlerOutput, ProcessingCode as StoredCode } from "@lorehub/core";
-import { handlerErrorSummary, isSemanticHandler, type SemanticResult, type StoredReport } from "@lorehub/report-store";
+import {
+  handlerErrorSummary, isSemanticHandler, mayCarryGraphViews, validateGraphViewSection,
+  type SemanticResult, type StoredGraphViewSection, type StoredReport,
+} from "@lorehub/report-store";
 import type { DiffResult } from "@lorehub/uasset-diff"; // SD-6: type only, the parser is never loaded
 
 export interface ProjectionLimits {
@@ -66,6 +69,24 @@ function graphIds(result: UassetResult | null): string[] {
   return [...ids];
 }
 
+/**
+ * The entry's stored graph views as counts (SemanticDiff.graphViews), or undefined when it has no
+ * section. A section that fails validation, or sits on an entry that may not carry one, is
+ * `invalid`; the entry's semantic result is unaffected either way.
+ */
+export function graphViewCounts(file: FileReport): NonNullable<SemanticDiff["graphViews"]> | undefined {
+  const section = (file as FileReport & { graphViews?: unknown }).graphViews;
+  if (section === undefined) return undefined;
+  if (!mayCarryGraphViews(file.processing) || !validateGraphViewSection(section).ok) return { state: "invalid" };
+  const s = section as StoredGraphViewSection;
+  return {
+    state: "stored",
+    semantic: s.views.filter(v => v.eligibility === "semantic").length,
+    layout: s.views.filter(v => v.eligibility === "layout").length,
+    omitted: s.omitted.reduce((n, o) => n + o.count, 0),
+  };
+}
+
 /** A file entry without display text. `eventsShown` is the most it can become, so its digits are already paid for. */
 function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimits): ReportFile {
   const p = file.processing;
@@ -96,6 +117,8 @@ function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimi
       graphIds: graphIds(uasset),
       identical: result?.identical ?? null,
     };
+    const views = graphViewCounts(file);
+    if (views) entry.semantic.graphViews = views;
   }
   return entry;
 }

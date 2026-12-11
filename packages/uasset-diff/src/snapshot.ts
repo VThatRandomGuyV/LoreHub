@@ -28,6 +28,7 @@
  */
 import type { Package, UObject } from "./uasset/package.ts";
 import type { PinType, Props, Value } from "./uasset/props.ts";
+import { PIN_FLAGS } from "./uasset/pins.ts";
 import { buildGeneric, type GenericSnapshot } from "./generic.ts";
 
 export interface Snapshot {
@@ -129,6 +130,13 @@ export interface GraphNode {
   enabled: boolean;
   pins: GraphPin[];
   props?: Props;
+  /**
+   * Display data, never compared (like `pos`): NodeWidth and NodeHeight when saved (comment boxes,
+   * resizable nodes), AdvancedPinDisplay ("NoPins", "Shown" or "Hidden") and bCommentBubbleVisible.
+   */
+  size?: [number, number];
+  advancedPinDisplay?: "NoPins" | "Shown" | "Hidden";
+  commentBubbleVisible?: boolean;
 }
 export interface GraphPin {
   /** PinId. Not used for matching: the editor can give a pin a new PinId on save. */
@@ -142,6 +150,31 @@ export interface GraphPin {
   links: string[];
   /** The same links as saved: the linked node's id and the linked pin's PinId. */
   linkedPins?: { node: string; pinId: string }[];
+  /** Display data, never compared: PinFriendlyName when set, and the shown bits of the pin bit field when any is set. */
+  friendlyName?: string;
+  flags?: PinFlags;
+}
+export interface PinFlags { hidden: boolean; notConnectable: boolean; advanced: boolean; orphaned: boolean }
+
+/** The bits of a pin's bit field LoreHub shows, or undefined when none of them is set. */
+function pinFlags(bits: number): PinFlags | undefined {
+  const f: PinFlags = {
+    hidden: (bits & PIN_FLAGS.hidden) !== 0, notConnectable: (bits & PIN_FLAGS.notConnectable) !== 0,
+    advanced: (bits & PIN_FLAGS.advanced) !== 0, orphaned: (bits & PIN_FLAGS.orphaned) !== 0,
+  };
+  return f.hidden || f.notConnectable || f.advanced || f.orphaned ? f : undefined;
+}
+
+const ADVANCED_PIN_DISPLAY = new Set(["NoPins", "Shown", "Hidden"]);
+
+/** The node's display-only fields (GraphNode.size, advancedPinDisplay, commentBubbleVisible) that were saved. */
+function nodeDisplay(p: Props): Pick<GraphNode, "size" | "advancedPinDisplay" | "commentBubbleVisible"> {
+  const out: Pick<GraphNode, "size" | "advancedPinDisplay" | "commentBubbleVisible"> = {};
+  if (typeof p.NodeWidth === "number" || typeof p.NodeHeight === "number") out.size = [num(p.NodeWidth), num(p.NodeHeight)];
+  const adv = str(p.AdvancedPinDisplay).replace(/^ENodeAdvancedPins::/, "");
+  if (ADVANCED_PIN_DISPLAY.has(adv)) out.advancedPinDisplay = adv as GraphNode["advancedPinDisplay"];
+  if (typeof p.bCommentBubbleVisible === "boolean") out.commentBubbleVisible = p.bCommentBubbleVisible;
+  return out;
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -577,8 +610,11 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
           return `${nodeId(l.node)}/${target ? target.name : l.pinId}`;
         }).sort(),
         linkedPins: pin.linkedTo.map(l => ({ node: nodeId(l.node), pinId: l.pinId })),
+        ...(pin.friendlyName && { friendlyName: pin.friendlyName }),
+        ...(pinFlags(pin.flags) && { flags: pinFlags(pin.flags) }),
       })),
       props: nodeProps(n),
+      ...nodeDisplay(n.props),
     })),
     props: ownedProps(pkg, g, ["Nodes", "GraphGuid"], claimed, graphRefs),
   }));

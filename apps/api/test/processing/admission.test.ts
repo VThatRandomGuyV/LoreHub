@@ -14,6 +14,7 @@ import { Capacity } from "../../src/processing/capacity.ts";
 import { MAX_STORED_BYTES, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { BASE, REV, call, harness, headersOnly, openUpload, resultFor, sha256, until, type Claim, type FakeRunner, type Harness } from "./harness.ts";
 import { envelope, report, rev } from "../report-fixtures.ts";
+import { GRAPH, chainView, pinEvent, section, viewFile } from "../graph-fixtures.ts";
 
 /** A gate a hook waits on until the test opens it. */
 function gate() {
@@ -288,6 +289,8 @@ test("A35.11: valid → 202; each refusal → 422 with its code (T28); digest mi
     ["inconsistent parents", c => resultFor(c, { report: { ...report([]), repository: { id: c.job.key.repositoryId }, revision: { id: c.job.key.revision, number: 2, parents: [BASE], base: null } } }), "baseline_mismatch"],
     ["a server URL in the report", c => resultFor(c, { report: { ...report([]), repository: { id: c.job.key.repositoryId, name: "lore://lore.example.test:41337/game" }, revision: { id: c.job.key.revision, number: 2, parents: [BASE], base: BASE } } }), "forbidden_content"],
     ["the API's data directory in the report", c => resultFor(c, { processor: { version: PROCESSOR_VERSION, handlers: ["uasset-diff"], client: `${h.dataDir}` } }), "forbidden_content"],
+    // Publisher unchanged (graph views, criterion 10): a view is checked like everything else, never stripped.
+    ["the API's data directory in a graph view", c => resultFor(c, { report: { ...report([viewFile("Content/BP.uasset", [pinEvent(1)], section([chainView(GRAPH, 2, 1, `see ${h.dataDir}`)]))]), repository: { id: c.job.key.repositoryId }, revision: { id: c.job.key.revision, number: 2, parents: [BASE], base: BASE } } }), "forbidden_content"],
     ["digest header differs", c => resultFor(c), "digest_mismatch", { "x-lorehub-digest": "0".repeat(64) }],
   ];
   for (const [i, [what, make, code, over]] of cases.entries()) {

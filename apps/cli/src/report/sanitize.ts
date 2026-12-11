@@ -13,7 +13,7 @@
  * of defence: a hit means nothing is published (fail closed), never a substitution.
  */
 import type { CommitReport, FileReport, HandlerOutput } from "@lorehub/core";
-import { handlerErrorSummary, PROCESSING_MESSAGES } from "@lorehub/report-store";
+import { handlerErrorSummary, mayCarryGraphViews, PROCESSING_MESSAGES, rebuildGraphView, rebuildSectionMeta } from "@lorehub/report-store";
 
 const pick = <T extends Record<string, unknown>>(value: T, fields: string[]) =>
   Object.fromEntries(fields.filter(f => value[f] !== undefined).map(f => [f, value[f]]));
@@ -62,6 +62,21 @@ export function storedCommitReport(report: CommitReport): CommitReport {
     }),
     warnings: report.warnings,
   };
+}
+
+/**
+ * A worker file entry's candidate graph views as the generator may store them
+ * (docs/design/blueprint-graph-visualization.md, section 5.4 step 3): each view rebuilt field by
+ * field from the allow-list, and the section's caps, eligible counts and the worker's omissions.
+ * Nothing is validated here (the caller validates each view next); null when the entry may not
+ * carry views or has no usable candidate section. `storedCommitReport` never carries views.
+ */
+export function storedGraphViews(file: FileReport): { meta: NonNullable<ReturnType<typeof rebuildSectionMeta>>; views: unknown[] } | null {
+  if (!mayCarryGraphViews(file.processing)) return null;
+  const section = file.processing.output?.graphViews as Record<string, unknown> | undefined;
+  const meta = rebuildSectionMeta(section);
+  if (!meta || !Array.isArray(section!.views)) return null;
+  return { meta, views: (section!.views as unknown[]).map(rebuildGraphView) };
 }
 
 // The forbidden-string check moved to @lorehub/report-store (shared with the API, stage 4).

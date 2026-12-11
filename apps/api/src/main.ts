@@ -288,7 +288,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     const adminUrl = p && adminApp ? await listenLoopback(adminApp, p.admin.host, p.admin.port) : null;
     if (p?.runner.supervise && supervisedToken !== null && runnerUrl) {
       supervisor = new RunnerSupervisor({
-        name: p.runner.supervise.name, config: p.runner.supervise.config, api: runnerUrl, token: supervisedToken,
+        name: p.runner.supervise.name, config: p.runner.supervise.config, api: runnerUrl, token: supervisedToken, forbidden: processing!.forbiddenStrings,
         log: (level, fields, message) => built.log[level](fields, message), ...startOptions.processing?.supervisor,
       });
       supervisor.start();

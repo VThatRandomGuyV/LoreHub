@@ -118,11 +118,19 @@ those changes are refused and everything else works as before.
 
 ### Upgrading the processor version
 
-A report is stored under its processor version (`<version>.json`), and the API serves only its
-own version's reports. After an upgrade that changes the version, reports made by the older
+A report is stored under its processor version (`<version>.json`). The API serves its own
+version's report, or else the report of an older version it lists as compatible
+(`COMPATIBLE_PROCESSOR_VERSIONS` in `packages/report-store/src/key.ts`). Reports of any other
 version **are not served**: the revision page shows the report as missing and says that a report
-from the older version exists (`otherProcessorVersions`). They stay on disk, untouched. Nothing
-regenerates them automatically.
+from another version exists (`otherProcessorVersions`). Old reports stay on disk, untouched.
+Nothing regenerates them automatically.
+
+- **Version 3 (graph views).** Version 3 adds optional Blueprint graph views to stored reports
+  (`graphViews`, [report-api.md](report-api.md#graph-views)); the semantic content is unchanged.
+  Version 2 is compatible: a version-3 API serves a revision's version-2 report until a
+  version-3 one exists. Its summary has no `graphViews` counts and the graph routes answer
+  `graph_view_missing` / `no_views_in_report`. The job and runner steps below still apply: a
+  version-3 API refuses version-2 runners, and version-2 jobs are never claimed.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

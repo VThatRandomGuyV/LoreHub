@@ -69,6 +69,12 @@ export interface HandlerOutput {
   warnings: string[];
   /** The handler's own structured result (for the uasset differ, its DiffResult). */
   result: unknown;
+  /**
+   * Optional display data offered beside the result (the uasset differ: candidate Blueprint graph
+   * views). Never part of the stored output as given: the report generator sanitizes, validates
+   * and budgets it separately, and drops it when it does not fit.
+   */
+  graphViews?: unknown;
 }
 
 export interface FileHandler {

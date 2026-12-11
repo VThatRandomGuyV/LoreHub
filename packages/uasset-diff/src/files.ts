@@ -86,6 +86,11 @@ type Decoded = { snapshot: Snapshot } | { unsupported: UnsupportedPackageError }
  * not a failure, and no changes are claimed.
  */
 export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOptions = {}): DiffResult {
+  return diffBytesDetailed(before, after, options).result;
+}
+
+/** diffBytes, with both decoded snapshots when it compared two of them (the handler's graph views). */
+export function diffBytesDetailed(before: Uint8Array, after: Uint8Array, options: DiffOptions = {}): { result: DiffResult; snapshots: [Snapshot, Snapshot] | null } {
   const decode = (bytes: Uint8Array, side: "before" | "after"): Decoded => {
     try {
       return { snapshot: buildSnapshot(loadPackage(bytes)) };
@@ -97,16 +102,16 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOp
   const a = decode(before, "before"), b = decode(after, "after");
   if ("error" in a || "error" in b) {
     const error = "error" in a ? a.error : (b as { error: string }).error;
-    return { status: "error", before: null, after: null, changes: [], warnings: [], error };
+    return { result: { status: "error", before: null, after: null, changes: [], warnings: [], error }, snapshots: null };
   }
   const identical = Buffer.from(before).equals(Buffer.from(after));
   if ("unsupported" in a || "unsupported" in b) {
     const side = (d: Decoded) => ("snapshot" in d ? d.snapshot.asset : "unsupported" in d ? d.unsupported.asset : null);
     const reasons = ([["before", a], ["after", b]] as const)
       .flatMap(([name, d]) => ("unsupported" in d ? [`${name}: ${d.unsupported.message}`] : []));
-    return { status: "unsupported", before: side(a), after: side(b), changes: [], warnings: [], identical, reason: reasons.join("; ") };
+    return { result: { status: "unsupported", before: side(a), after: side(b), changes: [], warnings: [], identical, reason: reasons.join("; ") }, snapshots: null };
   }
-  return compareSnapshots(a.snapshot, b.snapshot, identical, options);
+  return { result: compareSnapshots(a.snapshot, b.snapshot, identical, options), snapshots: [a.snapshot, b.snapshot] };
 }
 
 /** Diff two decoded snapshots. `identical` says whether the inputs' bytes are equal. */

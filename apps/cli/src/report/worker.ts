@@ -20,10 +20,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCommitReport, type CommitReport } from "@lorehub/core";
 import { LoreCallError, LoreErrorCodes, openRevision, RevisionOpenError, useLoreAccessToken } from "@lorehub/lore-client";
-import { HANDLERS } from "./handlers.ts";
+import { reportHandlers } from "./handlers.ts";
 import { ProgressWriter } from "./progress.ts";
 import { REPORT_FILE, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
 import { runWorker, WorkerFailure } from "./worker-runtime.ts";
+import { boundedViewHandlers, workerReportText } from "./worker-views.ts";
 
 /** Codes whose `reason` carries operational text worth showing the operator. */
 const DIAGNOSED = new Set(["read_failed", "size_unknown", "handler_threw", "no_content"]);
@@ -38,7 +39,8 @@ export async function buildJobReport(
   const open = await openRevision({ url: job.url, revision: job.revision }, { workDir: job.workDir, expectedRepositoryId: job.repositoryId, log });
   try {
     log(`worker: ${open.changes.length} changed files listed; comparing`);
-    const report = await buildCommitReport(open, HANDLERS, {
+    // Candidate graph views are bounded as they come (worker-views.ts), or dropped when the job says so.
+    const report = await buildCommitReport(open, boundedViewHandlers(reportHandlers(job.graphViews !== false), job.graphViews !== false), {
       maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes,
       ...(job.maxDownloadBytes !== undefined && { maxDownloadBytes: job.maxDownloadBytes }),
       onProgress: p => progress.comparing(p.filesDone, p.filesTotal),
@@ -64,9 +66,12 @@ export function classifyFailure(e: unknown): WorkerFailureCode {
 
 async function run(job: WorkerJob): Promise<void> {
   const report = await buildJobReport(job);
-  const text = JSON.stringify(report);
-  const bytes = Buffer.byteLength(text, "utf8");
-  if (bytes > job.maxStoredBytes) throw new WorkerFailure("report_too_large", `the report is ${bytes} bytes, more than ${job.maxStoredBytes}`);
+  // Optional graph views are trimmed to fit, or left out; only the report without them can be too large.
+  const text = workerReportText(report, job.maxStoredBytes);
+  if (text === null) {
+    const bytes = Buffer.byteLength(JSON.stringify(report), "utf8");
+    throw new WorkerFailure("report_too_large", `the report is ${bytes} bytes, more than ${job.maxStoredBytes}`);
+  }
   writeFileSync(join(job.workDir, REPORT_FILE), text, { flag: "wx" });
 }
 

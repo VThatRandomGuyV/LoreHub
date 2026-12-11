@@ -29,6 +29,8 @@ export interface WorkerJob {
   maxDownloadBytes?: number;
   /** The Lore access token for the SDK calls. Only in this IPC message; never logged or written. */
   accessToken?: string;
+  /** false: candidate graph views are dropped as soon as a handler returns them. Default true. */
+  graphViews?: boolean;
 }
 
 export const REPORT_FILE = "report.json";
@@ -55,5 +57,6 @@ export function isWorkerJob(v: unknown): v is WorkerJob {
   return ["url", "repositoryId", "revision", "workDir"].every(f => typeof j[f] === "string")
     && ["maxHandledFiles", "maxFileBytes", "maxStoredBytes"].every(f => Number.isSafeInteger(j[f]) && (j[f] as number) >= 0)
     && (j.maxDownloadBytes === undefined || (Number.isSafeInteger(j.maxDownloadBytes) && (j.maxDownloadBytes as number) >= 0))
-    && (j.accessToken === undefined || (typeof j.accessToken === "string" && j.accessToken !== ""));
+    && (j.accessToken === undefined || (typeof j.accessToken === "string" && j.accessToken !== ""))
+    && (j.graphViews === undefined || typeof j.graphViews === "boolean");
 }
