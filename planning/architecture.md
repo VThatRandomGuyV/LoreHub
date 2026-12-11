@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-10 local · Merged baseline: `3f2d946` (#43). No open PRs.
+Last reviewed: 2026-12-11 local · Merged baseline: `3f2d946` (#43). Sole open PR #44.
+
+## PR #44 — Stage 3 review (2026-12-11)
+
+#44 Stage 3 proposed viewer architecture consistent: lazy Graph route and renderer, read-only T3D adapter within apps/web, authorized generation-bound report routes and existing server-side marks. Additive per-side event target computed with marks in report-store, response-only; recommend owner acceptance. No stored schema, transport, auth, processor version or parser change. F117/F118 UI correctness corrections, no architecture redesign. No merge/deployment authorized.
 
 ## PR #43 — Merge reconciliation (2026-12-10)
 
