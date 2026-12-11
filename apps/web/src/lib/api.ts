@@ -753,23 +753,26 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
      * One report entry's stored graph views (docs/report-api.md, "Graph views"), for the report
      * generation the page holds. 409 report_replaced when the stored report changed since.
      */
-    graphIndex: async (server: string, repo: string, rev: string, generation: string, entry: number, signal?: AbortSignal): Promise<GraphIndex> => {
+    graphIndex: async (server: string, repo: string, rev: string, generation: string, entry: number, path: string, signal?: AbortSignal): Promise<GraphIndex> => {
       const ticket = identities.ticket(server);
       const g = await json(apiPaths.graphIndex(server, repo, rev, generation, entry), signal, graphIndex);
       if (g.revision !== rev) throw mismatch("revision");
       if (g.generation !== generation) throw mismatch("report generation");
       if (g.entry !== entry) throw mismatch("report entry");
+      // F120: the entry must still be the file the page shows (the report's entry path).
+      if (g.path !== path) throw mismatch("file");
       identities.check(server, repo, g.repositoryId, ticket);
       return g;
     },
 
     /** One stored graph view: its sides, the server's highlight marks, and its events. */
-    graphView: async (server: string, repo: string, rev: string, generation: string, entry: number, graphId: string, signal?: AbortSignal): Promise<GraphViewAnswer> => {
+    graphView: async (server: string, repo: string, rev: string, generation: string, entry: number, path: string, graphId: string, signal?: AbortSignal): Promise<GraphViewAnswer> => {
       const ticket = identities.ticket(server);
       const g = await json(apiPaths.graphView(server, repo, rev, generation, entry, graphId), signal, graphView);
       if (g.revision !== rev) throw mismatch("revision");
       if (g.generation !== generation) throw mismatch("report generation");
       if (g.entry !== entry) throw mismatch("report entry");
+      if (g.path !== path) throw mismatch("file");
       if (g.graph.id !== graphId) throw mismatch("graph");
       identities.check(server, repo, g.repositoryId, ticket);
       return g;

@@ -135,7 +135,8 @@ async function drawnState() {
   })).concat([...document.querySelectorAll('.lh-canvas')].map(c => ({
     side: c.getAttribute('aria-label').startsWith('Before') ? 'before' : 'after',
     renderMs: Number(c.dataset.renderMs), drawnNodes: Number(c.dataset.drawnNodes), drawnLinks: Number(c.dataset.drawnLinks),
-    markedWires: Number(c.dataset.markedWires),
+    markedWires: Number(c.dataset.markedWires), missingNodes: Number(c.dataset.missingNodes), missingWires: Number(c.dataset.missingWires),
+    hiddenWires: Number(c.dataset.hiddenWires),
     nodes: [...c.querySelectorAll('ueb-node')].map(n => ({ guid: n.dataset.lhGuid ?? null, mark: n.getAttribute('data-lh-mark'), title: n.nodeDisplayName, object: n.entity.getObjectName() })),
   })))`);
 }
@@ -198,6 +199,8 @@ for (const e of rig.entries.filter(e => e.views > 0 && e.path.includes("/Samples
       const storedNodes = view[d.side].nodes.length;
       if (storedNodes <= 300 && d.drawnNodes !== storedNodes) bad.push(`${d.side}: drew ${d.drawnNodes} of ${storedNodes}`);
       if (!d.list && d.markedWires !== view.marks[d.side].wires.length) bad.push(`${d.side}: ${d.markedWires} wires marked, route ${view.marks[d.side].wires.length}`);
+      // F119: the mount's own check against what it was asked to draw.
+      if (!d.list && (d.missingNodes !== 0 || d.missingWires !== 0)) bad.push(`${d.side}: mount reports ${d.missingNodes} nodes, ${d.missingWires} marked wires not drawn`);
     }
     check(`marks: ${name}`, bad.length === 0, bad.slice(0, 4).join("; ") || drawn.map(d => `${d.side} ${d.drawnNodes} nodes, ${d.nodes.filter(n => n.mark).length} marked, ${d.markedWires} wires`).join(" | "));
 
@@ -307,7 +310,7 @@ for (const e of rig.entries.filter(e => e.path.includes("/ABP_"))) {
 // ── 5. hostile strings, hidden pins, friendly names ───────────────────────
 
 {
-  const e = byName("BP_Hostile");
+  const e = byName("BP_0Hostile");
   const index = await indexOf(e.entry);
   const view = await viewOf(e.entry, index.views[0].id);
   await navigate(pageOf(e.entry));
@@ -326,6 +329,73 @@ for (const e of rig.entries.filter(e => e.path.includes("/ABP_"))) {
   check("friendly name shown for its pin", pins.some(p => p.text.includes(HOSTILE[0])), JSON.stringify(pins.filter(p => p.name.startsWith('"')).map(p => p.text)).slice(0, 200));
   await shot("hostile");
   await cspOk("hostile");
+}
+
+// ── 6a. F117: a change's ends on both sides, one side drawn, beyond the first R ──
+
+{
+  const e = byName("BP_0Rewire");
+  const index = await indexOf(e.entry);
+  const view = await viewOf(e.entry, index.views[0].id);
+  const rewires = view.events.map((ev, i) => ({ ev, i })).filter(x => x.ev.op === "rewired");
+  const rank = (s, g) => view[s].nodes.findIndex(n => n.id === g);
+  const beyond = rewires.every(({ ev }) => rank("before", ev.target.before) >= 400 && rank("after", ev.target.after) >= 400);
+  check("F117 fixture: two rewires whose ends are beyond the first 400 on both sides", rewires.length === 2 && beyond,
+    rewires.map(({ ev }) => `before #${rank("before", ev.target.before)}, after #${rank("after", ev.target.after)}`).join("; "));
+  await navigate(pageOf(e.entry));
+  await drawnState();
+  const toggle = side => evaluate(`[...document.querySelectorAll('[aria-label="Side shown"] button')].find(b => b.textContent.trim() === '${side === "before" ? "Before" : "After"}').click()`);
+  const row = i => evaluate(`document.querySelectorAll('section[aria-labelledby=graph-changes] > ul')[0].querySelectorAll('button')[${i}].click()`);
+  const shownSide = () => evaluate(`[...document.querySelectorAll('.lh-canvas')].map(c => c.getAttribute('aria-label').startsWith('Before') ? 'before' : 'after')`);
+  const at = async (side, guid) => {
+    await waitFor(`(f => f?.guid === '${guid}' && Math.abs(f.dx) < 40 && Math.abs(f.dy) < 40)(${focusExpr(side)})`, 30000);
+    const f = await evaluate(focusExpr(side));
+    const text = await evaluate("document.querySelector('section[aria-labelledby=graph-title]').innerText");
+    return { ok: f?.guid === guid && close(f.dx, 0) && close(f.dy, 0) && text.includes("Focused on this change"), f, sides: await shownSide() };
+  };
+  const steps = [];
+  for (const { ev, i } of [rewires[1], rewires[0]]) {
+    await row(i);
+    steps.push([`row ${i} on after`, await at("after", ev.target.after)]);
+    await toggle("before");
+    steps.push([`row ${i} toggled to before`, await at("before", ev.target.before)]);
+    await toggle("after");
+    steps.push([`row ${i} toggled back to after`, await at("after", ev.target.after)]);
+  }
+  // From the before side: a row keeps the side and centres its before end.
+  await toggle("before");
+  await row(rewires[1].i);
+  steps.push([`row ${rewires[1].i} clicked on before`, await at("before", rewires[1].ev.target.before)]);
+  const bad = steps.filter(([, r]) => !r.ok);
+  check("F117: rows and the side toggle centre each side's own end of the selected rewire, focused windows beyond R", bad.length === 0,
+    bad.map(([n, r]) => `${n}: ${JSON.stringify(r.f)} ${r.sides}`).join("; ") || `${steps.length} steps`);
+  await cspOk("F117");
+}
+
+// ── 6b. F118: saved relative positions kept (no per-node grid snapping) ───
+
+{
+  const e = byName("BP_0OffGrid");
+  const index = await indexOf(e.entry);
+  const view = await viewOf(e.entry, index.views[0].id);
+  await navigate(pageOf(e.entry));
+  await drawnState();
+  const drawnPos = await evaluate(`[...document.querySelectorAll('.lh-canvas')].map(c => ({
+    side: c.getAttribute('aria-label').startsWith('Before') ? 'before' : 'after',
+    nodes: [...c.querySelectorAll('ueb-node')].map(n => [n.dataset.lhGuid, n.locationX, n.locationY]) }))`);
+  const bad = [];
+  for (const d of drawnPos) {
+    const stored = new Map(view[d.side].nodes.map(n => [n.id, n.pos]));
+    const [g0, x0, y0] = d.nodes[0];
+    const [sx0, sy0] = stored.get(g0);
+    for (const [g, x, y] of d.nodes) {
+      const [sx, sy] = stored.get(g);
+      if (x - x0 !== sx - sx0 || y - y0 !== sy - sy0) bad.push(`${d.side} ${g}: drawn offset ${x - x0},${y - y0}, stored ${sx - sx0},${sy - sy0}`);
+    }
+    if (new Set(d.nodes.map(n => `${n[1]},${n[2]}`)).size !== d.nodes.length) bad.push(`${d.side}: positions merged`);
+  }
+  check("F118: off-grid saved positions keep their relative offsets (uniform translation only)", bad.length === 0 && drawnPos.length === 2,
+    bad.slice(0, 4).join("; ") || drawnPos.map(d => `${d.side}: ${d.nodes.length} nodes`).join(", "));
 }
 
 // ── 6. render cap: side by side within R, else one side, the first R ─────
@@ -347,7 +417,8 @@ for (const e of rig.entries.filter(e => e.path.includes("/ABP_"))) {
 
 // ── 7. render timing: one side, median of three ───────────────────────────
 
-{
+// NO_TIMING=1 skips it.
+if (!process.env.NO_TIMING) {
   const chain = byName("BP_Chain0100");
   await navigate(pageOf(chain.entry));
   await drawnState();
@@ -364,6 +435,7 @@ for (const e of rig.entries.filter(e => e.path.includes("/ABP_"))) {
     { label: `densest sample (${densest.nodes} nodes)`, c: densest }];
   const timing = [];
   for (const { label, c } of runs) {
+    if (!c) { console.log(`time ${label}: no stored view in this report (budget); skipped`); continue; }
     const ms = await evaluate(`(async () => {
       const url = performance.getEntriesByType('resource').map(r => r.name).find(n => /\\/assets\\/renderer-[^/]*\\.js$/.test(n));
       const { mountSide } = await import(url);

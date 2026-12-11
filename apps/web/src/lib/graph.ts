@@ -10,7 +10,7 @@
  *   locations all come from the route (design 5.5).
  */
 import type {
-  GraphCoverage, GraphEvent, GraphEventLocated, GraphHeader, GraphIndex, GraphKind, GraphNodeMark, GraphOmitReason, GraphSideMarks, GraphSideView,
+  GraphCoverage, GraphEvent, GraphEventLocated, GraphHeader, GraphIndex, GraphKind, GraphNodeMark, GraphNodeView, GraphPinView, GraphOmitReason, GraphSideMarks, GraphSideView,
   GraphViewAnswer, GraphWireMark,
 } from "@lorehub/api-types";
 import { plural } from "./report.ts";
@@ -69,6 +69,47 @@ export function focusWindow(side: GraphSideView, guid: string, cap = RENDER_CAP)
   neighbours.delete(guid);
   const ordered = [...neighbours].filter(g => index.has(g)).sort();
   return [at, ...ordered.map(g => index.get(g)!)].slice(0, Math.max(1, cap));
+}
+
+/** A focused window: the nodes drawn on a side to show `guid`, which the first R don't include. */
+export interface FocusWindow { guid: string; nodes: number[] }
+export interface Navigation {
+  /** The node each side centres on: the change's own end there, or none. */
+  focus: Partial<Record<Side, string>>;
+  windows: Partial<Record<Side, FocusWindow>>;
+  /** The side shown when one side is drawn at a time. */
+  shown: Side;
+  /** Sides the change names a node on that is not among their stored nodes. */
+  missing: Side[];
+}
+
+/**
+ * Where showing a change goes (F117): each side's target is kept whether that side is drawn now
+ * or not, so toggling sides shows the same change's other end; a side the change has no node on
+ * drops its focus and window. A target in a side's first R nodes shows them; one in the open
+ * focused window keeps it; any other gets a focused window of its own. With
+ * one side drawn and no target on it, the other side is shown.
+ */
+export function navigate(
+  view: Pick<GraphViewAnswer, "before" | "after">, windows: Partial<Record<Side, FocusWindow>>, targets: Partial<Record<Side, string>>,
+  shown: Side, single: boolean, cap = RENDER_CAP,
+): Navigation {
+  const out: Navigation = { focus: {}, windows: { ...windows }, shown, missing: [] };
+  for (const s of SIDES) {
+    const guid = targets[s], side = view[s];
+    if (guid === undefined || !side) { delete out.windows[s]; continue; }
+    const i = nodeIndex(side).get(guid);
+    if (i === undefined) { out.missing.push(s); delete out.windows[s]; continue; }
+    // In the first R: back to them. In the open window: keep it. Otherwise: a window for it.
+    if (defaultDrawn(side, cap).includes(i)) delete out.windows[s];
+    else if (!out.windows[s]?.nodes.includes(i)) {
+      const w = focusWindow(side, guid, cap);
+      if (w) out.windows[s] = { guid, nodes: w };
+    }
+    out.focus[s] = guid;
+  }
+  if (single && out.focus[shown] === undefined) out.shown = SIDES.find(s => out.focus[s] !== undefined) ?? shown;
+  return out;
 }
 
 /** A wire by its ends: node GUID and PinId, from the output pin to the input pin. */
@@ -183,3 +224,36 @@ export function breadcrumb(views: readonly GraphHeader[], graph: GraphHeader): C
 export const MARK_WORDS: Record<GraphNodeMark, string> = {
   added: "added", removed: "removed", modified: "changed", rewired: "connection changed", moved: "moved (layout only)", resized: "resized (layout only)",
 };
+
+/**
+ * What drawing `drawn` of a side must show (F119; graph/renderer.ts checks the mount against it):
+ * the GUIDs of the drawn nodes that identify one, and the route's marked wires between two drawn
+ * nodes. A marked wire on a hidden pin, or on an advanced pin its node keeps collapsed, is not
+ * expected to be drawn and is counted in `hiddenWires`; a wire to a node outside `drawn` is a
+ * render-window choice and not counted.
+ */
+export function expectedDrawing(side: GraphSideView, drawn: readonly number[], highlights: SideHighlights) {
+  const nodes = new Map<string, GraphNodeView>();
+  for (const i of drawn) {
+    const n = side.nodes[i];
+    if (n?.id !== undefined && !n.ambiguousId) nodes.set(n.id, n);
+  }
+  const unseen = (n: GraphNodeView, p: GraphPinView | undefined) =>
+    p?.flags?.hidden === true || (p?.flags?.advanced === true && n.advancedPinDisplay === "Hidden");
+  const wires = new Set<string>();
+  let hiddenWires = 0;
+  for (const [guid, n] of nodes) {
+    for (const p of n.pins) {
+      if (p.direction !== "out" || p.id === undefined) continue;
+      for (const l of p.links) {
+        const t = nodes.get(l.node);
+        if (!t) continue; // the other end is not drawn: a render-window choice
+        const key = wireKey(guid, p.id, l.node, l.pin);
+        if (!highlights.wires.has(key)) continue;
+        if (unseen(n, p) || unseen(t, t.pins.find(x => x.id === l.pin))) hiddenWires++;
+        else wires.add(key);
+      }
+    }
+  }
+  return { nodes: [...nodes.keys()], wires, hiddenWires };
+}

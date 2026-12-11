@@ -18,7 +18,7 @@ import { Blueprint, type LinkElement, type NodeElement, type PinElement } from "
 import type { GraphNodeView, GraphSideView } from "@lorehub/api-types";
 import "../../vendor/ueblueprint/ueb-style.css";
 import "./graph.css";
-import { wireKey, type SideHighlights } from "../lib/graph.ts";
+import { expectedDrawing, wireKey, type SideHighlights } from "../lib/graph.ts";
 import { GENERIC_CLASS, nodeClass, sideToT3D, storedGuid } from "../lib/t3d.ts";
 
 /** Classes ueblueprint has no title logic for: LoreHub's deterministic title names them (design 5.1, criterion 6). */
@@ -30,13 +30,29 @@ const OWN_TITLE: ReadonlySet<string> = new Set([
 const FALLBACK_TITLE = /^lore\s*hub\s*node/i;
 
 export interface MountedSide {
-  /** Centres a drawn node; false when it isn't drawn here. */
+  /** Centres a drawn node; false when it isn't drawn here or could not be centred. */
   focus(guid: string): Promise<boolean>;
+  /** Removes the focus mark (the change shown has no node on this side). */
+  clearFocus(): void;
   /** Milliseconds from mounting until every node and wire finished rendering. */
   readonly renderMs: number;
-  readonly drawn: { nodes: number; links: number; markedNodes: number; markedWires: number };
+  readonly drawn: DrawnSide;
   destroy(): void;
 }
+
+/**
+ * What one mount drew, checked against what it was asked to draw (F119): the drawn nodes' GUIDs the
+ * renderer did not produce, and the route's marked wires between drawn nodes that it did not draw.
+ * Marked wires on a hidden pin, or on an advanced pin its node keeps collapsed, are not expected to
+ * be drawn and are counted apart; wires to nodes outside the drawn set are a render-window choice.
+ */
+export interface DrawnSide {
+  nodes: number; links: number; markedNodes: number; markedWires: number;
+  missingNodes: string[]; missingWires: number; hiddenWires: number;
+}
+
+/** Scroll steps for centring a node: under the renderer's grid expansion block, at most this many. */
+const FOCUS_STEP = 300, FOCUS_STEPS = 200;
 
 const objectIndex = (el: NodeElement): number => {
   const m = /^LoreHubNode_(\d+)$/.exec(el.entity.getObjectName());
@@ -80,36 +96,51 @@ export async function mountSide(host: HTMLElement, side: GraphSideView, drawn: r
     return n?.id !== undefined && !n.ambiguousId && pin ? [n.id, pin] : null;
   };
   const links: LinkElement[] = blueprint.getLinks();
+  const markedKeys = new Set<string>();
   for (const link of links) {
     const a = end(link.origin), b = end(link.target);
     if (!a || !b) continue;
     // The renderer's origin may be either end; the route's wires run from output to input.
-    const mark = highlights.wires.get(wireKey(a[0], a[1], b[0], b[1])) ?? highlights.wires.get(wireKey(b[0], b[1], a[0], a[1]));
-    if (mark) { link.setAttribute("data-lh-mark", mark); markedWires++; }
+    const ab = wireKey(a[0], a[1], b[0], b[1]), ba = wireKey(b[0], b[1], a[0], a[1]);
+    const key = highlights.wires.has(ab) ? ab : ba;
+    const mark = highlights.wires.get(key);
+    if (mark) { link.setAttribute("data-lh-mark", mark); markedWires++; markedKeys.add(key); }
   }
+  const check = expectedDrawing(side, drawn, highlights);
+  const missingNodes = check.nodes.filter(g => !byGuid.has(g));
+  const missingWires = [...check.wires].filter(k => !markedKeys.has(k)).length;
   await Promise.all(blueprint.getNodes().map(e => e.updateComplete));
   const renderMs = performance.now() - started;
   // For the smoke checks (scripts/graph-viewer) and anyone inspecting the page.
-  Object.assign(host.dataset, { renderMs: renderMs.toFixed(1), drawnNodes: blueprint.getNodes().length, drawnLinks: links.length, markedNodes, markedWires });
+  Object.assign(host.dataset, {
+    renderMs: renderMs.toFixed(1), drawnNodes: blueprint.getNodes().length, drawnLinks: links.length, markedNodes, markedWires,
+    missingNodes: missingNodes.length, missingWires, hiddenWires: check.hiddenWires,
+  });
 
+  const clear = () => { for (const f of blueprint.querySelectorAll(".lh-focus")) f.classList.remove("lh-focus"); };
   return {
     renderMs,
-    drawn: { nodes: blueprint.getNodes().length, links: links.length, markedNodes, markedWires },
+    drawn: { nodes: blueprint.getNodes().length, links: links.length, markedNodes, markedWires, missingNodes, missingWires, hiddenWires: check.hiddenWires },
     async focus(guid: string) {
       const el = byGuid.get(guid);
       if (!el) return false;
-      for (const f of blueprint.querySelectorAll(".lh-focus")) f.classList.remove("lh-focus");
+      clear();
       el.classList.add("lh-focus");
-      // The grid can expand while scrolling, so correct until centred (as in the prototype).
-      for (let i = 0; i < 4; i++) {
+      // The renderer grows its grid by one block (400 units) per scroll call, so a long way is gone in
+      // steps under that, correcting as the grid expands, until centred. False when it never gets
+      // there: the page then says the view did not move to it (F119).
+      const step = (d: number) => Math.max(-FOCUS_STEP, Math.min(FOCUS_STEP, d));
+      for (let i = 0; i < FOCUS_STEPS; i++) {
         const vp = blueprint.template.viewportElement.getBoundingClientRect(), r = el.getBoundingClientRect();
         const dx = r.left + r.width / 2 - (vp.left + vp.width / 2), dy = r.top + r.height / 2 - (vp.top + vp.height / 2);
-        if (Math.abs(dx) < 2 && Math.abs(dy) < 2) break;
-        blueprint.scrollDelta(dx, dy);
+        if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return true;
+        blueprint.scrollDelta(step(dx), step(dy));
         await blueprint.updateComplete;
       }
-      return true;
+      return false;
     },
+    clearFocus: clear,
     destroy() { host.replaceChildren(); },
   };
 }
+

@@ -54,9 +54,18 @@ export default class Paste extends IInput {
             this.blueprint.unselectAll()
         }
         let mousePosition = this.blueprint.mousePosition
+        // LoreHub patch 4 (read-only layout): a read-only blueprint shows saved positions, so its
+        // nodes all move by one whole-unit offset and are not snapped to the grid one by one
+        // (snapping floors each node separately, which changes their relative offsets). Editing
+        // keeps upstream's snapping.
+        const readonly = this.blueprint.readonly
+        const dx = readonly ? Math.round(mousePosition[0] - left) : mousePosition[0] - left
+        const dy = readonly ? Math.round(mousePosition[1] - top) : mousePosition[1] - top
         for (const node of nodes) {
-            node.addLocation(mousePosition[0] - left, mousePosition[1] - top)
-            node.snapToGrid()
+            node.addLocation(dx, dy)
+            if (!readonly) {
+                node.snapToGrid()
+            }
             node.setSelected(true)
         }
         this.blueprint.addGraphElement(...nodes)

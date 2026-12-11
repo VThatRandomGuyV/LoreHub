@@ -413,9 +413,13 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   - unevaluated FText friendly names are left out;
   - layout (side by side or one side, the first R), focus windows, highlights from the route,
     first change, row targets;
+  - navigation keeps both ends of a rewire beyond R, with their windows, keeps a window that
+    already holds the target, and reports a target that is not stored;
+  - what a mount must draw (nodes and changed connections; hidden and collapsed pins apart);
   - coverage, omission and event wording, breadcrumbs;
   - the API client refuses a graph view with a bad target, a wire mark naming no stored pin,
-    another graph or generation, or inconsistent counts.
+    another graph, generation or path, or inconsistent counts, and a graph index for another
+    path.
 - **`filetree.test.ts`:** the revision page's changed-files tree: folders and
   files from paths, single-folder chains as one step, folders first.
 - **`text-routes.test.ts`:**
@@ -504,7 +508,8 @@ loads neither, and a listed state machine loads no renderer.
 
 **Data.** The page looks up the report on every entry (as the revision page does). It binds
 every graph request to that report's generation and the entry's index, and checks that the
-entry's path is still the one in the address. A `409 report_replaced` looks the report up
+entry's path is still the one in the address. The API client also refuses a graph index or a
+graph view whose `path` is not that entry's path. A `409 report_replaced` looks the report up
 again, once per generation, and says so. Graphs are chosen by GUID from the entry's index. A
 nested graph's label is its breadcrumb, with links to ancestor views that are stored.
 Highlights, row targets and `located` come from the route; the page compares nothing itself.
@@ -517,16 +522,33 @@ Highlights, row targets and `located` come from the route; the page compares not
 - The renderer zooms out from 1:1 but not further in (upstream behaviour).
 - A node's advanced-pin arrow does not open (it is inert).
 
+**Positions** (vendored patch 4). Nodes keep their saved positions relative to one another.
+ueblueprint's paste snaps each node to its 16-unit grid separately, which changes those
+offsets. In read-only mode every node instead moves by the same whole-unit offset and none is
+snapped. Editing in ueblueprint keeps upstream's snapping.
+
 **What is drawn:**
 - **Side by side** when both sides together have at most R nodes.
 - **Otherwise one side**: after first, or before for a removed graph, with a Before/After
   toggle when both exist. A side with more than R stored nodes draws its first R in stored
   (rank) order, the changes first, and says so.
-- **Focused window.** A row whose node is not drawn opens a focused window: that node and its
-  one-hop neighbours by GUID ascending, at most R. It is announced as "Focused on this change:
-  n of N stored nodes", with a way back to the first R.
-- **Rows.** A row centres its target on every drawn side that has one, switching sides when
-  only the other side has it. Rows that can't be located explain why instead of navigating.
+- **Rows.** A row sets a target on each side that has one (the route's `target.before` and
+  `target.after`; for a rewire these are the two ends). On each such side:
+  - a target among the first R is centred in the first R;
+  - a target outside them opens a **focused window**: that node and its one-hop neighbours by
+    GUID ascending, at most R. It is announced as "Focused on this change: n of N stored
+    nodes", with a way back to the first R. A window that already contains the target is kept.
+
+  The side without a target goes back to its first R. When only one side is drawn, the
+  Before/After toggle shows the other side's end of the same change, with its window. The page
+  switches sides when only the other side has a target. Rows that can't be located explain why
+  instead of navigating.
+- **Failures are stated.** The page names the side when a target is not among that side's
+  stored nodes, when the renderer does not draw it, or when it can't be centred. A side whose
+  drawing lacks a node or changed connection that it should have says so above the canvas.
+  Changed connections on hidden or collapsed advanced pins are counted apart, as not drawn.
+  Centring scrolls in steps, because the renderer extends its grid by a bounded amount per
+  scroll.
 - **Layout only.** Moves and resizes are listed apart, as "Layout only (not counted as
   changes)".
 - **Coverage.** Each side's text is the route's coverage (focused views, changed and
@@ -585,8 +607,15 @@ the owner.
 CSP) over a temporary report store with one processor-version-3 report:
 - the local `samples/` pairs, run through the uasset handler and the report generator's own
   sanitizing and graph-section steps;
-- a synthetic hostile-string graph;
-- synthetic graphs of 100 to 1,000 nodes.
+- synthetic graphs:
+  - `BP_0Hostile`: hostile strings;
+  - `BP_0Rewire`: 1,000 nodes a side, with two rewires whose ends rank beyond the first 400 on
+    both sides;
+  - `BP_0OffGrid`: nodes saved off the 16-unit grid, some a few units apart;
+  - `BP_Chain0100` to `BP_Chain1000`: 100 to 1,000 nodes.
+
+  The report's view budget is spent in path order, so the checked fixtures are named `BP_0*`
+  to keep their views. `BP_Chain1000` gets none, and the timings skip it.
 
 `check.mjs` drives headless Chrome over the DevTools protocol. It writes `results.json` and
 screenshots (screenshots of sample assets stay local) and checks:
@@ -602,14 +631,20 @@ screenshots (screenshots of sample assets stay local) and checks:
 - hostile strings: no script runs, no element is made from asset text, every stored node is
   drawn and no other, and the title, comment and pin name show as literal text;
 - hidden pins not drawn, friendly names shown;
+- every mount reports no expected node or changed connection missing;
+- rewires beyond R: rows and the side toggle centre each side's own end, in focused windows,
+  with no CSP violation;
+- off-grid positions: drawn offsets between nodes equal the saved offsets;
 - the cap: 100 + 100 drawn side by side; 600 drawn as one side, the first 400, with the toggle;
-- the timings above.
+- the timings above (`NO_TIMING=1` skips them).
 
 ```sh
 npm run web:build
 node --experimental-strip-types --no-warnings scripts/graph-viewer/serve.ts > serve.out &
 node scripts/graph-viewer/check.mjs serve.out <out dir>   # CHROME=<path> if not found
 ```
+
+The API serves the build it found at start, so restart `serve.ts` after rebuilding.
 
 ### Editor comparison
 
@@ -656,7 +691,10 @@ tools allow; no plugin was installed. The tools were `BlueprintTools.get_node_in
   inline scripts); the production build served by the API does.
 - **Graph views:**
   - the render cap is a fixed constant measured on one machine;
-  - the advanced-pin expander is not interactive;
+  - the advanced-pin expander is not interactive, so changed connections on collapsed
+    advanced pins are only counted;
+  - a target that the renderer can't centre (for example in an extremely spread-out layout) is
+    reported, not centred;
   - zoom stops at 1:1;
   - the densest real sample available is small (42 nodes);
   - the renderer chunk is about 270 KB.

@@ -12,7 +12,8 @@
  *   gitignored samples folder; nothing from it is committed), run through the uasset handler and
  *   the report generator's own steps (storedCommitReport, attachGraphViews), as a real run stores
  *   them;
- * - synthetic, original graphs: hostile strings, and chains of 100 to 1,000 nodes for render timing.
+ * - synthetic, original graphs: hostile strings, rewires beyond the render cap (F117), off-grid
+ *   positions (F118), and chains of 100 to 1,000 nodes for render timing.
  * Lore is faked: repository "smoke" on server "local", one revision whose changes are those entries.
  * Prints the revision page's URL and each entry's graph page URL as JSON, then serves until killed.
  */
@@ -98,6 +99,41 @@ function chainPair(count: number): [Snapshot, Snapshot] {
   return [snapshot([before]), snapshot([after])];
 }
 
+/**
+ * F117: 1,000 nodes a side (more than R), 450 calls with a changed default, then two rewired exec
+ * links (call k's "then" moved from k+1 to k+2, for k = 470 and 480). Events name the changed
+ * calls first, so both rewires' ends rank after the first R on both sides.
+ */
+function rewirePair(): [Snapshot, Snapshot] {
+  const make = (rewired: boolean) => {
+    const g = chainPair(1000)[0].blueprint!.graphs[0]!;
+    const calls = g.nodes.filter(n => n.class === "K2Node_CallFunction");
+    if (rewired) {
+      calls.slice(0, 450).forEach(c => { c.pins[2]!.defaultValue = "Changed"; });
+      for (const k of [470, 480]) {
+        const [a, old, next] = [calls[k - 1]!, calls[k]!, calls[k + 1]!];
+        const then = a.pins.find(p => p.name === "then")!, exec = old.pins.find(p => p.name === "execute")!;
+        then.links = []; then.linkedPins = [];
+        exec.links = exec.links.filter(l => !l.startsWith(a.id)); exec.linkedPins = exec.linkedPins!.filter(l => l.node !== a.id);
+        link(a, "then", next, "execute");
+      }
+    }
+    return g;
+  };
+  return [snapshot([make(false)]), snapshot([make(true)])];
+}
+
+/** F118: positions off the 16-unit grid, two of them 2 units apart (per-node snapping would merge them). */
+function offGridPair(): [Snapshot, Snapshot] {
+  const at: [number, number][] = [[0, 0], [7, 3], [9, 5], [23, -5], [401, 255], [-33, 517]];
+  const make = (changed: boolean) => {
+    const nodes = at.map(([x, y], i) => call(i + 1, x, y));
+    if (changed) nodes[0]!.pins[2]!.defaultValue = "Changed";
+    return { id: hex(3, "C"), name: "OffGrid", kind: "function", nodes } as Graph;
+  };
+  return [snapshot([make(false)]), snapshot([make(true)])];
+}
+
 /** Repository text that must stay text: HTML, quotes, T3D delimiters, newlines. */
 const HOSTILE = [
   `<script>window.__lorehubPwned=1</script>`,
@@ -143,7 +179,9 @@ if (existsSync(SAMPLES)) {
     files.push(fileOf(`Content/Samples/${name}.uasset`, output as HandlerOutput));
   }
 }
-files.push(syntheticFile("Content/Synthetic/BP_Hostile.uasset", hostilePair()));
+files.push(syntheticFile("Content/Synthetic/BP_0Hostile.uasset", hostilePair()));
+files.push(syntheticFile("Content/Synthetic/BP_0Rewire.uasset", rewirePair()));
+files.push(syntheticFile("Content/Synthetic/BP_0OffGrid.uasset", offGridPair()));
 for (const n of [100, 200, 300, 400, 600, 1000]) files.push(syntheticFile(`Content/Synthetic/BP_Chain${String(n).padStart(4, "0")}.uasset`, chainPair(n)));
 files.sort((x, y) => (x.path < y.path ? -1 : 1));
 

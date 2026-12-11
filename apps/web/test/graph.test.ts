@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import type { GraphCoverage, GraphNodeView, GraphPinView, GraphSideView, GraphViewAnswer } from "@lorehub/api-types";
 import { FORMATTED_TEXT, GENERIC_CLASS, nodeClass, quote, sideToT3D, storedGuid, t3dGuid } from "../src/lib/t3d.ts";
 import {
-  breadcrumb, coverageText, defaultDrawn, eventsNotice, firstChange, focusWindow, layoutOf, omittedText, RENDER_CAP, rowTargets, sideHighlights, wireKey,
+  breadcrumb, coverageText, defaultDrawn, eventsNotice, expectedDrawing, firstChange, focusWindow, layoutOf, navigate, omittedText, RENDER_CAP, rowTargets,
+  sideHighlights, wireKey,
 } from "../src/lib/graph.ts";
 import { createApi } from "../src/lib/api.ts";
 import { RepositoryIdentities } from "../src/lib/identity.ts";
@@ -145,7 +146,7 @@ test("the API client checks a graph view: identity, graph id, targets and wire m
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   };
   const api = createApi(fetchImpl, new RepositoryIdentities());
-  const get = () => api.graphView("local", "game", REV, GEN, 0, G(100));
+  const get = (path = "Content/BP.uasset") => api.graphView("local", "game", REV, GEN, 0, path, G(100));
   const ok = await get();
   assert.deepEqual(ok.events[1]!.target, { before: G(1), after: G(2) });
 
@@ -161,4 +162,62 @@ test("the API client checks a graph view: identity, graph id, targets and wire m
     body = make(view());
     await assert.rejects(get(), `${what} is refused`);
   }
+  // F120: an answer about another file of the report is refused, the index's as the view's.
+  body = view();
+  await assert.rejects(get("Content/Other.uasset"), /different file/);
+  body = { ...view(), eligible: { semantic: 1, layout: 0 }, views: [], omitted: [] };
+  await assert.rejects(api.graphIndex("local", "game", REV, GEN, 0, "Content/Other.uasset"), /different file/);
+  await api.graphIndex("local", "game", REV, GEN, 0, "Content/BP.uasset");
+});
+
+test("F117: a change's ends on both sides are kept while one side is drawn, with focused windows beyond R", () => {
+  // 12 nodes a side, R = 4: two rewired links whose ends are stored at ranks 8–11, outside the first 4.
+  const link = (to: number) => ({ node: G(to), pin: P(to) });
+  const chain = (n: number, links: Record<number, number>) =>
+    side(Array.from({ length: n }, (_, i) => node(i, { pins: [pin({ id: P(i), links: links[i] !== undefined ? [link(links[i]!)] : [] })] })));
+  const v = { before: chain(12, { 7: 8, 9: 10 }), after: chain(12, { 7: 9, 9: 11 }) };
+  const cap = 4;
+  const first = { before: G(8), after: G(9) }, second = { before: G(10), after: G(11) };
+
+  // After shown; the second rewire: both ends kept, each side with its own focused window.
+  let n = navigate(v, {}, second, "after", true, cap);
+  assert.deepEqual(n.focus, second);
+  assert.equal(n.shown, "after");
+  assert.deepEqual(n.windows.after, { guid: G(11), nodes: focusWindow(v.after, G(11), cap) });
+  assert.deepEqual(n.windows.before, { guid: G(10), nodes: focusWindow(v.before, G(10), cap) });
+  assert.ok(n.windows.before!.nodes.includes(10), "the before end is in the before side's window");
+  // Toggling to Before shows that window and that end: nothing else to compute.
+  // The first rewire replaces both sides' windows and targets.
+  n = navigate(v, n.windows, first, "before", true, cap);
+  assert.deepEqual(n.focus, first);
+  assert.equal(n.windows.before!.guid, G(8), "the before end was not drawn: a new window");
+  assert.ok(n.windows.after!.nodes.includes(9), "the after end is already in the after window (its neighbour 11's): kept");
+  // A node added on the after side: the before side drops its focus and window; the shown side switches.
+  n = navigate(v, n.windows, { after: G(2) }, "before", true, cap);
+  assert.deepEqual(n.focus, { after: G(2) });
+  assert.equal(n.windows.before, undefined);
+  assert.equal(n.windows.after, undefined, "a node in the first R needs no window");
+  assert.equal(n.shown, "after");
+  // Both sides drawn: no switch. A target that is not stored is reported, not skipped.
+  n = navigate(v, {}, { before: G(99), after: G(1) }, "after", false, cap);
+  assert.deepEqual(n.missing, ["before"]);
+  assert.deepEqual(n.focus, { after: G(1) });
+});
+
+test("F119: what a mount must draw: drawn GUIDs, marked wires between drawn nodes, hidden and collapsed pins apart", () => {
+  const out = (id: number, links: number[], flags?: GraphPinView["flags"]) =>
+    pin({ id: P(id), links: links.map(t => ({ node: G(t), pin: P(t) })), ...(flags && { flags }) });
+  const nodes = [
+    node(0, { pins: [out(0, [1]), out(10, [2], { hidden: true, notConnectable: false, advanced: false, orphaned: false })] }),
+    node(1, { pins: [pin({ id: P(1), direction: "in" })] }),
+    node(2, { advancedPinDisplay: "Hidden", pins: [pin({ id: P(2), direction: "in", flags: { hidden: false, notConnectable: false, advanced: true, orphaned: false } })] }),
+    node(3, { pins: [out(3, [4])] }), node(4), node(5, { ambiguousId: true }),
+  ];
+  const s = side(nodes);
+  const wires = new Map([[wireKey(G(0), P(0), G(1), P(1)), "added" as const], [wireKey(G(0), P(10), G(2), P(2)), "added" as const], [wireKey(G(3), P(3), G(4), P(4)), "removed" as const]]);
+  const e = expectedDrawing(s, [0, 1, 2, 3, 5], { nodes: new Map(), wires });
+  assert.deepEqual(e.nodes, [G(0), G(1), G(2), G(3)], "an ambiguous node is drawn but identifies nothing");
+  assert.deepEqual([...e.wires], [wireKey(G(0), P(0), G(1), P(1))]);
+  assert.equal(e.hiddenWires, 1, "the wire on a hidden pin (and collapsed advanced pin) is not expected");
+  // Node 4 is not drawn: its marked wire is a render-window choice, not counted.
 });

@@ -19,14 +19,14 @@ import { RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import {
-  breadcrumb, coveragePartial, coverageText, defaultDrawn, eventsNotice, firstChange, focusWindow, layoutOf, LISTED_KINDS, LOCATED_TEXT, MARK_WORDS, nodeIndex,
-  omittedText, RENDER_CAP, rowTargets, sideHighlights, SIDES, type Side, type SideHighlights,
+  breadcrumb, coveragePartial, coverageText, defaultDrawn, eventsNotice, firstChange, layoutOf, LISTED_KINDS, LOCATED_TEXT, MARK_WORDS, navigate,
+  omittedText, RENDER_CAP, rowTargets, sideHighlights, SIDES, type FocusWindow, type Side, type SideHighlights,
 } from "../lib/graph.ts";
 import { opMarker, plural } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
 import { useEntry, useGraphIndex, useGraphView, useReport } from "../queries.ts";
-import type { MountedSide } from "../graph/renderer.ts";
+import type { DrawnSide, MountedSide } from "../graph/renderer.ts";
 
 const GUID = /^[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$/;
 const SIDE_WORD: Record<Side, string> = { before: "Before", after: "After" };
@@ -62,9 +62,9 @@ export default function GraphPage() {
   const file = available?.files[entry];
   const fileOk = file !== undefined && file.path === path;
   const generation = fileOk ? available!.generation : undefined;
-  const index = useGraphIndex(server, repo, rev, generation, entry);
+  const index = useGraphIndex(server, repo, rev, generation, entry, path ?? "");
   const graphId = graphParam ?? index.data?.views[0]?.id;
-  const view = useGraphView(server, repo, rev, generation, entry, index.data ? graphId : undefined);
+  const view = useGraphView(server, repo, rev, generation, entry, path ?? "", index.data ? graphId : undefined);
 
   // A replaced report: look it up again, once per generation; the page then follows the new one.
   const [replacedFrom, setReplacedFrom] = useState<string | null>(null);
@@ -165,7 +165,6 @@ const indexCounts = (v: GraphIndexEntry) =>
   v.eligibility === "layout" ? "layout only" : `${plural(v.eventCount, "change")}${v.layout.moved + v.layout.resized > 0 ? `, ${v.layout.moved + v.layout.resized} layout` : ""}`;
 
 interface Focus { guid: string; seq: number }
-interface Window { guid: string; nodes: number[] }
 
 /** One graph view: breadcrumb, coverage, the drawn sides and the change list. */
 function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: GraphIndexEntry[]; link: (id: string) => string }) {
@@ -177,38 +176,29 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
     before: sideHighlights(view.before, view.marks.before), after: sideHighlights(view.after, view.marks.after),
   }), [view]);
   const [shown, setShown] = useState<Side>(layout.mode === "single" ? layout.first : "after");
-  const [windows, setWindows] = useState<Partial<Record<Side, Window>>>({});
+  const [windows, setWindows] = useState<Partial<Record<Side, FocusWindow>>>({});
   const [focus, setFocus] = useState<Partial<Record<Side, Focus>>>({});
   const [failed, setFailed] = useState<Partial<Record<Side, string>>>({});
+  const [drawnInfo, setDrawnInfo] = useState<Partial<Record<Side, DrawnSide>>>({});
   const [note, setNote] = useState<string | null>(null);
   const seq = useRef(0);
   const sides: Side[] = layout.mode === "both" ? ["before", "after"] : [shown];
   const drawnOf = (s: Side): number[] => windows[s]?.nodes ?? defaultDrawn(view[s]!, cap);
 
-  /** Shows these nodes: on the drawn sides that have one, else on the other side; a node not drawn gets a focused window. */
+  /** Shows a change on both sides (lib/graph.ts, navigate; F117); a target that can't be located is said so (F119). */
   const go = (targets: Partial<Record<Side, string>>) => {
-    let on = sides.filter(s => targets[s] !== undefined);
-    if (on.length === 0) {
-      const other = SIDES.find(s => targets[s] !== undefined && view[s]);
-      if (!other) return;
-      setShown(other);
-      on = [other];
-    }
-    const nextWindows = { ...windows }, nextFocus = { ...focus };
-    for (const s of on) {
-      const guid = targets[s]!, side = view[s]!;
-      const i = nodeIndex(side).get(guid);
-      if (i === undefined) continue;
-      if (!drawnOf(s).includes(i)) {
-        const w = focusWindow(side, guid);
-        if (w) nextWindows[s] = { guid, nodes: w };
-      }
-      nextFocus[s] = { guid, seq: ++seq.current };
-    }
-    setWindows(nextWindows);
+    const n = navigate(view, windows, targets, shown, layout.mode === "single", cap);
+    const nextFocus: Partial<Record<Side, Focus>> = {};
+    for (const s of SIDES) if (n.focus[s] !== undefined) nextFocus[s] = { guid: n.focus[s]!, seq: ++seq.current };
+    setShown(n.shown);
+    setWindows(n.windows);
     setFocus(nextFocus);
-    setNote(null);
+    setNote(n.missing.length > 0
+      ? `${n.missing.map(s => SIDE_WORD[s]).join(" and ")}: this change's node is not among the stored nodes of that side, so it can't be shown there.`
+      : null);
   };
+  /** The renderer could not centre a node it was asked to (F119). */
+  const focusFailed = (s: Side) => setNote(`${SIDE_WORD[s]}: the renderer did not draw this change's node or could not centre it, so the view may not show it.`);
 
   const crumbs = breadcrumb(views, view.graph);
   const g = view.graph;
@@ -276,6 +266,7 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
                   ) : drawn.length < side.nodes.length ? (
                     <span className="text-muted">Drawing the first {drawn.length} of {plural(side.nodes.length, "stored node")}, the changes first.</span>
                   ) : null}
+                  <DrawnNotice info={drawnInfo[s]} />
                 </div>
                 {listed ? (
                   <NodeList label={SIDE_WORD[s]} side={side} highlights={highlights[s]} focus={focus[s] ?? null} />
@@ -286,6 +277,7 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
                     key={`${s}:${win?.guid ?? ""}`} label={SIDE_WORD[s]} side={side} drawn={drawn} highlights={highlights[s]}
                     focus={focus[s] ?? null} initial={firstChange(view, s)}
                     onFailed={e => setFailed(f => ({ ...f, [s]: e instanceof Error ? e.message : "renderer error" }))}
+                    onDrawn={info => setDrawnInfo(d => ({ ...d, [s]: info }))} onFocusFailed={() => focusFailed(s)}
                   />
                 )}
               </div>
@@ -304,15 +296,16 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
  * One side drawn by the renderer, loaded on first use. Remounts when its node set changes (a focused
  * window); a focus request centres a node once drawn.
  */
-function Canvas({ label, side, drawn, highlights, focus, initial, onFailed }: {
-  label: string; side: GraphSideView; drawn: number[]; highlights: SideHighlights; focus: Focus | null; initial: string | null; onFailed: (e: unknown) => void;
+function Canvas({ label, side, drawn, highlights, focus, initial, onFailed, onDrawn, onFocusFailed }: {
+  label: string; side: GraphSideView; drawn: number[]; highlights: SideHighlights; focus: Focus | null; initial: string | null;
+  onFailed: (e: unknown) => void; onDrawn: (info: DrawnSide) => void; onFocusFailed: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const mounted = useRef<MountedSide | null>(null);
   const [ready, setReady] = useState(false);
   const drawnKey = drawn.join(",");
-  const latest = useRef({ focus, initial, onFailed, drawn });
-  latest.current = { focus, initial, onFailed, drawn };
+  const latest = useRef({ focus, initial, onFailed, onDrawn, onFocusFailed, drawn });
+  latest.current = { focus, initial, onFailed, onDrawn, onFocusFailed, drawn };
 
   useEffect(() => {
     let cancelled = false;
@@ -325,8 +318,10 @@ function Canvas({ label, side, drawn, highlights, focus, initial, onFailed }: {
         if (cancelled) { m.destroy(); return; }
         mounted.current = m;
         setReady(true);
-        const target = latest.current.focus?.guid ?? latest.current.initial;
-        if (target) await m.focus(target);
+        latest.current.onDrawn(m.drawn);
+        const requested = latest.current.focus?.guid;
+        if (requested) { if (!(await m.focus(requested))) latest.current.onFocusFailed(); }
+        else if (latest.current.initial) await m.focus(latest.current.initial);
       } catch (e) {
         if (!cancelled) latest.current.onFailed(e);
       }
@@ -339,7 +334,10 @@ function Canvas({ label, side, drawn, highlights, focus, initial, onFailed }: {
   }, [side, drawnKey, highlights]);
 
   useEffect(() => {
-    if (focus && mounted.current) void mounted.current.focus(focus.guid);
+    const m = mounted.current;
+    if (!m) return;
+    if (focus) void m.focus(focus.guid).then(ok => { if (!ok) latest.current.onFocusFailed(); });
+    else m.clearFocus();
   }, [focus]);
 
   return (
@@ -380,6 +378,21 @@ function NodeList({ label, side, highlights, focus }: { label: string; side: Gra
         );
       })}
     </ul>
+  );
+}
+
+/** What a mount could not draw (F119): nodes, and changed connections, apart from those on hidden or collapsed pins. */
+function DrawnNotice({ info }: { info: DrawnSide | undefined }) {
+  if (!info) return null;
+  const parts: string[] = [];
+  if (info.missingNodes.length > 0) parts.push(`${plural(info.missingNodes.length, "node")} could not be drawn`);
+  if (info.missingWires > 0) parts.push(`${plural(info.missingWires, "changed connection")} could not be drawn`);
+  const hidden = info.hiddenWires > 0 ? `${plural(info.hiddenWires, "changed connection")} on hidden or collapsed pins not drawn.` : null;
+  return (
+    <>
+      {parts.length > 0 && <span role="status" className="text-chg">{parts.join("; ")}: see the change list.</span>}
+      {hidden && <span className="text-muted">{hidden}</span>}
+    </>
   );
 }
 

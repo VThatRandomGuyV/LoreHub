@@ -29,6 +29,12 @@ the full diff against upstream commit `841b3ae` (see [NOTICE.md](NOTICE.md)).
    `@font-face` rules are removed and the files are not vendored. The renderer's font-family
    list falls back to the system's fonts. The stylesheet's source-map comment is also
    removed, since the map is not vendored.
+4. **Read-only layout** (`js/input/common/Paste.js`). Upstream's paste moves the pasted nodes
+   so that their average sits at the mouse, then snaps each node to the 16-unit grid. Snapping
+   rounds every node down on its own, so nodes saved off the grid change their offsets from one
+   another, and two nodes a few units apart can land on the same spot. A read-only blueprint
+   shows saved positions, so its paste moves every node by the same offset, rounded to whole
+   units, and snaps none of them. Editing keeps upstream's per-node snapping.
 
 To update: copy the new upstream `js/`, `scss/` and `dist/css/ueb-style.css` over these files,
 re-apply `lorehub.patch` (`git apply --directory=apps/web/vendor/ueblueprint -p1`, after
