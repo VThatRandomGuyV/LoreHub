@@ -1,5 +1,9 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). Open PR #42 under design review.
+Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 changes requested.
+
+## PR #43 — Stage 2 review (2026-12-10)
+
+#42 merged e440025, identical reviewed tree. Sole open #43 Stage 2 at f381195, changes requested F113–F115; F116 nonblocking. Owner approval of Stage 2 and D1–D10 including D7(a) reported by implementer. Correct existing branch, targeted regressions/typecheck only under D028; no routine repeated full/platform suite. Stage 3 requires separate assignment after owner merge. No deployment, regeneration or plugin installation authorized. Historical current-state references below superseded.
 
 ## Deployment scope — single-host distribution (owner-directed, 2026-12-09)
 

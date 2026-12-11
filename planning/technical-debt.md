@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). Open PR #42 under design review.
+Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 changes requested.
+
+## PR #43 — Stage 2 review (2026-12-10)
+
+F113 (high/blocking): report-store/graph-highlights.ts:76–86 skips p.cut even when only default/friendly/type text is truncated; two same-direction Result pins, one long default, can resolve falsely to other pin. Distinguish name truncation; preserve ambiguity. F114 (medium/blocking): uasset-diff/graph-views.ts:331–336 and report-store/graph-views.ts:213–230 use Set of PinIds, not uniqueness; omit links with ambiguous source/target IDs and validate both ends. F115 (medium/blocking): cli/report/worker-views.ts:39–62 stops only within file; after 7 MiB retained, a 2 MiB view omitted and later 0.5 MiB retained violates global prefix. Latch stopped across files. F116 (medium/nonblocking): graphViews:false discards after generation, not CPU/RSS/timeout fallback; recommend bypass construction. Retain partial D5 oracle, local-only performance measurement (8.7x stored bytes, summary median 2.2 to 11 ms), renderer/font/license risks, standalone-runner forbidden mismatch and operational gates.
 
 ## Active debt triage — 2026-12-06
 

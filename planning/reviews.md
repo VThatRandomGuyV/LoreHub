@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Maintained by the independent reviewer with owner approval. Date: 2026-12-09 local. Merged baseline: `758b3cf` (PR #41). Open PR #42 under design review. Historical entries describe state at review time.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-10 local. Merged baseline: `e440025` (PR #42). Open PR #43 changes requested. Historical entries describe state at review time.
+
+## PR #43 — Stage 2 review (2026-12-10)
+
+Main e440025e33ed610c2bb546176eb989082e491b41 (#42 merged, tree 96210a88885fefc4d62d818bba8342145fe652ef identical to reviewed 1b72789). Planning dedb173; sole open #43 head f381195423ce7d885f89b39c2ff6be29ffbeefc8, mergeable, 46 files +3318/-64. Author reports owner approved Stage 2 and D1–D10 with D7(a) and read-only oracle. Changes requested before owner merge.
+
+F113 (high/blocking): report-store/graph-highlights.ts:76–86 skips p.cut even when only default/friendly/type text is truncated; two same-direction Result pins, one long default, can resolve falsely to other pin. Distinguish name truncation; preserve ambiguity. F114 (medium/blocking): uasset-diff/graph-views.ts:331–336 and report-store/graph-views.ts:213–230 use Set of PinIds, not uniqueness; omit links with ambiguous source/target IDs and validate both ends. F115 (medium/blocking): cli/report/worker-views.ts:39–62 stops only within file; after 7 MiB retained, a 2 MiB view omitted and later 0.5 MiB retained violates global prefix. Latch stopped across files. F116 (medium/nonblocking): graphViews:false discards after generation, not CPU/RSS/timeout fallback; recommend bypass construction.
+
+Architecture appropriate; preserve semantic E0, single envelope, unchanged publication/digest/recovery, fresh authorization, shared read queue, generation binding and v2 fallback. Recommend accepting disclosed handshake and compact representation decisions; D5 partial, defer missing fields to authorized Stage 3 check. Author reports 1303 tests, 1271 pass/0 fail/32 skip Windows Node 22.23.5, typechecks pass, 20 pairs standalone JSON identical; web/live/Linux not run. No workflow runs or combined statuses; source inspection only, no independent execution/fixture/editor validation. Offline 18-pair stored size 43,338 to 378,641 B, handler median 74.5 to 87 ms, optional producer 76 ms, summary median 2.2 to 11 ms. D028 focused regression/typecheck, no repeated routine full suite. No formal GitHub review, product changes, merge, deployment or new assignment.
 
 ## PR #26 — Sandbox pilot review (2026-12-06 local)
 

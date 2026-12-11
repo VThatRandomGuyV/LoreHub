@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-09 local · Merged baseline: `758b3cf` (#41). Open PR #42 under design review.
+Last reviewed: 2026-12-10 local · Merged baseline: `e440025` (#42). Open PR #43 changes requested.
+
+## PR #43 — Stage 2 review (2026-12-10)
+
+#43 proposes optional v3 graph sections inside existing envelope, semantic E0 fallback, same authorized generation-bound read routes, shared admission, bounded graph cache and v2 fallback. Scope/dependency direction appropriate. F113–F115 block merge (pin name ambiguity, PinId uniqueness, global budget prefix); F116 optional disable-path improvement. No new viewer or transport. Existing operational gates remain.
 
 ## Distribution boundary — one host (owner-directed, 2026-12-09)
 

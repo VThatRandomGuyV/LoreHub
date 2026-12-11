@@ -1,5 +1,9 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-09 (local).
+Last reviewed: 2026-12-10 (local).
+
+## PR #43 — Stage 2 review (2026-12-10)
+
+Author reports owner accepted D1–D10 at #42 including D7(a), Stage 2 and read-only oracle. Recommend accepting exact publisher forbidden list through existing private stdin handshake, required v2 fallback, layout GUIDs and compact wire indexes/error contract decisions. D5 partial editor comparison: recommend narrow acceptance for Stage 2 with advanced flags, friendly names and comment dimensions unverified; controlled check during Stage 3 subject to owner approval. No plugin installation authorized. D3 provisional; no owner decision inferred beyond reported approvals.
 
 ## Owner decision — single-host product deployment (2026-12-09)
 
