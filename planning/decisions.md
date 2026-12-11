@@ -1,5 +1,9 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-10 (local).
+Last reviewed: 2026-12-11 (local).
+
+## PR #44 — Stage 3 review (2026-12-11)
+
+PR #44 recommendations (not owner approval): accept additive server event target (no stored schema or differ change), state-machine list fallback, system fonts instead of unverified Roboto, CSSOM CSP patch, read-only input whitelist/inert, synthetic object names, data attributes, dev-only smoke and notices. Recommend R=300 (all reported medians <=1.3s; 400 once 2.02s), owner may choose 400 with documented tradeoff. Parsernostrum shipped MIT versus ISC metadata noted, not independently verified. D5 partial oracle retained, no new plugin installation or broader verification requested. F117/F118 corrections before merge.
 
 ## PR #43 — Merge reconciliation (2026-12-10)
 
