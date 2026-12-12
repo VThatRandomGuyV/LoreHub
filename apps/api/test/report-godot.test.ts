@@ -1,6 +1,6 @@
 // godot-diff through the report pipeline: the registered handler builds a commit report from
 // editor-saved fixtures, the report is stored as the generator stores it, and the API projects
-// it. Also the processor version 4 rule for older reports (docs/operations.md).
+// it. Also the version 4 rule for older reports, kept by version 5 (docs/operations.md).
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -35,7 +35,7 @@ function stored(report: CommitReport): StoredReport {
 
 describe("godot-diff in commit reports", () => {
   test("the handler is registered, and reports show changed, identical, partial, unsupported and failed files truthfully", async t => {
-    assert.deepEqual(HANDLERS.map(h => h.id), ["uasset-diff", "godot-diff"]);
+    assert.deepEqual(HANDLERS.map(h => h.id), ["uasset-diff", "godot-diff", "unity-diff"]);
     const scene = fixture("godot-4.6.3/main-01.tscn");
     const report = await buildCommitReport({
       source: { system: "lore", client: "@lore-vcs/sdk 0.15.0", access: "bare clone" },
@@ -107,18 +107,17 @@ describe("godot-diff in commit reports", () => {
     assert.deepEqual([semantic.status, semantic.eventCount, semantic.eventsNotStored], ["partial", MAX_CHANGES, 7]);
   });
 
-  test("the store's list of newly handled paths matches godot-diff's", () => {
+  test("the store's list of newly handled paths includes godot-diff's", () => {
     for (const path of ["a.tscn", "b/c.TRES", "a.scn", "a.res", "a.gd", "project.godot", "a.tscn.import", "a.uasset"]) {
-      assert.equal(HANDLED_SINCE_COMPATIBLE.test(path), acceptsPath(path), path);
+      assert.equal(HANDLED_SINCE_COMPATIBLE.test(path), acceptsPath(path), path); // none of these is a Unity path
       assert.equal(godotHandler.accepts(path), acceptsPath(path), path);
     }
     assert.equal(uassetHandler.accepts("a.tscn"), false);
   });
 });
 
-describe("processor version 4: older reports", () => {
+describe("Godot files in older reports (the version 4 rule, kept by version 5)", () => {
   test("an older report is served unless it left a file godot-diff now compares; then the page says another version exists", async t => {
-    assert.equal(PROCESSOR_VERSION, "4");
     const { lookup, publish } = setup(t);
     const v3 = { ...KEY, processorVersion: "3" };
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
@@ -129,7 +128,7 @@ describe("processor version 4: older reports", () => {
     await publish(envelope(sorted([...unreal, outcome("levels/main.tscn", "no_handler")]), { key: v3, generation: "2".repeat(32) }), v3);
     assert.deepEqual(await lookup(), { state: "missing", repositoryId: ID, revision: REV, otherProcessorVersions: ["3"] });
 
-    // An added scene was never compared by any version: the report is still what version 4 says.
+    // An added scene was never compared by any version: the report is still what the current version says.
     await publish(envelope(sorted([...unreal, outcome("levels/new.tscn", "added")]), { key: v3, generation: "3".repeat(32) }), v3);
     assert.equal(available(await lookup()).files.length, 3);
   });

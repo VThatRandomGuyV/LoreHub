@@ -1,0 +1,27 @@
+unity 6000.3.19f1; serialization ForceText; meta Visible Meta Files
+snapshot 00-created
+snapshot 01-resave
+snapshot 02-rename
+snapshot 03-reparent
+snapshot 04-props
+snapshot 05-components
+snapshot 06-instances
+ok add GameObject Extra under Crate/Lid
+ok add Rigidbody to instance root Crate
+ok remove BoxCollider from CrateB/Lid
+ok remove GameObject CrateB/Body
+snapshot 07-instance-edits
+snapshot 08-stripped
+snapshot 09-variant
+ok variant: add Rigidbody to root
+ok variant: add child Handle
+snapshot 10-variant-edit
+snapshot 11a-source-edit
+snapshot 11b-scene-resave-after-source-edit
+ok move Boss Rigidbody up
+snapshot 12-reorder
+ok revert Crate position override
+snapshot 13-revert-rename-instance
+snapshot 14-delete
+unity 6000.3.19f1; serialization ForceText; meta Visible Meta Files
+snapshot 20-session2-resave

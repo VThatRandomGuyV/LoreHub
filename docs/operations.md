@@ -141,6 +141,19 @@ Nothing regenerates them automatically.
   revisions you choose (`lorehub-admin enqueue` / `replace`); discovery checkpoints are not
   reset, and nothing is regenerated or deleted automatically. The job and runner steps below
   apply: stop every version-3 runner and drain or cancel version-3 jobs first.
+- **Version 5 (Unity text-serialized assets).** Version 5 registers `unity-diff`
+  ([unity-diff.md](unity-diff.md)): a changed `.unity`, `.prefab`, `.asset` or `.mat` file,
+  `no_handler` before, is now compared. Nothing else changes, Unreal and Godot included.
+  Versions 4, 3 and 2 stay compatible for every revision without such a file left
+  `no_handler`: a version-5 API serves their reports as before (the newest compatible version
+  first). An older report with a `.unity` / `.prefab` / `.asset` / `.mat` file left
+  `no_handler` is not served, nor (as under version 4) a version-3 or version-2 report with a
+  `.tscn` / `.tres` file left `no_handler`; the page shows that a report of another version
+  exists. This is conservative: binary `.asset` files were `no_handler` too, so their revisions
+  also need regenerating to be shown, and then show `unsupported`. Regenerate only the revisions
+  you choose (`lorehub-admin enqueue` / `replace`); discovery checkpoints are not reset, and
+  nothing is regenerated or deleted automatically. The job and runner steps below apply: stop
+  every version-4 runner and drain or cancel version-4 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

@@ -5,6 +5,11 @@ answers stop. Design notes and the snapshot schema are in
 [mcp-research.md](mcp-research.md). The output contract (change events) is
 [`packages/uasset-diff/src/events.ts`](../packages/uasset-diff/src/events.ts).
 
+This page covers Unreal `.uasset` files. `lorehub-diff` sends Godot `.tscn` / `.tres` files to
+the Godot differ ([godot-diff.md](godot-diff.md)) and Unity `.unity` / `.prefab` / `.asset` /
+`.mat` files to the Unity differ ([unity-diff.md](unity-diff.md)), each with its own formats and
+limits.
+
 ## Input files
 
 | Accepted | Refused (status `unsupported`, with the side and the reason; exit code 3) |

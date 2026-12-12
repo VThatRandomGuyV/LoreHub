@@ -20,6 +20,7 @@
     "@lorehub/core": "0.0.0",
     "@lorehub/godot-diff": "0.0.0",
     "@lorehub/uasset-diff": "0.0.0",
+    "@lorehub/unity-diff": "0.0.0",
     "@lorehub/lore-client": "0.0.0",
     "@lorehub/report-store": "0.0.0",
     "@lorehub/jobs-sqlite": "0.0.0"

@@ -1,0 +1,87 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ae6cfad685187da4a80f6bda5826d1b7, type: 3}
+  m_Name: Data
+  m_EditorClassIdentifier: Assembly-CSharp::LoreHubY1Data
+  count: 3
+  speed: 1.5
+  bigValue: 9007199254740993
+  label: start
+  probes:
+  - World Pass Contract #1
+  - '#hash first'
+  - 010
+  - No
+  - yes
+  - y
+  - ~
+  - null
+  - true
+  - '- dash'
+  - 'a: b'
+  - ': colon first'
+  - ' leading space'
+  - 'trailing space '
+  - "tab\there"
+  - 'line1
+
+    line2'
+  - "\xFC\xF1\xED \u65E5\u672C"
+  - '''single'''
+  - '"double"'
+  - '{brace}'
+  - '[bracket]'
+  - '*star'
+  - '&amp'
+  - '!bang'
+  - '%pct'
+  - '@at'
+  - '`tick'
+  - 
+  - ---
+  - --- !u!1 &5
+  - 0x3F800000
+  - 1e5
+  - 0e000000000000000
+  - back\slash
+  - long words wrap long words wrap long words wrap long words wrap long words wrap
+    long words wrap long words wrap long words wrap long words wrap long words wrap
+    long words wrap long words wrap long words wrap long words wrap long words wrap
+    long words wrap long words wrap long words wrap long words wrap long words wrap
+    long words wrap long words wrap long words wrap long words wrap long words wrap
+    long words wrap long words wrap long words wrap long words wrap long words wrap
+  - "emoji \U0001F600 here"
+  - "cr\rhere"
+  - xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  - ' quoted long words wrap long words wrap long words wrap long words wrap long
+    words wrap long words wrap long words wrap long words wrap long words wrap long
+    words wrap long words wrap long words wrap long words wrap long words wrap long
+    words wrap long words wrap long words wrap long words wrap long words wrap long
+    words wrap'
+  - 'key: value # not a comment'
+  - 'ends with colon:'
+  floats:
+  - 0.1
+  - 1e-10
+  - 1e+20
+  - NaN
+  - Infinity
+  - -Infinity
+  - -0
+  - 3.4028235e+38
+  - 1
+  - 16777216
+  - 0.33333334
+  longs: ffffffffffffff7f00000000000000800100000000002000ffffffffffffffff
+  offset: {x: 1, y: 2, z: 3}
+  material: {fileID: 2100000, guid: d9584272725eb174b8119b44dee05e39, type: 2}
+  other: {fileID: 0}

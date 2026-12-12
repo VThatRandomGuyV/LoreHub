@@ -22,7 +22,8 @@ is imported by a package, registered as a handler, or run by `npm test`.
 - **Content:** every generated file is made by the generator from original content. No Unity
   sample or Asset Store content is involved. The files reference built-in resources only by
   id (for example the `Sprites/Default` shader).
-- **Not committed:** the generated files are not in this PR (owner decision Y-D7).
+- **Committed in Y2:** the files of one run are the `unity-diff` test fixtures (owner decision Y-D7),
+  [packages/unity-diff/test/fixtures/unity-6000.3.19f1](../../packages/unity-diff/test/fixtures/README.md).
 
 ## Running
 

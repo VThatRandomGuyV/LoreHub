@@ -253,9 +253,8 @@ function validateFiles(files: unknown[], status: "ok" | "partial", malformedOutp
 
 /**
  * The engine handlers whose `result` LoreHub reads (docs/design/engine-support-proposal.md,
- * section 3). Only `uasset-diff` is registered with the generator today; `godot-diff` and
- * `unity-diff` are recognized so that their reports validate and project once their own
- * handlers exist. Recognizing an id says nothing about support for that engine.
+ * section 3), all three registered with the generator (apps/cli/src/report/handlers.ts).
+ * Recognizing an id says nothing about which files or engine versions that handler supports.
  */
 export const SEMANTIC_HANDLERS: ReadonlySet<string> = new Set(["uasset-diff", "godot-diff", "unity-diff"]);
 

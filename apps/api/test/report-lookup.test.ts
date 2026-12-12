@@ -31,7 +31,9 @@ describe("criterion 14: missing and available", () => {
     assert.deepEqual(await lookup(), missing);
     for (const v of ["1", "10", "9"]) await publish(envelope(), { ...KEY, processorVersion: v });
     const dir = revisionDir(store.root);
-    for (const name of ["0.json", "01.json", "1234567.json", "x.json", "3.json.tmp-1", "4", "5.JSON"]) writeFileSync(join(dir, name), "{}");
+    // "55.JSON": a mis-cased name, numbered clear of the current and compatible versions (on a
+    // case-insensitive file system, "<current>.JSON" would be the current version's report).
+    for (const name of ["0.json", "01.json", "1234567.json", "x.json", "3.json.tmp-1", "4", "55.JSON"]) writeFileSync(join(dir, name), "{}");
     mkdirSync(join(dir, "7.json"));
     linkDir(join(dir, "7.json"), join(dir, "8.json"));
     assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: ["10", "9", "1"] }, "only regular files named <version>.json, highest first");
