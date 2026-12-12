@@ -1,5 +1,16 @@
 # LoreHub — Review log
 
+## PR #46 — Track Y1 re-review (2026-12-12 local)
+
+Main `35ee2453d3208f5834e8ec8b0761437a60fb1203` unchanged; sole open #46 at `c84ee0080eee6c31a4cd6472ae47db42ce991fdc`, 2 ahead/0 behind, mergeable on recheck (initial metadata false). Correction changes four research files +677/-138 (compare file stats); whole PR 11 new files +2116. Planning before review `5b8fcd7`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/46#issuecomment-7645313823. Recommend owner merge exact head; F129–F133 sufficiently resolved at design/source level:
+- F129: class/path-scoped plain numeric zero equivalence, evidence requirement per field, user/override/identity text exact, byte identity separate, counted warning.
+- F130: shape tables, partial for unrecognized/missing fields and malformed overrides/sets, legacy unsupported, stripped/full transition, no inferred defaults, status precedence.
+- F131: canonical signed int64 refs, exact order-independent key sets and tuple identity, scoped keyed lists, duplicates excluded both sides, membership separate from reorder and bounded LCS.
+- F132: size/strict decoding, aggregate node/depth/line/key/flow/scalar limits, incremental scanning, bounded labels, adversarial tests, new production reader and provisional measured limits.
+- F133: expected 17 snapshots/76 files and meta/log checks, raw header scan and reference multiset oracle, generator value and structure checks, negative controls with injected faults; reference resolution not claimed. Author reports 76/76 files, 534 docs, 3339 references, 697 string comparisons, 9 hostile cases refused, 20/20 controls (19 negative, 1 baseline), strict typecheck pass on Node 22.23.5; no independent execution or raw snapshot inspection, no head workflow runs returned.
+Y2 implementation review conditions (not additional Y1 correction): make BOM/directive sniff consistent with strict UTF-8 and error precedence; malformed fileID -0 and guid cases in criterion 2 must be invalid, not valid distinct identities; enforce strict flow keys, malformed special shapes including root/ordered lists, scope legacy detection to actual legacy fields rather than arbitrary user names, use generic/partial when modelled shape fails. Distinguish hard parser limits from graceful change/order truncation; bound aggregate two-sided AST/diff heap, cumulative order work, diagnostics and exact tuple lookup; test representative adverse shapes and report measurements. Preserve byte-identical invariant and do not silently suppress unknown fields. Test both handler configurations, CLI routing, version/upgrade docs and existing integration. No new research or full-suite rerun requested now; one full suite at Y2 merge gate. Recommend Y-D1–Y-D14 subject to D12 provisional and owner acceptance, no implicit approval. No formal PR review submission, product edits, merge, regeneration, deployment or Y2 assignment.
+
+
 ## PR #46 — Track Y1 research review (2026-12-12 local)
 
 Main `35ee2453d3208f5834e8ec8b0761437a60fb1203`; #45 observed merged (tree equality reported, connector does not expose tree SHA). Sole open #46 `d78018e543fffb4f426a147ded1d05e5b408ce51`, 1 ahead/0 behind, mergeable, 10 additions-only files, +1570 lines. Planning before review `da78271663d13bc3457ab91533e06a6d1178a611`. Research gate passes at documented/source level: 16 candidates, 2 library probes, Unity 6000.3.19f1, 76 files/534 docs/3339 refs reported; recommend C. Changes requested before merge:
@@ -10,7 +21,7 @@ Main `35ee2453d3208f5834e8ec8b0761437a60fb1203`; #45 observed merged (tree equal
 - **F133:** research checker can pass zero editor files; reference count uses its own AST and exact key order, not independent oracle. Fail on missing expected steps/files/probes and refused steps; compare header ids/reference facts against independent expectations or narrow claims; focused positive and negative controls. No new editor installation or broader audit required.
 Author reports strict prototype typecheck and checks, two generator runs, no full suite; no workflow runs returned. No independent execution, external pin verification or editor fixture review. Recommend owner choices per decisions.md subject to findings; narrow correction in existing branch, D028/D030, no Y2, merge, deployment or report regeneration.
 
-Maintained by the independent reviewer with owner approval. Date: 2026-12-11 local. Merged baseline: `3f2d946` (PR #43). Sole open PR #44. Historical entries describe state at review time.
+Maintained by the independent reviewer with owner approval. Date: 2026-12-12 local. Merged baseline: `35ee245` (PR #45). Sole open PR #46. Historical entries describe state at review time.
 
 ## PR #44 — Stage 3 re-review (2026-12-11)
 
