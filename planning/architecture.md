@@ -1,5 +1,10 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-11 local · Merged baseline: `3f2d946` (#43). Sole open PR #44.
+Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
+
+## PR #46 — Track Y1 research review (2026-12-12 local)
+
+PR #46 is research only. Recommend standalone `packages/unity-diff`, type-only core dependency, existing handler/CLI/report integration; no runtime editor, external resolver, new service or dependency. Preserve byte-identical meaning, exact reference/override identities, explicit partial for unmodeled structures, bounded parser and label traversal (F129–F132). Version 4→5 and compatibility deviation only with owner-approved Y2; no architecture or product change now.
+
 
 ## PR #44 — Stage 3 re-review (2026-12-11)
 
