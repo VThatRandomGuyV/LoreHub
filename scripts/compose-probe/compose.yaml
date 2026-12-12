@@ -1,0 +1,104 @@
+# Feasibility probe only: not the distribution. Every LoreHub service and Lore join one private
+# network namespace held by `net`, so the existing loopback-only listeners and lores://127.0.0.1
+# server identity are unchanged.
+#
+# No fixed project name: build.sh gives each probe directory its own project
+# (COMPOSE_PROJECT_NAME) and image tag (LHPROBE_TAG) in that directory's .env, and every probe
+# command passes -p and --project-directory explicitly.
+
+x-hardening: &hardening
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+
+x-lorehub: &lorehub
+  <<: *hardening
+  image: lorehub-probe:${LHPROBE_TAG:?run build.sh to make a probe directory}
+  network_mode: service:net
+
+services:
+  net:
+    <<: *hardening
+    image: ghcr.io/epicgames/lore/loreserver@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    entrypoint: [sleep, infinity]
+    hostname: lorehub
+    ports:
+      - "41337:41337/tcp"
+      - "41337:41337/udp"
+      - "127.0.0.1:41339:41339/tcp"
+      - "127.0.0.1:4300:14300/tcp"
+
+  issuer:
+    <<: *lorehub
+    user: "10003:10003"
+    command: [node, --experimental-strip-types, --no-warnings, scripts/ops/lore-issuer.ts, /issuer/public, "41340"]
+    volumes: ["./secrets/issuer/public:/issuer/public:ro"]
+    mem_limit: 128m
+    pids_limit: 32
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:41340/jwks.json').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  lore:
+    <<: *hardening
+    image: ghcr.io/epicgames/lore/loreserver@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    network_mode: service:net
+    user: "10004:10004"
+    volumes:
+      - "./data/lore:/data"
+      - "./config/lore/local.toml:/etc/lore/config/local.toml:ro"
+      - "./secrets/lore-tls:/certs:ro"
+    stop_grace_period: 45s
+    depends_on:
+      issuer: { condition: service_healthy }
+
+  api:
+    <<: *lorehub
+    user: "10001:10001"
+    environment:
+      LOREHUB_CONFIG: /config/lorehub.config.json
+      SSL_CERT_FILE: /config/lore-ca.pem
+      HOME: /var/lib/lorehub
+    command: [node, --experimental-strip-types, --no-warnings, apps/api/src/main.ts]
+    volumes:
+      - "./data/lorehub:/var/lib/lorehub"
+      - "./config/api:/config:ro"
+      - "./secrets/api:/run/secrets/lorehub:ro"
+      - "./backup:/backup"
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 256
+    stop_grace_period: 90s
+    depends_on: [lore]
+
+  runner:
+    <<: *lorehub
+    user: "10002:10002"
+    environment:
+      LOREHUB_RUNNER_CONFIG: /config/runner.config.json
+      SSL_CERT_FILE: /config/lore-ca.pem
+      HOME: /var/lib/lorehub-runner
+    command: [node, --experimental-strip-types, --no-warnings, apps/runner/src/main.ts]
+    volumes:
+      - "./data/runner:/var/lib/lorehub-runner"
+      - "./config/runner:/config:ro"
+      - "./secrets/runner:/run/secrets/runner:ro"
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 4
+    pids_limit: 256
+    stop_grace_period: 60s
+    depends_on: [api]
+
+  local-access:
+    <<: *lorehub
+    user: "10005:10005"
+    command: [node, /probe/forward.mjs]
+    volumes: ["./forward.mjs:/probe/forward.mjs:ro"]
+    mem_limit: 64m
+    profiles: [local]
