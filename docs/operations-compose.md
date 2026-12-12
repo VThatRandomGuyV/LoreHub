@@ -29,8 +29,11 @@ under the first, seemed to be gone.
 | `lore` | `ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b52227…` | 10004 | The team's repositories: QUIC and gRPC on 41337 (TLS, JWT), health on 41339. |
 | `api` | LoreHub | 10001 | Browsing, the web app, jobs, discovery, grants, report publication. Loopback listeners 4300 (browser), 4301 (runner), 4302 (admin). |
 | `runner` | LoreHub | 10002 | Claims jobs over 127.0.0.1:4301 and runs the isolated workers. None of the API's state is mounted. |
-| `cloudflared` (profile `cloudflare`) | `cloudflare/cloudflared:2026.12.0` (pinned digest) | 65532 | The Cloudflare Tunnel to `http://127.0.0.1:4300`. |
-| `ingress-check` (profile `cloudflare`, one-shot) | LoreHub | 10001 | Gate in front of `cloudflared` ([Access](#access)). |
+| `ingress-check` (profile `cloudflare`, one-shot) | LoreHub | 10001 | Start check before `cloudflared` ([Access](#access)). |
+| `ingress-gate` (profile `cloudflare`) | LoreHub | 10006 | In LoreHub's namespace: the tunnel's only way to the API, checked on every connection ([Access](#access)). |
+| `edge` (profile `cloudflare`) | Epic's Lore image, `sleep infinity` | 65534 | Holds the tunnel's own namespace, on its own network `lorehub-edge`. Runs nothing. |
+| `ingress-relay` (profile `cloudflare`) | LoreHub | 10006 | In edge's namespace: relays `127.0.0.1:4300` there to `ingress-gate`'s socket. |
+| `cloudflared` (profile `cloudflare`) | `cloudflare/cloudflared:2026.12.0` (pinned digest) | 65532 | The Cloudflare Tunnel, in edge's namespace, to `http://127.0.0.1:4300` (the relay). |
 | `local-access` (profile `local`) | LoreHub | 10005 | Forwards host 127.0.0.1:4300 to the API, for development mode. |
 
 Because every service shares the namespace's `127.0.0.1`, the existing loopback rules, the Lore
@@ -73,11 +76,14 @@ $LOREHUB_ROOT/                         root 0755
   hold/                                root 0755   → api, runner /run/lorehub-hold (ro): hold flags
 ```
 
-The UIDs 10001–10005 are **host** UIDs: rootful Docker without `userns-remap` runs containers in
+The UIDs 10001–10006 are **host** UIDs: rootful Docker without `userns-remap` runs containers in
 the host's user namespace. Make sure no host user or group already has them
 (`getent passwd 10001`, …, `getent group 10001`, …), so that no host account owns LoreHub's files.
 The API refuses state directories that aren't 0700 and its own, and both services refuse token
 files that others can read, exactly as under systemd.
+
+One named volume, `ingress-socket`, holds only the gate's Unix socket (profile `cloudflare`): no
+data, created by Docker owned by 10006 and mode 0700.
 
 The per-service `config/api/` and `config/runner/` directories are mounted rather than single
 files, so a configuration edited by an editor that replaces the file is seen at the next
@@ -87,18 +93,29 @@ restart. The two single-file mounts (`lore/local.toml`, `lore-ca.pem`) need
 ## Build the image
 
 On the Linux host, from a checkout of a release tag (LF line endings: `.gitattributes` enforces
-them for everything that runs in a container; never build from a Windows working tree):
+them for everything that runs in a container; never build from a Windows working tree). Keep the
+checkout and `LOREHUB_ROOT` apart: neither may contain the other.
 
 ```sh
 cp .env.example .env && chmod 600 .env       # then set LOREHUB_ROOT (and the rest, see the file)
 deploy/container/build.sh
 ```
 
-`build.sh` reads `PROCESSOR_VERSION` from `packages/report-store/src/key.ts` and the commit, and
-runs `docker compose build`. The Dockerfile's last step imports the constant inside the image and
-fails the build if it differs from the argument, so the `io.lorehub.processor-version` label
-always comes from the code. A plain `docker compose build` without `build.sh` fails for the same
-reason. It prints the image ID: record it. That ID, not the tag, identifies the build (OD-5).
+`build.sh` is the only way to build the image; Compose doesn't build it.
+- **Committed files only.** The build context is a temporary copy of the checkout's committed
+  tree (`git archive HEAD`), never the checkout itself. Untracked and ignored files, uncommitted
+  changes, `.env`, local data, secrets and backups can't reach the image, wherever they lie. The
+  image is exactly `HEAD`, labelled with its commit; uncommitted changes are reported and left
+  out. Both Dockerfile stages refuse a context without the marker `build.sh` writes there, so
+  `docker build .` in the checkout fails before copying anything.
+- **No overlap.** It refuses an `LOREHUB_ROOT` (from the environment or `.env`) that is the
+  checkout, lies inside it or contains it.
+- **Processor version.** It reads `PROCESSOR_VERSION` from `packages/report-store/src/key.ts` at
+  `HEAD` and passes it in. The Dockerfile imports the constant inside the image and fails the
+  build if it differs, so the `io.lorehub.processor-version` label always comes from the code.
+
+It tags `LOREHUB_IMAGE` (default `lorehub:local`) and prints the image ID: record it. That ID, not
+the tag, identifies the build (OD-5).
 
 The image: `node:22.23.5-trixie-slim` (pinned digest), the server workspaces' production
 dependencies only (`npm ci --omit=dev --ignore-scripts`), the web bundle as static files, the
@@ -198,17 +215,32 @@ with a healthcheck `healthy`.
 `http://127.0.0.1:4300` with HTTP Host header `127.0.0.1:4300`, as with systemd
 ([access-control.md, Setting up Cloudflare](access-control.md#setting-up-cloudflare)).
 
-`cloudflared` starts only after the one-shot `ingress-check` has exited 0. It refuses unless:
-- the API configuration file is valid with `auth.mode` `cloudflare-access` and a `publicOrigin`;
-- **and** the running API answers 401 to an unauthenticated `/api/me`. A development-mode API
-  answers 200, so a configuration file changed after the API started can't open the tunnel in
-  front of it.
+Two layers keep the tunnel off an API without sign-in:
 
-So `docker compose --profile cloudflare up -d` in front of development mode fails with
-`service "ingress-check" didn't complete successfully` and the tunnel never starts. **Never route
-a tunnel to development mode** (operations.md): someone with `docker` access can still bypass
-the gate (`up --no-deps cloudflared`, or editing `compose.yaml`); don't. Before switching an
-installation to development mode, `docker compose stop cloudflared`.
+1. **On every connection: `ingress-gate`.** `cloudflared` runs in its own namespace, held by
+   `edge` on its own network: it can't reach the API, the runner and admin listeners or the issuer
+   at all. Its origin `127.0.0.1:4300` there is `ingress-relay`, which passes each connection to
+   `ingress-gate`'s Unix socket. For each connection, the gate first opens the TCP connection to
+   the API's browser listener and sends `GET /api/me` without credentials on it. Only a complete
+   401 that keeps the connection open passes; then the tunnel's request follows on that same
+   connection, to the very API process that just required sign-in. Anything else closes the
+   tunnel's connection unanswered: a development-mode API (200), a stopped, restarting or held
+   API, or an odd or slow answer. Nothing is cached, so this holds across API restarts, mode
+   changes, `cloudflared` restarts and Docker's automatic restarts, with no check to re-run.
+   Connections open when the API stops end with it. The gate logs each change of verdict
+   (`ingress-gate: passing: …` or `refusing: <reason>`). Each tunnel connection costs the API one
+   extra unauthenticated `/api/me`.
+2. **At start: `ingress-check`.** `cloudflared` starts only after this one-shot has exited 0. It
+   refuses unless the API configuration file is valid with `auth.mode` `cloudflare-access` and a
+   `publicOrigin`, **and** the running API answers 401 to an unauthenticated `/api/me`. So
+   `docker compose --profile cloudflare up -d` in front of development mode fails with
+   `service "ingress-check" didn't complete successfully`. Docker doesn't re-run it on restarts;
+   the gate covers those.
+
+**Never route a tunnel to development mode** (operations.md). Before switching an installation to
+development mode, still `docker compose stop cloudflared`: the gate then refuses every connection,
+but there is no reason to keep a tunnel up. Someone with `docker` access can bypass both layers
+(editing `compose.yaml`); don't.
 
 **Development mode (profile `local`).** `local-access` forwards the host's `127.0.0.1:4300` to the
 API; from another machine: `ssh -L 4300:127.0.0.1:4300 <host>`, then `http://127.0.0.1:4300`. The
@@ -247,8 +279,8 @@ Admin commands ([processing.md](processing.md), [access-control.md](access-contr
 other CLI tools work the same way.
 
 **Restarts.** Every long-running service has `restart: unless-stopped`; a daemon or host restart
-brings them back (C1 checked a clean reboot of a WSL Ubuntu distro and a daemon restart: API and runner came
-back running, not held). Graceful stops (`stop`, `restart`, `down`, an image recreate) release the API's
+brings them back. (C1's testing rebooted a WSL Ubuntu distro and restarted the daemon: API and
+runner came back running, not held. A reboot of a real deployment host is not yet verified.) Graceful stops (`stop`, `restart`, `down`, an image recreate) release the API's
 and the runner's locks. Grace periods: API 90 s, runner 60 s, Lore 45 s. After them Docker kills
 the container's init, and the kernel kills every process left in it, workers included.
 
@@ -315,6 +347,7 @@ by hand, one lock at a time:
 | Runner `MemoryMax=2G` (runner and every worker) | `mem_limit: 2g`, `memswap_limit: 2g`; the workers are in the runner's cgroup | Verified on cgroup v1 (C1). |
 | Runner `MemoryHigh=1536M`; API `MemoryHigh=768M` | none: Compose has no `memory.high` | Lost (OD-14); the hard limits stay. |
 | API `MemoryMax=1G` | `mem_limit: 1g`, `memswap_limit: 1g` | |
+| (new) | `ingress-gate`, `ingress-relay`: 64 MiB, 32 tasks; `edge`, `net`: 32 MiB, 8 tasks | Profile `cloudflare` only, except `net`. |
 | `CPUQuota=400%`, `CPUWeight=50` (runner) | `cpus: 4`, `cpu_shares: 512` | Configured; scheduler effect not measured. |
 | `Nice=10`, idle I/O class (runner) | `nice -n 10` by the wrapper; the producer lowers each worker further; no I/O class | I/O priority lost (OD-14). |
 | `TasksMax=256`, `LimitNOFILE=4096` | `pids_limit: 256`, `ulimits: nofile: 4096` | |
@@ -341,6 +374,8 @@ lease it still accepts, so no kill can mark a job succeeded without a valid repo
 | `lore` stopped and started | Report reads answer 504 meanwhile, as documented. | nothing |
 | `net` recreated (a Lore image change) | Every joined container is left in the old namespace; the published ports reach the new, empty one. | `docker compose up -d` recreates every dependent. |
 | `net` killed (not recreated) | The same split. | `docker compose restart` |
+| `ingress-relay`, `ingress-gate` or `cloudflared` restarted | Rejoins its namespace (edge's, or LoreHub's for the gate); the tunnel reconnects. | nothing |
+| `edge` recreated or killed | `ingress-relay` and `cloudflared` are left in the old namespace: the tunnel is down (closed, never open). | `docker compose --profile cloudflare up -d` |
 
 Upgrades of the Lore image (both `net` and `lore` use it) stay separate, owner-approved Lore
 upgrades: take a Lore snapshot first, change the pinned digest, then `docker compose up -d`.
@@ -372,6 +407,9 @@ processor version (409, runner exit 3, held).
   `docker history` show none (checked in C1).
 - **The runner can't read the API's state**: it is not mounted there at all, and the UIDs and
   modes differ. It can reach the API's loopback listeners, which need their tokens, as on systemd.
+- **The tunnel** (profile `cloudflare`) is in its own namespace: it reaches LoreHub only through
+  `ingress-gate`, and only an API that requires sign-in, checked on every connection
+  ([Access](#access)).
 - **Development mode** is as open as with systemd ([Access](#access)).
 - **Images** are pinned by digest: Node (build), Lore, cloudflared. Verify the Lore image's cosign
   signature when changing its pin (design §3). LoreHub's own image is built locally; publishing
@@ -380,7 +418,9 @@ processor version (409, runner exit 3, held).
 
 ## Verification (C1)
 
-Stage C1's acceptance checks were run on a disposable WSL2 Ubuntu 22.04 host (Docker Engine
-29.1.3, Compose 2.40.3, **cgroup v1**), synthetic data only. The results, and which criteria remain
-unverified (a native Ubuntu cgroup v2 host, a real Cloudflare Access application, LAN clients),
-are in the C1 pull request.
+Stage C1's checks ran on a disposable WSL2 Ubuntu 22.04 host (Docker Engine 29.1.3, Compose
+2.40.3, **cgroup v1**), with synthetic data only. That is partial evidence, **not** the design's
+target environment. The acceptance run on a clean native Ubuntu LTS host with cgroup v2, including
+a real host reboot, is outstanding and awaits the owner's decision. So is a real Cloudflare Access
+application and tunnel (a stand-in was used), and LAN clients. Until then this distribution is
+not certified for a supported target. Details are in the C1 pull request.

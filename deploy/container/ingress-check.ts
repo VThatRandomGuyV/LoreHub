@@ -1,6 +1,8 @@
 /**
- * `ingress-check`: the one-shot gate in front of `cloudflared` (Compose profile `cloudflare`;
+ * `ingress-check`: the one-shot start check before `cloudflared` (Compose profile `cloudflare`;
  * docs/operations-compose.md, design §7.2, F135). `cloudflared` starts only after it exits 0.
+ * Docker doesn't re-run it when anything restarts: `ingress-gate.ts` checks every tunnel
+ * connection after that (F140).
  *
  *   ingress-check.ts <API configuration file>
  *
