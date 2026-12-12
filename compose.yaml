@@ -10,8 +10,11 @@
 # each path needs are in docs/operations-compose.md. Secrets are bind-mounted files only: never
 # environment variables, build arguments or Compose `secrets:`.
 #
-# Optional profiles: `cloudflare` (cloudflared behind the ingress-check gate) or `local` (a
-# host-loopback forwarder for development mode). Never both.
+# Optional profiles: `cloudflare` (cloudflared in its own namespace, reaching the API only through
+# ingress-gate) or `local` (a host-loopback forwarder for development mode). Never both.
+#
+# The image is built by deploy/container/build.sh from the committed tree only (F141); Compose
+# never builds it.
 
 name: lorehub
 
@@ -100,13 +103,6 @@ services:
   # Browsing, the web app, jobs, discovery, grants and report publication.
   api:
     <<: *lorehub
-    build:
-      context: .
-      platforms: [linux/amd64]
-      args:
-        # Set by deploy/container/build.sh from the source; the build fails without them.
-        LOREHUB_PROCESSOR_VERSION: ${LOREHUB_PROCESSOR_VERSION:-}
-        LOREHUB_REVISION: ${LOREHUB_REVISION:-unknown}
     user: "10001:10001"
     command: [api]
     environment:
@@ -190,8 +186,9 @@ services:
     depends_on:
       api: { condition: service_started }
 
-  # Profile `cloudflare`: a one-shot gate. Exits 0 only for cloudflare-access with a publicOrigin,
-  # and only if the running API requires sign-in; cloudflared starts only after it succeeds.
+  # Profile `cloudflare`: a one-shot start check. Exits 0 only for cloudflare-access with a
+  # publicOrigin, and only if the running API requires sign-in; cloudflared starts only after it
+  # succeeds. It guards the first start only: ingress-gate guards every connection after that.
   ingress-check:
     <<: *lorehub
     profiles: [cloudflare]
@@ -208,13 +205,66 @@ services:
     depends_on:
       api: { condition: service_healthy }
 
+  # Profile `cloudflare`: the tunnel's only way in (F140). Listens on a Unix socket in LoreHub's
+  # namespace. Each connection first asks the API, on the same TCP connection, for /api/me without
+  # credentials; only a 401 (sign-in required) lets the tunnel's bytes through. A development-mode,
+  # restarting or missing API is refused on every connection, whatever ran before.
+  ingress-gate:
+    <<: *lorehub
+    profiles: [cloudflare]
+    user: "10006:10006"
+    entrypoint: [node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/ingress-gate.ts, gate, /run/lorehub-ingress/gate.sock, "4300"]
+    command: []
+    volumes:
+      - "ingress-socket:/run/lorehub-ingress"
+    tmpfs: ["/tmp:size=8m"]
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 32
+    stop_grace_period: 5s
+    healthcheck:
+      test: [CMD, node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/ingress-gate.ts, health, /run/lorehub-ingress/gate.sock]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Profile `cloudflare`: the namespace cloudflared joins, on its own network lorehub-edge with
+  # outbound access only. Relays 127.0.0.1:4300 there to the gate's socket, so the dashboard's
+  # origin http://127.0.0.1:4300 is unchanged. Nothing of LoreHub's namespace is reachable from it.
+  edge:
+    <<: *hardening
+    profiles: [cloudflare]
+    image: ${LOREHUB_IMAGE:-lorehub:local}
+    pull_policy: never
+    networks: [lorehub-edge]
+    user: "10006:10006"
+    entrypoint: [node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/ingress-gate.ts, relay, "4300", /run/lorehub-ingress/gate.sock]
+    command: []
+    volumes:
+      - "ingress-socket:/run/lorehub-ingress"
+    tmpfs: ["/tmp:size=8m"]
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 32
+    stop_grace_period: 5s
+    healthcheck:
+      test: [CMD, node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/ingress-gate.ts, health, "4300"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      ingress-gate: { condition: service_healthy }
+
   # Profile `cloudflare`: the tunnel to the unchanged origin http://127.0.0.1:4300 (Host header
-  # 127.0.0.1:4300). The token is read from a file, never TUNNEL_TOKEN (OD-15).
+  # 127.0.0.1:4300), which in edge's namespace is the relay. The token is read from a file, never
+  # TUNNEL_TOKEN (OD-15).
   cloudflared:
     <<: *hardening
     profiles: [cloudflare]
     image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
-    network_mode: service:net
+    network_mode: service:edge
     user: "65532:65532"
     command: [tunnel, --no-autoupdate, run, --token-file, /run/secrets/cloudflared/tunnel.token]
     volumes:
@@ -224,8 +274,15 @@ services:
     pids_limit: 64
     depends_on:
       ingress-check: { condition: service_completed_successfully }
-      api: { condition: service_healthy }
+      edge: { condition: service_healthy }
 
 networks:
   # net's own network; nothing else joins it (the local-access peer filter relies on that).
   lorehub-ns: {}
+  # edge's own network (profile `cloudflare`): the tunnel's outbound connections only.
+  lorehub-edge: {}
+
+volumes:
+  # The gate's Unix socket, shared by ingress-gate and edge only. Holds no data; Docker creates it
+  # owned by 10006 from the image's /run/lorehub-ingress.
+  ingress-socket: {}
