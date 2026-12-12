@@ -1,0 +1,231 @@
+# LoreHub on one Linux host with Docker Compose (docs/operations-compose.md; design
+# docs/design/docker-compose-distribution.md). Rootful Docker Engine with Compose v2, linux/amd64.
+#
+# Every service joins one private network namespace held by the inert `net` container, so the
+# existing loopback-only listeners, the Lore server key lores://127.0.0.1:41337 and the issuer
+# http://127.0.0.1:41340 are unchanged. Each container keeps its own mount and PID namespace,
+# fixed non-root UID, read-only root filesystem, no capabilities and its own limits.
+#
+# Host paths come from LOREHUB_ROOT (.env, see .env.example); the layout and the owners and modes
+# each path needs are in docs/operations-compose.md. Secrets are bind-mounted files only: never
+# environment variables, build arguments or Compose `secrets:`.
+#
+# Optional profiles: `cloudflare` (cloudflared behind the ingress-check gate) or `local` (a
+# host-loopback forwarder for development mode). Never both.
+
+name: lorehub
+
+x-hardening: &hardening
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-lorehub: &lorehub
+  <<: *hardening
+  image: ${LOREHUB_IMAGE:-lorehub:local}
+  # A local build (OD-5): never pull a same-named image from a registry.
+  pull_policy: never
+  network_mode: service:net
+
+services:
+  # Holds the namespace, its published ports and the hostname that locks and the publisher
+  # registration record. Runs nothing; changes only with the Lore image (OD-1, OD-2).
+  net:
+    <<: *hardening
+    image: ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    user: "65534:65534"
+    entrypoint: [sleep, infinity]
+    hostname: ${LOREHUB_HOSTNAME:-lorehub}
+    networks: [lorehub-ns]
+    ports:
+      # Team Lore clients: gRPC and QUIC, TLS and JWT. Both protocols are required.
+      - "${LORE_BIND:-0.0.0.0}:41337:41337/tcp"
+      - "${LORE_BIND:-0.0.0.0}:41337:41337/udp"
+      # Lore's health listener: host loopback only.
+      - "127.0.0.1:41339:41339/tcp"
+      # The `local` profile's forwarder. A literal 127.0.0.1 and host port 4300 (the API's Host
+      # check). Nothing answers unless local-access runs.
+      - "127.0.0.1:4300:14300/tcp"
+    mem_limit: 32m
+    pids_limit: 8
+
+  # Serves the issuer's public keys on 127.0.0.1:41340; Lore reads them at its start.
+  issuer:
+    <<: *lorehub
+    user: "10003:10003"
+    entrypoint: [node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/scripts/ops/lore-issuer.ts, /issuer/public, "41340"]
+    command: []
+    volumes:
+      - "${LOREHUB_ROOT:?set LOREHUB_ROOT in .env}/secrets/issuer/public:/issuer/public:ro"
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 32
+    stop_grace_period: 10s
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:41340/jwks.json').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on: [net]
+
+  # Epic's official Lore server image, pinned by digest (OD-3), as uid 10004.
+  lore:
+    <<: *hardening
+    image: ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    network_mode: service:net
+    user: "10004:10004"
+    volumes:
+      - "${LOREHUB_ROOT}/data/lore:/data"
+      - "${LOREHUB_ROOT}/config/lore/local.toml:/etc/lore/config/local.toml:ro"
+      - "${LOREHUB_ROOT}/secrets/lore-tls:/run/secrets/lore-tls:ro"
+    tmpfs: ["/tmp:size=64m"]
+    stop_grace_period: 45s
+    healthcheck:
+      # The image has no curl: a TCP connect to the health listener with bash's /dev/tcp.
+      test: [CMD, bash, -c, "exec 3<>/dev/tcp/127.0.0.1/41339"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      issuer: { condition: service_healthy }
+
+  # Browsing, the web app, jobs, discovery, grants and report publication.
+  api:
+    <<: *lorehub
+    build:
+      context: .
+      platforms: [linux/amd64]
+      args:
+        # Set by deploy/container/build.sh from the source; the build fails without them.
+        LOREHUB_PROCESSOR_VERSION: ${LOREHUB_PROCESSOR_VERSION:-}
+        LOREHUB_REVISION: ${LOREHUB_REVISION:-unknown}
+    user: "10001:10001"
+    command: [api]
+    environment:
+      LOREHUB_CONFIG: /config/lorehub.config.json
+      SSL_CERT_FILE: /etc/lorehub/lore-ca.pem
+      HOME: /var/lib/lorehub
+    volumes:
+      - "${LOREHUB_ROOT}/data/lorehub:/var/lib/lorehub"
+      - "${LOREHUB_ROOT}/config/api:/config:ro"
+      - "${LOREHUB_ROOT}/config/lore-ca.pem:/etc/lorehub/lore-ca.pem:ro"
+      - "${LOREHUB_ROOT}/secrets/api:/run/secrets/lorehub:ro"
+      - "${LOREHUB_ROOT}/backup:/backup"
+      - "${LOREHUB_ROOT}/hold:/run/lorehub-hold:ro"
+    tmpfs:
+      - "/tmp:size=64m"
+      - "/run/lorehub:size=1m,uid=10001,gid=10001,mode=0700"
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 256
+    ulimits: { nofile: 4096 }
+    stop_grace_period: 90s
+    healthcheck:
+      # Held (the entry-point wrapper) is unhealthy; any HTTP answer from 4300 counts as alive.
+      test: [CMD, node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/entrypoint.ts, health, api]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      lore: { condition: service_started }
+
+  # Profile B semantics in its own container: none of the API's state is mounted here.
+  runner:
+    <<: *lorehub
+    user: "10002:10002"
+    command: [runner]
+    environment:
+      LOREHUB_RUNNER_CONFIG: /config/runner.config.json
+      SSL_CERT_FILE: /etc/lorehub/lore-ca.pem
+      HOME: /var/lib/lorehub-runner
+    volumes:
+      - "${LOREHUB_ROOT}/data/runner:/var/lib/lorehub-runner"
+      - "${LOREHUB_ROOT}/config/runner:/config:ro"
+      - "${LOREHUB_ROOT}/config/lore-ca.pem:/etc/lorehub/lore-ca.pem:ro"
+      - "${LOREHUB_ROOT}/secrets/runner:/run/secrets/runner:ro"
+      - "${LOREHUB_ROOT}/hold:/run/lorehub-hold:ro"
+    tmpfs:
+      - "/tmp:size=64m"
+      - "/run/lorehub:size=1m,uid=10002,gid=10002,mode=0700"
+    # The runner and every worker share this cgroup (systemd: MemoryMax=2G, CPUQuota=400%,
+    # CPUWeight=50, TasksMax=256, LimitNOFILE=4096).
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 4
+    cpu_shares: 512
+    pids_limit: 256
+    ulimits: { nofile: 4096 }
+    stop_grace_period: 60s
+    healthcheck:
+      test: [CMD, node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/entrypoint.ts, health, runner]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      api: { condition: service_started }
+
+  # Profile `local`: development mode over SSH forwarding, or a host-local check. Reachable by
+  # every process on the host (docs/operations-compose.md); synthetic sandboxes only.
+  local-access:
+    <<: *lorehub
+    profiles: [local]
+    user: "10005:10005"
+    entrypoint: [node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/local-access.ts, "14300", "4300"]
+    command: []
+    tmpfs: ["/tmp:size=8m"]
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 32
+    stop_grace_period: 5s
+    depends_on:
+      api: { condition: service_started }
+
+  # Profile `cloudflare`: a one-shot gate. Exits 0 only for cloudflare-access with a publicOrigin,
+  # and only if the running API requires sign-in; cloudflared starts only after it succeeds.
+  ingress-check:
+    <<: *lorehub
+    profiles: [cloudflare]
+    restart: "no"
+    user: "10001:10001"
+    entrypoint: [node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/ingress-check.ts, /config/lorehub.config.json]
+    command: []
+    volumes:
+      - "${LOREHUB_ROOT}/config/api:/config:ro"
+    tmpfs: ["/tmp:size=8m"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 32
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Profile `cloudflare`: the tunnel to the unchanged origin http://127.0.0.1:4300 (Host header
+  # 127.0.0.1:4300). The token is read from a file, never TUNNEL_TOKEN (OD-15).
+  cloudflared:
+    <<: *hardening
+    profiles: [cloudflare]
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    network_mode: service:net
+    user: "65532:65532"
+    command: [tunnel, --no-autoupdate, run, --token-file, /run/secrets/cloudflared/tunnel.token]
+    volumes:
+      - "${LOREHUB_ROOT}/secrets/cloudflared:/run/secrets/cloudflared:ro"
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 64
+    depends_on:
+      ingress-check: { condition: service_completed_successfully }
+      api: { condition: service_healthy }
+
+networks:
+  # net's own network; nothing else joins it (the local-access peer filter relies on that).
+  lorehub-ns: {}

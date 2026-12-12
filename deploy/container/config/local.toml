@@ -1,0 +1,24 @@
+# Lore 0.15 server configuration for the Compose distribution (docs/operations-compose.md):
+# the same TLS and JWT settings as deploy/lore/local.toml.auth-example, with the certificate
+# paths of the lore container. Mounted read-only at /etc/lore/config/local.toml; the image's
+# docker.toml puts both stores under /data.
+[server.quic.certificate]
+cert_file = "/run/secrets/lore-tls/server-chain.pem"
+pkey_file = "/run/secrets/lore-tls/server-key.pem"
+
+[server.grpc.certificate]
+cert_file = "/run/secrets/lore-tls/server-chain.pem"
+pkey_file = "/run/secrets/lore-tls/server-key.pem"
+
+[server.auth]
+jwt_issuer = "http://127.0.0.1:41340"
+jwt_audience = ["lore"]
+permission_claim = "lore_actions"
+implicit_actions = []
+baseline_access = "reachable"
+
+[server.auth.oidc]
+client_id = "lore-cli"
+
+[server.auth.jwk]
+endpoint = "http://127.0.0.1:41340/jwks.json"

@@ -1,0 +1,8 @@
+{
+  "api": "http://127.0.0.1:4301",
+  "tokenFile": "/run/secrets/runner/runner.token",
+  "workRoot": "/var/lib/lorehub-runner/work",
+  "servers": [{ "url": "lores://127.0.0.1:41337" }],
+  "loreAccessTokenFile": "/run/secrets/runner/lore.token",
+  "limits": { "maxHandledFiles": 500, "maxFileMiB": 64, "maxDownloadMiB": 2048, "heapMiB": 1024, "minFreeMiB": 2048 }
+}

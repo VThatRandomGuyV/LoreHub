@@ -1,0 +1,14 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 4300 },
+  "dataDir": "/var/lib/lorehub/data",
+  "reportsDir": "/var/lib/lorehub/reports",
+  "webDir": "/opt/lorehub/app/apps/web/dist",
+  "servers": [{ "id": "main", "label": "Lore", "url": "lores://127.0.0.1:41337" }],
+  "loreAccessTokenFile": "/run/secrets/lorehub/lore.token",
+  "auth": { "mode": "development" },
+  "processing": {
+    "runner": { "port": 4301 },
+    "admin": { "port": 4302 },
+    "discovery": { "intervalSeconds": 15 }
+  }
+}

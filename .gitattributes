@@ -1,0 +1,10 @@
+# LF for everything that runs or is parsed inside a container or on the Linux host (design
+# docs/design/docker-compose-distribution.md §6.1, V14): a CRLF shell script fails with
+# "set: Illegal option -". Images should still be built on Linux.
+*.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+compose.yaml text eol=lf
+.env.example text eol=lf
+deploy/** text eol=lf
+scripts/ops/** text eol=lf

@@ -20,7 +20,7 @@
     "web:dev": "npm run dev --workspace @lorehub/web",
     "web:build": "npm run build --workspace @lorehub/web",
     "test": "npm run test:node",
-    "test:node": "node --experimental-strip-types --no-warnings --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\"",
+    "test:node": "node --experimental-strip-types --no-warnings --test \"packages/*/test/**/*.test.ts\" \"apps/*/test/**/*.test.ts\" \"deploy/container/*.test.ts\"",
     "test:web": "npm test --workspace @lorehub/web",
     "typecheck": "tsc --noEmit && tsc --noEmit -p apps/web && tsc --noEmit -p apps/web/tsconfig.node.json"
   },

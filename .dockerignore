@@ -1,0 +1,13 @@
+# Build context of the LoreHub image (Dockerfile). Dependencies are installed in the image; local
+# data, secrets and private samples never enter it.
+.git
+**/node_modules
+apps/web/dist
+samples
+.env
+.env.*
+!.env.example
+**/.lorehub-data
+**/.lorehub-reports
+lorehub.config.json
+**/*.log
