@@ -1,6 +1,11 @@
 # LoreHub — Living roadmap
 Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
 
+## PR #46 — Track Y1 re-review (2026-12-12 local)
+
+PR #46 revised head `c84ee0080eee6c31a4cd6472ae47db42ce991fdc` (2 ahead/0 behind main `35ee245`, sole open, mergeable on recheck). F129–F133 resolved sufficiently for Y1 research/design gate. Recommend owner merge exact head and accept Y-D1–Y-D14 (D12 provisional), subject to Y2 implementation conditions in reviews.md. No additional research correction or repeat full suite. Y2 only after observed merge and separate owner authorization; no deployment, regeneration or new runtime/dependency.
+
+
 ## PR #46 — Track Y1 research review (2026-12-12 local)
 
 Observed PR #45 merged as `35ee245` (reviewed head `fd339e4`; exact tree equality reported by author, not independently verified). Track G is on main; F121–F128 close. Sole open PR #46 Track Y1 head `d78018e`, one ahead/zero behind, mergeable. Reuse-first research passes; recommend option C, standalone TypeScript, no new dependency. Changes requested F129–F133 before Y1 merge; narrow design and research-oracle correction only, not Y2 production code. Owner decisions remain pending; Y2 requires observed reviewed merge and separate assignment. No deployment, regeneration or plugin installation.
