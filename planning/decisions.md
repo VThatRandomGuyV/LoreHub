@@ -1,5 +1,14 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, independent implementation review not recorded). Sole open PR #48.
+Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, reviewed). Sole open PR #48.
+
+## PR #48 — Compose design re-review (2026-12-12 local)
+
+Main `3d6b6ab` unchanged, sole open #48 revised head `605dd3457e83db99706240890f9610bec60499fc`, mergeable. Revision 2 changes four files (+825/-238); author response https://github.com/VThatRandomGuyV/LoreHub/pull/48#issuecomment-7657116137. Planning before review `9b34454`.
+
+Correction to prior planning entry: recovered earlier independent #47 review at `96c6f1a` recommending merge, all blockers resolved (duplicate placeholder refs excluded bilaterally, override coverage, hierarchy fallback and missing-list validation corrected; reported 78/78 focused tests and typecheck). Previously verified merge tree equality with `3d6b6ab`; #47 was independently reviewed before merge, not a retrospective certification. No formal GitHub approval by reviewer.
+
+Prior OD-1–15 recommendations retained; OD-7/8 and OD-13 now acceptable in principle at design level, OD-12 only authenticated mode with separate credential; all owner-controlled, no approvals inferred. C1 remains separate assignment after corrected design acceptance.
+
 
 ## PR #48 — Compose distribution decisions (2026-12-12 local)
 

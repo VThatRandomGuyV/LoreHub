@@ -1,5 +1,16 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, independent implementation review not recorded). Sole open PR #48.
+Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, reviewed). Sole open PR #48.
+
+## PR #48 — Compose design re-review (2026-12-12 local)
+
+Main `3d6b6ab` unchanged, sole open #48 revised head `605dd3457e83db99706240890f9610bec60499fc`, mergeable. Revision 2 changes four files (+825/-238); author response https://github.com/VThatRandomGuyV/LoreHub/pull/48#issuecomment-7657116137. Planning before review `9b34454`.
+
+F134, F135, F137, F138 sufficiently resolved at design level: separate guarded unlock with restore-stage refusal; conditional provisioning and ingress guard; fenced migration/read-only validation and pre/post-cutover distinction with fresh-root config restore; held status, health, signal handling and OOM/active-job/namespace checks. User namespace wording corrected. Implementation conditions: operator exclusivity, not a race-proof guarantee against arbitrary root actions; keep failed restore protected, test ingress against previously successful check/config change and current running API, use offline Lore backup that does not restart masked source during migration; no extra platform matrix.
+
+F136 remains blocking narrowly (§13.3 steps 11–13 vs failure paragraph): ends maintenance before runner/image/issuer/local-access checks complete, so later failure cannot leave maintenance in place as promised and another helper can enter. Separate exclusive operation guard from per-role hold flags; retain guard through all checks/ingress activation, explicitly define held/stopped state on failure and recovery/resume; stop local ingress too if configured. Preserve existing ordered upgrade, exact image IDs, processor checks and explicit rollback loss boundary. F139 remains blocking narrowly: build no longer deletes fixed directory and failure propagation improved, but unchanged `scripts/compose-probe/compose.yaml` has `name: lhprobe`, fixed ports and common image tag; new directory marker does not isolate Compose project. `checks.sh` immediately runs `down` against shared project name and accepts relative directory then uses it in bind paths after cd. Assign/record a unique project identity and use it for all probe commands (including README), refuse conflicting existing project/port use rather than taking it down, normalize absolute directory and quote bind arguments. Preserve disposable-only scope; smoke misuse checks, no full Docker rerun.
+
+Author reports sh/dash syntax passes, existing/dangling directory refusals, failed-build propagation and foreign/no-argument checks; full probe not rerun. No independent execution or head Actions runs returned. Native cgroup v2, real Access, LAN QUIC, clean reboot, live worker stop, wrapper, peer filtering, signatures and migration remain unverified. No product edit, merge, deployment, regeneration or C1 authorization. D028/D030: narrow correction only; no full suite or additional research.
+
 
 ## PR #48 — Compose distribution review (2026-12-12 local)
 
