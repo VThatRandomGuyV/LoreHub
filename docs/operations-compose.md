@@ -166,17 +166,22 @@ Five steps, as root on the Linux host (design §10). Synthetic or real, they are
 ### What setup does
 
 `setup` is idempotent: run it again at any time. It checks everything first and changes nothing
-if a check fails:
+if a check fails (the one file it may create beforehand is the host lock in `/run/lock`):
 - root; Docker reachable, linux/amd64, rootful, no `userns-remap`, Compose v2 (a cgroup v1 host
   gets a warning: the supported target is cgroup v2); the image `LOREHUB_IMAGE` exists and was
   built by `build.sh` (it never builds);
+- [the installation's identity](#the-installations-identity): the local daemon, the one recorded
+  at the first setup, seeing the host's files; every existing container of the project matching
+  what Compose resolves now;
 - `.env` is root-owned and not writable by others, every value the helper uses is well formed,
-  and Compose resolves `LOREHUB_ROOT` and `LOREHUB_HOSTNAME` exactly as the helper does; no
-  `compose.override.yaml` or `COMPOSE_FILE` (they could publish what the helper doesn't check);
+  and Compose's own resolved configuration agrees with the helper: `LOREHUB_ROOT`,
+  `LOREHUB_HOSTNAME`, the image, and exactly the services of `COMPOSE_PROFILES`; no
+  `compose.override.yaml`, `COMPOSE_FILE`, `DOCKER_HOST` or `DOCKER_CONTEXT` (they could
+  publish what the helper doesn't check, or reach another daemon);
 - `LOREHUB_ROOT` is outside the checkout (and the checkout outside it), a real path (no link),
   on local ext4 or xfs, root-owned; every existing path in it matches [Host layout](#host-layout);
-- no host user or group has a LoreHub UID or GID; the published ports are free (unless LoreHub's
-  own `net` holds them); no other checkout runs a project named `lorehub`;
+- no host user or group has a LoreHub UID or GID; the ports Compose will publish are free (unless
+  LoreHub's own, matching `net` holds them); no other checkout runs a project named `lorehub`;
 - `AUTH_MODE=development` with the `cloudflare` profile is refused: never a tunnel to an API
   without sign-in.
 
@@ -206,9 +211,8 @@ interrupted run never leaves a half-written key or token under a real name. A st
 left by an interrupted run holds unused material and is reported, never reused or deleted:
 check it and remove it by hand.
 
-`setup` never recreates a running service (`--no-recreate`): if a running container's image
-differs from `LOREHUB_IMAGE` it warns. An upgrade is the ordered procedure under
-[Backups](#backups-until-c3), not a rerun of `setup`.
+`setup` never recreates a service (`--no-recreate`), and refuses when Compose would (below). An
+upgrade is the ordered procedure under [Backups](#backups-until-c3), not a rerun of `setup`.
 
 **Runner registration.** The runner's token goes from the API's answer through a pipe straight
 into `secrets/runner/runner.token`, written by a one-shot container as uid 10002 (exclusive
@@ -244,18 +248,43 @@ configuration is left as it is either way.
 |---|---|
 | `./lorehub setup [--resume]` | [Installation](#installation) step 3; `--resume` continues a failed or interrupted setup |
 | `./lorehub mint-token <name> [--actions read,write] [--days 90]` | a person's Lore token in `secrets/people/<name>.token` (root, 0600; default `read`, 90 days). Refuses an existing file and the service subjects |
-| `./lorehub admin <arguments>` | `lorehub-admin` in the `api` container ([processing.md](processing.md), [access-control.md](access-control.md)) |
+| `./lorehub admin <arguments>` | `lorehub-admin` in the `api` container ([processing.md](processing.md), [access-control.md](access-control.md)); serialized like every command, refused under an operation guard (one exception below) |
 | `./lorehub unlock api\|runner` | guarded removal of one stale lock ([Stale locks](#stale-locks)) |
+
+### The installation's identity
+
+Before it changes anything, every command (`admin` included) checks that it works on this
+installation and nothing else:
+- **The local daemon.** The Docker CLI uses `unix:///var/run/docker.sock` (no `DOCKER_HOST` or
+  other context). The daemon's ID and data root equal `control/daemon`, which the first `setup`
+  records (a host with both snap Docker and a packaged Docker Engine can reach the other one after
+  a restart; if a daemon was reinstalled on purpose, check, then update the file by hand). A
+  one-shot container sees `$LOREHUB_ROOT/data` with the same device and inode as the host: not a
+  remote daemon or one with another view of the filesystem.
+- **The project.** Every existing container of the Compose project `lorehub` was made by this
+  checkout's `compose.yaml`, belongs to a service of the current profile, and Compose itself would
+  keep it: `docker compose up --dry-run` (which changes nothing) reports no `Recreate`. That is
+  Compose's own comparison with what `.env` and the environment give now: the bind mounts (so
+  `LOREHUB_ROOT`), the hostname, the published ports (`LORE_BIND`), the image reference and
+  image. The `api` container's state mount must be `$LOREHUB_ROOT/data/lorehub`.
+
+A mismatch is refused: the helper never recreates containers or moves data. Put `.env` back, or
+stop and remove the old containers on purpose. A changed `LOREHUB_ROOT` with the old containers
+still present is refused before anything is written under the new root.
 
 ### Concurrency and failed operations
 
-- **One command at a time.** Every command takes an exclusive `flock` on `control/lock` for its
-  whole run, and refuses at once if another holds it ("another lorehub command is running"). The
-  kernel releases it when the command and every process it started have ended.
+- **One command at a time.** Every command, `admin` included, takes two exclusive `flock`s for
+  its whole run and refuses at once if another holds either ("another lorehub command is
+  running"): `/run/lock/lorehub.lock` for the host (the project `lorehub` is one per daemon,
+  whatever `LOREHUB_ROOT` or checkout a command uses) and `control/lock`. The kernel releases
+  them when the command and every process it started have ended.
 - **The operation guard** `control/operation` (design §13), created exclusively by `setup` and
   `unlock`, records the operation, an id, the pid, the start, the current step and a state. It is
-  removed only as the operation's last step. While it exists, `setup`, `unlock` and `mint-token`
-  refuse and print it; `admin` warns. Containers never see `control/`.
+  removed only as the operation's last step. While it exists every command refuses and prints it,
+  `admin` included. The one exception: while a `setup` failed at step 10 (runner registration),
+  `./lorehub admin runner list` and `./lorehub admin runner revoke <name>` run, the recovery that
+  setup's refusal names (logged in `maintenance.log`). Containers never see `control/`.
 - **A failure** keeps the guard with `state=failed at step N: <reason>`, logs it in
   `control/maintenance.log`, and prints what applies. A helper that was killed leaves
   `state=running` with a pid that no longer runs; the next command reports that it died at that
@@ -264,7 +293,8 @@ configuration is left as it is either way.
   takes the guard over (under the lock, in one rename) and runs every step again: each keeps what
   exists. A failed `unlock` leaves its service held (hold flag set) and stopped: find the cause in
   the output and `maintenance.log`, fix it, then remove the guard and the hold flag by hand and
-  `docker compose start <service>`.
+  `docker compose start <service>`. A *killed* `unlock` can't stop anything; what it left depends
+  on its step, which the next command prints ([Stale locks](#stale-locks), after the steps).
 - `control/maintenance.log` (root, 0600) records every operation's start, end or failure, each
   `mint-token`, and every lock `unlock` deleted with its inode, hash and record.
 
@@ -505,9 +535,13 @@ nothing:
    no host process has an open file, working directory or root on an inode below it (every
    `/proc/<pid>/{fd/*,cwd,root}` compared by device and inode, which also covers processes in
    containers and other mount namespaces). If either inspection can't be completed, it refuses.
-7. API: the job store passes `lorehub-jobs backup` (into a scratch tmpfs), in a one-off container
-   without network. SQLite may replay its write-ahead log while opening it, as the API's own
-   start would.
+7. API: the job store passes the backup check **without being written**: a one-off container
+   without network mounts the state directory **read-only**, copies `jobs.db` and `jobs.db-wal`
+   into a private tmpfs (refusing if a file changes while it is copied, or a rollback journal
+   exists) and runs the backup check (`backupJobStore`, which may checkpoint the WAL it opens) on
+   the copy. The helper compares every job store file (`jobs.db`, `-wal`, `-shm`: inode, size,
+   SHA-256) before and after, and refuses on any difference. An outstanding WAL stays as it was
+   for the API's own start.
 8. Runner: the work root's other entries are listed, never touched: the runner judges them at its
    start (F062); an exit 4 stays runner.md's procedure.
 
@@ -518,10 +552,32 @@ nothing changed. There is no `--yes`.
 **Then**, under the operation guard: (1) set `hold/<service>`, so nothing can start the service;
 (2) `docker compose stop <service>`; (3) check again that the lock is the same file with the same
 content, that no restore staging appeared and nothing else uses the mount root; (4) delete exactly
-that file and record it in `control/maintenance.log` (inode, SHA-256, record); (5) clear the
-flag, `docker compose start <service>`, wait until it is healthy, release the guard. A failure in
-these steps leaves the guard (failed), the hold flag set and the service stopped: see
+that file and record it in `control/maintenance.log` ("deleting" with inode, SHA-256 and record
+before, "deleted" after); (5) **activate**: clear the flag, `docker compose start <service>`, and
+wait until the wrapper reports the service running (past its hold check); (6) **verify**: set the
+flag again, so a restart of the service holds, and wait until it is healthy; (7) remove the flag
+and release the guard. Each step is written into the guard before it acts. A failure in these
+steps leaves the guard (failed), the hold flag set and the service stopped: see
 [Concurrency and failed operations](#concurrency-and-failed-operations).
+
+**If the helper is killed** (`kill -9`, a closed SSH session without `nohup`, a host crash), nothing
+can stop the service, so the state is what the step left. The guard stays with `state=running`,
+and the next command prints the step and what it means:
+
+| Killed at step | The lock | The service | Hold flag |
+|---|---|---|---|
+| 1–3 | not deleted | stopped or held | set |
+| 4 | possibly deleted (`maintenance.log`) | stopped | set |
+| 5 (activate, seconds) | deleted | **may be running, unverified, not held** | cleared |
+| 6 (verify) | deleted | running, health unconfirmed | set again: a restart holds |
+| 7 | deleted | running, healthy | possibly still set |
+
+Inspect (`docker compose ps`, `docker compose logs <service>`, `maintenance.log`). When the
+service should run, remove `hold/<service>` and `control/operation` by hand, and start or restart
+it if it is held. Step 5 is the one state the design's "the service stays held" doesn't cover: the
+service can only start once the flag is cleared, and the wrapper reads the flag only at start.
+It is bounded to the seconds between clearing the flag and the wrapper's report, and the lock was
+deleted only after every check and the confirmation.
 
 `unlock` never deletes anything but that one lock file, and never clears the runner's work root.
 
@@ -616,6 +672,17 @@ application and tunnel (a stand-in was used), and LAN clients. Until then this d
 not certified for a supported target. Details are in the C1 pull request.
 
 ## Verification (C2)
+
+**Review fixes (F143–F147)**, on the same disposable WSL host with synthetic data: a port in use
+refused before anything was written; a changed `LOREHUB_ROOT`, image reference or `LORE_BIND`
+with the old containers running, a container of another profile, another daemon ID and
+`DOCKER_HOST` all refused (`setup`, `admin`, `unlock`, `mint-token`), and nothing was created
+under the other root; `admin` refused while another command held either lock and under an unlock
+guard or a setup guard before step 10, and ran only `runner list|revoke` at step 10;
+`unlock api` with an outstanding WAL (292 KB of frames after a kill of the API) left `jobs.db`,
+`-wal` and `-shm` byte-identical through a declined confirmation and a refusal, then recovered
+with the WAL's record intact; `unlock runner` killed at step 6 left the guard and the hold flag, the
+next command named the state, and a restart held. The step-5 window was not hit by a kill.
 
 The helper's checks ran on the same kind of disposable WSL2 Ubuntu 22.04 host (Docker Engine
 29.1.3, Compose 2.40.3, cgroup v1), with synthetic data only: two fresh installations

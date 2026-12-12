@@ -15,11 +15,20 @@
 # configuration file or data, deletes a lock without a typed confirmation, or passes a secret
 # through an argument, an environment variable or a log.
 #
-# Concurrency: every command takes an exclusive flock on $LOREHUB_ROOT/control/lock for its whole
-# run, so two helper commands never interleave. `setup` and `unlock` also keep the design's
-# operation guard $LOREHUB_ROOT/control/operation (created exclusively) for as long as they run;
-# if one fails or dies, the guard stays and every state-changing command refuses until the
-# operator continues (`setup --resume`) or resolves it (§13). Containers never see control/.
+# Concurrency: every command, admin included, takes two exclusive flocks for its whole run: one
+# for the host (/run/lock/lorehub.lock: the Compose project `lorehub` is one per Docker daemon,
+# whatever LOREHUB_ROOT says) and $LOREHUB_ROOT/control/lock. So two helper commands never
+# interleave. `setup` and `unlock` also keep the design's operation guard
+# $LOREHUB_ROOT/control/operation (created exclusively) for as long as they run; if one fails or
+# dies, the guard stays and every command refuses until the operator continues (`setup --resume`)
+# or resolves it (§13). The one exception: `admin runner list|revoke` while a setup failed at its
+# runner registration, the recovery that setup's refusal names. Containers never see control/.
+#
+# Identity: before any change, every command checks that the Docker CLI reaches the local daemon
+# this installation was set up with (control/daemon), that the daemon sees the host's
+# LOREHUB_ROOT, and that every existing container of the project was made by this checkout and
+# matches the configuration Compose resolves now (its own dry run would recreate none: root,
+# image, ports; and the profile). A mismatch is refused, never recreated or moved.
 set -eu
 umask 077
 
@@ -34,7 +43,7 @@ ISSUER=http://127.0.0.1:41340
 RUNOPTS="--rm --network none --read-only --tmpfs /tmp:size=16m --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node"
 UIDS="10001 10002 10003 10004 10005 10006"
 
-R=""; IMAGE=""; NS_HOSTNAME=""; PROFILE=""
+R=""; IMAGE=""; NS_HOSTNAME=""; PROFILE=""; PORTS=""; DAEMON=""
 GUARD_OWNED=0; GUARD_OP=""; GUARD_ID=""; STEP=0; STEP_NAME="start"; FAIL_REASON=""
 UNLOCK_SERVICE=""
 
@@ -77,6 +86,9 @@ load_settings() {
     [ ! -e "$here/$f" ] || die "$f exists: an override can publish ports or mounts the helper doesn't check (design §7.2); remove it"
   done
   [ -z "$(setting COMPOSE_FILE)" ] || die "COMPOSE_FILE is set: the helper and raw docker compose must use compose.yaml alone"
+  for v in DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH; do
+    [ -z "$(setting "$v")" ] || die "$v is set (in the environment or .env): the helper works only with the local daemon's default socket, unix:///var/run/docker.sock"
+  done
   p=$(setting COMPOSE_PROJECT_NAME lorehub); [ "$p" = lorehub ] || die "COMPOSE_PROJECT_NAME is '$p': the project is lorehub"
 
   R=$(setting LOREHUB_ROOT)
@@ -96,13 +108,62 @@ load_settings() {
   case "$PROFILE" in ""|cloudflare|local) ;; *) die "COMPOSE_PROFILES must be cloudflare, local or empty (never both; it is '$PROFILE')" ;; esac
 }
 
-# Compose's own reading of .env must agree with the helper's: the api's state mount and hostname.
-check_compose_agrees() {
+# The services each profile adds (compose.yaml). Compose's effective service list must be exactly
+# these, so its reading of COMPOSE_PROFILES is the helper's.
+SERVICES_BASE="api issuer lore net runner"
+SERVICES_local="local-access"
+SERVICES_cloudflare="cloudflared edge ingress-check ingress-gate ingress-relay"
+
+# Compose's own reading of .env and the environment must agree with the helper's: the state
+# mount, the hostname, the services of the profile and the LoreHub image. Sets PORTS ("proto
+# host-ip port" lines) from the ports Compose will publish, for check_ports.
+check_compose_config() {
   out=$(compose config 2>&1) || die "docker compose config failed: $out"
   printf '%s\n' "$out" | awk -v want="$R/data/lorehub" '$1 == "source:" && $2 == want { f = 1 } END { exit !f }' \
     || die "Compose resolves LOREHUB_ROOT differently from the helper (no bind mount from $R/data/lorehub); check .env"
   printf '%s\n' "$out" | awk -v want="$NS_HOSTNAME" '$1 == "hostname:" && $2 == want { f = 1 } END { exit !f }' \
     || die "Compose resolves LOREHUB_HOSTNAME differently from the helper; check .env"
+  # One line per service, image and published port, from the normalized output.
+  facts=$(printf '%s\n' "$out" | awk '
+    /^[a-z]/ { insvc = ($0 == "services:"); next }
+    !insvc { next }
+    /^  [a-z][a-z0-9_-]*:$/ { svc = substr($1, 1, length($1) - 1); print "service " svc; next }
+    /^    image: / { print "image " svc " " $2; next }
+    /^      - / { ip = "*"; pub = "" }
+    /^        host_ip: / { ip = $2 }
+    /^        published: / { pub = $2; gsub(/"/, "", pub) }
+    /^        protocol: / { if (pub != "") print "port " $2 " " ip " " pub; pub = "" }')
+  got=$(printf '%s\n' "$facts" | sed -n 's/^service //p' | sort | tr '\n' ' ')
+  eval "extra=\${SERVICES_${PROFILE:-none}-}"
+  want=$(printf '%s\n' $SERVICES_BASE $extra | sort | tr '\n' ' ')
+  [ "$got" = "$want" ] || die "refused: Compose's services are [${got% }], but COMPOSE_PROFILES=${PROFILE:-(none)} means [${want% }]: Compose and the helper read the profile differently (environment or .env)"
+  bad=$(printf '%s\n' "$facts" | awk -v img="$IMAGE" '$1 == "image" && $3 !~ /@sha256:/ && $3 != img { print $2 "=" $3 }' | tr '\n' ' ')
+  [ -z "$bad" ] || die "refused: Compose runs ${bad}while the helper checks LOREHUB_IMAGE=$IMAGE: they read LOREHUB_IMAGE differently"
+  PORTS=$(printf '%s\n' "$facts" | sed -n 's/^port //p')
+  [ -n "$PORTS" ] || die "refused: Compose publishes no ports: not this compose.yaml"
+}
+
+# The Docker CLI reaches the local daemon through its default socket; it is the daemon this
+# installation was set up with (control/daemon, written by setup); and it sees the host's files
+# at LOREHUB_ROOT (a bind mount of an existing directory shows the same device and inode inside a
+# one-shot container as on the host: not a remote daemon, nor one with another view of /).
+check_daemon_identity() {
+  ep=$(docker context inspect -f '{{.Endpoints.docker.Host}}' 2>&1) || die "cannot inspect the Docker context: $ep"
+  [ "$ep" = unix:///var/run/docker.sock ] || die "refused: the Docker CLI uses $ep (context $(docker context show 2>/dev/null)), not the local daemon's unix:///var/run/docker.sock"
+  DAEMON=$(docker info -f '{{.ID}} {{.DockerRootDir}}' 2>&1) || die "the Docker daemon is not reachable: $DAEMON"
+  if [ -f "$R/control/daemon" ]; then
+    rec=$(cat "$R/control/daemon")
+    [ "$rec" = "$DAEMON" ] || die "refused: this installation was set up with the Docker daemon [$rec] ($R/control/daemon), but the CLI reaches [$DAEMON]. Is another Docker (snap and packaged) running? If the daemon was reinstalled on purpose, check and then update that file by hand"
+  elif [ -e "$R/control" ]; then
+    warn "$R/control/daemon is missing (an installation made by hand): setup records the daemon"
+  fi
+  anchor=$R
+  for a in "$R/data" "$R"; do [ -d "$a" ] && { anchor=$a; break; }; done
+  while [ ! -d "$anchor" ]; do anchor=$(dirname "$anchor"); done
+  host=$(stat -c '%d:%i' "$anchor")
+  seen=$(docker run $RUNOPTS -u 65534:65534 -v "$anchor:/probe:ro" "$IMAGE" -e 'const s = require("fs").statSync("/probe"); process.stdout.write(s.dev + ":" + s.ino)' 2>&1) \
+    || die "refused: cannot check what the Docker daemon sees at $anchor: $seen"
+  [ "$seen" = "$host" ] || die "refused: the Docker daemon sees $anchor as $seen, the host as $host: it is not this host's daemon, or it has another view of the filesystem (a confined or remote daemon)"
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -114,9 +175,17 @@ log_event() {
   chmod 600 "$R/control/maintenance.log"
 }
 
+# The host-wide lock: taken before anything else is read, so commands from two checkouts or with
+# two different LOREHUB_ROOTs still never interleave on the one project.
+host_lock() {
+  command -v flock >/dev/null || die "flock (util-linux) is required"
+  d=/run/lock; [ -d "$d" ] || d=/run
+  exec 8>>"$d/lorehub.lock"
+  flock -n 8 || die "another lorehub command is running on this host (it holds $d/lorehub.lock); wait for it to finish"
+}
+
 open_control() {
   [ -d "$R/control" ] && [ ! -L "$R/control" ] || die "$R/control is missing: run ./lorehub setup first"
-  command -v flock >/dev/null || die "flock (util-linux) is required"
   exec 9>>"$R/control/lock"
   flock -n 9 || die "another lorehub command is running (it holds $R/control/lock); wait for it to finish"
 }
@@ -137,6 +206,19 @@ refuse_guard() {
   printf 'lorehub: %s: %s\n' "$op" "$state" >&2
   case "$op" in
     setup) printf 'lorehub: continue it with: ./lorehub setup --resume\n' >&2 ;;
+    unlock-api|unlock-runner)
+      s=${op#unlock-}
+      # What each step of unlock has done (cmd_unlock); the operator's checks follow.
+      case "${step%% *}" in
+        1|2|3) m="the lock was not deleted. The hold flag hold/$s is set, so $s is stopped or held" ;;
+        4) m="the lock may have been deleted (control/maintenance.log records 'deleting' before and 'deleted' after). The hold flag hold/$s is set and $s is stopped" ;;
+        5) m="activation was interrupted: the lock was deleted and the hold flag cleared to start $s, so $s may be running, unverified, and is NOT held" ;;
+        6) m="the lock was deleted and $s was started; its health was not confirmed. The hold flag is set again, so if $s restarts it holds" ;;
+        7) m="$s was unlocked and healthy; only removing the hold flag and the guard was left" ;;
+        *) m="it stopped before taking any step" ;;
+      esac
+      printf 'lorehub: %s.\n' "$m" >&2
+      printf 'lorehub: inspect (docker compose ps; docker compose logs %s; %s/control/maintenance.log), then, once %s should run, remove %s/hold/%s and %s by hand (docs/operations-compose.md, Failed operations)\n' "$s" "$R" "$s" "$R" "$s" "$g" >&2 ;;
     *) printf 'lorehub: inspect what it left (docs/operations-compose.md, Failed operations), then remove %s by hand\n' "$g" >&2 ;;
   esac
   exit 1
@@ -266,18 +348,44 @@ running() { # service: its container id if it is running
   [ "$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null)" = running ] && printf '%s' "$id"
 }
 
+# Every existing container of the project `lorehub` on this daemon, running or not, was made by
+# this checkout's compose.yaml, its service is in the active profile, and Compose itself would
+# keep it as it is: `docker compose up --dry-run` (which changes nothing) reports no `Recreate`.
+# That is Compose's own comparison of each container with the configuration it resolves now
+# (mounts and so LOREHUB_ROOT, hostname, ports and LORE_BIND, the image reference and the image
+# it names). The api container's state mount is checked by name too, for a clearer refusal. setup
+# never recreates containers (--no-recreate), so anything else would leave containers of another
+# root or configuration running beside new credentials: refused, never recreated or moved.
 check_project() {
-  dirs=$(docker ps -a --filter label=com.docker.compose.project=lorehub --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>&1) || die "cannot list containers: $dirs"
-  for d in $dirs; do
-    [ "$d" = "$here" ] || die "refused: Compose project 'lorehub' has containers from $d, not this checkout ($here)"
-  done
+  rows=$(docker ps -a --filter label=com.docker.compose.project=lorehub --format '{{.ID}} {{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.oneoff"}} {{.Label "com.docker.compose.project.working_dir"}} {{.Label "com.docker.compose.project.config_files"}}' 2>&1) \
+    || die "cannot list containers: $rows"
+  [ -n "$rows" ] || return 0
+  active=$(compose config --services 2>&1) || die "docker compose config failed: $active"
+  printf '%s\n' "$rows" | while read -r id svc oneoff dir files; do
+    [ "$dir" = "$here" ] || die "refused: Compose project 'lorehub' has a container ($svc, $id) from $dir, not this checkout ($here)"
+    [ "$files" = "$here/compose.yaml" ] || die "refused: the $svc container ($id) was made from $files, not $here/compose.yaml alone"
+    [ "$oneoff" = True ] && continue
+    printf '%s\n' "$active" | grep -qx -- "$svc" || die "refused: a $svc container ($id) exists but $svc is not in COMPOSE_PROFILES=${PROFILE:-(none)}: it was made with another profile. Remove it on purpose (docker compose --profile <its profile> rm -s $svc) or set the profile back"
+  done || exit 1
+  dry=$(compose up --dry-run -d 2>&1) || die "refused: Compose's dry run failed, so the containers can't be compared with the configuration: $(printf '%s' "$dry" | tail -3)"
+  differ=$(printf '%s\n' "$dry" | awk '$NF == "Recreate" { print $(NF-1) }' | sort -u | tr '\n' ' ')
+  [ -z "$differ" ] || die "refused: Compose would recreate ${differ}: they were made from another configuration or image than .env, compose.yaml and LOREHUB_IMAGE give now (LOREHUB_ROOT, LOREHUB_HOSTNAME, LORE_BIND, the image or the file changed). The helper never recreates or moves an installation: put .env back, or stop and remove the old containers on purpose; upgrades are their own procedure (docs/operations-compose.md)"
+  id=$(compose ps -aq api 2>/dev/null || true)
+  if [ -n "$id" ]; then
+    src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/lorehub"}}{{.Source}}{{end}}{{end}}' "$id") || die "cannot inspect the api container"
+    [ "$src" = "$R/data/lorehub" ] || die "refused: the existing api container mounts $src, not this installation's $R/data/lorehub"
+  fi
 }
 
+# The ports Compose will publish (PORTS) are free, unless this project's own net container,
+# already checked to match the configuration, is running and holds them.
 check_ports() {
   [ -n "$(running net || true)" ] && return 0
   command -v ss >/dev/null || die "ss (iproute2) is required to check the ports"
   out=$(ss -Htlnu 2>&1) || die "cannot list listening ports: $out"
-  busy=$(printf '%s\n' "$out" | awk '{ n = split($5, a, ":"); p = a[n]; if (p == "41337" || p == "41339" || p == "4300") print $1 "/" $5 }' | sort -u | tr '\n' ' ')
+  busy=$(printf '%s\n' "$PORTS" | while read -r proto ip port; do
+    printf '%s\n' "$out" | awk -v p="$port" -v t="$proto" '{ n = split($5, a, ":"); if (a[n] == p && $1 == t) print $1 "/" $5 }'
+  done | sort -u | tr '\n' ' ')
   [ -z "$busy" ] || die "refused: ports LoreHub publishes are in use: $busy(stop what uses them; a systemd LoreHub conflicts)"
 }
 
@@ -622,6 +730,22 @@ wait_healthy() { # service seconds
   die "$1 did not become healthy within $2 s (docker compose ps; docker compose logs $1)"
 }
 
+# Until the wrapper of api or runner reports `running <pid>`: it has read its hold flag and
+# started the service. Held, or not running in time, fails.
+wait_running() { # service seconds
+  i=0
+  while [ "$i" -lt "$2" ]; do
+    id=$(compose ps -q "$1")
+    s=$(docker exec "$id" cat /run/lorehub/status 2>/dev/null || true)
+    case "$s" in
+      "running "*) return 0 ;;
+      held*) die "$1 is held: ${s#held } (docker compose logs $1; docs/operations-compose.md)" ;;
+    esac
+    sleep 1; i=$((i + 1))
+  done
+  die "$1 did not start within $2 s (docker compose ps; docker compose logs $1)"
+}
+
 # Images of running containers that differ from LOREHUB_IMAGE: setup never recreates them.
 note_images() {
   for s in issuer api runner; do
@@ -656,20 +780,30 @@ setup_runner() {
   say "runner $RUNNER_NAME: registered; its token is in $token"
 }
 
+# Every command's first checks, before it changes anything: root, the host lock, the settings,
+# the local daemon and the image, Compose's effective configuration, and the project's identity.
+common_checks() {
+  need_root
+  host_lock
+  load_settings
+  check_docker
+  check_image
+  check_compose_config
+  check_daemon_identity
+  check_project
+}
+
 cmd_setup() {
   resume=0
   if [ "${1-}" = --resume ]; then resume=1; shift; fi
   [ $# -eq 0 ] || usage
-  need_root
-  load_settings
+  common_checks
   setup_settings
-  check_docker
-  check_image
-  check_compose_agrees
-  check_project
   check_root_path
   check_uids
   [ ! -e "$R" ] || check_tree
+  check_ports
+  if [ -e "$R/control/operation" ] && [ "$resume" = 0 ]; then refuse_guard; fi
   say "installing into $R: image $IMAGE ($IMAGE_ID, processor version $IMAGE_PV, revision $IMAGE_REV), AUTH_MODE=$AUTH_MODE, profile ${PROFILE:-none}"
 
   # The first changes: the root and control/, then the lock and the guard.
@@ -686,6 +820,7 @@ cmd_setup() {
 
   step 1 "checks again, under the lock"
   check_root_path; check_uids; check_tree; check_ports; check_project
+  [ -e "$R/control/daemon" ] || { printf '%s\n' "$DAEMON" > "$R/control/daemon"; chmod 600 "$R/control/daemon"; say "Docker daemon recorded: $DAEMON"; }
   note_leftovers
 
   step 2 "directories"
@@ -736,9 +871,7 @@ cmd_mint_token() {
   matches "$actions" '(read|write|owner|admin|migrate|push-protected|set-protected|obliterate|presign)(,(read|write|owner|admin|migrate|push-protected|set-protected|obliterate|presign))*' \
     || die "--actions is a comma-separated list of Lore actions (read, write, ...)"
   matches "$days" '[1-9][0-9]{0,3}' && [ "$days" -le 3650 ] || die "--days must be 1 to 3650"
-  need_root
-  load_settings
-  check_image
+  common_checks
   open_control
   refuse_guard
   out=$R/secrets/people/$name.token
@@ -759,10 +892,24 @@ cmd_mint_token() {
 # ------------------------------------------------------------------------------------------------
 # admin
 
+# Serialized like every command (both flocks), and refused while any operation guard exists. The
+# one exception is the recovery a failed setup names at its runner registration (step 10): `runner
+# list`, and `runner revoke <name>` to give up an interrupted registration's record. It is logged.
 cmd_admin() {
-  need_root
-  load_settings
-  if [ -e "$R/control/operation" ]; then warn "an operation guard exists ($R/control/operation): an operation is running or failed"; fi
+  [ $# -ge 1 ] || usage
+  common_checks
+  open_control
+  if [ -e "$(guard_file)" ] || [ -L "$(guard_file)" ]; then
+    gstep=$(guard_get step)
+    if [ "$(guard_get operation)" = setup ] && [ "${gstep%% *}" = 10 ] \
+       && { [ "$*" = "runner list" ] || { [ $# -eq 3 ] && [ "$1" = runner ] && [ "$2" = revoke ]; }; }; then
+      GUARD_ID=$(guard_get id); GUARD_OP=setup
+      warn "setup failed at its runner registration (guard $(guard_file)): allowing 'admin $*', the recovery it names; nothing else runs until setup --resume"
+      [ "$2" = list ] || log_event "admin $* (runner recovery during the failed setup)"
+    else
+      refuse_guard
+    fi
+  fi
   compose exec -T api node $NF "$APP/apps/cli/src/lorehub-admin.ts" "$@"
 }
 
@@ -814,9 +961,7 @@ cmd_unlock() {
     runner) dest=/var/lib/lorehub-runner ;;
     *) usage ;;
   esac
-  need_root
-  load_settings
-  check_image
+  common_checks
   open_control
   refuse_guard
   [ ! -e "$R/hold/$svc" ] && [ ! -L "$R/hold/$svc" ] || die "refused: the hold flag $R/hold/$svc is already set, but no operation holds the guard: who set it is unclear; check, then remove it by hand"
@@ -872,18 +1017,29 @@ cmd_unlock() {
     staging=$(printf '%s\n' "$staging" | grep '^\.restore-staging-' || true)
     [ -z "$staging" ] || die "refused: a failed or interrupted restore left $(printf '%s' "$staging" | tr '\n' ' ')in $state. Its lock is kept on purpose: follow operations.md, Backup and restore (a failed restore). unlock never removes it"
     [ -f "$hostdir/jobs.db" ] && [ ! -L "$hostdir/jobs.db" ] || die "refused: $hostdir/jobs.db is missing: not an ordinary stale lock (a restore in progress or a damaged state?)"
+    for f in jobs.db-wal jobs.db-shm; do
+      if [ -e "$hostdir/$f" ] || [ -L "$hostdir/$f" ]; then
+        [ -f "$hostdir/$f" ] && [ ! -L "$hostdir/$f" ] || die "refused: $hostdir/$f is not a regular file"
+      fi
+    done
   else
     entries=$(ls -A "$hostdir" 2>&1) || die "refused: cannot list $hostdir: $entries"
     entries=$(printf '%s\n' "$entries" | grep -vx "$lockname" | tr '\n' ' ')
     [ -n "$entries" ] || entries="(nothing besides the lock)"
   fi
-  users=$(mount_users "$src" "$cid")
+  users=$(mount_users "$src" "$cid") || die "refused: the inspection of what uses $src could not be completed"
   [ -z "$users" ] || die "refused: something else uses $src:$users. Stop it first"
   if [ "$svc" = api ]; then
-    out=$(docker run $RUNOPTS -u 10001:10001 --tmpfs /scratch:size=512m,uid=10001,gid=10001,mode=0700 -v "$hostdir:/var/lib/lorehub/data" "$IMAGE" \
-      $NF "$APP/apps/cli/src/lorehub-jobs.ts" backup --db /var/lib/lorehub/data/jobs.db --out /scratch/check.db 2>&1) \
-      || die "refused: the job store doesn't pass the backup check: $out"
-    jobcheck="the job store passes lorehub-jobs backup"
+    # Non-mutating (F145): the data directory is mounted read-only and never opened as a
+    # database; the helper copies jobs.db and its WAL into a private tmpfs and checks the copy.
+    # The host compares every job store file's bytes before and after.
+    before=$(store_sums "$hostdir")
+    mb=$(du -smc "$hostdir/jobs.db" "$hostdir/jobs.db-wal" 2>/dev/null | tail -1 | cut -f1)
+    out=$(docker run $RUNOPTS -u 10001:10001 --tmpfs "/scratch:size=$(( mb * 3 + 64 ))m,uid=10001,gid=10001,mode=0700" -v "$hostdir:/source:ro" "$IMAGE" \
+      $NF "$HELPER" check-job-store /source /scratch 2>&1) \
+      || die "refused: the job store doesn't pass the check: ${out#helper: }"
+    [ "$(store_sums "$hostdir")" = "$before" ] || die "refused: the job store's files changed during the check: something writes them"
+    jobcheck="a copy of the job store passes the backup check ($out); the files are unchanged"
   fi
 
   # 4. Show everything and ask for the typed confirmation.
@@ -902,7 +1058,9 @@ cmd_unlock() {
   read -r answer || true
   [ "$answer" = "$svc" ] || die "not confirmed: nothing was changed"
 
-  # 5. Guard, hold flag, stop; check again; delete exactly that file; start.
+  # 5. Guard, hold flag, stop; check again; delete exactly that file; activate, verify, finish.
+  # Each step is recorded in the guard before it acts, so an interrupted unlock says what it did
+  # (refuse_guard). A failure keeps the guard, sets the hold flag and stops the service (on_exit).
   UNLOCK_SERVICE=$svc
   guard_take "unlock-$svc"
   step 1 "hold flag"
@@ -915,19 +1073,42 @@ cmd_unlock() {
   [ -f "$lock" ] && [ ! -L "$lock" ] && [ "$(stat -c '%d:%i:%s' "$lock")" = "$identity" ] && [ "$(sha256sum < "$lock" | cut -d' ' -f1)" = "$sum" ] \
     || die "the lock changed after it was shown: not removing it"
   if [ "$svc" = api ]; then
-    [ -z "$(ls -A "$(dirname "$hostdir")" | grep '^\.restore-staging-' || true)" ] || die "a .restore-staging-* directory appeared"
+    staging=$(ls -A "$(dirname "$hostdir")" 2>&1) || die "cannot list $(dirname "$hostdir"): $staging"
+    case "
+$staging" in *"
+.restore-staging-"*) die "a .restore-staging-* directory appeared" ;; esac
   fi
-  users=$(mount_users "$src" "$cid")
+  users=$(mount_users "$src" "$cid") || die "the inspection of what uses $src could not be completed"
   [ -z "$users" ] || die "something else uses $src now:$users"
   step 4 "delete the lock"
+  log_event "deleting $lock inode=$identity sha256=$sum record=[$record]"
   rm -- "$lock"
-  log_event "deleted $lock inode=$identity sha256=$sum record=[$record]"
-  step 5 "start $svc"
+  log_event "deleted $lock"
+  # Activation: the one step that clears the hold flag. The service can only start with the flag
+  # cleared (the wrapper reads it at start), so an interruption here can leave it running,
+  # unverified and not held; the guard (step 5) says so. As soon as the wrapper reports the
+  # service running (past its hold check) the flag is set again: a restart of the service during
+  # verification, or after a killed helper, holds.
+  step 5 "activate $svc"
   rm -f "$R/hold/$svc"
   compose start "$svc" >/dev/null
+  wait_running "$svc" 120
+  step 6 "verify $svc"
+  (set -C; : > "$R/hold/$svc") 2>/dev/null || die "the hold flag $R/hold/$svc appeared meanwhile"
+  chmod 644 "$R/hold/$svc"
   wait_healthy "$svc" 180
+  step 7 "finish"
+  rm -f "$R/hold/$svc"
   guard_release
   say "$svc unlocked and healthy. The deletion is recorded in $R/control/maintenance.log"
+}
+
+# One line per job store file present (jobs.db, -wal, -shm): name, inode, size and SHA-256.
+store_sums() { # dir
+  for f in jobs.db jobs.db-wal jobs.db-shm; do
+    [ -e "$1/$f" ] || continue
+    printf '%s %s %s\n' "$f" "$(stat -c '%i:%s' "$1/$f")" "$(sha256sum < "$1/$f" | cut -d' ' -f1)"
+  done
 }
 
 # ------------------------------------------------------------------------------------------------

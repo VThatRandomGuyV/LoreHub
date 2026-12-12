@@ -1,16 +1,19 @@
 /**
  * The in-image half of the `lorehub` helper (helper.ts; design §§9, 10, 12.3; C2 acceptance 2, 4
  * and 5): the provisioning conditions (OD-12), the rendered API configuration as the API's own
- * loader sees it, lock-record checks, the runner records and the exclusive token store.
+ * loader sees it, lock-record checks, the runner records, the exclusive token store and the
+ * non-mutating job store check of `unlock api` (F145).
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../apps/api/src/config.ts";
 import {
-  HelperError, PROVISIONER_TOKEN_FILE, parseLockRecord, provisioningDecision, renderApiConfig, runnerState, runnerToken, storeToken,
+  HelperError, PROVISIONER_TOKEN_FILE, checkJobStoreCopy, parseLockRecord, provisioningDecision, renderApiConfig, runnerState, runnerToken, storeToken,
   type AuthSettings,
 } from "./helper.ts";
 
@@ -129,5 +132,39 @@ test("store-token: one token, exclusively, private from creation, never replacin
     assert.equal(readFileSync(other, "utf8"), "keep\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("check-job-store: an uncheckpointed WAL left by a killed writer is checked on a copy; the source bytes stay as they were", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-helper-jobs-"));
+  try {
+    const source = join(dir, "data"), scratch = join(dir, "scratch");
+    mkdirSync(source); mkdirSync(scratch);
+    // A writer that commits three jobs into the WAL without checkpointing and is then killed: no
+    // close, no checkpoint (SIGKILL on POSIX, TerminateProcess on Windows), as in V13.
+    const child = [
+      `const { SqliteJobStore } = await import(${JSON.stringify(new URL("../../packages/jobs-sqlite/src/index.ts", import.meta.url).href)});`,
+      `const path = ${JSON.stringify(join(source, "jobs.db"))};`,
+      "const s = new SqliteJobStore({ path, clock: { now: () => Date.UTC(2026, 0, 1) } });",
+      "for (let i = 0; i < 3; i++) s.enqueue({ server: '0123456789abcdef', repositoryId: 'a'.repeat(32), revision: String(i + 1).padStart(64, '0'), baseline: 'first-parent:' + 'c'.repeat(64), processorVersion: '1' });",
+      "process.kill(process.pid, 'SIGKILL');",
+    ].join("\n");
+    spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", child], { stdio: "inherit" });
+    const hashes = () => readdirSync(source).sort().map(f => `${f}:${createHash("sha256").update(readFileSync(join(source, f))).digest("hex")}`);
+    assert.ok(statSync(join(source, "jobs.db-wal")).size > 0, "the killed writer left WAL frames");
+    const before = hashes();
+
+    const out = await checkJobStoreCopy(source, scratch);
+    assert.match(out, /^schema=\d+ jobs=3 attempts=0 events=\d+ wal=[1-9]\d*$/, "the copy includes the WAL's jobs");
+    assert.deepEqual(hashes(), before, "no source file changed, appeared or disappeared");
+    assert.ok(existsSync(join(scratch, "check.db")));
+
+    // A second copy into the same scratch directory is refused (nothing is overwritten), and a
+    // rollback journal is refused before anything is read.
+    await assert.rejects(checkJobStoreCopy(source, scratch));
+    writeFileSync(join(source, "jobs.db-journal"), "");
+    await assert.rejects(checkJobStoreCopy(source, join(dir, "unused")), /rollback journal/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

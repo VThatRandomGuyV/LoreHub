@@ -20,6 +20,12 @@
  *   helper.ts register-runner <name> <server id>   (in the api container)
  *       `runner add`; writes **only the new token** to stdout, for `store-token` on the other end
  *       of a pipe. Refuses a name the API already has (active or revoked): never a second record.
+ *   helper.ts check-job-store <source dir> <scratch dir>
+ *       The non-mutating job store check of `unlock api`: copies jobs.db and jobs.db-wal from the
+ *       source directory (mounted read-only) into the private scratch directory, refusing if a
+ *       source file changes while it is copied or a rollback journal exists, then runs the
+ *       backup check (`backupJobStore`, which may checkpoint the WAL it opens) on the copy only.
+ *       Prints `schema=<v> jobs=<n> attempts=<n> events=<n> wal=<bytes>`.
  *   helper.ts store-token <file> < token
  *       Stores a runner token (64 hex) in <file>, which must not exist: a private temporary file
  *       (O_EXCL, 0600), fsynced, then linked to <file> (which fails if <file> appeared meanwhile).
@@ -27,8 +33,8 @@
  * Nothing here prints a token anywhere but register-runner's stdout, and nothing takes one as an
  * argument or from the environment.
  */
-import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -196,6 +202,40 @@ export function storeToken(file: string, input: string): void {
   }
 }
 
+/** The job store files copied for the check; anything else beside them (the -shm index) SQLite rebuilds. */
+export const JOB_STORE_FILES = ["jobs.db", "jobs.db-wal"] as const;
+
+/**
+ * Copies the job store from `source` (never opened as a database, never written) into `scratch`
+ * and checks the copy with the backup check. Each source file is read twice; a difference means
+ * a writer is active and is refused, as is a rollback journal (`jobs.db-journal`: not the WAL
+ * mode LoreHub uses, so its state is not what this check knows).
+ */
+export async function checkJobStoreCopy(source: string, scratch: string): Promise<string> {
+  const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  if (existsSync(join(source, "jobs.db-journal"))) throw new HelperError(`refused: ${join(source, "jobs.db-journal")} exists (a rollback journal): not an ordinary stopped job store`);
+  let wal = 0;
+  for (const name of JOB_STORE_FILES) {
+    const from = join(source, name);
+    if (!existsSync(from)) {
+      if (name === "jobs.db") throw new HelperError(`refused: no job store at ${from}`);
+      continue;
+    }
+    if (!lstatSync(from).isFile()) throw new HelperError(`refused: ${from} is not a regular file`);
+    const first = readFileSync(from);
+    writeFileSync(join(scratch, name), first, { flag: "wx", mode: 0o600 });
+    if (digest(readFileSync(from)) !== digest(first)) throw new HelperError(`refused: ${from} changed while it was copied: something writes the job store`);
+    if (name === "jobs.db-wal") wal = first.length;
+  }
+  const { backupJobStore } = await import("../../packages/jobs-sqlite/src/index.ts");
+  try {
+    const r = backupJobStore(join(scratch, "jobs.db"), join(scratch, "check.db"));
+    return `schema=${r.schemaVersion} jobs=${r.jobs} attempts=${r.attempts} events=${r.events} wal=${wal}`;
+  } catch (e) {
+    throw new HelperError(`the job store copy does not pass the backup check: ${(e as Error).message}`);
+  }
+}
+
 function flags(args: string[], allowed: string[], booleans: string[] = []): Map<string, string> {
   const out = new Map<string, string>();
   for (let i = 0; i < args.length; i++) {
@@ -295,6 +335,12 @@ export async function main(argv: string[]): Promise<number> {
       process.stdout.write(`${runnerToken(r.out)}\n`);
       return 0;
     }
+    case "check-job-store": {
+      const [source, scratch] = rest;
+      if (!source || !scratch || rest.length !== 2) throw new HelperError("usage: check-job-store <source dir> <scratch dir>", 2);
+      console.log(await checkJobStoreCopy(source, scratch));
+      return 0;
+    }
     case "store-token": {
       const [file] = rest;
       if (!file || rest.length !== 1) throw new HelperError("usage: store-token <file>", 2);
@@ -303,7 +349,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     default:
-      throw new HelperError("usage: helper.ts provisioning|render-api|check-config|lock-record|runner-state|register-runner|store-token ...", 2);
+      throw new HelperError("usage: helper.ts provisioning|render-api|check-config|paths|lock-record|runner-state|register-runner|check-job-store|store-token ...", 2);
   }
 }
 

@@ -20,12 +20,21 @@ read at `d1f15f5`.
   files.
 - `compose.yaml`, `.env` and the helper stay in the checkout, not in `LOREHUB_ROOT` (§8), and
   the two must not overlap.
-- Besides the operation guard (§13), every helper command holds an exclusive `flock` on
-  `control/lock` while it runs; `setup` takes the guard too, with `setup --resume` as its
-  continuation. `unlock` makes every check read-only and asks for confirmation **before** it
+- Besides the operation guard (§13), every helper command, `admin` included, holds two
+  exclusive `flock`s while it runs (the host's `/run/lock/lorehub.lock` and `control/lock`);
+  `setup` takes the guard too, with `setup --resume` as its continuation. `admin` refuses under
+  any guard except `runner list|revoke` while a setup failed at runner registration.
+- Every command first checks the installation's identity: the local daemon recorded at setup
+  (`control/daemon`) seeing the host's root, and every existing project container matching what
+  Compose resolves now (`docker compose up --dry-run` would recreate none). A mismatch is refused.
+- `unlock` makes every check read-only and asks for confirmation **before** it
   takes the guard, sets the hold flag and stops the (held or stopped) container, then checks the
   lock again before deleting it (§12.3's order with the refusals moved first, so a refusal changes
-  nothing).
+  nothing). §12.3 check 5's job store check runs on a private copy (the state directory mounted
+  read-only), so it can't checkpoint the WAL. §12.3 step 9 is split into activate (flag cleared,
+  start, until the wrapper runs the service), verify (flag set again, health) and finish; a helper
+  killed during activation can leave the service running and not held, a bounded exception to
+  "the service stays held" (operations-compose.md, Stale locks).
 - The tunnel token reaches `setup` as a root-only file named by `CLOUDFLARE_TUNNEL_TOKEN_FILE`.
 
 **Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow
