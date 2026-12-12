@@ -2,7 +2,16 @@
 
 Status: **Proposed, not approved.** Research, feasibility probes and design only. No production
 distribution, deployment or product change. Code baseline: main `3d6b6ab` (PR #47, processor
-version 5). Planning read at `9b34454`. Choices marked **OD-n** need the owner's decision (§15).
+version 5). Planning read at `d1f15f5`. Choices marked **OD-n** need the owner's decision (§15).
+
+**Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow
+findings open:
+- **F136:** the exclusive operation guard is now separate from the per-role hold flags (§§8, 12,
+  13). An upgrade keeps the guard through every check and the ingress activation. Failure and
+  resume are defined (§13.3).
+- **F139:** every probe directory gets a unique Compose project and image tag. The probe refuses
+  ports and projects that aren't its own, and the scripts use absolute paths with quoted bind
+  arguments (`scripts/compose-probe/`).
 
 **Revision 2** answers the review of `ee651e7` (planning `9b34454`, F134–F139). It changes:
 - stale-lock recovery: exclusive maintenance, refusal of failed-restore and ambiguous states,
@@ -403,9 +412,16 @@ filesystem (ext4 or xfs): no NFS, SMB or overlay.
     runner/                          10002 0700  → runner /var/lib/lorehub-runner (work root)
   backup/                            10001 0700  → api /backup (LoreHub backups)
   backup-lore/                       root 0700   (Lore snapshots, host side)
-  control/                           root 0755   → api, runner /run/lorehub-control (ro)
-    maintenance                      root 0644   present only during maintenance (§12.3)
+  control/                           root 0700   (host side only; the helper's guard and log)
+    operation                        root 0600   exclusive operation guard, present only while
+                                                 an operation runs or after one failed (§13)
+    maintenance.log                  root 0600   audit trail of operations
+  hold/                              root 0755   → api, runner /run/lorehub-hold (ro)
+    api, runner                      root 0644   per-role hold flags read by the wrapper (§12.2)
 ```
+
+The helper's guard and the wrapper's hold flags are separate on purpose. The containers see only
+`hold/`, read-only. They can't see or change the guard (§13).
 
 - **Container paths match today's layout.** That keeps configuration files and the publisher
   registration (`dataDir`) valid across a migration.
@@ -567,9 +583,11 @@ tmpfs, so no status survives the container: `starting`, `running <pid>`, or `hel
 
 **Start.** In order; the first that applies decides:
 1. Unset `LOREHUB_TEST_FAULT`, mirroring `UnsetEnvironment=`. For the runner, `nice -n 10`.
-2. `/run/lorehub-control/maintenance` exists (a read-only mount of `control/`, §8) and names
-   this role (one `hold <role>` line per held role): **held** `maintenance`. The service is not started, so nothing can start it during an unlock, restore,
-   upgrade or migration (§§12.3, 13, 14).
+2. The hold flag for this role exists (`/run/lorehub-hold/api` or `/run/lorehub-hold/runner`,
+   a read-only mount of `hold/`, §8): **held** `maintenance`. The service is not started. So while
+   a helper operation keeps the flag set (§13), nothing can start the service during an unlock,
+   restore, upgrade or migration (§§12.3, 13, 14). The wrapper reads only the flag, never the
+   operation guard.
 3. API only: a `.restore-staging-*` directory exists in the state directory, which means a
    restore failed or was interrupted (§12.3): **held** `incomplete restore`.
 4. The service's lock exists: `data/lorehub.lock` for the API, `runner.lock` for the runner:
@@ -618,7 +636,8 @@ timeout, and the next start holds. The wrapper never exits before its service, a
 swallows a signal.
 
 **One-off tools** (`docker compose run … api <tool>`) get the wrapper's pass-through mode, which
-runs the command and nothing else. Only the helper runs them, and only inside maintenance.
+runs the command and nothing else. Only the helper runs them, and only while it holds the
+operation guard (§13).
 
 ### 12.3 Stale locks and `lorehub unlock`
 
@@ -648,13 +667,13 @@ apart.
 pass; any failure refuses and changes nothing.
 
 1. **Root on the host**, because it must inspect other processes and containers.
-2. **Maintenance, exclusively.** It creates `control/maintenance` with `O_EXCL` (shell `set -C`),
-   recording the operation, its pid, the time and `hold api` and `hold runner`. If the marker
-   exists, it refuses: another maintenance is running, or one died. Then the operator checks and
-   removes the marker by hand. While the marker exists, the wrapper holds `api` and `runner` at
-   start (§12.2 step 2). Neither
-   a restart policy, nor a `docker compose up` from another shell, nor a daemon restart can start
-   the service during the unlock.
+2. **Exclusive operation guard and hold flags** (§13). It takes the guard `control/operation`
+   with `O_EXCL` (shell `set -C`), recording the operation `unlock <service>`, its pid and the
+   time. If the guard exists, it refuses: another operation is running, or one failed or died
+   (§13). It then sets the hold flag of the service being unlocked (`hold/api` or
+   `hold/runner`). While it exists, the wrapper holds that service at start (§12.2 step 2).
+   Neither a restart policy, nor a `docker compose
+   up` from another shell, nor a daemon restart can start the service during the unlock.
 3. **Stop the service:** `docker compose stop <service>`.
 4. **Exclusive access to the real mount root.** It takes the host path from the stopped
    container's mount (`docker inspect`), not from `.env`:
@@ -685,11 +704,12 @@ pass; any failure refuses and changes nothing.
    operator to type the service's name. There is no default `--yes`.
 8. **Delete exactly that file.** It first checks that the file is still the inode it showed, then
    appends an audit line to `control/maintenance.log`.
-9. **End maintenance.** It removes the marker, runs `docker compose start <service>` and waits
-   for it to be healthy.
+9. **Finish.** It clears that hold flag, runs `docker compose start <service>` and waits for
+   health. Then it logs completion and removes the guard. If the service doesn't become healthy, the guard stays and the operation is marked
+   failed (§13).
 
-If the helper dies midway, the marker stays and both services stay held: fail closed. Nothing
-deletes a lock automatically (OD-8).
+If the helper dies midway, the guard and the hold flag stay and the service stays held: fail
+closed. Nothing deletes a lock automatically (OD-8).
 
 | Option for later | Safety | Change |
 |---|---|---|
@@ -702,10 +722,45 @@ grace period too; that was **not** verified, and depends on the Docker unit's ow
 
 ## 13. Backup, recovery, upgrades and rollback
 
-Every procedure here that changes stored state runs **inside maintenance** (§12.3 step 2). The
-`control/maintenance` marker names the roles it holds, one per line. The wrapper holds a role
-the marker names, so nothing restarts a service the procedure has stopped. Nothing here rolls
-back or deletes a lock automatically.
+Every helper operation that stops a service or changes stored state uses **two separate
+mechanisms**:
+
+- **The operation guard**, `control/operation`. It is host-side and root-only, so containers
+  never see it.
+  - It is created with `O_EXCL`, so only one operation runs at a time.
+  - It records the operation, an id, the helper's pid, the start time, the current step and a
+    state: `running`, or `failed at step N: <reason>`.
+  - Every state-changing command refuses while it exists: `unlock`, `restore`, `resume`,
+    `upgrade`, `rollback`, `restore-config` into this root, and the migration steps. The one
+    exception is an explicit continuation of the same operation, named below.
+  - It is removed only as the operation's **last** step, after every check has passed and
+    ingress is running again. On failure it is never removed: the operator removes it by hand,
+    and only after inspection.
+- **Hold flags**, `hold/api` and `hold/runner`. Only the guard's holder sets or clears them. The
+  wrapper reads them (§12.2 step 2). A flag only stops a service from **starting**; the helper
+  stops services explicitly. Clearing a flag to start one role doesn't end the operation.
+
+**Ingress.** An operation that stops the API or changes stored state first stops `cloudflared`
+**and** `local-access`, whichever run, and records which ones did. It starts them again only as
+its final step, before releasing the guard. `unlock` is the exception: it stops only the
+service it unlocks.
+
+**Failure** puts the installation in one defined held state, whatever the step:
+1. The helper stops at the first failed check, and keeps the guard with state `failed at step N:
+   <reason>`.
+2. It sets both hold flags.
+3. It stops, in this order, `cloudflared`, `local-access`, `runner` and `api`.
+4. `net`, `lore` and `issuer` keep running. Lore keeps serving pushes, and nothing in LoreHub
+   writes.
+5. It prints the step, the reason and the continuations allowed for that operation.
+
+A helper that was killed leaves the guard in state `running`, with a pid that no longer exists.
+The next command treats it as failed at the recorded step. It offers the same continuations,
+and never takes over by itself.
+
+This exclusivity holds between helper operations. It is not a guarantee against someone with
+root or `docker` group access acting by hand (§17). Nothing here rolls back or deletes a lock
+automatically.
 
 ### 13.1 Backups
 
@@ -723,24 +778,32 @@ Scheduling uses the host's systemd timer or cron calling `./lorehub backup` and
 ### 13.2 Restore
 
 **LoreHub stores** (`./lorehub restore <backup>`):
-1. Maintenance holding `api` and `runner`.
-2. Stop `cloudflared`, `runner`, then `api`.
+1. Take the guard (`restore`); set both hold flags.
+2. Stop `cloudflared`, `local-access`, `runner`, then `api`.
 3. Check exclusive access to the state directory's mount root (§12.3 step 4).
 4. Run `lorehub-restore <backup> /var/lib/lorehub` in a one-off pass-through container
    (`docker compose run --rm --no-deps api …`). The tool takes the data directory's lock itself.
    The one-off shares the namespace hostname, so the publisher registration check passes
    unchanged (verified in place).
-5. **If the restore reports that the originals "could not all be put back"**, the helper stops
-   there. Maintenance stays, both services stay held, and it prints operations.md's repair
-   procedure. The wrapper also holds the API while `.restore-staging-*` exists (§12.2 step 3).
-   `unlock` refuses that state (§12.3 step 5).
+5. **If the restore reports that the originals "could not all be put back"**, the helper enters
+   the failed held state (§13) and prints operations.md's repair procedure. The wrapper also holds
+   the API while `.restore-staging-*` exists (§12.2 step 3). `unlock` refuses that state (§12.3
+   step 5). After the manual repair, two continuations exist; both refuse while
+   `.restore-staging-*` or the data directory's lock remains:
+   - `./lorehub restore --continue <backup>` runs the restore again under the same guard;
+   - `./lorehub resume` brings the repaired original state back up.
 6. **On success**, the existing precautions apply. The helper saves the configuration as
    `lorehub.config.json.pre-restore`, then writes one without `discovery` and `provisioning`. It
-   removes `api` from the marker and starts it with `cloudflared` and `runner` still stopped. The
-   operator reconciles discovery decisions, targets and authorization as operations.md and
-   repository-provisioning.md describe.
-7. `./lorehub resume` puts the saved configuration back and ends maintenance. It restarts `api`,
-   then starts `runner` and `cloudflared`.
+   clears the `api` hold flag and starts `api`, with `runner` and ingress still stopped. The guard
+   stays, with state `reconciling`. The operator reconciles discovery decisions, targets and
+   authorization as operations.md and repository-provisioning.md describe.
+7. `./lorehub resume`, the continuation under the same guard:
+   - puts the saved configuration back, restarts `api` and checks it is healthy;
+   - clears the `runner` flag, starts `runner` and checks it is healthy;
+   - starts the ingress that was running before;
+   - only then removes the guard.
+
+   A failed check enters the held state.
 
 **Lore store and disaster recovery.** Same steps as operations.md, with
 `docker compose stop/start lore`. `lore-restore-drill.ts` needs a `loreserver` to serve the copy:
@@ -775,66 +838,101 @@ Compose root. It is an input to migration (§14).
 
 A Compose project does not switch images atomically. `up -d` recreates each service on its own,
 so a failure, a one-service command or an interrupted helper can leave `api` and `runner` on
-different images. The upgrade is therefore ordered and checked at each step.
-`./lorehub upgrade <image>`, for the same processor version:
+different images. The upgrade is therefore ordered and checked at each step, all under one
+operation guard (§13). `./lorehub upgrade <image>`, for the same processor version:
 
-**Preflight.** Nothing is stopped yet.
+**Preflight.** Nothing is stopped yet, and no guard is taken.
 1. Resolve the new image to its local image ID. Read its `io.lorehub.processor-version` label and
    run its constant (§6.2). Refuse if they differ.
 2. Read the running API's `processorVersion` (`lorehub-admin status`). Refuse if the new image's
    differs: that needs the processor-version procedure below.
-3. Record the image IDs of the running `api`, `runner` and `issuer` (`docker inspect -f
-   '{{.Image}}'`). Refuse if `api` and `runner` already differ, and report the mixed state.
+3. Record the image IDs of the running `api`, `runner`, `issuer` and `local-access`
+   (`docker inspect -f '{{.Image}}'`). Refuse if `api` and `runner` already differ, and report
+   the mixed state.
 
 **Quiesce.**
-4. Maintenance, holding `api` and `runner`.
-5. Stop `cloudflared`. That ends people's writes: grants, access changes, repository creation.
-   Lore pushes go on, into the Lore store, which an upgrade doesn't touch. Discovery finds them
-   afterwards.
+4. Take the guard (`upgrade`, refused if any guard exists). Record the old and new image IDs in
+   it, and set both hold flags.
+5. Stop `cloudflared` and `local-access`, whichever run, and record which. That ends people's
+   writes: grants, access changes, repository creation. Lore pushes go on, into the Lore store,
+   which an upgrade doesn't touch. Discovery finds them afterwards.
 6. Stop `runner` first. Its worker tree stops; an attempt in flight is abandoned and retried
    after its lease (operations.md, Stopping). With `--drain`, it first waits, up to a bound,
    until no job is `running` or `publishing`.
 7. Stop `api`, which drains its requests.
 8. Take an **offline backup** with the old image (§13.1). Next to it, write `upgrade.json`:
+   - the guard's operation id;
    - old and new image IDs;
    - the processor version;
    - the job store's schema version (from the backup's own check);
    - the time.
 
-   The backup's time is the loss boundary for any rollback that needs it.
+   The guard records the backup's path. The backup's time is the loss boundary for any rollback
+   that needs it.
 
-**Switch, in order, checking each step.**
+**Switch, in order, checking each step.** The guard stays through all of it.
 9. Set `LOREHUB_IMAGE` to the new image in `.env`, and keep the old value in `.env.previous`.
-10. Remove `api` from the marker. `docker compose up -d --no-deps api`. Wait until it is healthy,
-    then check:
+10. Record in the guard that new code is about to run. Clear the `api` hold flag. `docker compose
+    up -d --no-deps api`. Wait until it is healthy, then check:
     - `docker inspect -f '{{.Image}}'` of the container equals the new image ID;
     - `lorehub-admin status` shows the expected `processorVersion`;
     - `otherProcessorVersionJobs.total` is 0, and `blocked` is empty.
-11. End maintenance. `docker compose up -d --no-deps runner`. Wait until it is healthy, check its
-    image ID, and check that it claims: no `processor_version_mismatch` in its log, and its
-    record is seen in `lorehub-admin status`.
-12. `up -d --no-deps issuer` (stateless: Lore only reads the keys at its own start) and
-    `local-access` if used. Check their image IDs.
-13. Start `cloudflared`. The helper reports the image ID of every LoreHub-image container; they
-    must all be the new one.
+11. Clear the `runner` hold flag. `docker compose up -d --no-deps runner`. Wait until it is
+    healthy, check its image ID, and check that it claims: no `processor_version_mismatch` in its
+    log, and its record is seen in `lorehub-admin status`.
+12. `up -d --no-deps issuer` (stateless: Lore only reads the keys at its own start), and check its
+    image ID. If `local-access` is configured, recreate it without starting it (`up --no-start
+    --no-deps local-access`) and check its image ID.
+13. **Ingress activation**, still under the guard. Start `local-access` and `cloudflared` if they
+    were running at step 5; `cloudflared` passes through `ingress-check`. Check:
+    - both run;
+    - `api` is still healthy;
+    - every LoreHub-image container (`api`, `runner`, `issuer`, `local-access`) runs the new
+      image ID.
+14. Log completion in `control/maintenance.log`, then remove the guard. Only now can another
+    operation start.
 
-**On failure, the helper stops at the first failed check** and doesn't roll back. It leaves
-maintenance in place, so the services stay held, and prints the state.
-- **Before step 10**, no new code has run. Putting `.env.previous` back and starting the old `api`
-  and `runner` loses nothing.
-- **From step 10 on**, the new API may have migrated the job store. Going back is a rollback
+**On failure** at any step from 4 on, the helper enters the held state of §13:
+- guard kept, failed at step N;
+- both flags set;
+- ingress, `runner` and `api` stopped.
+
+It doesn't roll back. Three continuations exist, each refused unless the guard is this upgrade's:
+the same operation id, which `upgrade.json` also carries once step 8 has written it.
+- `./lorehub upgrade --resume`, at any step:
+  1. checks again that the recorded new image is present and that its label equals its
+     constant;
+  2. if the offline backup of step 8 wasn't completed, does steps 5 to 8 again (the services
+     are already stopped);
+  3. repeats steps 9 to 14 from the start, in order, with every check (recreating a service on
+     the image it already runs changes nothing).
+
+  If the cause wasn't fixed, it fails at the same step and stays held.
+- `./lorehub upgrade --abort`, **only if step 10 never started**, so no new code ran:
+  1. puts `.env.previous` back and clears the flags;
+  2. starts the old `api`, then `runner`, checking each one's old image ID and health;
+  3. starts the recorded ingress;
+  4. removes the guard.
+
+  Nothing is lost.
+- **Once step 10 has started**, `--abort` refuses: the new API may have migrated the job store.
+  Going back is `./lorehub rollback <upgrade backup>`, which continues under the same guard
   (§13.4).
 
 **Processor version change.** The helper refuses unless `--processor-change` is given. With it,
-the existing 8-step procedure runs inside the same ordered switch:
-1. discovery off, then restart `api`;
+the existing 8-step procedure runs under the same guard and ordered switch:
+1. step 4 (the guard), then discovery off and `api` restarted (the `api` flag is cleared for
+   this one restart);
 2. drain or cancel;
-3. steps 4 to 8 above;
+3. steps 5 to 9 above;
 4. step 10, also checking that `otherProcessorVersionJobs.total` is 0, cancelling what it
    counts;
 5. step 11;
-6. discovery back on;
-7. regenerate chosen revisions by hand.
+6. discovery back on (an `api` restart);
+7. steps 12 to 14;
+8. regenerate chosen revisions by hand, after the guard is released.
+
+Failure and continuations are as above.
 
 **Lore.** Change the pinned digest (also `net`'s), snapshot first, then `docker compose up -d`.
 Everything restarts; that is a brief full outage, as with any Lore upgrade today. Lore upgrades
@@ -846,7 +944,12 @@ Never automatic. `./lorehub rollback <upgrade backup>`:
 1. Read `upgrade.json`. The target is its old image ID, which must still be on the host (or be
    pulled again by its recorded registry digest). Refuse a backup without a manifest, or whose
    image is gone.
-2. Maintenance holding `api` and `runner`. Stop `cloudflared`, `runner`, then `api`.
+2. **The guard.**
+   - If a guard exists, rollback continues under it only when it is a failed or interrupted
+     upgrade with the same operation id as `upgrade.json`. Any other guard refuses.
+   - Without a guard, it takes a new one (`rollback`).
+
+   Then it sets both hold flags and stops `cloudflared`, `local-access`, `runner`, then `api`.
 3. **Image-only rollback** is allowed only if the old code accepts the live job store unchanged.
    The check runs the old image's non-mutating job store check against the live store, in a
    one-off container. It passes only when the newer version made no migration. Reports published
@@ -861,10 +964,15 @@ Never automatic. `./lorehub rollback <upgrade backup>`:
    touched. Any created through LoreHub lose their LoreHub owner grant and enrollment, and are
    reconciled by hand (repository-provisioning.md, Backup and restore). The operator confirms by
    typing the backup's time. The helper then restores that backup with the old image, as in
-   §13.2.
-5. Set `LOREHUB_IMAGE` to the old image ID. Start `api` with discovery and provisioning off and
-   the tunnel stopped. Check its image ID and `processorVersion`, reconcile, start `runner`
-   (checking its image ID), then resume.
+   §13.2 steps 3 to 5.
+5. Set `LOREHUB_IMAGE` to the old image ID. Then:
+   - clear the `api` flag and start `api` with discovery and provisioning off and ingress
+     stopped;
+   - check its image ID and `processorVersion`, and reconcile;
+   - `./lorehub resume` (§13.2 step 7) starts `runner` (checking its image ID) and the recorded
+     ingress, then releases the guard.
+
+   A failure at any point enters the held state.
 
 An older API already refuses a newer job store schema. The helper checks first, so it never
 switches to an image that would refuse. A rollback across a processor version is a processor
@@ -915,12 +1023,13 @@ authorized stage (C4), on a copy first.
 **Phase 3: validate, still before cutover.** The new stack accepts no writes from anyone. The
 first start of the API runs start-up recovery and the publisher check, on the copy only.
 
-10. Start the project in maintenance mode:
+10. Take the operation guard (`migrate`, §13) and set the `runner` hold flag. The guard stays
+    until step 13 has finished. Start the project with:
     - Lore published on `127.0.0.1` only (`LORE_BIND=127.0.0.1`);
-    - no `cloudflared`, no runner;
+    - no `cloudflared` and no `local-access`, no runner;
     - no `discovery` and no `provisioning` in the configuration.
 
-    `unlock`, `restore` and `upgrade` refuse while the migration's marker exists.
+    `unlock`, `restore` and `upgrade` refuse while the migration's guard exists.
 11. Compare against the records from step 7:
     - `lorehub-admin status` (job counts by state);
     - `access list` and grant counts;
@@ -939,9 +1048,11 @@ first start of the API runs start-up recovery and the publisher check, on the co
 - `cloudflared` started.
 
 The helper records the time in `control/maintenance.log`.
-13. Publish Lore on the LAN address, start the runner, enable discovery, then provisioning if
-    configured, then `cloudflared`. A push-to-report smoke uses a scratch repository only if the
-    owner agrees, because it is a write.
+13. Publish Lore on the LAN address. Clear the `runner` flag and start the runner. Enable
+    discovery, then provisioning if configured, then start the configured ingress. Check every
+    service's health, then release the guard. A failure enters the held state (§13); after
+    cutover, recovery is forward (below). A push-to-report smoke uses a scratch repository only
+    if the owner agrees, because it is a write.
 
 **Pre-cutover rollback** (before step 13): `docker compose down`, then unmask, enable and start
 the systemd units. The source was fenced and masked, so it was never written. Nothing is lost.
@@ -990,7 +1101,12 @@ The recommendations below are the author's.
 not been independently executed, and no CI ran them. The scripts of that run printed their
 results and did not assert them. After review (F139), `build.sh` and `checks.sh` were corrected:
 - `build.sh` uses a new directory and never deletes one;
-- `checks.sh` asserts each intended result and exits non-zero on failure.
+- `checks.sh` asserts each intended result and exits non-zero on failure;
+- after re-review (revision 3), each probe directory has its own Compose project and image tag
+  (`lhprobe-<random>`), which every script and README command passes explicitly;
+- `setup.sh` and `checks.sh` refuse busy host ports, and `checks.sh` refuses a project that runs
+  from another directory or doesn't own the published ports, instead of taking it down;
+- every script uses absolute paths and quoted bind arguments.
 
 The corrected scripts were checked for syntax and for their refusals and exit codes. The probe
 was **not** run again (no rerun was required for the design correction).
@@ -1066,11 +1182,11 @@ real data was used.
   unreachable until `up -d` or `restart` (§7.3). Rare (`sleep`), but an outage needs an operator
   to notice it.
 - **Stale locks after power loss** still need an operator (OD-8), as on systemd today. A helper
-  that dies inside maintenance leaves both services held until the operator removes the marker.
-  That is deliberately fail-closed.
+  that fails or dies during an operation leaves its guard, with the services held and stopped
+  (§13), until a continuation or the operator resolves it. That is deliberately fail-closed.
 - **Docker trust.** The Docker daemon is root, and `docker` group membership equals root. There
   are no separate user namespaces (§9.2). Anyone with that access can bypass every guard here:
-  the ingress check, the maintenance marker, the published addresses. Image supply chain: pin
+  the ingress check, the operation guard and hold flags, the published addresses. Image supply chain: pin
   digests, verify the Lore image's cosign signature at release time.
 - **Development mode on the host.** With the `local` profile, every local user and process of
   the host can read every repository, as with systemd today (§7.2).
@@ -1134,7 +1250,7 @@ protocol. The real-data and operational gates in operations.md stay in force.
      succeeds.
   8. **Namespace recovery.** `net` recreated, then `docker compose up -d`: every service is
      reachable again (one check, not a matrix).
-  9. **Holding.** An exit 3, a stale API lock (the V13 case) and a maintenance marker are each
+  9. **Holding.** An exit 3, a stale API lock (the V13 case) and a hold flag are each
      held: the container stays up, shows unhealthy, and restarts no more. An exit 1 without a
      lock is restarted. `docker compose stop` of a held container returns promptly.
   10. **Ingress guard.** `--profile cloudflare up` with a development-mode configuration does not
@@ -1155,7 +1271,7 @@ protocol. The real-data and operational gates in operations.md stay in force.
   5. `unlock` recovers the V13 case. It refuses:
      - while the service runs;
      - while a one-off container or a host process uses the mount root;
-     - while another maintenance marker exists;
+     - while another operation's guard exists;
      - with a failed restore's staging directory present;
      - for an unreadable lock or one from another host.
 
@@ -1182,6 +1298,12 @@ protocol. The real-data and operational gates in operations.md stay in force.
      - an already mixed `api`/`runner` pair.
   4. A failed restore leaves both services held; `unlock` and `resume` refuse until it is
      repaired.
+  5. **Guard lifetime.** An upgrade made to fail at step 11 (runner check) and, separately, at
+     step 13 (ingress check) ends in the held state of §13: guard kept, both flags set, ingress,
+     `runner` and `api` stopped. A second `upgrade`, `restore` or `unlock` started meanwhile is
+     refused. `upgrade --resume` then completes it. `upgrade --abort` is refused after step 10 and
+     works before it. The guard is removed only after ingress is running and every image ID
+     matches.
 
 **C4. Migration from systemd** (needs separate owner authorization for any pilot data).
 - Acceptance: a rehearsal on a **copy** of an installation, never on the source:

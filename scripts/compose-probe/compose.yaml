@@ -1,7 +1,10 @@
 # Feasibility probe only: not the distribution. Every LoreHub service and Lore join one private
 # network namespace held by `net`, so the existing loopback-only listeners and lores://127.0.0.1
 # server identity are unchanged.
-name: lhprobe
+#
+# No fixed project name: build.sh gives each probe directory its own project
+# (COMPOSE_PROJECT_NAME) and image tag (LHPROBE_TAG) in that directory's .env, and every probe
+# command passes -p and --project-directory explicitly.
 
 x-hardening: &hardening
   init: true
@@ -13,7 +16,7 @@ x-hardening: &hardening
 
 x-lorehub: &lorehub
   <<: *hardening
-  image: lorehub-probe:${TAG:-dev}
+  image: lorehub-probe:${LHPROBE_TAG:?run build.sh to make a probe directory}
   network_mode: service:net
 
 services:
