@@ -1,6 +1,11 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
 
+## PR #46 — Track Y1 re-review (2026-12-12 local)
+
+Recommend owner accept Y-D1–Y-D14 at `c84ee00`, D12 provisional pending measurements and Y2 conditions in reviews.md. D4 normalize only evidenced numeric class/path fields, D8/D9 scoped exact keyed lists and separate membership/reorder, D13 explicit partial/unsupported coverage, D14 conservative malformed-reference rule (possible false partial on user fileID field). D7 original generator output with provenance; D10 selective v5 compatibility for old no_handler extensions only. No owner approval inferred.
+
+
 ## PR #46 — Track Y1 research review (2026-12-12 local)
 
 Reviewer recommendations, not approvals: Y-D1 C, D2 nesting, D3 added records, D5 object summaries, D6 display-only class, D7 original generated fixtures, D10 selective compatibility, D11 duplicate mapping partial. D4 requires safe scoped -0 normalization (F129); D8/D9 require scoped keys and distinguish membership from reorder (F131); D12 provisional subject to aggregate work/memory bounds (F132). Preserve explicit byte identity, legacy/missing/unknown coverage, full references and no cross-file resolution. All decisions owner-controlled; no Y2 authorization.
