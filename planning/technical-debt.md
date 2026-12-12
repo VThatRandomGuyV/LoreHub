@@ -1,5 +1,10 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-11 local · Merged baseline: `3f2d946` (#43). Sole open PR #44.
+Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
+
+## PR #46 — Track Y1 research review (2026-12-12 local)
+
+F129–F133 open design/research gates: exact string vs -0 and byte identity; unmodeled/legacy prefab and stripped coverage; validated lossless references, keyed duplicate policy and order/membership distinction; bounded parser work/memory/labels; non-vacuous fixture oracle. Residual one Unity version (6000.3.19f1), scripted edits only, untested legacy/nested prefab and large asset workloads, external source pins not independently re-audited, generated output not committed pending D7. Prototype defects are research limitations, not deployed defects. No independent execution/CI, no regression suite requested for docs/prototype correction; retain D028/D030 and operational gates.
+
 
 ## PR #44 — Stage 3 re-review (2026-12-11)
 
