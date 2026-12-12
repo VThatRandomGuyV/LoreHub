@@ -1,4 +1,15 @@
 # LoreHub — Review log
+
+## PR #46 — Track Y1 research review (2026-12-12 local)
+
+Main `35ee2453d3208f5834e8ec8b0761437a60fb1203`; #45 observed merged (tree equality reported, connector does not expose tree SHA). Sole open #46 `d78018e543fffb4f426a147ded1d05e5b408ce51`, 1 ahead/0 behind, mergeable, 10 additions-only files, +1570 lines. Planning before review `da78271663d13bc3457ab91533e06a6d1178a611`. Research gate passes at documented/source level: 16 candidates, 2 library probes, Unity 6000.3.19f1, 76 files/534 docs/3339 refs reported; recommend C. Changes requested before merge:
+- **F129:** global decoded `-0` ≡ `0` loses string edits (even quoted Unity strings; plain forms ambiguous). Scope to explicitly known numeric fields, keep all other strings and identity keys exact, separate byte-identical from zero semantic changes; add acceptance cases.
+- **F130:** define fail-closed coverage for missing/malformed prefab structure, unknown fields in special objects/records, pre-2018.3 legacy, stripped↔full transitions, and absent sets; no silent `ok` for unmodeled changes. Missing values not inferred defaults.
+- **F131:** full lossless reference identities with canonical signed int64 validation for reference ids, order-independent exact key sets and no delimiter/display collisions; scope keyed exceptions to declared object/field paths, suppress ambiguous duplicates on both sides, distinguish membership changes from pure reorder; test unrelated user fields with same names.
+- **F132:** define aggregate input/node/line/work bounds, bounded traversal (cycles/long parent chains), early scalar limits in block and flow, strict key/UTF-8/header and fixed errors; prototype currently joins/rescans growing multiline values, flow scalars lack length check, anchor-like mapping keys accepted. Do not port prototype unchanged; Y2 hostile and representative workload tests within worker budgets.
+- **F133:** research checker can pass zero editor files; reference count uses its own AST and exact key order, not independent oracle. Fail on missing expected steps/files/probes and refused steps; compare header ids/reference facts against independent expectations or narrow claims; focused positive and negative controls. No new editor installation or broader audit required.
+Author reports strict prototype typecheck and checks, two generator runs, no full suite; no workflow runs returned. No independent execution, external pin verification or editor fixture review. Recommend owner choices per decisions.md subject to findings; narrow correction in existing branch, D028/D030, no Y2, merge, deployment or report regeneration.
+
 Maintained by the independent reviewer with owner approval. Date: 2026-12-11 local. Merged baseline: `3f2d946` (PR #43). Sole open PR #44. Historical entries describe state at review time.
 
 ## PR #44 — Stage 3 re-review (2026-12-11)
