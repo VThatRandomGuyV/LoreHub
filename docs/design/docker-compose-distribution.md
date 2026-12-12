@@ -3,9 +3,30 @@
 Status: **Approved.** Merged as PR #48 (`e0e305a`, reviewed head `af5b273`); the owner accepted
 OD-1 to OD-15 as revised on 2026-12-12. Stage C1 is implemented in [`Dockerfile`](../../Dockerfile),
 [`compose.yaml`](../../compose.yaml), [`deploy/container/`](../../deploy/container/) and
-[operations-compose.md](../operations-compose.md); C2 to C4 are not. The text below is the design
-as reviewed: §15's "open owner decisions" wording predates that acceptance. Code baseline of the
-design: main `3d6b6ab` (PR #47, processor version 5). Planning read at `d1f15f5`.
+[operations-compose.md](../operations-compose.md); stage C2 in the [`lorehub`](../../lorehub)
+helper and [`deploy/container/helper.ts`](../../deploy/container/helper.ts); C3 and C4 are not.
+The text below is the design as reviewed: §15's "open owner decisions" wording predates that
+acceptance. Code baseline of the design: main `3d6b6ab` (PR #47, processor version 5). Planning
+read at `d1f15f5`.
+
+**Where the implementation differs (C1, C2).** operations-compose.md is authoritative:
+- The owner-accepted Cloudflare topology (F140): `cloudflared` in its own namespace held by
+  `edge`, reaching the API only through `ingress-relay` and `ingress-gate` (uid 10006, a socket
+  volume); `ingress-check` still gates its start. UID 10006 (and 65532 with that profile) joins
+  the UIDs setup refuses when a host account has them.
+- The image is built only by `deploy/container/build.sh` from the committed tree (F141);
+  Compose and `setup` never build.
+- Per-service configuration directories (`config/api/`, `config/runner/`) instead of §8's single
+  files.
+- `compose.yaml`, `.env` and the helper stay in the checkout, not in `LOREHUB_ROOT` (§8), and
+  the two must not overlap.
+- Besides the operation guard (§13), every helper command holds an exclusive `flock` on
+  `control/lock` while it runs; `setup` takes the guard too, with `setup --resume` as its
+  continuation. `unlock` makes every check read-only and asks for confirmation **before** it
+  takes the guard, sets the hold flag and stops the (held or stopped) container, then checks the
+  lock again before deleting it (§12.3's order with the refusals moved first, so a refusal changes
+  nothing).
+- The tunnel token reaches `setup` as a root-only file named by `CLOUDFLARE_TUNNEL_TOKEN_FILE`.
 
 **Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow
 findings open:

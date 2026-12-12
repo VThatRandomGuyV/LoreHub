@@ -1,0 +1,944 @@
+#!/bin/sh
+# lorehub: the installation helper of the Docker Compose distribution (docs/operations-compose.md;
+# design docs/design/docker-compose-distribution.md §§8-10, 12.3, 13).
+#
+#   ./lorehub setup [--resume]          initialize or complete an installation (idempotent)
+#   ./lorehub mint-token <name> [--actions read,write] [--days 90]
+#                                       a Lore token for a person, in secrets/people/<name>.token
+#   ./lorehub admin <lorehub-admin arguments>
+#                                       lorehub-admin inside the api container
+#   ./lorehub unlock api|runner         guarded removal of one stale lock (OD-8)
+#
+# Run it as root, from the checkout that holds compose.yaml and .env. Every step stays expressible
+# as the raw docker compose commands in docs/operations-compose.md. Nothing here builds the image
+# (deploy/container/build.sh does, from the committed tree only), overwrites a credential, a
+# configuration file or data, deletes a lock without a typed confirmation, or passes a secret
+# through an argument, an environment variable or a log.
+#
+# Concurrency: every command takes an exclusive flock on $LOREHUB_ROOT/control/lock for its whole
+# run, so two helper commands never interleave. `setup` and `unlock` also keep the design's
+# operation guard $LOREHUB_ROOT/control/operation (created exclusively) for as long as they run;
+# if one fails or dies, the guard stays and every state-changing command refuses until the
+# operator continues (`setup --resume`) or resolves it (§13). Containers never see control/.
+set -eu
+umask 077
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+cd "$here"
+
+APP=/opt/lorehub/app
+NF="--experimental-strip-types --no-warnings"
+HELPER=$APP/deploy/container/helper.ts
+ISSUER=http://127.0.0.1:41340
+# A one-shot container: no network, read-only, no capabilities (CHOWN is added where named).
+RUNOPTS="--rm --network none --read-only --tmpfs /tmp:size=16m --cap-drop ALL --security-opt no-new-privileges:true --entrypoint node"
+UIDS="10001 10002 10003 10004 10005 10006"
+
+R=""; IMAGE=""; NS_HOSTNAME=""; PROFILE=""
+GUARD_OWNED=0; GUARD_OP=""; GUARD_ID=""; STEP=0; STEP_NAME="start"; FAIL_REASON=""
+UNLOCK_SERVICE=""
+
+say()  { printf 'lorehub: %s\n' "$*"; }
+warn() { printf 'lorehub: warning: %s\n' "$*" >&2; }
+die()  { FAIL_REASON=$*; printf 'lorehub: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+# ------------------------------------------------------------------------------------------------
+# Settings: the environment first, else the last KEY= line of .env, as Compose and build.sh read
+# them. Every value the helper uses is checked against a strict pattern (no spaces, quotes or
+# comments), and the paths it decides are compared with Compose's own interpretation.
+
+setting() {
+  eval "v=\${$1-}"
+  if [ -z "$v" ] && [ -f "$here/.env" ]; then
+    v=$(sed -n "s/^$1=//p" "$here/.env" | tail -1 | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')
+  fi
+  [ -n "$v" ] || v=${2-}
+  printf '%s' "$v"
+}
+
+matches() { printf '%s' "$1" | grep -Eqx -- "$2"; }
+
+compose() { docker compose -p lorehub -f "$here/compose.yaml" --project-directory "$here" "$@"; }
+
+need_root() { [ "$(id -u)" = 0 ] || die "run this as root (sudo ./lorehub ...): it creates root-only files and inspects other processes"; }
+
+load_settings() {
+  [ -f "$here/.env" ] || die ".env is missing: cp .env.example .env, set it, chmod 600 .env (docs/operations-compose.md)"
+  [ ! -L "$here/.env" ] || die ".env is a link; use a regular file"
+  set -- $(stat -c '%u %a' "$here/.env")
+  [ "$1" = 0 ] || die ".env must be owned by root (it decides where secrets go)"
+  case "$2" in 600|400|640|644) ;; *) die ".env has mode $2: use 0600" ;; esac
+  for f in compose.override.yaml compose.override.yml docker-compose.override.yaml docker-compose.override.yml; do
+    [ ! -e "$here/$f" ] || die "$f exists: an override can publish ports or mounts the helper doesn't check (design §7.2); remove it"
+  done
+  [ -z "$(setting COMPOSE_FILE)" ] || die "COMPOSE_FILE is set: the helper and raw docker compose must use compose.yaml alone"
+  p=$(setting COMPOSE_PROJECT_NAME lorehub); [ "$p" = lorehub ] || die "COMPOSE_PROJECT_NAME is '$p': the project is lorehub"
+
+  R=$(setting LOREHUB_ROOT)
+  [ -n "$R" ] || die "LOREHUB_ROOT is not set in .env"
+  matches "$R" '/[A-Za-z0-9._/-]*' || die "LOREHUB_ROOT must be an absolute path of letters, digits and . _ - / (it is '$R')"
+  case "$R/" in */./*|*/../*|*//*) die "LOREHUB_ROOT must be a normalized path (no ., .. or //)" ;; esac
+  R=${R%/}
+  [ -n "$R" ] || die "LOREHUB_ROOT is /"
+  case "$R/" in "$here"/*) die "LOREHUB_ROOT ($R) is the checkout or inside it ($here): keep them apart" ;; esac
+  case "$here/" in "$R"/*) die "the checkout ($here) is inside LOREHUB_ROOT ($R): keep them apart" ;; esac
+
+  IMAGE=$(setting LOREHUB_IMAGE lorehub:local)
+  matches "$IMAGE" '[a-z0-9][a-z0-9._/:@-]*' || die "LOREHUB_IMAGE '$IMAGE' is not an image reference"
+  NS_HOSTNAME=$(setting LOREHUB_HOSTNAME lorehub)
+  matches "$NS_HOSTNAME" '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || die "LOREHUB_HOSTNAME '$NS_HOSTNAME' is not a host name"
+  PROFILE=$(setting COMPOSE_PROFILES)
+  case "$PROFILE" in ""|cloudflare|local) ;; *) die "COMPOSE_PROFILES must be cloudflare, local or empty (never both; it is '$PROFILE')" ;; esac
+}
+
+# Compose's own reading of .env must agree with the helper's: the api's state mount and hostname.
+check_compose_agrees() {
+  out=$(compose config 2>&1) || die "docker compose config failed: $out"
+  printf '%s\n' "$out" | awk -v want="$R/data/lorehub" '$1 == "source:" && $2 == want { f = 1 } END { exit !f }' \
+    || die "Compose resolves LOREHUB_ROOT differently from the helper (no bind mount from $R/data/lorehub); check .env"
+  printf '%s\n' "$out" | awk -v want="$NS_HOSTNAME" '$1 == "hostname:" && $2 == want { f = 1 } END { exit !f }' \
+    || die "Compose resolves LOREHUB_HOSTNAME differently from the helper; check .env"
+}
+
+# ------------------------------------------------------------------------------------------------
+# The operation guard and the audit log (design §13).
+
+log_event() {
+  [ -d "$R/control" ] || return 0
+  printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SUDO_USER:-$(id -un)}" "${GUARD_ID:--}" "${GUARD_OP:--}" "$*" >> "$R/control/maintenance.log"
+  chmod 600 "$R/control/maintenance.log"
+}
+
+open_control() {
+  [ -d "$R/control" ] && [ ! -L "$R/control" ] || die "$R/control is missing: run ./lorehub setup first"
+  command -v flock >/dev/null || die "flock (util-linux) is required"
+  exec 9>>"$R/control/lock"
+  flock -n 9 || die "another lorehub command is running (it holds $R/control/lock); wait for it to finish"
+}
+
+guard_file() { printf '%s' "$R/control/operation"; }
+guard_get() { sed -n "s/^$1=//p" "$(guard_file)" | head -1; }
+
+# Refuses while a guard exists, explaining what it records. $1: the continuation that applies, if any.
+refuse_guard() {
+  g=$(guard_file)
+  [ -e "$g" ] || [ -L "$g" ] || return 0
+  op=$(guard_get operation); state=$(guard_get state); pid=$(guard_get pid); step=$(guard_get step)
+  if [ "$state" = running ]; then
+    state="the helper (pid $pid) died at step $step without finishing"
+  fi
+  printf 'lorehub: refused: an operation guard exists (%s):\n' "$g" >&2
+  sed 's/^/    /' "$g" >&2
+  printf 'lorehub: %s: %s\n' "$op" "$state" >&2
+  case "$op" in
+    setup) printf 'lorehub: continue it with: ./lorehub setup --resume\n' >&2 ;;
+    *) printf 'lorehub: inspect what it left (docs/operations-compose.md, Failed operations), then remove %s by hand\n' "$g" >&2 ;;
+  esac
+  exit 1
+}
+
+guard_write() { # state
+  t="$R/control/.operation.$$"
+  printf 'operation=%s\nid=%s\npid=%s\nstarted=%s\nstep=%s\nstate=%s\n' "$GUARD_OP" "$GUARD_ID" "$$" "$GUARD_STARTED" "$STEP $STEP_NAME" "$1" > "$t"
+  mv -f "$t" "$(guard_file)"
+}
+
+guard_take() { # operation
+  GUARD_OP=$1
+  GUARD_ID=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  GUARD_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  (set -C; printf 'operation=%s\nid=%s\npid=%s\nstarted=%s\nstep=0 start\nstate=running\n' "$GUARD_OP" "$GUARD_ID" "$$" "$GUARD_STARTED" > "$(guard_file)") 2>/dev/null \
+    || die "refused: the operation guard $(guard_file) appeared; another operation holds it"
+  GUARD_OWNED=1
+  log_event "started"
+}
+
+# Takes over a guard of the same operation left by a failed or dead run. Under the flock, so no
+# live helper holds it; the guard file is replaced in one rename and never disappears meanwhile.
+guard_resume() { # operation
+  op=$(guard_get operation)
+  [ "$op" = "$1" ] || die "refused: the guard is for '$op', not $1"
+  GUARD_OP=$1; GUARD_ID=$(guard_get id); GUARD_STARTED=$(guard_get started)
+  was="step $(guard_get step), $(guard_get state), pid $(guard_get pid)"
+  GUARD_OWNED=1
+  STEP=0; STEP_NAME="resumed"
+  guard_write running
+  log_event "resumed (was: $was)"
+}
+
+step() { # number name
+  STEP=$1; STEP_NAME=$2
+  [ "$GUARD_OWNED" = 1 ] && guard_write running
+  say "step $STEP: $STEP_NAME"
+}
+
+guard_release() {
+  log_event "completed"
+  rm -f "$(guard_file)"
+  GUARD_OWNED=0
+}
+
+on_exit() {
+  code=$?
+  [ "$GUARD_OWNED" = 1 ] || return 0
+  [ "$code" != 0 ] || return 0
+  reason=${FAIL_REASON:-exited with status $code}
+  if [ -n "$UNLOCK_SERVICE" ] && [ "$STEP" -ge 1 ]; then
+    # Unlock failed after taking the guard: the one service stays held and stopped (§13).
+    (set -C; : > "$R/hold/$UNLOCK_SERVICE") 2>/dev/null || true
+    chmod 644 "$R/hold/$UNLOCK_SERVICE" 2>/dev/null || true
+    compose stop "$UNLOCK_SERVICE" >/dev/null 2>&1 || true
+  fi
+  guard_write "failed at step $STEP: $reason" 2>/dev/null || true
+  log_event "failed at step $STEP ($STEP_NAME): $reason"
+  printf 'lorehub: failed at step %s (%s). The guard %s stays.\n' "$STEP" "$STEP_NAME" "$(guard_file)" >&2
+  case "$GUARD_OP" in
+    setup) printf 'lorehub: fix the cause, then: ./lorehub setup --resume\n' >&2 ;;
+    unlock*) printf 'lorehub: %s is held and stopped. See docs/operations-compose.md, Failed operations.\n' "$UNLOCK_SERVICE" >&2 ;;
+  esac
+}
+trap on_exit EXIT
+trap 'FAIL_REASON="interrupted"; exit 130' INT TERM HUP
+
+# ------------------------------------------------------------------------------------------------
+# Preflight checks (no changes).
+
+check_docker() {
+  command -v docker >/dev/null || die "docker is not installed"
+  info=$(docker info --format '{{.Architecture}}|{{.CgroupVersion}}|{{json .SecurityOptions}}' 2>&1) || die "the Docker daemon is not reachable: $info"
+  arch=${info%%|*}; rest=${info#*|}; cg=${rest%%|*}; sec=${rest#*|}
+  [ "$arch" = x86_64 ] || die "Docker reports $arch: LoreHub supports linux/amd64 only (OD-4)"
+  case "$sec" in *rootless*) die "rootless Docker is not supported (OD-4)" ;; esac
+  case "$sec" in *name=userns*) die "Docker runs with userns-remap, which changes every bind mount's owner: not supported (OD-4)" ;; esac
+  [ "$cg" = 2 ] || warn "Docker reports cgroup v$cg; the supported target is Ubuntu LTS with cgroup v2"
+  v=$(docker compose version --short 2>/dev/null) || die "docker compose (v2) is not installed"
+  case "$v" in v2.*|2.*) ;; *) die "docker compose $v: Compose v2 is required" ;; esac
+  if [ -x /snap/bin/docker ] && [ -x /usr/bin/dockerd ]; then
+    warn "both snap docker and a packaged Docker Engine are installed: run one daemon only (docs/operations-compose.md)"
+  fi
+}
+
+check_image() {
+  out=$(docker image inspect -f '{{.Id}}|{{index .Config.Labels "io.lorehub.processor-version"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" 2>/dev/null) \
+    || die "the image $IMAGE does not exist: build it with deploy/container/build.sh"
+  IMAGE_ID=${out%%|*}; rest=${out#*|}; IMAGE_PV=${rest%%|*}; IMAGE_REV=${rest#*|}
+  matches "$IMAGE_PV" '[0-9]+' || die "$IMAGE has no processor-version label: build it with deploy/container/build.sh"
+}
+
+# The installation root: a real directory (not a link) on a local filesystem, owned by root.
+check_root_path() {
+  p=$R
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do p=$(dirname "$p"); done
+  [ "$(realpath -e "$p")" = "$p" ] || die "$p (in LOREHUB_ROOT) is or passes through a link: give the real path"
+  [ -d "$p" ] || die "$p (in LOREHUB_ROOT) is not a directory"
+  fs=$(stat -f -c %T "$p")
+  case "$fs" in
+    ext2/ext3|xfs) ;;
+    *) die "LOREHUB_ROOT is on a '$fs' filesystem: it must be a local ext4 or xfs filesystem (SQLite WAL, hard-linked locks and backups)" ;;
+  esac
+  if [ -e "$R" ]; then
+    set -- $(stat -c '%u %a' "$R")
+    [ "$1" = 0 ] || die "$R must be owned by root"
+    case "$2" in *[2367]?|*?[2367]) die "$R is writable by group or others (mode $2)" ;; esac
+  fi
+}
+
+check_uids() {
+  bad=""
+  ids=$UIDS
+  [ "$PROFILE" = cloudflare ] && ids="$ids 65532"
+  for id in $ids; do
+    u=$(getent passwd "$id" | cut -d: -f1); g=$(getent group "$id" | cut -d: -f1)
+    [ -z "$u" ] || bad="$bad uid $id ($u);"
+    [ -z "$g" ] || bad="$bad gid $id ($g);"
+  done
+  [ -z "$bad" ] || die "refused: host accounts already use LoreHub's fixed ids:$bad. Containers run as these host ids (no user namespace remapping), so those accounts would own LoreHub's files (design §8)"
+}
+
+running() { # service: its container id if it is running
+  id=$(compose ps -q "$1" 2>/dev/null) || return 1
+  [ -n "$id" ] || return 1
+  [ "$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null)" = running ] && printf '%s' "$id"
+}
+
+check_project() {
+  dirs=$(docker ps -a --filter label=com.docker.compose.project=lorehub --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>&1) || die "cannot list containers: $dirs"
+  for d in $dirs; do
+    [ "$d" = "$here" ] || die "refused: Compose project 'lorehub' has containers from $d, not this checkout ($here)"
+  done
+}
+
+check_ports() {
+  [ -n "$(running net || true)" ] && return 0
+  command -v ss >/dev/null || die "ss (iproute2) is required to check the ports"
+  out=$(ss -Htlnu 2>&1) || die "cannot list listening ports: $out"
+  busy=$(printf '%s\n' "$out" | awk '{ n = split($5, a, ":"); p = a[n]; if (p == "41337" || p == "41339" || p == "4300") print $1 "/" $5 }' | sort -u | tr '\n' ' ')
+  [ -z "$busy" ] || die "refused: ports LoreHub publishes are in use: $busy(stop what uses them; a systemd LoreHub conflicts)"
+}
+
+# ------------------------------------------------------------------------------------------------
+# The tree (design §8 as implemented in C1): owners and modes. A path that exists must match; a
+# missing one is created. Nothing existing is changed.
+
+TREE_DIRS="
+. 0 0 755
+config 0 0 755
+config/api 0 10001 750
+config/runner 0 10002 750
+config/lore 0 0 755
+secrets 0 0 700
+secrets/people 0 0 700
+secrets/api 10001 10001 700
+secrets/runner 10002 10002 700
+data 0 0 755
+data/lore 10004 10004 700
+data/lorehub 10001 10001 700
+data/runner 10002 10002 700
+backup 10001 10001 700
+control 0 0 700
+hold 0 0 755
+"
+# Made by their own steps, atomically; checked when present. "opt" = may be absent after setup.
+TREE_MADE="
+secrets/cloudflared 65532 65532 700 d cloudflare
+secrets/cloudflared/tunnel.token 65532 65532 600 f cloudflare
+secrets/ca 0 0 700 d opt
+secrets/ca/ca.key 0 0 600 f opt
+secrets/ca/ca.pem 0 0 644 f opt
+config/lore-ca.pem 0 0 644 f req
+secrets/lore-tls 10004 10004 700 d req
+secrets/lore-tls/server-chain.pem 10004 10004 600 f req
+secrets/lore-tls/server-key.pem 10004 10004 600 f req
+secrets/issuer 0 0 700 d req
+secrets/issuer/issuer-key.pem 0 0 600 f opt
+secrets/issuer/public 0 0 755 d req
+secrets/issuer/public/jwks.json 0 0 644 f req
+secrets/issuer/public/.well-known 0 0 755 d req
+secrets/issuer/public/.well-known/openid-configuration 0 0 644 f req
+secrets/api/lore.token 10001 10001 600 f req
+secrets/api/lore-provisioner.token 10001 10001 600 f opt
+secrets/runner/lore.token 10002 10002 600 f req
+secrets/runner/runner.token 10002 10002 600 f req
+config/api/lorehub.config.json 0 10001 640 f req
+config/runner/runner.config.json 0 10002 640 f req
+config/lore/local.toml 0 0 644 f req
+"
+
+# Compares one path with its spec. Prints a problem, or nothing.
+path_problem() { # rel uid gid mode type(d|f) required(1|0)
+  p="$R/$1"; [ "$1" = . ] && p=$R
+  if [ -L "$p" ]; then printf '%s is a link\n' "$p"; return 0; fi
+  if [ ! -e "$p" ]; then
+    if [ "$6" = 1 ]; then printf '%s is missing\n' "$p"; fi
+    return 0
+  fi
+  if [ "$5" = d ] && [ ! -d "$p" ]; then printf '%s is not a directory\n' "$p"; return 0; fi
+  if [ "$5" = f ] && [ ! -f "$p" ]; then printf '%s is not a regular file\n' "$p"; return 0; fi
+  set -- "$p" "$2" "$3" "$4" $(stat -c '%u %g %a' "$p")
+  if [ "$5 $6 $7" != "$2 $3 $4" ]; then printf '%s is %s:%s %s, expected %s:%s %s\n' "$1" "$5" "$6" "$7" "$2" "$3" "$4"; fi
+  return 0
+}
+
+# Every specified path that exists matches (and, with "final", every required one exists).
+check_tree() { # [final]
+  problems=$(
+    printf '%s\n' "$TREE_DIRS" | while read -r rel u g m; do
+      [ -n "$rel" ] || continue
+      path_problem "$rel" "$u" "$g" "$m" d "$([ "${1-}" = final ] && echo 1 || echo 0)"
+    done
+    printf '%s\n' "$TREE_MADE" | while read -r rel u g m t when; do
+      [ -n "$rel" ] || continue
+      req=0
+      if [ "${1-}" = final ]; then
+        case "$when" in req) req=1 ;; cloudflare) [ "$PROFILE" = cloudflare ] && req=1 ;; esac
+      fi
+      path_problem "$rel" "$u" "$g" "$m" "$t" "$req"
+    done
+  )
+  [ -z "$problems" ] || die "refused: the installation tree doesn't match its owners and modes (docs/operations-compose.md, Host layout); nothing was changed for these:
+$problems"
+}
+
+ensure_dir() { # rel uid gid mode
+  p="$R/$1"; [ "$1" = . ] && p=$R
+  if [ -e "$p" ] || [ -L "$p" ]; then
+    pr=$(path_problem "$1" "$2" "$3" "$4" d 1)
+    [ -z "$pr" ] || die "refused: $pr"
+    return 0
+  fi
+  mkdir -m "$4" "$p"
+  chown "$2:$3" "$p"
+}
+
+# Installs a file made in a staging directory under its final name, never replacing one: a hard
+# link fails if the name exists. The staging name is removed afterwards.
+place() { # staged final
+  ln "$1" "$2" 2>/dev/null || die "refused: $2 appeared meanwhile; not replacing it"
+  rm -f "$1"
+}
+
+new_staging() {
+  d=$(mktemp -d "$R/secrets/.staging-$GUARD_ID.XXXXXX")
+  chmod 700 "$d"
+  printf '%s' "$d"
+}
+
+note_leftovers() {
+  for d in "$R"/secrets/.staging-*; do
+    [ -e "$d" ] || continue
+    case "$d" in *".staging-$GUARD_ID."*) continue ;; esac
+    warn "$d was left by an interrupted run: it holds unused, never-installed material. Check it and delete it by hand"
+  done
+}
+
+# ------------------------------------------------------------------------------------------------
+# Setup settings: the auth mode, Access, provisioning, certificate names and the runner's name.
+
+setup_settings() {
+  AUTH_MODE=$(setting AUTH_MODE)
+  case "$AUTH_MODE" in
+    cloudflare-access|development) ;;
+    "") die "AUTH_MODE is not set in .env: cloudflare-access (people sign in through Cloudflare Access) or development (synthetic sandboxes only)" ;;
+    *) die "AUTH_MODE must be cloudflare-access or development (it is '$AUTH_MODE')" ;;
+  esac
+  CF_TEAM_DOMAIN=$(setting CF_TEAM_DOMAIN); CF_AUDIENCE=$(setting CF_AUDIENCE); PUBLIC_ORIGIN=$(setting PUBLIC_ORIGIN)
+  for v in "$CF_TEAM_DOMAIN" "$CF_AUDIENCE" "$PUBLIC_ORIGIN"; do
+    [ -z "$v" ] || matches "$v" '[A-Za-z0-9:/._-]+' || die "CF_TEAM_DOMAIN, CF_AUDIENCE and PUBLIC_ORIGIN hold no spaces, quotes or comments"
+  done
+  PROVISIONING=$(setting LOREHUB_PROVISIONING auto)
+  case "$PROVISIONING" in auto|off) ;; *) die "LOREHUB_PROVISIONING must be auto or off" ;; esac
+  RUNNER_NAME=$(setting LOREHUB_RUNNER_NAME runner-1)
+  matches "$RUNNER_NAME" '[A-Za-z0-9][A-Za-z0-9._-]{0,63}' || die "LOREHUB_RUNNER_NAME '$RUNNER_NAME' is not a runner name"
+  LORE_HOSTS=$(setting LORE_HOSTS)
+  SAN="IP:127.0.0.1"
+  for h in $(printf '%s' "$LORE_HOSTS" | tr ',' ' '); do
+    if matches "$h" '([0-9]{1,3}\.){3}[0-9]{1,3}' || matches "$h" '[0-9A-Fa-f:]*:[0-9A-Fa-f:]*'; then
+      [ "$h" = 127.0.0.1 ] || SAN="$SAN,IP:$h"
+    elif matches "$h" '[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*'; then
+      SAN="$SAN,DNS:$h"
+    else
+      die "LORE_HOSTS: '$h' is not a host name or IP address"
+    fi
+  done
+  TUNNEL_SOURCE=$(setting CLOUDFLARE_TUNNEL_TOKEN_FILE)
+
+  # Never a tunnel to development mode (design §7.2, F135).
+  if [ "$AUTH_MODE" = development ] && [ "$PROFILE" = cloudflare ]; then
+    die "refused: AUTH_MODE=development with COMPOSE_PROFILES=cloudflare: never route a tunnel to an API without sign-in"
+  fi
+  if [ "$AUTH_MODE" = cloudflare-access ]; then
+    [ -n "$CF_TEAM_DOMAIN" ] && [ -n "$CF_AUDIENCE" ] || die "cloudflare-access needs CF_TEAM_DOMAIN and CF_AUDIENCE in .env (docs/access-control.md)"
+    [ "$PROFILE" != cloudflare ] || [ -n "$PUBLIC_ORIGIN" ] || die "the cloudflare profile needs PUBLIC_ORIGIN in .env (the https origin people open LoreHub at)"
+  fi
+}
+
+helper() { # [docker run options...] -- helper arguments...
+  opts=""
+  while [ "$1" != -- ]; do opts="$opts $1"; shift; done
+  shift
+  # shellcheck disable=SC2086
+  docker run $RUNOPTS $opts "$IMAGE" $NF "$HELPER" "$@"
+}
+
+auth_args() {
+  printf -- '--mode %s' "$AUTH_MODE"
+  [ -z "$CF_TEAM_DOMAIN" ] || printf -- ' --team-domain %s' "$CF_TEAM_DOMAIN"
+  [ -z "$CF_AUDIENCE" ] || printf -- ' --audience %s' "$CF_AUDIENCE"
+  [ -z "$PUBLIC_ORIGIN" ] || printf -- ' --public-origin %s' "$PUBLIC_ORIGIN"
+}
+
+# ------------------------------------------------------------------------------------------------
+# setup steps
+
+setup_tunnel_token() {
+  [ "$PROFILE" = cloudflare ] || return 0
+  ensure_dir secrets/cloudflared 65532 65532 700
+  final=$R/secrets/cloudflared/tunnel.token
+  if [ -e "$final" ]; then say "tunnel token: present, kept"; return 0; fi
+  [ -n "$TUNNEL_SOURCE" ] || die "the cloudflare profile needs the tunnel token: save it in a root-only file and set CLOUDFLARE_TUNNEL_TOKEN_FILE in .env to its path (or put it at $final, owner 65532, mode 0600)"
+  [ -f "$TUNNEL_SOURCE" ] && [ ! -L "$TUNNEL_SOURCE" ] || die "CLOUDFLARE_TUNNEL_TOKEN_FILE ($TUNNEL_SOURCE) is not a regular file"
+  set -- $(stat -c '%u %a' "$TUNNEL_SOURCE")
+  [ "$1" = 0 ] && { [ "$2" = 600 ] || [ "$2" = 400 ]; } || die "$TUNNEL_SOURCE must be owned by root with mode 0600"
+  [ "$(wc -l < "$TUNNEL_SOURCE")" -le 1 ] && grep -Eqx '[A-Za-z0-9+/=_.-]{20,4096}' "$TUNNEL_SOURCE" \
+    || die "$TUNNEL_SOURCE does not hold one tunnel token (one line, base64)"
+  t=$R/secrets/cloudflared/.tunnel.token.$$
+  cp "$TUNNEL_SOURCE" "$t"
+  chown 65532:65532 "$t"; chmod 600 "$t"
+  place "$t" "$final"
+  say "tunnel token: installed from $TUNNEL_SOURCE (delete that copy once you no longer need it)"
+}
+
+setup_tls() {
+  command -v openssl >/dev/null || die "openssl is required to make the certificates"
+  ca=$R/config/lore-ca.pem; cakey=$R/secrets/ca/ca.key; tls=$R/secrets/lore-tls
+  if [ ! -e "$ca" ]; then
+    if [ -e "$R/secrets/ca" ]; then
+      # An interrupted setup made the CA but not its public copy: complete it from the CA's own.
+      [ -f "$cakey" ] && [ -f "$R/secrets/ca/ca.pem" ] || die "refused: $R/secrets/ca exists without both ca.key and ca.pem, and there is no $ca; check it by hand"
+      [ ! -e "$tls" ] || die "refused: $tls exists but $ca doesn't; restore $ca (the CA certificate team clients trust)"
+      t=$R/config/.lore-ca.pem.$$; cp "$R/secrets/ca/ca.pem" "$t"; chmod 644 "$t"; place "$t" "$ca"
+      say "CA: $ca completed from secrets/ca/ca.pem"
+    else
+      [ ! -e "$tls" ] || die "refused: $tls exists but the CA doesn't; restore $ca and $cakey"
+      st=$(new_staging); mkdir -m 700 "$st/ca"
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1825 \
+        -keyout "$st/ca/ca.key" -out "$st/ca/ca.pem" -subj "/CN=LoreHub Lore private CA" \
+        -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>"$st/openssl.log" \
+        || die "openssl failed making the CA: $(cat "$st/openssl.log")"
+      chmod 600 "$st/ca/ca.key"; chmod 644 "$st/ca/ca.pem"
+      mv "$st/ca" "$R/secrets/ca"
+      t=$R/config/.lore-ca.pem.$$; cp "$R/secrets/ca/ca.pem" "$t"; chmod 644 "$t"; place "$t" "$ca"
+      rm -f "$st/openssl.log"; rmdir "$st"
+      say "CA: made (move $cakey offline once setup is done; operations.md, TLS)"
+    fi
+  else
+    say "CA: $ca present, kept"
+    if [ -f "$R/secrets/ca/ca.pem" ] && ! cmp -s "$R/secrets/ca/ca.pem" "$ca"; then
+      die "refused: $ca differs from $R/secrets/ca/ca.pem: which CA is current is unclear; check by hand"
+    fi
+  fi
+
+  if [ ! -e "$tls" ]; then
+    [ -f "$cakey" ] || die "refused: $tls is missing and the CA key $cakey is not here (moved offline?): put it back to issue the Lore certificate"
+    st=$(new_staging); mkdir -m 700 "$st/lore-tls"
+    printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' "$SAN" > "$st/ext.cnf"
+    { openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$st/lore-tls/server-key.pem" -out "$st/server.csr" -subj "/CN=lore" \
+      && openssl x509 -req -in "$st/server.csr" -CA "$ca" -CAkey "$cakey" -CAserial "$st/ca.srl" -CAcreateserial -days 825 -out "$st/server.pem" -extfile "$st/ext.cnf"; } 2>"$st/openssl.log" \
+      || die "openssl failed making the Lore certificate: $(cat "$st/openssl.log")"
+    cat "$st/server.pem" "$ca" > "$st/lore-tls/server-chain.pem"
+    chmod 600 "$st/lore-tls/server-key.pem" "$st/lore-tls/server-chain.pem"
+    chown -R 10004:10004 "$st/lore-tls"
+    mv "$st/lore-tls" "$tls"
+    rm -f "$st/ext.cnf" "$st/server.csr" "$st/server.pem" "$st/ca.srl" "$st/openssl.log"; rmdir "$st"
+    say "Lore certificate: made for $SAN"
+  else
+    [ -f "$tls/server-chain.pem" ] && [ -f "$tls/server-key.pem" ] || die "refused: $tls lacks server-chain.pem or server-key.pem; check it by hand"
+    openssl verify -CAfile "$ca" "$tls/server-chain.pem" >/dev/null 2>&1 || die "refused: $tls/server-chain.pem is not issued by $ca"
+    a=$(openssl x509 -in "$tls/server-chain.pem" -noout -pubkey 2>/dev/null); b=$(openssl pkey -in "$tls/server-key.pem" -pubout 2>/dev/null)
+    [ -n "$a" ] && [ "$a" = "$b" ] || die "refused: $tls/server-key.pem does not belong to server-chain.pem"
+    names=$(openssl x509 -in "$tls/server-chain.pem" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ')
+    for n in $(printf '%s' "$SAN" | tr ',' ' '); do
+      case "$n" in IP:*) want="IPAddress:${n#IP:}" ;; *) want=$n ;; esac
+      case ",$names," in *",$want,"*) ;; *) warn "the Lore certificate has no $n: team clients using that name will be refused. Re-issuing it is a manual step (operations.md, TLS)" ;; esac
+    done
+    say "Lore certificate: present, kept"
+  fi
+}
+
+setup_issuer() {
+  iss=$R/secrets/issuer
+  if [ -e "$iss" ]; then
+    [ -f "$iss/public/jwks.json" ] && [ -f "$iss/public/.well-known/openid-configuration" ] || die "refused: $iss is incomplete (no public/jwks.json or discovery document); check it by hand"
+    say "issuer keys: present, kept"
+    return 0
+  fi
+  st=$(new_staging); mkdir -m 700 "$st/issuer"
+  docker run $RUNOPTS -u 0:0 -v "$st:/staging" "$IMAGE" $NF "$APP/scripts/ops/lore-token.ts" keygen /staging/issuer --issuer "$ISSUER" \
+    || die "keygen failed"
+  chmod -R a+rX "$st/issuer/public"
+  mv "$st/issuer" "$iss"
+  rmdir "$st"
+  say "issuer keys: made"
+}
+
+# Mints one service token with the unchanged lore-token.ts, owned by its service, and places it.
+mint_service_token() { # subject owner final
+  [ ! -e "$3" ] || { say "token $3: present, kept"; return 0; }
+  [ -f "$R/secrets/issuer/issuer-key.pem" ] || die "refused: $3 is missing and the issuer key is not here (moved offline?): put it back to mint"
+  st=$(new_staging)
+  docker run $RUNOPTS --cap-add CHOWN -u 0:0 -v "$R/secrets/issuer/issuer-key.pem:/issuer/issuer-key.pem:ro" -v "$st:/staging" "$IMAGE" \
+    $NF "$APP/scripts/ops/lore-token.ts" mint /issuer/issuer-key.pem --issuer "$ISSUER" --audience lore \
+    --subject "$1" --actions read --days 365 --out /staging/token --owner "$2" || die "mint failed for $1"
+  place "$st/token" "$3"
+  rmdir "$st"
+  say "token $3: minted (subject $1, read, 365 days)"
+}
+
+setup_tokens() {
+  mint_service_token lorehub 10001:10001 "$R/secrets/api/lore.token"
+  mint_service_token lorehub-runner 10002:10002 "$R/secrets/runner/lore.token"
+  decision=$(helper -- provisioning $(auth_args) --want "$PROVISIONING") || die "provisioning decision failed"
+  PROVISION=0
+  if [ "$decision" = enable ]; then
+    mint_service_token lorehub-provisioner 10001:10001 "$R/secrets/api/lore-provisioner.token"
+    ! cmp -s "$R/secrets/api/lore.token" "$R/secrets/api/lore-provisioner.token" || die "refused: the provisioning token equals the browsing token"
+    PROVISION=1
+  else
+    say "repository creation (provisioning): not enabled: ${decision#off: }"
+  fi
+}
+
+setup_configs() {
+  api=$R/config/api/lorehub.config.json
+  if [ ! -e "$api" ]; then
+    t=$R/config/api/.lorehub.config.json.$$
+    p=""; [ "$PROVISION" = 1 ] && p=--provisioning
+    helper -- render-api $(auth_args) $p > "$t" || { rm -f "$t"; die "rendering the API configuration failed"; }
+    chown 0:10001 "$t"; chmod 640 "$t"
+    out=$(helper -u 10001:10001 -v "$t:/config/lorehub.config.json:ro" -- check-config api /config/lorehub.config.json 2>&1) || { rm -f "$t"; die "the rendered API configuration is invalid: $out"; }
+    place "$t" "$api"
+    say "API configuration: written ($out)"
+  else
+    out=$(helper -u 10001:10001 -v "$R/config/api:/config:ro" -- check-config api /config/lorehub.config.json 2>&1) || die "refused: $api is invalid: $out"
+    case "$out" in "mode=$AUTH_MODE "*) ;; *) die "refused: $api has $out but .env says AUTH_MODE=$AUTH_MODE; the existing configuration is kept: make them agree by hand" ;; esac
+    case "$out" in
+      *provisioning=yes) [ -f "$R/secrets/api/lore-provisioner.token" ] || die "refused: $api enables provisioning but there is no secrets/api/lore-provisioner.token" ;;
+      *) [ "$PROVISION" = 0 ] || say "API configuration: kept as it is, without provisioning; to enable repository creation add the section by hand (docs/repository-provisioning.md)" ;;
+    esac
+    say "API configuration: present, kept ($out)"
+  fi
+  runner=$R/config/runner/runner.config.json
+  if [ ! -e "$runner" ]; then
+    t=$R/config/runner/.runner.config.json.$$
+    cp "$here/deploy/container/config/runner.config.json" "$t"; chown 0:10002 "$t"; chmod 640 "$t"
+    place "$t" "$runner"
+    say "runner configuration: written"
+  fi
+  out=$(helper -u 10002:10002 -v "$R/config/runner:/config:ro" -- check-config runner /config/runner.config.json 2>&1) || die "refused: $runner is invalid: $out"
+  toml=$R/config/lore/local.toml
+  if [ ! -e "$toml" ]; then
+    t=$R/config/lore/.local.toml.$$; cp "$here/deploy/container/config/local.toml" "$t"; chmod 644 "$t"; place "$t" "$toml"
+    say "Lore configuration: written"
+  fi
+}
+
+wait_healthy() { # service seconds
+  i=0
+  while [ "$i" -lt "$2" ]; do
+    id=$(compose ps -q "$1")
+    st=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null || true)
+    [ "$st" = "running healthy" ] && return 0
+    case "$1" in api|runner)
+      s=$(docker exec "$id" cat /run/lorehub/status 2>/dev/null || true)
+      case "$s" in held*) die "$1 is held: ${s#held } (docker compose logs $1; docs/operations-compose.md)" ;; esac ;;
+    esac
+    sleep 3; i=$((i + 3))
+  done
+  die "$1 did not become healthy within $2 s (docker compose ps; docker compose logs $1)"
+}
+
+# Images of running containers that differ from LOREHUB_IMAGE: setup never recreates them.
+note_images() {
+  for s in issuer api runner; do
+    id=$(running "$s" || true); [ -n "$id" ] || continue
+    img=$(docker inspect -f '{{.Image}}' "$id")
+    [ "$img" = "$IMAGE_ID" ] || warn "$s runs image $img, not $IMAGE ($IMAGE_ID). setup doesn't recreate running services: upgrades are the ordered procedure (docs/operations-compose.md)"
+  done
+}
+
+setup_runner() {
+  token=$R/secrets/runner/runner.token
+  state=$(compose exec -T api node $NF "$HELPER" runner-state "$RUNNER_NAME") || die "cannot read the API's runner records"
+  if [ -e "$token" ]; then
+    [ "$state" = active ] || die "refused: $token exists but the API has no active runner named $RUNNER_NAME ($state). Was the job store replaced? Nothing was changed; see docs/operations-compose.md, Runner registration"
+    say "runner $RUNNER_NAME: registered, token present, kept"
+    return 0
+  fi
+  case "$state" in
+    absent) ;;
+    active) die "refused: the API has a runner named $RUNNER_NAME but $token is missing: a registration was interrupted after the API made the record, so its token is lost. Nothing was revoked or replaced. Decide: ./lorehub admin runner revoke $RUNNER_NAME, set LOREHUB_RUNNER_NAME to a new name in .env (names are never reused), then ./lorehub setup --resume" ;;
+    revoked) die "refused: the runner name $RUNNER_NAME is revoked, and names are never reused: set LOREHUB_RUNNER_NAME to a new name in .env, then ./lorehub setup --resume" ;;
+    *) die "unexpected runner state: $state" ;;
+  esac
+  # The token goes from the API's answer, through a pipe, into the runner's file: never an
+  # argument, a variable, the environment or a log. The status of the first half is kept apart.
+  st=$(new_staging)
+  { rc=0; compose exec -T api node $NF "$HELPER" register-runner "$RUNNER_NAME" main || rc=$?; echo "$rc" > "$st/register.status"; } \
+    | docker run -i $RUNOPTS -u 10002:10002 -v "$R/secrets/runner:/out" "$IMAGE" $NF "$HELPER" store-token /out/runner.token \
+    || { rc=$(cat "$st/register.status" 2>/dev/null); rm -f "$st/register.status"; rmdir "$st"; die "storing the runner token failed (registration status ${rc:-unknown}). If the API made the record, run ./lorehub setup --resume: it explains the choices"; }
+  rc=$(cat "$st/register.status"); rm -f "$st/register.status"; rmdir "$st"
+  [ "$rc" = 0 ] || die "registering the runner failed (status $rc)"
+  say "runner $RUNNER_NAME: registered; its token is in $token"
+}
+
+cmd_setup() {
+  resume=0
+  if [ "${1-}" = --resume ]; then resume=1; shift; fi
+  [ $# -eq 0 ] || usage
+  need_root
+  load_settings
+  setup_settings
+  check_docker
+  check_image
+  check_compose_agrees
+  check_project
+  check_root_path
+  check_uids
+  [ ! -e "$R" ] || check_tree
+  say "installing into $R: image $IMAGE ($IMAGE_ID, processor version $IMAGE_PV, revision $IMAGE_REV), AUTH_MODE=$AUTH_MODE, profile ${PROFILE:-none}"
+
+  # The first changes: the root and control/, then the lock and the guard.
+  ensure_dir . 0 0 755
+  ensure_dir control 0 0 700
+  open_control
+  if [ "$resume" = 1 ]; then
+    [ -e "$(guard_file)" ] || die "nothing to resume: there is no operation guard; run ./lorehub setup"
+    guard_resume setup
+  else
+    refuse_guard
+    guard_take setup
+  fi
+
+  step 1 "checks again, under the lock"
+  check_root_path; check_uids; check_tree; check_ports; check_project
+  note_leftovers
+
+  step 2 "directories"
+  printf '%s\n' "$TREE_DIRS" | while read -r rel u g m; do
+    [ -n "$rel" ] || continue
+    ensure_dir "$rel" "$u" "$g" "$m"
+  done
+
+  step 3 "tunnel token"; setup_tunnel_token
+  step 4 "CA and Lore certificate"; setup_tls
+  step 5 "issuer keys"; setup_issuer
+  step 6 "service tokens"; setup_tokens
+  step 7 "configuration"; setup_configs
+  step 8 "owners and modes"; check_tree
+  step 9 "start net, issuer, lore and api"
+  note_images
+  compose up -d --no-recreate net issuer lore api
+  wait_healthy api 240
+  step 10 "runner registration"; setup_runner
+  step 11 "start the runner"
+  compose up -d --no-recreate runner
+  wait_healthy runner 120
+  step 12 "owners and modes, final"; check_tree final
+  if [ -n "$PROFILE" ]; then
+    step 13 "start the $PROFILE profile"
+    compose up -d --no-recreate || die "starting the $PROFILE profile failed (docker compose ps -a; for cloudflare, docker compose logs ingress-check)"
+  fi
+  guard_release
+  say "done. docker compose ps shows the services. Next: docs/operations-compose.md, Installation, steps 4 and 5"
+}
+
+# ------------------------------------------------------------------------------------------------
+# mint-token
+
+cmd_mint_token() {
+  [ $# -ge 1 ] || usage
+  name=$1; shift
+  actions=read; days=90
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --actions) [ $# -ge 2 ] || usage; actions=$2; shift 2 ;;
+      --days) [ $# -ge 2 ] || usage; days=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  matches "$name" '[A-Za-z0-9][A-Za-z0-9._-]{0,63}' || die "'$name' is not a token name (letters, digits, . _ -)"
+  case "$name" in lorehub|lorehub-runner|lorehub-provisioner) die "$name is a LoreHub service's subject: choose a person's name" ;; esac
+  matches "$actions" '(read|write|owner|admin|migrate|push-protected|set-protected|obliterate|presign)(,(read|write|owner|admin|migrate|push-protected|set-protected|obliterate|presign))*' \
+    || die "--actions is a comma-separated list of Lore actions (read, write, ...)"
+  matches "$days" '[1-9][0-9]{0,3}' && [ "$days" -le 3650 ] || die "--days must be 1 to 3650"
+  need_root
+  load_settings
+  check_image
+  open_control
+  refuse_guard
+  out=$R/secrets/people/$name.token
+  [ ! -e "$out" ] || die "refused: $out exists; not replacing it (move it away first to re-mint)"
+  [ -f "$R/secrets/issuer/issuer-key.pem" ] || die "the issuer key $R/secrets/issuer/issuer-key.pem is not here: run ./lorehub setup, or put the key back"
+  GUARD_ID=mint
+  st=$(new_staging)
+  docker run $RUNOPTS -u 0:0 -v "$R/secrets/issuer/issuer-key.pem:/issuer/issuer-key.pem:ro" -v "$st:/staging" "$IMAGE" \
+    $NF "$APP/scripts/ops/lore-token.ts" mint /issuer/issuer-key.pem --issuer "$ISSUER" --audience lore \
+    --subject "$name" --actions "$actions" --days "$days" --out /staging/token || { rmdir "$st" 2>/dev/null; die "mint failed"; }
+  place "$st/token" "$out"
+  rmdir "$st"
+  log_event "mint-token $name actions=$actions days=$days"
+  say "minted $out (subject $name, actions $actions, $days days; root-only)."
+  say "Hand it over privately with $R/config/lore-ca.pem: the person sets LORE_ACCESS_TOKEN to its content and SSL_CERT_FILE to the CA file, and uses lores://<host>:41337/<repository>."
+}
+
+# ------------------------------------------------------------------------------------------------
+# admin
+
+cmd_admin() {
+  need_root
+  load_settings
+  if [ -e "$R/control/operation" ]; then warn "an operation guard exists ($R/control/operation): an operation is running or failed"; fi
+  compose exec -T api node $NF "$APP/apps/cli/src/lorehub-admin.ts" "$@"
+}
+
+# ------------------------------------------------------------------------------------------------
+# unlock (design §12.3)
+
+# Who else uses the mount root: running, paused or restarting containers with an overlapping bind
+# mount (except the one named), and host processes with a file, cwd or root on an inode below it.
+# Prints what it finds; exits non-zero (refusing) if it can't complete the inspection.
+mount_users() { # root container-id-to-ignore
+  root=$1; skip=$2; found=""
+  ids=$(docker ps -q --no-trunc --filter status=running --filter status=paused --filter status=restarting 2>&1) || die "refused: cannot list containers: $ids"
+  for id in $ids; do
+    [ "$id" = "$skip" ] && continue
+    srcs=$(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$id" 2>&1) || die "refused: cannot inspect container $id: $srcs"
+    for s in $srcs; do
+      rs=$(realpath -m -- "$s")
+      case "$rs/" in "$root"/*) found="$found container $(docker inspect -f '{{.Name}}' "$id") mounts $s;" ; continue ;; esac
+      case "$root/" in "$rs"/*) found="$found container $(docker inspect -f '{{.Name}}' "$id") mounts $s;" ;; esac
+    done
+  done
+  scan=$(mktemp "$R/control/.scan.XXXXXX")
+  if ! find "$root" -xdev -printf '%D:%i\n' > "$scan.inodes" 2> "$scan.err" || [ -s "$scan.err" ]; then
+    e=$(head -3 "$scan.err"); rm -f "$scan" "$scan.inodes" "$scan.err"; die "refused: cannot list $root completely: $e"
+  fi
+  # /proc/<pid>/{cwd,root} and every /proc/<pid>/fd/<n>, followed to the inode they name. A
+  # process that ends meanwhile is not an error; anything else is.
+  { find -L /proc/[0-9]*/cwd /proc/[0-9]*/root -maxdepth 0 -printf '%D:%i %p\n'
+    find -L /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%D:%i %p\n'; } > "$scan" 2> "$scan.err" || true
+  if grep -v -e 'No such file or directory' "$scan.err" | grep -q .; then
+    e=$(grep -v -e 'No such file or directory' "$scan.err" | head -3); rm -f "$scan" "$scan.inodes" "$scan.err"
+    die "refused: cannot inspect every process: $e"
+  fi
+  [ -s "$scan" ] || { rm -f "$scan" "$scan.inodes" "$scan.err"; die "refused: the process inspection found nothing (no /proc?)"; }
+  pids=$(awk 'NR == FNR { a[$1]; next } ($1 in a) { split($2, p, "/"); print p[3] }' "$scan.inodes" "$scan" | sort -un)
+  rm -f "$scan" "$scan.inodes" "$scan.err"
+  for pid in $pids; do
+    [ "$pid" = "$$" ] && continue
+    found="$found process $pid ($(cat "/proc/$pid/comm" 2>/dev/null || echo gone));"
+  done
+  printf '%s' "$found"
+}
+
+cmd_unlock() {
+  [ $# -eq 1 ] || usage
+  svc=$1
+  case "$svc" in
+    api) dest=/var/lib/lorehub ;;
+    runner) dest=/var/lib/lorehub-runner ;;
+    *) usage ;;
+  esac
+  need_root
+  load_settings
+  check_image
+  open_control
+  refuse_guard
+  [ ! -e "$R/hold/$svc" ] && [ ! -L "$R/hold/$svc" ] || die "refused: the hold flag $R/hold/$svc is already set, but no operation holds the guard: who set it is unclear; check, then remove it by hand"
+
+  # 1. The service's container: it exists and its service is not running.
+  ids=$(compose ps -aq "$svc" 2>&1) || die "refused: cannot list the $svc container: $ids"
+  set -- $ids
+  [ $# -eq 1 ] || die "refused: expected one $svc container, found $#. If there is none: docker compose up --no-start $svc, then unlock again"
+  cid=$(docker inspect -f '{{.Id}}' "$1") || die "refused: cannot inspect the $svc container"
+  cstate=$(docker inspect -f '{{.State.Status}}' "$cid") || die "refused: cannot inspect the $svc container"
+  case "$cstate" in
+    running)
+      status=$(docker exec "$cid" cat /run/lorehub/status 2>/dev/null) || die "refused: cannot read the wrapper's status in the running $svc container"
+      case "$status" in
+        "held "*) ;;
+        *) die "refused: the $svc service is running ($status): a running service's lock is its own. unlock is for a held or stopped container" ;;
+      esac
+      # Held means the wrapper killed everything else: only Docker's init and the wrapper remain.
+      n=$(docker top "$cid" -eo pid,comm 2>/dev/null | tail -n +2 | grep -cv -e 'docker-init' -e ' tini$') || true
+      [ "$n" = 1 ] || die "refused: the held $svc container runs $n processes besides its init, not just the wrapper"
+      ;;
+    exited|created) status="stopped ($cstate)" ;;
+    *) die "refused: the $svc container is $cstate; stop it first (docker compose stop $svc)" ;;
+  esac
+
+  # 2. The real mount root, from the container, and the lock path from its configuration.
+  src=$(docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$dest\"}}{{.Source}}{{end}}{{end}}" "$cid")
+  [ -n "$src" ] || die "refused: the $svc container has no mount at $dest"
+  [ "$(realpath -e -- "$src" 2>/dev/null)" = "$src" ] || die "refused: the mount source $src is missing or reached through a link"
+  expected=$R/data/lorehub; [ "$svc" = runner ] && expected=$R/data/runner
+  [ "$src" = "$expected" ] || die "refused: the $svc container mounts $src, but this installation's is $expected: they disagree (was .env changed?)"
+  if [ "$svc" = api ]; then
+    inner=$(helper -u 10001:10001 -v "$R/config/api:/config:ro" -- paths api /config/lorehub.config.json 2>&1) || die "refused: cannot read the API configuration: $inner"
+    lockname=lorehub.lock
+  else
+    inner=$(helper -u 10002:10002 -v "$R/config/runner:/config:ro" -- paths runner /config/runner.config.json 2>&1) || die "refused: cannot read the runner configuration: $inner"
+    lockname=runner.lock
+  fi
+  case "$inner/" in "$dest"/*) ;; *) die "refused: the configured directory $inner is not under the mount $dest" ;; esac
+  hostdir=$src${inner#"$dest"}
+  lock=$hostdir/$lockname
+
+  # 3. The lock and the service's state.
+  [ -e "$lock" ] || [ -L "$lock" ] || die "refused: there is no lock at $lock: nothing to unlock"
+  [ -f "$lock" ] && [ ! -L "$lock" ] || die "refused: $lock is not a regular file: ambiguous (docs/operations-compose.md, Stale locks)"
+  record=$(helper -i -- lock-record < "$lock" 2>&1) || die "refused: ambiguous lock $lock: ${record#helper: } (docs/operations-compose.md, Stale locks)"
+  host=$(printf '%s' "$record" | sed -n 's/.* host=\([^ ]*\) .*/\1/p')
+  [ "$host" = "$NS_HOSTNAME" ] || die "refused: $lock was written on host '$host', not this installation's '$NS_HOSTNAME' (another host, or a systemd installation): not removing it"
+  identity=$(stat -c '%d:%i:%s' "$lock"); sum=$(sha256sum < "$lock" | cut -d' ' -f1)
+  if [ "$svc" = api ]; then
+    state=$(dirname "$hostdir")
+    staging=$(ls -A "$state" 2>&1) || die "refused: cannot list $state: $staging"
+    staging=$(printf '%s\n' "$staging" | grep '^\.restore-staging-' || true)
+    [ -z "$staging" ] || die "refused: a failed or interrupted restore left $(printf '%s' "$staging" | tr '\n' ' ')in $state. Its lock is kept on purpose: follow operations.md, Backup and restore (a failed restore). unlock never removes it"
+    [ -f "$hostdir/jobs.db" ] && [ ! -L "$hostdir/jobs.db" ] || die "refused: $hostdir/jobs.db is missing: not an ordinary stale lock (a restore in progress or a damaged state?)"
+  else
+    entries=$(ls -A "$hostdir" 2>&1) || die "refused: cannot list $hostdir: $entries"
+    entries=$(printf '%s\n' "$entries" | grep -vx "$lockname" | tr '\n' ' ')
+    [ -n "$entries" ] || entries="(nothing besides the lock)"
+  fi
+  users=$(mount_users "$src" "$cid")
+  [ -z "$users" ] || die "refused: something else uses $src:$users. Stop it first"
+  if [ "$svc" = api ]; then
+    out=$(docker run $RUNOPTS -u 10001:10001 --tmpfs /scratch:size=512m,uid=10001,gid=10001,mode=0700 -v "$hostdir:/var/lib/lorehub/data" "$IMAGE" \
+      $NF "$APP/apps/cli/src/lorehub-jobs.ts" backup --db /var/lib/lorehub/data/jobs.db --out /scratch/check.db 2>&1) \
+      || die "refused: the job store doesn't pass the backup check: $out"
+    jobcheck="the job store passes lorehub-jobs backup"
+  fi
+
+  # 4. Show everything and ask for the typed confirmation.
+  echo "Service:        $svc ($status)"
+  echo "Mount root:     $src (from the container)"
+  echo "Lock:           $lock (inode $identity)"
+  echo "Record:         $record"
+  echo "Checks passed:  no running service; nothing else uses the mount root; written on $NS_HOSTNAME"
+  if [ "$svc" = api ]; then
+    echo "                no .restore-staging-*; $jobcheck"
+  else
+    echo "Work root:      $entries (left as they are: the runner judges them at start, runner.md)"
+  fi
+  printf 'Type "%s" to delete this lock and start the %s: ' "$svc" "$svc"
+  answer=""
+  read -r answer || true
+  [ "$answer" = "$svc" ] || die "not confirmed: nothing was changed"
+
+  # 5. Guard, hold flag, stop; check again; delete exactly that file; start.
+  UNLOCK_SERVICE=$svc
+  guard_take "unlock-$svc"
+  step 1 "hold flag"
+  (set -C; : > "$R/hold/$svc") 2>/dev/null || die "the hold flag $R/hold/$svc appeared meanwhile"
+  chmod 644 "$R/hold/$svc"
+  step 2 "stop $svc"
+  compose stop "$svc" >/dev/null
+  [ "$(docker inspect -f '{{.State.Status}}' "$cid")" = exited ] || die "the $svc container did not stop"
+  step 3 "check again"
+  [ -f "$lock" ] && [ ! -L "$lock" ] && [ "$(stat -c '%d:%i:%s' "$lock")" = "$identity" ] && [ "$(sha256sum < "$lock" | cut -d' ' -f1)" = "$sum" ] \
+    || die "the lock changed after it was shown: not removing it"
+  if [ "$svc" = api ]; then
+    [ -z "$(ls -A "$(dirname "$hostdir")" | grep '^\.restore-staging-' || true)" ] || die "a .restore-staging-* directory appeared"
+  fi
+  users=$(mount_users "$src" "$cid")
+  [ -z "$users" ] || die "something else uses $src now:$users"
+  step 4 "delete the lock"
+  rm -- "$lock"
+  log_event "deleted $lock inode=$identity sha256=$sum record=[$record]"
+  step 5 "start $svc"
+  rm -f "$R/hold/$svc"
+  compose start "$svc" >/dev/null
+  wait_healthy "$svc" 180
+  guard_release
+  say "$svc unlocked and healthy. The deletion is recorded in $R/control/maintenance.log"
+}
+
+# ------------------------------------------------------------------------------------------------
+
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+case "$cmd" in
+  setup) cmd_setup "$@" ;;
+  mint-token) cmd_mint_token "$@" ;;
+  admin) cmd_admin "$@" ;;
+  unlock) cmd_unlock "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage ;;
+esac

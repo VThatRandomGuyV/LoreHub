@@ -18,7 +18,7 @@ An npm workspaces monorepo:
 | `apps/web` | The repository browser web app (`docs/web-app.md`). |
 | `apps/cli` | `lorehub-diff` and `lorehub-lore`. |
 | `scripts/` | Development scripts (seeding a Lore test repository); `scripts/ops/` operations tools. |
-| `Dockerfile`, `compose.yaml`, `deploy/container/` | The single-host Docker Compose distribution ([docs/operations-compose.md](docs/operations-compose.md)). `deploy/systemd/` is the systemd installation ([docs/operations.md](docs/operations.md)). |
+| `Dockerfile`, `compose.yaml`, `deploy/container/`, `lorehub` | The single-host Docker Compose distribution and its installation helper (`./lorehub setup`, `mint-token`, `admin`, `unlock`; [docs/operations-compose.md](docs/operations-compose.md)). `deploy/systemd/` is the systemd installation ([docs/operations.md](docs/operations.md)). |
 | `docs/` | Design notes, format support, the Lore integration. |
 
 Requires Node 22.13 or newer (for `node:sqlite`, used by the job store; see
