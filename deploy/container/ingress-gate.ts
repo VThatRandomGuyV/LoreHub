@@ -6,10 +6,11 @@
  *   ingress-gate.ts relay <listen port> <socket path>
  *   ingress-gate.ts health <socket path | port>
  *
- * `relay` runs in `edge`, the namespace `cloudflared` joins. It listens on 127.0.0.1:<port>
- * there, so the dashboard's origin http://127.0.0.1:4300 is unchanged, and passes each connection
- * to the gate's Unix socket. `cloudflared` is not in LoreHub's namespace: it can't reach the API,
- * the runner and admin listeners or the issuer other than through this path.
+ * `relay` runs as `ingress-relay` in the namespace `cloudflared` also joins (held by the inert
+ * `edge`, on its own network). It listens on 127.0.0.1:<port> there, so the dashboard's origin
+ * http://127.0.0.1:4300 is unchanged, and passes each connection to the gate's Unix socket.
+ * `cloudflared` is not in LoreHub's namespace: it can't reach the API, the runner and admin
+ * listeners or the issuer other than through this path.
  *
  * `gate` runs in LoreHub's namespace. For every connection, before any byte from the tunnel
  * reaches the API, it opens the TCP connection to the API's browser listener and sends

@@ -229,15 +229,27 @@ services:
       retries: 3
       start_period: 10s
 
-  # Profile `cloudflare`: the namespace cloudflared joins, on its own network lorehub-edge with
-  # outbound access only. Relays 127.0.0.1:4300 there to the gate's socket, so the dashboard's
-  # origin http://127.0.0.1:4300 is unchanged. Nothing of LoreHub's namespace is reachable from it.
+  # Profile `cloudflare`: holds the tunnel's namespace, like `net` for LoreHub's: its own network
+  # lorehub-edge with outbound access only, running nothing, so a restart of the relay or of
+  # cloudflared rejoins the same namespace. Nothing of LoreHub's namespace is reachable from it.
   edge:
+    <<: *hardening
+    profiles: [cloudflare]
+    image: ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    user: "65534:65534"
+    entrypoint: [sleep, infinity]
+    networks: [lorehub-edge]
+    mem_limit: 32m
+    pids_limit: 8
+
+  # Profile `cloudflare`: in edge's namespace, relays 127.0.0.1:4300 there to the gate's socket, so
+  # the dashboard's origin http://127.0.0.1:4300 is unchanged.
+  ingress-relay:
     <<: *hardening
     profiles: [cloudflare]
     image: ${LOREHUB_IMAGE:-lorehub:local}
     pull_policy: never
-    networks: [lorehub-edge]
+    network_mode: service:edge
     user: "10006:10006"
     entrypoint: [node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/ingress-gate.ts, relay, "4300", /run/lorehub-ingress/gate.sock]
     command: []
@@ -255,11 +267,12 @@ services:
       retries: 3
       start_period: 10s
     depends_on:
+      edge: { condition: service_started }
       ingress-gate: { condition: service_healthy }
 
   # Profile `cloudflare`: the tunnel to the unchanged origin http://127.0.0.1:4300 (Host header
-  # 127.0.0.1:4300), which in edge's namespace is the relay. The token is read from a file, never
-  # TUNNEL_TOKEN (OD-15).
+  # 127.0.0.1:4300), which in edge's namespace is ingress-relay. The token is read from a file,
+  # never TUNNEL_TOKEN (OD-15).
   cloudflared:
     <<: *hardening
     profiles: [cloudflare]
@@ -274,15 +287,16 @@ services:
     pids_limit: 64
     depends_on:
       ingress-check: { condition: service_completed_successfully }
-      edge: { condition: service_healthy }
+      ingress-relay: { condition: service_healthy }
 
 networks:
   # net's own network; nothing else joins it (the local-access peer filter relies on that).
   lorehub-ns: {}
-  # edge's own network (profile `cloudflare`): the tunnel's outbound connections only.
+  # edge's own network (profile `cloudflare`): the tunnel's outbound connections only. Nothing else
+  # joins it.
   lorehub-edge: {}
 
 volumes:
-  # The gate's Unix socket, shared by ingress-gate and edge only. Holds no data; Docker creates it
+  # The gate's Unix socket, shared by ingress-gate and ingress-relay only. Holds no data; Docker creates it
   # owned by 10006 from the image's /run/lorehub-ingress.
   ingress-socket: {}
