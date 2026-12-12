@@ -141,8 +141,8 @@ describe("criterion 14: missing and available", () => {
       const semantic = (i: number) => found.files[i]!.semantic!;
       const empty = { events: [], graphIds: [], eventsNotStored: 0 };
       assert.deepEqual(semantic(0), {
-        status: "ok", assetClass: "CharacterBody3D", summary: ["Player: speed changed", "Player: name changed"], warnings: [], eventCount: 2, eventsShown: 2, identical: false, ...empty,
-      }, `${handler}: changes, the after side's label; omittedChanges is uasset-diff's own field`);
+        status: "ok", assetClass: "CharacterBody3D", summary: ["Player: speed changed", "Player: name changed"], warnings: [], eventCount: 2, eventsShown: 2, identical: false, ...empty, eventsNotStored: 5,
+      }, `${handler}: changes, the after side's label; omittedChanges is the shared count of changes not stored (F125)`);
       assert.deepEqual(semantic(1), {
         status: "partial", assetClass: null, summary: ["Enemy added", "Partial comparison: one resource was not read"], warnings: ["a note"], eventCount: 1, eventsShown: 1, identical: false, ...empty,
       }, `${handler}: a note line after the change lines is not counted`);

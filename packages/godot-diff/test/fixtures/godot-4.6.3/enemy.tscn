@@ -1,0 +1,11 @@
+[gd_scene format=3 uid="uid://blu8uw3aicfnv"]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_7xaro"]
+radius = 12.0
+
+[node name="Enemy" type="Area2D" unique_id=1034083160]
+
+[node name="Body" type="Sprite2D" parent="." unique_id=2018930848]
+
+[node name="Hitbox" type="CollisionShape2D" parent="." unique_id=419902808]
+shape = SubResource("CircleShape2D_7xaro")

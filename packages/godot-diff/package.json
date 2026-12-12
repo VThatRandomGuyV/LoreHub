@@ -1,0 +1,14 @@
+{
+  "name": "@lorehub/godot-diff",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Readable, structured diffs of Godot text scenes and resources (.tscn, .tres). Standalone: no editor, no VCS.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@lorehub/core": "0.0.0"
+  }
+}

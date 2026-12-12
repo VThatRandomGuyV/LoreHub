@@ -273,10 +273,13 @@ export const isSemanticHandler = (handler: string | undefined): boolean => handl
  * - `identical`: whether the two sides are byte-identical. For godot-diff and unity-diff,
  *   `identical: true` means `changes` is empty (F107).
  * - `before.class` / `after.class`: the asset label of each side, when known.
+ * - `omittedChanges`: changes found beyond the handler's own limit and not kept (a count).
  */
 export interface SemanticResult {
   changes: unknown[];
   identical?: boolean;
+  /** Changes the handler found beyond its own per-file limit, not kept: a count, when said. */
+  omittedChanges?: number;
   before?: { class?: string } | null;
   after?: { class?: string } | null;
 }
@@ -285,7 +288,7 @@ export interface SemanticResult {
  * Handler output: the generic HandlerOutput shape, plus, for a semantic handler, the result
  * fields a reader uses (section 7.3): the asset class of each side, `identical`, and the
  * changes. uasset-diff's results are checked as they always were (its status must be the
- * output's; every change is an event; `omittedChanges` is a count). The other ids follow the
+ * output's; every change is an event). For every semantic id, `omittedChanges` is a count. The other ids follow the
  * shared contract strictly, since none of their reports exist yet: a change is an object;
  * only a comparison (ok, partial) has changes, each with its summary line, and says whether
  * the bytes are identical; identical bytes have no changes.
@@ -297,6 +300,8 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (!isObj(result) || !Array.isArray(result.changes) || !isOptional(result.identical, "boolean")) return false;
   const isSide = (v: unknown) => v === undefined || v === null || (isObj(v) && isOptional(v.class, "string"));
   if (!isSide(result.before) || !isSide(result.after)) return false;
+  // Changes the handler found but did not keep (its own per-file limit): a count, when said.
+  if (result.omittedChanges !== undefined && !(Number.isSafeInteger(result.omittedChanges) && (result.omittedChanges as number) >= 0)) return false;
   if (handler !== "uasset-diff") {
     const compared = output.status === "ok" || output.status === "partial";
     if (!result.changes.every(isObj)) return false;
@@ -305,8 +310,6 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
     return typeof result.identical === "boolean" && !(result.identical && result.changes.length > 0) && result.changes.length <= output.summary.length;
   }
   if (result.status !== output.status) return false;
-  // Changes the differ found but did not keep (its own per-file limit): a count, when said.
-  if (result.omittedChanges !== undefined && !(Number.isSafeInteger(result.omittedChanges) && (result.omittedChanges as number) >= 0)) return false;
   return result.changes.every(e => isObj(e)
     && typeof e.op === "string" && typeof e.kind === "string" && typeof e.name === "string" && typeof e.text === "string"
     && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string")));

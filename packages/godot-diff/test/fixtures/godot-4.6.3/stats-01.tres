@@ -1,0 +1,17 @@
+[gd_resource type="Resource" format=3 uid="uid://dw41snn3n1sox"]
+
+[ext_resource type="Script" uid="uid://dslk275wkxwq1" path="res://stats.gd" id="1_xdbmg"]
+
+[sub_resource type="Curve" id="Curve_nxyks"]
+_data = [Vector2(0, 0), 0.0, 0.0, 0, 0, Vector2(1, 0.75), 0.0, 0.0, 0, 0]
+point_count = 2
+
+[resource]
+script = ExtResource("1_xdbmg")
+title = "Scout"
+tags = PackedStringArray("fast", "small")
+curve = SubResource("Curve_nxyks")
+extra = {
+"armor": 2,
+"name": "scout"
+}

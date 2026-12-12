@@ -131,6 +131,16 @@ Nothing regenerates them automatically.
   version-3 one exists. Its summary has no `graphViews` counts and the graph routes answer
   `graph_view_missing` / `no_views_in_report`. The job and runner steps below still apply: a
   version-3 API refuses version-2 runners, and version-2 jobs are never claimed.
+- **Version 4 (Godot text scenes and resources).** Version 4 registers `godot-diff`
+  ([godot-diff.md](godot-diff.md)): a changed `.tscn` or `.tres` file, `no_handler` before, is
+  now compared. Nothing else changes, Unreal included. Versions 3 and 2 stay compatible for
+  every revision without such a file: a version-4 API serves their reports as before. A
+  version-3 or version-2 report that has a `.tscn` / `.tres` file left `no_handler` is not
+  served (`servableAsCurrent` in `packages/report-store/src/key.ts`): the page shows that a
+  report of another version exists, which means regeneration is needed. Regenerate only the
+  revisions you choose (`lorehub-admin enqueue` / `replace`); discovery checkpoints are not
+  reset, and nothing is regenerated or deleted automatically. The job and runner steps below
+  apply: stop every version-3 runner and drain or cancel version-3 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

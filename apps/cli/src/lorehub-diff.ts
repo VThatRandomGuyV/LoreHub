@@ -1,17 +1,21 @@
 /**
- * lorehub-diff: readable diffs of Unreal .uasset files.
+ * lorehub-diff: readable diffs of Unreal .uasset files and Godot .tscn / .tres files.
  *
- *   lorehub-diff [--json] <before.uasset> <after.uasset>   one line per change, or a DiffResult as JSON
- *   lorehub-diff snapshot <file.uasset>                    the normalized snapshot as JSON
+ *   lorehub-diff [--json] <before> <after>   one line per change, or the differ's result as JSON
+ *   lorehub-diff snapshot <file.uasset>      the normalized snapshot as JSON (Unreal only)
+ *
+ * The differ is chosen by the second file's extension: .tscn / .tres go to godot-diff,
+ * everything else to uasset-diff.
  *
  * Exit codes: 0 diffed (status ok or partial), 1 a file could not be read or decoded, 2 usage,
- * 3 unsupported asset class (no diff possible; the text says whether the files differ).
+ * 3 unsupported asset class or format (no diff possible; the text says whether the files differ).
  */
 import { pathToFileURL } from "node:url";
+import * as godot from "@lorehub/godot-diff";
 import { diffFiles, EXIT_CODES, formatText, snapshotFile } from "@lorehub/uasset-diff";
 
 export function main(argv: string[]): number {
-  const usage = "usage: lorehub-diff [--json] <before.uasset> <after.uasset>\n       lorehub-diff snapshot <file.uasset>";
+  const usage = "usage: lorehub-diff [--json] <before> <after>\n       lorehub-diff snapshot <file.uasset>";
   if (argv[0] === "snapshot" && argv.length === 2) {
     try {
       console.log(JSON.stringify(snapshotFile(argv[1]), null, 2));
@@ -26,6 +30,16 @@ export function main(argv: string[]): number {
   if (files.length !== 2 || files.some(f => f.startsWith("-"))) {
     console.error(usage);
     return 2;
+  }
+  if (godot.acceptsPath(files[1])) {
+    const result = godot.diffFiles(files[0], files[1]);
+    if (json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      for (const w of result.warnings) console.error(`warning: ${w}`);
+      (result.status === "error" ? console.error : console.log)(godot.formatText(result).join("\n"));
+    }
+    return godot.EXIT_CODES[result.status];
   }
   const result = diffFiles(files[0], files[1]);
   if (json) {

@@ -180,6 +180,7 @@ test("engine-neutral contract: godot-diff and unity-diff results are checked for
       ["no changes, identical", neutral("ok", [], [], { identical: true })],
       ["no sides", neutral("ok", [change], ["l"], { before: null, after: undefined })],
       ["unsupported, identical not said", neutral("unsupported", [], ["Unsupported"], { identical: undefined })],
+      ["changes not stored, counted (F125)", neutral("partial", [change], ["l", "Partial comparison"], { omittedChanges: 5 })],
     ];
     for (const [label, output] of valid) assert.deepEqual(validateCommitReport(withOutput(handler, output), KEY), { ok: true, malformed: [] }, `${handler}: ${label}`);
     const malformed: [string, unknown][] = [
@@ -191,6 +192,8 @@ test("engine-neutral contract: godot-diff and unity-diff results are checked for
       ["identical is not a boolean", neutral("ok", [change], ["l"], { identical: "no" })],
       ["class is not a string", neutral("ok", [change], ["l"], { after: { class: 3 } })],
       ["changes without a comparison", neutral("unsupported", [change], ["l"])],
+      ["omittedChanges is not a count", neutral("partial", [change], ["l"], { omittedChanges: -1 })],
+      ["omittedChanges is not an integer", neutral("partial", [change], ["l"], { omittedChanges: "5" })],
     ];
     for (const [label, output] of malformed) assert.deepEqual(validateCommitReport(withOutput(handler, output), KEY), { ok: true, malformed: ["b.uasset"] }, `${handler}: ${label}`);
     // The generator's default refuses a report whose status is ok with such a file.

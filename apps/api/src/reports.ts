@@ -17,7 +17,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import type { GraphViewMissingReason, InvalidReason, ReportLookup, ReportProcessing, RepositorySummary } from "@lorehub/api-types";
 import { BrowseError, serverKey } from "@lorehub/lore-client";
 import {
-  COMPATIBLE_PROCESSOR_VERSIONS, MAX_STORED_BYTES, PATTERNS, PROCESSOR_VERSION, ReportStore, StoreError, keyDirSegments, readBounded, validateStoredReport,
+  COMPATIBLE_PROCESSOR_VERSIONS, MAX_STORED_BYTES, PATTERNS, PROCESSOR_VERSION, ReportStore, StoreError, keyDirSegments, readBounded, servableAsCurrent, validateStoredReport,
   type BoundedReadOptions, type ConditionalRead, type FileIdentity, type InvalidReason as StoreInvalidReason, type ReportKey, type StoredReport,
 } from "@lorehub/report-store";
 import type { ConfiguredServer } from "./config.ts";
@@ -385,6 +385,7 @@ export class ReportService implements ReportLookups {
     if (!checked.ok) return { kind: "invalid", reason: checked.reason, detail: checked.detail };
     await nextTurn();
     const stored = value as StoredReport;
+    if (key.processorVersion !== PROCESSOR_VERSION && !servableAsCurrent(stored.report)) return { kind: "missing" };
     const malformed = new Set(checked.malformed);
     const answer = request.graph === null
       ? projectGraphIndex(stored, malformed, request.entry, this.limits)
@@ -456,6 +457,8 @@ export class ReportService implements ReportLookups {
     if (!checked.ok) return { kind: "invalid", reason: checked.reason, detail: checked.detail };
     await nextTurn();
 
+    // An older version's report that this version would answer differently (a file a newer handler takes) is not served for it.
+    if (key.processorVersion !== PROCESSOR_VERSION && !servableAsCurrent((value as StoredReport).report)) return { kind: "missing" };
     if (checked.malformed.length > 0) this.options.log?.({ key: keyId, files: checked.malformed.length }, "a stored report has malformed handler output");
     const body = projectReport(value as StoredReport, checked.malformed, this.projection);
     if (!body) return { kind: "invalid", reason: "too_large_to_show", detail: "the file entries alone exceed half of the response budget" };
