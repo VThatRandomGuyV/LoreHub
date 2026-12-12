@@ -15,7 +15,10 @@ touches an existing systemd installation.
 
 **Supported platform (OD-4):** linux/amd64, rootful Docker Engine with Compose v2 (Ubuntu LTS),
 without user namespace remapping. Not arm64 (Epic publishes no baseline arm64 Lore server),
-rootless Docker, Podman or Docker Desktop.
+rootless Docker, Podman or Docker Desktop. Run **one** Docker daemon: Ubuntu's snap `docker` and
+the apt or Docker CE engine both claim `/var/run/docker.sock`. With both installed, `docker`
+talked to the other daemon after a reboot in C1's testing, and LoreHub's containers, running
+under the first, seemed to be gone.
 
 ## Services
 
@@ -244,7 +247,8 @@ Admin commands ([processing.md](processing.md), [access-control.md](access-contr
 other CLI tools work the same way.
 
 **Restarts.** Every long-running service has `restart: unless-stopped`; a daemon or host restart
-brings them back. Graceful stops (`stop`, `restart`, `down`, an image recreate) release the API's
+brings them back (C1 checked a clean reboot of a WSL Ubuntu distro and a daemon restart: API and runner came
+back running, not held). Graceful stops (`stop`, `restart`, `down`, an image recreate) release the API's
 and the runner's locks. Grace periods: API 90 s, runner 60 s, Lore 45 s. After them Docker kills
 the container's init, and the kernel kills every process left in it, workers included.
 
