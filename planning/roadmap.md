@@ -1,5 +1,12 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
+Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, independent implementation review not recorded). Sole open PR #48.
+
+## PR #48 — Compose distribution review (2026-12-12 local)
+
+Observed #46 merged as `770dfff` (tree identical to reviewed `c84ee00`); #47 merged as `3d6b6ab` (tree identical to PR head `96c6f1a`, not independently reviewed before merge). Main `3d6b6ab`, processor 5 as reported/observed in merged release description; sole open #48 `ee651e7`, mergeable. Planning previously `535aca7`. Do not infer retroactive approval of #47 or Y decisions from merge; implementer reports owner acceptance.
+
+Changes requested on #48, design/probe only. Correct F134–F139, no C1 until re-review, owner decision and separate assignment. C1 image/Compose, C2 setup/helper, C3 backup/upgrade, C4 migration remain proposed stages; no real-data use or migration until separate approval and recovery gates. No full-suite repeat; targeted source/design correction under D028/D030. Unity Y2 merge observed, independent implementation review not recorded.
+
 
 ## PR #46 — Track Y1 re-review (2026-12-12 local)
 

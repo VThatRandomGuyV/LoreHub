@@ -1,5 +1,12 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
+Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, independent implementation review not recorded). Sole open PR #48.
+
+## PR #48 — Compose distribution design review (2026-12-12 local)
+
+Observed #46 merged as `770dfff` (tree identical to reviewed `c84ee00`); #47 merged as `3d6b6ab` (tree identical to PR head `96c6f1a`, not independently reviewed before merge). Main `3d6b6ab`, processor 5 as reported/observed in merged release description; sole open #48 `ee651e7`, mergeable. Planning previously `535aca7`. Do not infer retroactive approval of #47 or Y decisions from merge; implementer reports owner acceptance.
+
+Dedicated inert network namespace holder is a reasonable refinement of PD-4: preserve loopback URLs, issuer, server keys, API-owned jobs/reports, separate runner and workers, official Lore image, no distributed services. F134–F139 require narrow design/probe correction before acceptance. Preserve real-data access/backup gates. Recommend OD-1–6, 9–11, 14–15 in principle (OD-5 immutable local builds vs digest publication; OD-9 ingress guard). OD-7/8 conditional on F134/F138; OD-12 conditional on authenticated mode only, distinct credential, otherwise off; OD-13 conditional on F137. All remain owner decisions, not approvals. No C1 authorization.
+
 
 ## PR #46 — Track Y1 re-review (2026-12-12 local)
 
