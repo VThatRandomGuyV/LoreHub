@@ -1,5 +1,10 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-11 (local).
+Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
+
+## PR #46 — Track Y1 research review (2026-12-12 local)
+
+Reviewer recommendations, not approvals: Y-D1 C, D2 nesting, D3 added records, D5 object summaries, D6 display-only class, D7 original generated fixtures, D10 selective compatibility, D11 duplicate mapping partial. D4 requires safe scoped -0 normalization (F129); D8/D9 require scoped keys and distinguish membership from reorder (F131); D12 provisional subject to aggregate work/memory bounds (F132). Preserve explicit byte identity, legacy/missing/unknown coverage, full references and no cross-file resolution. All decisions owner-controlled; no Y2 authorization.
+
 
 ## PR #44 — Stage 3 re-review (2026-12-11)
 
