@@ -249,7 +249,8 @@ class Comparer {
       const label = new Lazy(() => m.label(d));
       const at = (path: string) => new Lazy(() => `${m.label(d)}: ${path}`);
       if (d.stripped) {
-        if (d.body.keys.some(k => !PLACEHOLDER_KEYS.includes(k)) || d.body.dups) this.partial.add("placeholderExtra", label);
+        if (d.body.keys.some(k => !PLACEHOLDER_KEYS.includes(k))) this.partial.add("placeholderExtra", label);
+        if (PLACEHOLDER_KEYS.some(k => d.body.dups?.has(k))) this.partial.add("placeholderRepeated", label);
         if (!PLACEHOLDER_KEYS.every(k => get(d.body, k)?.k === "r")) this.partial.add("placeholderMissing", label);
         continue;
       }
@@ -260,15 +261,15 @@ class Comparer {
       }
       switch (d.classId) {
         case GAME_OBJECT:
-          this.checkOrder(d.body, "m_Component", componentEntry, at, false);
+          this.checkOrder(d.body, "m_Component", componentEntry, at);
           break;
         case TRANSFORM:
         case RECT_TRANSFORM:
-          this.checkOrder(d.body, "m_Children", refEntry, at, false);
+          this.checkOrder(d.body, "m_Children", refEntry, at);
           break;
         case SCENE_ROOTS:
           this.checkKnown(d.body, SCENE_ROOTS_KEYS, "", at);
-          this.checkOrder(d.body, "m_Roots", refEntry, at, true);
+          this.checkOrder(d.body, "m_Roots", refEntry, at);
           break;
         case PREFAB_INSTANCE:
           this.checkInstance(d, label, at);
@@ -281,17 +282,13 @@ class Comparer {
   }
 
   /**
-   * An ordered reference list. Absent, a GameObject's components and a Transform's children are
-   * simply none (minimal hand-written objects omit them); a SceneRoots object is nothing but its
-   * m_Roots, so without it nothing about the scene's roots is validated.
+   * An ordered reference list, which Unity always writes. An absent list is missing, never taken
+   * to be an empty one.
    */
-  private checkOrder(body: Mapping, key: string, entry: (item: Node) => Ref | undefined, at: (path: string) => Lazy, required: boolean): void {
+  private checkOrder(body: Mapping, key: string, entry: (item: Node) => Ref | undefined, at: (path: string) => Lazy): void {
     if (body.dups?.has(key)) return; // a repeated key: already a problem, and not compared
     const v = get(body, key);
-    if (v === undefined) {
-      if (required) this.partial.add("missing", at(key));
-      return;
-    }
+    if (v === undefined) return this.partial.add("missing", at(key));
     const list = members(v, entry);
     if (!list) return this.partial.add("list", at(key));
     if (new Set(list.map(refKey)).size !== list.length) this.partial.add("duplicateMembers", at(key));
@@ -340,7 +337,7 @@ class Comparer {
     const warnings = [...partialReasons];
     if (this.zeroHits) warnings.push(`${plural(this.zeroHits, "value differs", "values differ")} only in the sign of zero and ${this.zeroHits === 1 ? "is" : "are"} treated as equal (Transform m_LocalRotation)`);
     const fallbacks = this.A.fallbacks + this.B.fallbacks;
-    if (fallbacks) warnings.push(`${plural(fallbacks, "label fell", "labels fell")} back to fileIDs (a parent that is missing, in a cycle, or more than 1024 levels up)`);
+    if (fallbacks) warnings.push(`${plural(fallbacks, "label fell", "labels fell")} back to fileIDs (a parent or transform that is missing, repeated or not in this file, a cycle, or more than 1024 levels up)`);
     if (this.unnamedOrders) warnings.push(`${plural(this.unnamedOrders, "order change was", "order changes were")} too large to name the moved members`);
     warnings.push(...this.notes);
     return { changes: this.changes, omitted: this.omitted, warnings, partialReasons, coverage: this.cov };
@@ -547,7 +544,6 @@ class Comparer {
         this.cov.prefabInstances.notCompared++; // counted by validate (modification)
         return;
       }
-      this.cov.prefabInstances.overridesCompared += sb.overrides.length;
       const skip = new Set<string>();
       for (const name of [...REMOVED_SETS, ...ADDED_SETS]) {
         if ((get(x, name) === undefined) !== (get(y, name) === undefined)) {
@@ -570,6 +566,7 @@ class Comparer {
     const repeated = repeatedKeys([ea.map(e => e.key), eb.map(e => e.key)]); // counted by validate; left out on both sides
     const ma = new Map(ea.filter(e => !repeated.has(e.key)).map(e => [e.key, e]));
     const mb = new Map(eb.filter(e => !repeated.has(e.key)).map(e => [e.key, e]));
+    this.cov.prefabInstances.overridesCompared += mb.size; // left-out entries are not compared
     const where = (e: Override) => `${cut(e.path, MAX_VALUE_TEXT)} on ${showRef(e.target, null)}`;
     const extra = (r: Ref, m: SideModel) => (r.fileID === "0" && r.guid === undefined ? "" : ` (objectReference ${showRef(r, m)})`);
     for (const [k, e] of mb) {
@@ -631,10 +628,12 @@ class Comparer {
 
   /** Stripped documents: only their three placeholder references are compared (9.5.1). */
   private placeholder(a: Doc, b: Doc, target: Target): void {
-    // Extra and missing fields are counted by validate; an incomplete placeholder is not compared.
+    // Extra, missing and repeated fields are counted by validate; an incomplete placeholder is not
+    // compared, and a reference repeated on either side is compared on neither (Y-D11).
     const complete = (d: Doc) => PLACEHOLDER_KEYS.every(k => get(d.body, k)?.k === "r");
     if (!complete(a) || !complete(b)) return;
     for (const k of PLACEHOLDER_KEYS) {
+      if (a.body.dups?.has(k) || b.body.dups?.has(k)) continue;
       const x = get(a.body, k)!, y = get(b.body, k)!;
       if (!equal(x, y)) this.field("placeholder", target, k, () => showRef(x as Ref, this.A), () => showRef(y as Ref, this.B));
     }
@@ -645,8 +644,9 @@ class Comparer {
 const PARTIAL_TEXT: Readonly<Record<string, (n: number, ex: string) => string>> = {
   transition: (n, ex) => `${plural(n, "object", "objects")} changed between a placeholder (stripped) and a full object; their contents were not compared${ex}`,
   placeholderMissing: (n, ex) => `${plural(n, "placeholder lacks", "placeholders lack")} one of its three references; ${n === 1 ? "its" : "their"} fields were not compared${ex}`,
+  placeholderRepeated: (n, ex) => `${plural(n, "placeholder repeats", "placeholders repeat")} one of its three references; a repeated reference was compared on neither side${ex}`,
   placeholderExtra: (n, ex) => `${plural(n, "placeholder has", "placeholders have")} an unrecognized field, which was not compared${ex}`,
-  missing: (n, ex) => `${plural(n, "modelled object lacks", "modelled objects lack")} its whole content (SceneRoots m_Roots or Material m_SavedProperties); compared as ordinary data${ex}`,
+  missing: (n, ex) => `${plural(n, "modelled object lacks", "modelled objects lack")} a field Unity always writes (m_Component, m_Children, m_Roots or m_SavedProperties); not taken to be empty, and compared as ordinary data${ex}`,
   typeLine: (n, ex) => `${plural(n, "object has", "objects have")} a type line that does not match ${n === 1 ? "its" : "their"} class; compared as unmodelled data${ex}`,
   modification: (n, ex) => `${plural(n, "prefab instance has", "prefab instances have")} an unrecognized prefab modification structure; ${n === 1 ? "its" : "their"} overrides and sets were not compared${ex}`,
   oneSidedSet: (n, ex) => `${plural(n, "added or removed set is", "added or removed sets are")} present on one side only and ${n === 1 ? "was" : "were"} not compared${ex}`,

@@ -401,8 +401,8 @@ test("criterion 8: the legacy prefab format (Prefab: type line, or legacy engine
 test("criterion 8 and 9: placeholder transitions, extra and missing placeholder fields, and type-line mismatches are partial", () => {
   const ph = (body: string) => `--- !u!1 &9 stripped\nGameObject:\n${body}`;
   const fields = `  m_CorrespondingSourceObject: {fileID: 7, guid: ${GUID}, type: 3}\n  m_PrefabInstance: {fileID: 5}\n  m_PrefabAsset: {fileID: 0}\n`;
-  const full = "--- !u!1 &9\nGameObject:\n  m_Name: Lid\n";
-  const t = diffBytes(unity(ph(fields)), unity(full));
+  const full = go("9", "Lid", ["10"]);
+  const t = diffBytes(unity(ph(fields), tr("10", "9", "0")), unity(full, tr("10", "9", "0")));
   assert.deepEqual([t.status, lines(t)], ["partial", ["Lid: no longer a placeholder"]]);
   const extra = diffBytes(unity(ph(fields)), unity(ph(fields + "  m_Name: shown?\n")));
   assert.deepEqual([extra.status, extra.changes], ["partial", []], "placeholders never show properties");
@@ -504,7 +504,7 @@ test("F134: identical bytes keep their partial diagnostics, once, with no change
     ["malformed reference", unity("--- !u!114 &1\nMonoBehaviour:\n  r: {fileID: 1, extra: 2}\n"), /^both versions: 1 mapping has a fileID key but is not an exact reference/],
     ["unusable prefab modification", inst(MOD.replace("    m_TransformParent: {fileID: 0}\n", "") + SETS + SRC), /1 prefab instance has an unrecognized prefab modification structure/],
     ["malformed ordered list", unity(roots("  m_Roots: 3\n")), /1 list has an unrecognized structure/],
-    ["missing m_Roots", unity(roots("")), /1 modelled object lacks its whole content/],
+    ["missing m_Roots", unity(roots("")), /1 modelled object lacks a field Unity always writes \(m_Component, m_Children, m_Roots or m_SavedProperties\); not taken to be empty/],
     ["repeated override key", inst(MOD + MOD.split("    m_Modifications:\n")[1] + SETS + SRC), /2 entries of overrides, sets or Material property lists share a key/],
     ["unknown field", inst(MOD + SETS + SRC + "  m_Extra: 1\n"), /1 unrecognized field in modelled structures was compared as ordinary data/],
   ];
@@ -524,9 +524,9 @@ test("F134: identical bytes keep their partial diagnostics, once, with no change
 test("F135: SceneRoots m_Roots missing or malformed is partial on either side, whatever is compared", () => {
   const list = "  m_Roots:\n  - {fileID: 1}\n";
   for (const [name, before, after, reason] of [
-    ["missing after", list, "", /1 modelled object lacks its whole content \(SceneRoots m_Roots or Material m_SavedProperties\)/],
-    ["missing before", "", list, /1 modelled object lacks its whole content/],
-    ["missing on both", "", "", /2 modelled objects lack their whole content|2 modelled objects lack its whole content/],
+    ["missing after", list, "", /1 modelled object lacks a field Unity always writes .*\(for example SceneRoots: m_Roots\)/],
+    ["missing before", "", list, /1 modelled object lacks a field Unity always writes/],
+    ["missing on both", "", "", /2 modelled objects lack a field Unity always writes/],
     ["scalar after", list, "  m_Roots: 3\n", /1 list has an unrecognized structure/],
     ["mapping before", "  m_Roots: {a: 1}\n", list, /1 list has an unrecognized structure/],
   ] as const) {
@@ -648,4 +648,66 @@ test("F137: a long nested property path and every structured field are bounded f
   const mat = (v: string) => unity(`--- !u!21 &7\nMaterial:\n  m_Name: M\n  m_SavedProperties:\n    m_Floats:\n    - ${"f".repeat(1000)}: ${v}\n`);
   const m = diffBytes(mat("1"), mat("2")).changes[0];
   assert.ok(m.field!.length <= 301, String(m.field!.length));
+});
+
+// ---- PR #47 second review: repeated placeholder references, compared-override counts, unresolved parents
+
+test("Y-D11: a repeated placeholder reference on either side is compared on neither; the others still are", () => {
+  const src = (id: string) => `  m_CorrespondingSourceObject: {fileID: ${id}, guid: ${GUID}, type: 3}\n`;
+  const ph = (...refs: string[]) => unity(`--- !u!1 &9 stripped\nGameObject:\n${refs.join("")}  m_PrefabInstance: {fileID: 5}\n  m_PrefabAsset: {fileID: 0}\n`);
+  for (const [name, before, after] of [
+    ["repeated after (first value differs)", ph(src("7")), ph(src("8"), src("7"))],
+    ["repeated after (first value equal)", ph(src("7")), ph(src("7"), src("8"))],
+    ["repeated before", ph(src("8"), src("7")), ph(src("7"))],
+  ] as const) {
+    const r = diffBytes(before, after);
+    assert.deepEqual([r.status, r.changes], ["partial", []], name);
+    assert.match(r.partialReasons!.join(), /1 mapping has a repeated key; those keys were not compared/, name);
+    assert.match(r.partialReasons!.join(), /1 placeholder repeats one of its three references; a repeated reference was compared on neither side/, name);
+  }
+  // A repeated m_PrefabInstance leaves that reference out; the changed source is still reported.
+  const inst = "  m_PrefabInstance: {fileID: 5}\n";
+  const both = (s: string, extra: string) => unity(`--- !u!1 &9 stripped\nGameObject:\n${src(s)}${inst}${extra}  m_PrefabAsset: {fileID: 0}\n`);
+  const r = diffBytes(both("7", inst), both("8", ""));
+  assert.deepEqual([r.status, r.changes.map(c => c.field)], ["partial", ["m_CorrespondingSourceObject"]]);
+  assert.match(r.changes[0].target, /^&9$/, "its instance is ambiguous in one version: the label falls back");
+  // Identical bytes keep the diagnostic.
+  const same = diffBytes(ph(src("8"), src("7")), ph(src("8"), src("7")));
+  assert.deepEqual([same.status, same.identical, same.changes], ["partial", true, []]);
+  assert.match(same.partialReasons!.join(), /1 placeholder repeats one of its three references/);
+});
+
+test("coverage: overrides left out for a repeated key are not counted as compared", () => {
+  const entry = (target: string, path: string, value: string) => `    - target: {fileID: ${target}, guid: ${GUID}, type: 3}\n      propertyPath: ${path}\n      value: ${value}\n      objectReference: {fileID: 0}\n`;
+  const body = (...entries: string[]) => inst(MOD.replace(/    - target:[\s\S]*$/, entries.join("")) + SETS + SRC);
+  const r = diffBytes(body(entry("7", "m_Name", "A"), entry("8", "m_IsActive", "1")), body(entry("7", "m_Name", "A"), entry("7", "m_Name", "B"), entry("8", "m_IsActive", "0")));
+  assert.equal(r.changes.length, 1);
+  assert.match(r.changes[0].field!, /m_IsActive on \{fileID: 8,/);
+  assert.equal(r.coverage!.prefabInstances.overridesCompared, 1, "only the m_IsActive override was compared");
+  assert.equal(diffBytes(body(entry("7", "m_Name", "A")), body(entry("7", "m_Name", "B"))).coverage!.prefabInstances.overridesCompared, 1);
+});
+
+test("hierarchy: unresolved instance parents and GameObjects without m_Component fall back to fileIDs, counted", () => {
+  const instance = (parent: string, value: string) => inst(MOD.replace("m_TransformParent: {fileID: 0}", `m_TransformParent: ${parent}`).replace("value: Crate", `value: ${value}`) + SETS + SRC);
+  for (const [name, parent, extra] of [
+    ["not in the file", "{fileID: 999}", ""],
+    ["not a Transform", "{fileID: 1}", go("1", "Holder", ["2"]) + tr("2", "1", "0")],
+    ["in another file", `{fileID: 4, guid: ${GUID}, type: 3}`, ""],
+  ] as const) {
+    const r = diffBytes(unity(str(instance(parent, "Crate")).slice(HEAD.length), extra), unity(str(instance(parent, "Box")).slice(HEAD.length), extra));
+    assert.deepEqual(r.changes.map(c => c.target), ["&5"], name);
+    assert.match(r.warnings.join(), /1 label fell back to fileIDs/, name);
+  }
+  // {fileID: 0} is the top: the instance's own name.
+  assert.deepEqual(diffBytes(instance("{fileID: 0}", "Crate"), instance("{fileID: 0}", "Box")).changes.map(c => c.target), ["Box"]);
+  // A GameObject without m_Component is missing a list, not a root with none; a Transform without m_Children likewise.
+  const bare = (n: string) => unity(`--- !u!1 &1\nGameObject:\n  m_Name: ${n}\n`);
+  const r = diffBytes(bare("A"), bare("B"));
+  assert.deepEqual([r.status, r.changes.map(c => c.target)], ["partial", ["&1"]]);
+  assert.match(r.partialReasons!.join(), /2 modelled objects lack a field Unity always writes .*\(for example &1: m_Component\)/);
+  assert.match(r.warnings.join(), /2 labels fell back to fileIDs/, "one per version");
+  const noChildren = (n: string) => unity(go("1", n, ["2"]), "--- !u!4 &2\nTransform:\n  m_GameObject: {fileID: 1}\n  m_Father: {fileID: 0}\n");
+  const t = diffBytes(noChildren("A"), noChildren("B"));
+  assert.deepEqual([t.status, t.changes.map(c => c.target)], ["partial", ["B"]], "the hierarchy is still known through m_Father");
+  assert.match(t.partialReasons!.join(), /B\/Transform: m_Children/);
 });

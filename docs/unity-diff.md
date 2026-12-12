@@ -94,8 +94,9 @@ document on either side leaves every document with it out on both sides (`partia
 claimed added or removed for it. A class change under one fileID is a removal plus an addition.
 
 **Stripped placeholders** (`--- !u!4 &N stripped`) are references into a prefab instance. They
-are compared by their three references only, never as objects with properties. A placeholder
-becoming a full object, or the reverse, is reported and makes the result `partial`.
+are compared by their three references only, never as objects with properties. A reference
+repeated in either version is compared in neither (Y-D11; `partial`); the others still are. A
+placeholder becoming a full object, or the reverse, is reported and makes the result `partial`.
 
 **Prefab instances** (class 1001) are compared within their own instance, never resolved:
 
@@ -127,12 +128,12 @@ too, and a malformed structure on one side is reported even when the other side 
 
 | Structure | Checked | Cause (counted per version) |
 |---|---|---|
-| Placeholder | Exactly its three references | Extra or missing fields |
+| Placeholder | Exactly its three references, each once | Extra, missing or repeated fields |
 | Modelled class | The type line matches the class id | Type-line mismatch |
-| `m_Component`, `m_Children` | A list of references (absent: none) | Unrecognized list; repeated member |
-| SceneRoots | `m_Roots` present, a list of references; no other keys | Missing content; unrecognized list or field |
+| `m_Component`, `m_Children` | Present (never taken to be empty), a list of references | Missing field; unrecognized list; repeated member |
+| SceneRoots | `m_Roots` present, a list of references; no other keys | Missing field; unrecognized list or field |
 | PrefabInstance | Body and `m_Modification` keys; the modelled shape; override and set keys | Unrecognized field or structure; repeated key |
-| Material | `m_SavedProperties` present; each keyed list of one-key entries | Missing content; unrecognized list; repeated key |
+| Material | `m_SavedProperties` present; each keyed list of one-key entries | Missing field; unrecognized list; repeated key |
 
 The comparison still leaves out, on both sides, what is ambiguous on either side (repeated
 fileIDs, override and set keys, Material keys), and compares an unrecognized structure
@@ -171,11 +172,14 @@ Labels are display only, built lazily for the lines that are kept, and cut at 20
 
 Paths are built by one iterative walk up through GameObjects (via their Transform's
 `m_Father`), prefab instances (via `m_TransformParent`) and placeholders (to their instance).
-Each GameObject, instance and placeholder is one segment. A missing or unresolved parent, a
-cycle, or a path of more than 1,024 segments falls back to `&<fileID>`, with a counted warning.
-The result does not depend on the order labels are built in: a cached path counts with its full
-depth, and a failed one fails every path through it. An instance whose parent Transform's
-GameObject cannot be resolved also falls back to `&<fileID>`.
+Each GameObject, instance and placeholder is one segment. `{fileID: 0}` as `m_Father` or
+`m_TransformParent` is the top. Anything else unresolved falls back to `&<fileID>`, with a
+counted warning: a parent reference that is missing, repeated, in another file or not a
+Transform in this file; a GameObject without a Transform in `m_Component` (or without the list);
+a placeholder whose prefab instance is missing, repeated or not in the file (the placeholder's
+own label too); a cycle; or a path of more than 1,024 segments. The result does not depend on
+the order labels are built in: a cached path counts with its full depth, and a failed one fails
+every path through it.
 
 ## Representative output
 
@@ -230,7 +234,8 @@ source-prefab edit) are byte-identical: "No changes".
 `Prefab variant`, `Material`, or the main object's class for an `.asset`), `changes` (one per
 leading summary line: `op`, `kind`, `target`, `field`, `before`, `after`, `text`),
 `omittedChanges`, `warnings`, `partialReasons`, `reason` and `coverage` (documents matched,
-added, removed and left out; placeholders; prefab instances and overrides compared). Changes are
+added, removed and left out; placeholders; prefab instances, and the current version's overrides
+actually compared, so entries left out for a repeated key are not counted). Changes are
 in ascending signed fileID order, then by property in the current version's key order.
 
 ## Limits
@@ -328,7 +333,7 @@ selective compatibility) and `apps/cli/test/lorehub-diff.test.ts` (CLI routing).
 | 6 Sets and added records | Editor edits in step 07; repeated set key |
 | 7 Scoped keyed lists | `m_Floats` / `m_Modifications` as user fields and a nested `m_SavedProperties` stay ordered |
 | 8 Fail-closed coverage | Each row of 9.5.1: legacy format, one-sided set, placeholder transition, override without `propertyPath`, unknown `m_Modification` key, type-line mismatch |
-| 9 Stripped | Placeholders never show properties; extra or missing fields `partial`; unresolved reference warning |
+| 9 Stripped | Placeholders never show properties; extra, missing or repeated fields `partial`, a repeated reference compared on neither side; unresolved reference warning |
 | 10 Variant | Override, added component and added child in step 10 |
 | 11 Order lists | Insertion, move, both, duplicates, over the cap |
 | 12 Bad input | Every 9.2.5 row; duplicate fileIDs; measurements above |
@@ -359,10 +364,9 @@ steps. Malformed and adversarial inputs are derived in the tests.
   with itself is still `error`.
 - **Structure causes are counted per version** (see "Structure checks"), so an unknown key in
   both versions counts twice, where the comparison previously counted it once.
-- **Missing content** is a cause only for SceneRoots (`m_Roots`) and Material
-  (`m_SavedProperties`), whose modelled content is that one field. A GameObject without
-  `m_Component` or a Transform without `m_Children` has none (minimal hand-written objects
-  omit them).
+- **Missing modelled fields** (`m_Component`, `m_Children`, `m_Roots`, `m_SavedProperties`),
+  which Unity always writes, are a `partial` cause and are never taken to be empty lists; a
+  GameObject without a Transform has no known parent, so its label falls back to its fileID.
 - **`Type: {}`** is accepted as the type line of an empty document.
 - **Extra keys** in an override entry or an added record make that instance's modification
   structure unusable (compared generically, `partial`), rather than ignoring the extra key.

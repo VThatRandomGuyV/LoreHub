@@ -6,7 +6,8 @@ import { Budget, DEFAULT_LIMITS, diffBytes, readUnityBytes, ReadError, type Scal
 
 const HEAD = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
 const text = (s: string) => new TextEncoder().encode(s);
-const OK = text(HEAD + "--- !u!1 &1\nGameObject:\n  m_Name: A\n");
+// The carrier object is a MonoBehaviour: a GameObject without its m_Component list is partial (F135).
+const OK = text(HEAD + "--- !u!114 &1\nMonoBehaviour:\n  m_Name: A\n");
 /** The current version's outcome against a valid previous version. */
 const outcome = (after: Uint8Array): UnityDiffResult => diffBytes(OK, after);
 const doc = (body: string) => text(`${HEAD}--- !u!114 &1\nMonoBehaviour:\n${body}`);
@@ -41,9 +42,9 @@ test("binary and non-Unity files are unsupported; a NUL after the first 8 KiB is
 });
 
 test("BOM, directives and line ends: one leading BOM and CRLF are read; a second BOM is not Unity text", () => {
-  const bom = bytes([0xef, 0xbb, 0xbf], HEAD, "--- !u!1 &1\nGameObject:\n  m_Name: B\n");
-  assert.deepEqual(outcome(bom).changes.map(c => c.text), ["B: m_Name A → B"]);
-  const crlf = text(HEAD.replace(/\n/g, "\r\n") + "--- !u!1 &1\r\nGameObject:\r\n  m_Name: A\r\n");
+  const bom = bytes([0xef, 0xbb, 0xbf], HEAD, "--- !u!114 &1\nMonoBehaviour:\n  m_Name: B\n");
+  assert.deepEqual(outcome(bom).changes.map(c => c.text), ["MonoBehaviour B: m_Name A → B"]);
+  const crlf = text(HEAD.replace(/\n/g, "\r\n") + "--- !u!114 &1\r\nMonoBehaviour:\r\n  m_Name: A\r\n");
   assert.deepEqual([outcome(crlf).status, outcome(crlf).changes], ["ok", []]);
   assert.equal(outcome(bytes([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf], HEAD)).status, "unsupported");
   assertError(text(HEAD + "--- !u!1 &1\rGameObject:\n"), /carriage return without a line feed/);
@@ -54,7 +55,7 @@ test("strict UTF-8 after the directives: overlong, surrogate-encoded and truncat
     assertError(bytes(HEAD, "--- !u!1 &1\nGameObject:\n  m_Name: ", [...seq], "\n"), /invalid UTF-8/, name);
   }
   // Valid UTF-8 text is read as is.
-  const ok = outcome(text(HEAD + "--- !u!1 &1\nGameObject:\n  m_Name: " + String.fromCodePoint(0x65e5, 0x672c) + "\n"));
+  const ok = outcome(text(HEAD + "--- !u!114 &1\nMonoBehaviour:\n  m_Name: " + String.fromCodePoint(0x65e5, 0x672c) + "\n"));
   assert.equal(ok.status, "ok");
 });
 
@@ -142,7 +143,7 @@ test("headers and type lines: non-canonical ids, stray text, missing type lines 
   for (const bad of ["--- !u!1 &01", "--- !u!1 &-0", "--- !u!1 &1 ", "--- !u!1 & 5", "--- !u!1 &1 hidden", "--- !u!01 &1", "--- !u!4294967296 &1", "--- !u!1 &9223372036854775808", "--- !u!1 &-9223372036854775809", "---", "--- !u!1"]) {
     assertError(text(`${HEAD}${bad}\nGameObject:\n  m_Name: A\n`), /header/, bad);
   }
-  assert.equal(outcome(text(`${HEAD}--- !u!1 &-9223372036854775808\nGameObject:\n  m_Name: A\n`)).status, "ok", "int64 minimum");
+  assert.equal(outcome(text(`${HEAD}--- !u!114 &-9223372036854775808\nMonoBehaviour:\n  m_Name: A\n`)).status, "ok", "int64 minimum");
   assertError(text(`${HEAD}--- !u!1 &1\n  m_Name: A\n`), /type line/);
   assertError(text(`${HEAD}--- !u!1 &1\nGame Object:\n`), /type line/);
   assertError(text(`${HEAD}junk\n--- !u!1 &1\nGameObject:\n`), /header/);

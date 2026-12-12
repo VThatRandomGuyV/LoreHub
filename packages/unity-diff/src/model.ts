@@ -61,10 +61,11 @@ function localRef(v: Node | undefined): Ref | undefined {
 /**
  * One step up the hierarchy (9.2.4), for every kind of path segment: a GameObject goes to its
  * Transform's `m_Father` (a GameObject, or a placeholder of a prefab instance), a prefab
- * instance to its `m_TransformParent`, a placeholder to its prefab instance. `top`: the walk
- * ends with this text above (an instance that is not in the file); neither: the walk ends here.
+ * instance to its `m_TransformParent`, a placeholder to its prefab instance. `root`: the walk
+ * ends here (`m_Father` or `m_TransformParent` is `{fileID: 0}`); `fail`: a parent that is
+ * missing, repeated or not resolved in this file, so the label falls back to the fileID.
  */
-type Up = { next: Doc } | { top: string } | { root: true } | { fail: true };
+type Up = { next: Doc } | { root: true } | { fail: true };
 
 /** A finished path: its text and its depth (segments from it to the top, itself included). */
 interface PathMemo { readonly text: string; readonly depth: number }
@@ -139,8 +140,12 @@ export class SideModel implements Labels {
   placeholderLabel(d: Doc): string {
     const src = get(d.body, "m_CorrespondingSourceObject");
     const up = this.placeholderUp(d);
-    const instance = "next" in up ? this.path(up.next) ?? `&${up.next.fileId}` : "top" in up ? up.top : "(unknown instance)";
-    return cut(`placeholder for ${src?.k === "r" ? src.fileID : "(unknown)"} in ${instance}`, MAX_VALUE_TEXT);
+    if (!("next" in up)) {
+      this.fallbacks++; // its instance is missing, repeated or not in this file
+      return `&${d.fileId}`;
+    }
+    const instance = this.path(up.next) ?? `&${up.next.fileId}`;
+    return cut(`placeholder for ${src?.k === "r" && !d.body.dups?.has("m_CorrespondingSourceObject") ? src.fileID : "(unknown)"} in ${instance}`, MAX_VALUE_TEXT);
   }
 
   /** The label of the GameObject a component's `m_GameObject` names. */
@@ -179,7 +184,7 @@ export class SideModel implements Labels {
     const memo = this.transforms.get(go);
     if (memo !== undefined) return memo;
     let found: Doc | null = null;
-    const list = get(go.body, "m_Component");
+    const list = go.body.dups?.has("m_Component") ? undefined : get(go.body, "m_Component");
     if (list?.k === "q") {
       for (const item of list.items) {
         const r = item.k === "m" && item.keys.length === 1 ? localRef(get(item, "component")) : undefined;
@@ -197,29 +202,33 @@ export class SideModel implements Labels {
   /** The step above a Transform: its GameObject, or the Transform itself when it is a placeholder. */
   private aboveTransform(t: Doc): Up {
     if (t.stripped) return { next: t };
-    const g = localRef(get(t.body, "m_GameObject"));
+    const g = t.body.dups?.has("m_GameObject") ? undefined : localRef(get(t.body, "m_GameObject"));
     const gd = g && this.byId.get(g.fileID);
     return gd && gd.classId === GAME_OBJECT ? { next: gd } : { fail: true };
   }
 
+  /** A placeholder's instance; missing, repeated or unresolved: the walk fails (fileID fallback). */
   private placeholderUp(d: Doc): Up {
-    const inst = localRef(get(d.body, "m_PrefabInstance"));
-    if (!inst) return { top: "(unknown instance)" };
-    const doc = this.byId.get(inst.fileID);
-    return doc && doc.classId === PREFAB_INSTANCE && !doc.stripped ? { next: doc } : { top: `{fileID: ${inst.fileID}}` };
+    const inst = d.body.dups?.has("m_PrefabInstance") ? undefined : localRef(get(d.body, "m_PrefabInstance"));
+    const doc = inst && this.byId.get(inst.fileID);
+    return doc && doc.classId === PREFAB_INSTANCE && !doc.stripped ? { next: doc } : { fail: true };
   }
 
   private up(d: Doc): Up {
     if (d.stripped) return this.placeholderUp(d);
     if (d.classId === PREFAB_INSTANCE) {
-      const mod = get(d.body, "m_Modification");
-      const tp = mod?.k === "m" ? localRef(get(mod, "m_TransformParent")) : undefined;
-      const t = tp && this.byId.get(tp.fileID);
-      // A parent that is not a Transform in this file: the label is the instance's name alone.
-      return t && isTransform(t) ? this.aboveTransform(t) : { root: true };
+      // `{fileID: 0}` is the top; a parent that is missing, repeated, external or not a Transform
+      // in this file is unresolved, so the walk fails (fileID fallback, counted).
+      const mod = d.body.dups?.has("m_Modification") ? undefined : get(d.body, "m_Modification");
+      const tp = mod?.k === "m" && !mod.dups?.has("m_TransformParent") ? get(mod, "m_TransformParent") : undefined;
+      if (tp === undefined || tp.k !== "r" || tp.guid !== undefined) return { fail: true };
+      if (tp.fileID === "0") return { root: true };
+      const t = this.byId.get(tp.fileID);
+      return t && isTransform(t) ? this.aboveTransform(t) : { fail: true };
     }
+    // No Transform found through m_Component (absent, malformed or without one): unresolved, not a root.
     const t = this.transformOf(d);
-    if (!t) return { root: true };
+    if (!t || t.body.dups?.has("m_Father")) return { fail: true };
     const f = get(t.body, "m_Father");
     if (f === undefined || f.k !== "r" || f.guid !== undefined) return { fail: true };
     if (f.fileID === "0") return { root: true };
@@ -249,7 +258,6 @@ export class SideModel implements Labels {
     const chain: Doc[] = [];
     const seen = new Set<Doc>();
     let base: PathMemo | undefined;
-    let top: string | undefined;
     let failed = false;
     for (let cur = start; ;) {
       chain.push(cur);
@@ -260,7 +268,6 @@ export class SideModel implements Labels {
       }
       const step = this.up(cur);
       if ("fail" in step) failed = true;
-      else if ("top" in step) top = step.top;
       else if ("next" in step) {
         const known = this.paths.get(step.next);
         if (seen.has(step.next) || known === null || (known && chain.length + known.depth > MAX_HIERARCHY_DEPTH)) failed = true;
@@ -277,7 +284,7 @@ export class SideModel implements Labels {
       this.paths.set(start, null);
       return undefined;
     }
-    let text = base?.text ?? top;
+    let text = base?.text;
     let depth = base?.depth ?? 0;
     for (let i = chain.length - 1; i >= 0; i--) {
       const seg = this.segment(chain[i]);
