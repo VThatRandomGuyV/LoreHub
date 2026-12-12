@@ -1,6 +1,13 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
 
+## PR #49 — Compose C1 re-review (2026-12-12 local)
+
+Main `e0e305a` unchanged, sole open #49 revised head `8102ecc6f1ce9fee7df7a1b3819e2f01bab1669e`, mergeable, three commits ahead of previously reviewed `b3c213a` (eight revised files). Planning before review `a105e44`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/49#issuecomment-7661081366.
+
+Owner decision pending: accept bounded cloudflare-only topology deviation (edge, relay, gate, UID 10006 and socket volume; core unchanged) and either provide disposable clean target host or explicitly defer F142 to mandatory pre-migration/real-data gate. Reviewer recommends accepting both, but does not waive or approve on owner's behalf. F141 committed-tree build accepted technically. D028/D030 unchanged.
+
+
 ## PR #49 — Compose C1 independent review (2026-12-12 local)
 
 Main `e0e305ac34d3237c349fc1febd71bd8156b6377a` (#48 merged, exact reviewed tree); sole open #49 head `b3c213a12560c5808070bc2f6758167827ee86ab`, mergeable, 19 files +1533/-6. Planning before review `dc262cd`.

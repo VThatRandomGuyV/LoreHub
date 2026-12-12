@@ -1,6 +1,13 @@
 # LoreHub — Technical debt
 Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
 
+## PR #49 — Compose C1 re-review (2026-12-12 local)
+
+Main `e0e305a` unchanged, sole open #49 revised head `8102ecc6f1ce9fee7df7a1b3819e2f01bab1669e`, mergeable, three commits ahead of previously reviewed `b3c213a` (eight revised files). Planning before review `a105e44`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/49#issuecomment-7661081366.
+
+F140/F141 technically resolved, pending owner acceptance of optional topology deviation and merge. F142 remains open until target acceptance, or explicit deferral with mandatory pre-migration/real-data gate. Real Access, LAN QUIC, cosign and true whole-runner OOM remain unverified (SIGKILL simulation permitted). Author-reported 31/31 ingress smoke, 12/12 canaries, 15/15 Linux focused tests; earlier unidentified full-suite failure unresolved. No independent execution/Actions. Nonblocking C2/C3 follow-ups: reconcile docs and helper with actual UID 10006, two networks, optional gate/relay, committed build, exact image checks and ingress fencing; consistent env parsing, captured revision for archive, bounds on probe header/body and relay connect time. No extra C1 testing campaign or new scope.
+
+
 ## PR #49 — Compose C1 independent review (2026-12-12 local)
 
 Main `e0e305ac34d3237c349fc1febd71bd8156b6377a` (#48 merged, exact reviewed tree); sole open #49 head `b3c213a12560c5808070bc2f6758167827ee86ab`, mergeable, 19 files +1533/-6. Planning before review `dc262cd`.

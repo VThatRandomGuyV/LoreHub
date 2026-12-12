@@ -1,5 +1,12 @@
 # LoreHub — Review log
 
+## PR #49 — Compose C1 re-review (2026-12-12 local)
+
+Main `e0e305a` unchanged, sole open #49 revised head `8102ecc6f1ce9fee7df7a1b3819e2f01bab1669e`, mergeable, three commits ahead of previously reviewed `b3c213a` (eight revised files). Planning before review `a105e44`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/49#issuecomment-7661081366.
+
+F140 technically resolved: separate optional edge namespace and inert holder; relay and gate share a socket volume, UID 10006; gate probes /api/me on the very TCP connection forwarded, requiring complete HTTP/1.1 401. Existing API reads config on startup; old connections end with old process, no cached pass. Reported 31/31 synthetic lifecycle/auth/isolation checks; real Cloudflare unverified. Reviewer recommends accepting this bounded topology deviation, owner confirmation still required. F141 resolved under trusted committed source assumption: staged git archive HEAD, overlap checks, direct build marker and Compose no-build; reported 12/12 canary checks. No secret leak observed; do not claim prevention of committed secrets or arbitrary Docker-root bypass. F142 explicitly outstanding, owner may defer native Ubuntu LTS cgroup v2 and actual host reboot until mandatory pre-migration/real-data gate, no certification. Recommend owner merge exact head only after accepting topology deviation and resolving or explicitly deferring F142. No new blocking source finding. Nonblocking follow-up: reconcile approved design with actual optional ingress topology/build path and C2 UID 10006/network/profile checks, C3 exact image checks for gate/relay and ingress fencing/recovery; use one consistent env interpretation and pin archive to captured revision, bound probe body/head and relay connect timeout; no additional C1 test campaign. Author reports focused 15/15 Linux, Windows 11 pass/4 skipped, typecheck, three profile config parses, smoke at 9508f0b, canaries at 6e9a57c; final docs/comment only. No independent execution or head workflow runs; full suite not rerun, earlier unidentified failure remains. No formal GitHub review, merge, production edits, deployment or C2 assignment.
+
+
 ## PR #49 — Compose C1 independent review (2026-12-12 local)
 
 Main `e0e305ac34d3237c349fc1febd71bd8156b6377a` (#48 merged, exact reviewed tree); sole open #49 head `b3c213a12560c5808070bc2f6758167827ee86ab`, mergeable, 19 files +1533/-6. Planning before review `dc262cd`.
