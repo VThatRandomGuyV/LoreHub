@@ -1,8 +1,11 @@
 # Design: single-host Docker Compose distribution
 
-Status: **Proposed, not approved.** Research, feasibility probes and design only. No production
-distribution, deployment or product change. Code baseline: main `3d6b6ab` (PR #47, processor
-version 5). Planning read at `d1f15f5`. Choices marked **OD-n** need the owner's decision (§15).
+Status: **Approved.** Merged as PR #48 (`e0e305a`, reviewed head `af5b273`); the owner accepted
+OD-1 to OD-15 as revised on 2026-12-12. Stage C1 is implemented in [`Dockerfile`](../../Dockerfile),
+[`compose.yaml`](../../compose.yaml), [`deploy/container/`](../../deploy/container/) and
+[operations-compose.md](../operations-compose.md); C2 to C4 are not. The text below is the design
+as reviewed: §15's "open owner decisions" wording predates that acceptance. Code baseline of the
+design: main `3d6b6ab` (PR #47, processor version 5). Planning read at `d1f15f5`.
 
 **Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow
 findings open:
