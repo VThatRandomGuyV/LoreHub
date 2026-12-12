@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
+Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
+
+## PR #50 — Compose C2 independent review (2026-12-12 local)
+
+Main `6ad9e9a96c66c01951f5a93a53ad92a2330e8d98` (#49 merged, reviewed tree); sole open #50 at `b4a8ffc6c45ec854d57fe078225ad019a96d4d24`, mergeable, 8 files +1688/-43. Planning before review `e2c9a4c`. C2 authorization reported by PR author. Open blocking F143–F147 in reviews.md. Targeted concurrency, root mismatch/local-daemon identity, WAL preservation on unlock refusal, SIGKILL activation boundary/inspection failure and port/profile preflight checks. F142 remains deferred mandatory target acceptance; real Access/tunnel token path, LAN QUIC, cosign and prior C1 follow-ups remain unverified. No independent execution or CI runs; author WSL evidence partial. No full suite repeat or C3 assignment.
 
 ## PR #49 merged — C1 closure and C2 handoff (2026-12-12 local)
 

@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
+Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
+
+## PR #50 — Compose C2 independent review (2026-12-12 local)
+
+Main `6ad9e9a96c66c01951f5a93a53ad92a2330e8d98` (#49 merged, reviewed tree); sole open #50 at `b4a8ffc6c45ec854d57fe078225ad019a96d4d24`, mergeable, 8 files +1688/-43. Planning before review `e2c9a4c`. C2 authorization reported by PR author. No core topology, application contract or processor change requested; preserve F140/F141, fixed UIDs, per-service mounts, separate credentials and OD-12. F143–F147 require consistent helper/project exclusivity, actual mount identity and local daemon checks, non-mutating unlock validation and truthful activation interruption fencing. No new service or runtime dependency requested.
 
 ## PR #49 merged — C1 closure and C2 handoff (2026-12-12 local)
 
