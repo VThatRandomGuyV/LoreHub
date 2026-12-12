@@ -129,6 +129,17 @@ export function hasReference(v: Value): boolean {
 
 /** The longest value text kept in a change. */
 export const MAX_VALUE_TEXT = 200;
+/** The longest label (node path, resource label, connection, field name) shown in a change (F127). */
+export const MAX_LABEL_TEXT = 200;
+
+/** `s` for display: at most `limit` characters, cut with "…", never inside a surrogate pair. */
+export function cut(s: string, limit: number): string {
+  if (s.length <= limit) return s;
+  let end = limit;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return s.slice(0, end) + "…";
+}
 
 /**
  * A value as Godot-style text, at most `limit` characters (cut with "…"). With a side,
@@ -171,8 +182,7 @@ export function render(v: Value, side: Side | null, limit = MAX_VALUE_TEXT): str
   };
   const list = (items: Value[]) => items.forEach((x, i) => { if (i) put(", "); walk(x); });
   walk(v);
-  const text = out.join("");
-  return text.length > limit ? text.slice(0, limit) + "…" : text;
+  return cut(out.join(""), limit);
 }
 
 /** A string in Godot's quoted form. */

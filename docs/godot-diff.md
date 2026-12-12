@@ -38,6 +38,12 @@ Statuses:
 - `unsupported`: a binary file or a Godot 3 file.
 - `error`: malformed text, with the side and line. It never throws.
 
+Strings follow Godot's own reader (`VariantParser`, 4.6) for escapes. An escaped UTF-16 lead
+surrogate (`\uD800`–`\uDBFF`) must be followed directly by an escaped trail surrogate, and
+the two are one character. A lone or reversed surrogate is an error ("invalid UTF-16 sequence
+in string, unpaired lead surrogate" or "… trail surrogate"), as it is in Godot. Godot's other
+checks of constructor arguments are not repeated.
+
 Nesting deeper than 64 levels is an error. At most 1000 changes are kept per file. The limit
 applies while changes are collected, so no more than 1000 are ever held. The rest are only
 counted, in `omittedChanges`, and the result is then `partial`. The kept changes are the first
@@ -100,6 +106,25 @@ renames, and would mark ordinary scenes partial. They are matched by path instea
 A left-out node could be any unmatched node of its kind on the other side. So those
 unmatched nodes are not claimed added or removed, and paths naming them compare as text.
 
+**Uid paths into instanced scenes are not resolved.** When a parent, an owner or a connection
+endpoint is a node inside an instanced scene, Godot 4.6 also writes a chain of unique ids that
+leads to it: `parent_id_path`, `owner_uid_path`, `from_uid_path` and `to_uid_path`
+(`resource_format_text.cpp`). Godot looks the path up first. It uses the ids only when the path
+no longer exists in the instanced scene (`SceneState::_recover_node_path_index`). So a rename
+inside the instanced scene changes the path written here, while the ids stay the same.
+Resolving that needs the other file, which LoreHub does not read. Instead:
+
+- an unmatched node with a `parent_id_path`, and unmatched nodes of the same name and kind on
+  the other side, are not claimed added or removed;
+- an unmatched connection with a `from_uid_path` or `to_uid_path`, and unmatched connections
+  with the same signal and method on either side, are not claimed added or removed;
+- a matched node whose parent or owner path changed beside one of these ids is still reported
+  (the path in this file did change), but the result is `partial`, because it may be only a
+  rename inside the instanced scene.
+
+Each case has its own partial reason. Entries whose paths did not change are matched by path as
+before, and the id paths themselves are compared as attributes.
+
 **External resources** are matched by `uid`, otherwise by `path`. They are never matched by
 path when both sides have uids that differ. The local `id` is never compared, so
 renumbering alone is no change. If the uid stays the same but the path changes, the path
@@ -161,7 +186,12 @@ compared as written. The order of connections and of resource sections is not re
 ([report-api.md](report-api.md#engine-handlers-shared-result-contract)). Its fields:
 
 - `changes`: one element per leading summary line, each with `op`, `kind`, `target`, an
-  optional `field` / `before` / `after` (values cut at 200 characters), and `text`;
+  optional `field` / `before` / `after`, and `text`. These are display texts, and each is
+  bounded on its own: values at 200 characters, and labels (node paths and names, resource
+  labels, connections, property names) at 200 characters, cut with "…". A summary line is at
+  most 1000 characters. Matching never uses these texts: it uses the exact values and
+  positions, so two sub-resources whose labels read the same after cutting are still told
+  apart. A sub-resource label shows a dictionary key in its position cut to 40 characters;
 - `identical`;
 - `before.class` / `after.class`: `PackedScene`, or the resource's type or script class;
 - `warnings`, `partialReasons`, `omittedChanges`;
@@ -204,5 +234,48 @@ Not verified:
   as changed (and the result partial), even if nothing else in it changed.
 - A sub-resource referenced only from a connection, or from a left-out entry, can only be
   matched by its local id and type.
+- Uid paths into instanced scenes are not resolved (see above). The cases are tested with
+  hand-written files in the 4.6 layout, not editor-saved ones.
+- Of Godot's value checks, only string escapes and surrogates are repeated. Malformed
+  constructor arguments, invalid base64 and repeated property names are read without error.
 - The handler accepts `.tscn` and `.tres` only. Binary `.scn` / `.res` stay without a
   handler, so a report shows them as `unsupported` / `no_handler`, as before.
+
+## Existing implementations compared
+
+Checked against the pinned sources below (source reading only: nothing was run, and no code
+or fixtures were copied).
+
+| Project | Pinned at | License, language | What it does | Relevant here |
+|---|---|---|---|---|
+| [hyprtuna/gdmerge](https://github.com/hyprtuna/gdmerge) | `4761a52` | MIT, Rust | `.tscn`/`.tres` diff and three-way merge tool | Nodes keyed by full path, external resources by uid then path, sub-resources by their single referrer and otherwise by content (`crates/tscn/src/scene.rs`). It does not use `unique_id`. Its lexer checks surrogate pairs as Godot does (`lex.rs`), and since PR #42 (`260d599`) its reports bound names as well as values (`report.rs`) |
+| [fernforestgames/godot-resource-parser](https://github.com/fernforestgames/godot-resource-parser) | `fa482af` (archived) | MIT, TypeScript | Parser to typed objects | Numbers become JS numbers through `parseFloat`/`parseInt`, so the source text is lost. `\u` uses `String.fromCharCode` without surrogate checks, and there is no `\U`. Its test fixtures come from Godot's demo projects (MIT, attribution in their README) |
+| [stevearc/godot_parser](https://github.com/stevearc/godot_parser) | `4aec5d3` | MIT, Python (pyparsing) | Parse, edit and write Godot files | Numbers through pyparsing's `common.number`. `tree.py` can overlay an inherited scene's nodes, reading the base scene from the project on disk (`files.py` `load_parent_scene`) |
+| Godot `VariantParser`, `ResourceFormatLoaderText`, `SceneState` | `4.6-stable` (`89cea14`) | MIT, C++ | The engine's own reader | The reference for syntax and loading: surrogate pairs, constructor and base64 checks, uid-path recovery, sub-resources in file order, inherited state. Not a dependency: LoreHub does not run Godot |
+
+**Why the TypeScript implementation is kept.** None of these fits LoreHub's requirements as
+it stands:
+
+- identity by `unique_id`, scoped to scene-owned nodes (the owner's decision above); gdmerge
+  keys nodes by path, and the others have no identity model;
+- no identity inferred from content; gdmerge falls back to content for sub-resources;
+- numbers kept as source text; the TypeScript and Python parsers convert them;
+- no runtime loading of other files;
+- the same language and package boundaries as the rest of LoreHub, with no new runtime or
+  dependency.
+
+**Worth reusing (as techniques, not code).**
+
+- Godot's own checks, as in F126.
+- gdmerge's bounding of names as well as values (F127), and its use of attributed fixtures.
+- The single-referrer rule for sub-resources, which LoreHub already uses.
+- stevearc's inherited-tree overlay, as a reference if inherited scenes are ever resolved.
+
+**Still deferred.**
+
+- Effective inherited and instanced scenes, and resolving uid paths: these need cross-file
+  resolution.
+- Format 4 base64 versus numeric packed arrays.
+- Typed and numeric equivalence without losing precision.
+- Godot's constructor, base64 and repeated-property checks.
+- A broader corpus of real scenes with recorded provenance.

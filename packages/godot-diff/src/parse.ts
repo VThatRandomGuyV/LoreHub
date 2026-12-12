@@ -264,47 +264,69 @@ class Reader {
     return { t: "num", text };
   }
 
-  /** A double-quoted string, decoded. Godot strings may span lines. */
+  /**
+   * A double-quoted string, decoded. Godot strings may span lines.
+   *
+   * Escaped UTF-16 surrogates are checked as Godot's VariantParser does (4.6): an escaped lead
+   * surrogate (D800–DBFF) must be followed directly by an escaped trail surrogate (DC00–DFFF),
+   * and the two decode to one character; anything else is an error (F126).
+   */
   private string(): string {
     const s = this.s;
     const start = this.i;
     this.i++; // "
     let out = "";
     let run = this.i;
+    let lead = 0; // a pending escaped lead surrogate
+    const unpairedLead = () => this.fail("invalid UTF-16 sequence in string, unpaired lead surrogate");
     while (this.i < s.length) {
       const c = s[this.i];
       if (c === "\"") {
+        if (lead) unpairedLead();
         out += s.slice(run, this.i);
         this.i++;
         return out;
       }
       if (c === "\\") {
         out += s.slice(run, this.i);
-        const e = s[this.i + 1];
-        this.i += 2;
+        const escapeAt = this.i;
+        if (this.i + 1 >= s.length) this.fail("unterminated string", start);
+        const e = String.fromCodePoint(s.codePointAt(this.i + 1)!);
+        this.i += 1 + e.length;
+        let code: number;
         switch (e) {
-          case "n": out += "\n"; break;
-          case "t": out += "\t"; break;
-          case "r": out += "\r"; break;
-          case "b": out += "\b"; break;
-          case "f": out += "\f"; break;
+          case "n": code = 10; break;
+          case "t": code = 9; break;
+          case "r": code = 13; break;
+          case "b": code = 8; break;
+          case "f": code = 12; break;
           case "u":
           case "U": {
             const n = e === "u" ? 4 : 6;
             const hex = s.slice(this.i, this.i + n);
             if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length !== n) this.fail("malformed \\u escape");
-            const code = parseInt(hex, 16);
+            code = parseInt(hex, 16);
             if (code > 0x10ffff) this.fail("malformed \\U escape");
-            out += String.fromCodePoint(code);
             this.i += n;
             break;
           }
-          case undefined: this.fail("unterminated string", start); break;
-          default: out += e; // \" \\ and anything else: the character itself
+          default: code = e.codePointAt(0)!; // \" \\ and anything else: the character itself
+        }
+        if (code >= 0xd800 && code <= 0xdbff) {
+          if (lead) this.fail("invalid UTF-16 sequence in string, unpaired lead surrogate", escapeAt);
+          lead = code;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          if (!lead) this.fail("invalid UTF-16 sequence in string, unpaired trail surrogate", escapeAt);
+          out += String.fromCodePoint(0x10000 + ((lead - 0xd800) << 10) + (code - 0xdc00));
+          lead = 0;
+        } else {
+          if (lead) this.fail("invalid UTF-16 sequence in string, unpaired lead surrogate", escapeAt);
+          out += String.fromCodePoint(code);
         }
         run = this.i;
         continue;
       }
+      if (lead) unpairedLead();
       this.i++;
     }
     this.fail("unterminated string", start);

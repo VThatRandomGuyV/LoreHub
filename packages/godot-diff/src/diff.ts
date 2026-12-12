@@ -14,16 +14,22 @@
  * - External resources: by `uid`, else by `path` (never by path when both have different uids).
  * - Sub-resources: through their single reference from the same matched owner and property,
  *   else by equal local id and type, else removed and added.
+ * - Uid paths into instanced scenes (`parent_id_path`, `owner_uid_path`, `from_uid_path`,
+ *   `to_uid_path`) are not resolved: where they could make two unmatched entries the same, neither
+ *   is claimed, and the comparison is partial (F128).
  * Local resource ids are never compared: references compare by what they resolve to.
  */
 import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } from "./model.ts";
 import type { Prop, Value } from "./parse.ts";
-import { equal, hasReference, identityText, refId, render, quote, type Resolver, type Side } from "./values.ts";
+import { cut, equal, hasReference, identityText, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
 export type ChangeKind = "file" | "ext_resource" | "sub_resource" | "resource" | "node" | "group" | "connection" | "editable";
 
-/** One change. `text` is its summary line; `before`/`after` are bounded value texts. */
+/**
+ * One change. `text` is its summary line; `target`, `field`, `before` and `after` are bounded
+ * display texts (F127): matching never uses them.
+ */
 export interface GodotChange {
   op: ChangeOp;
   kind: ChangeKind;
@@ -59,6 +65,15 @@ const NOT_STORED = "(not stored)";
 export const MAX_CHANGES = 1000;
 /** Above this many sibling pairs, a parent's child order is not compared. */
 const MAX_ORDER_CELLS = 4_000_000;
+/** The longest summary line; a backstop, since its parts are bounded already. */
+const MAX_CHANGE_TEXT = 1000;
+/** A dictionary key shown in a sub-resource label. */
+const MAX_KEY_TEXT = 40;
+
+/** A label for display: node paths, names, resource labels, field names (F127). */
+function shown(s: string): string {
+  return cut(s, MAX_LABEL_TEXT);
+}
 
 /** Compare `a` (previous version) with `b` (current version). */
 export function compareDocuments(a: GodotDocument, b: GodotDocument, maxChanges = MAX_CHANGES): Comparison {
@@ -70,12 +85,14 @@ type Owner = SceneNode | SubResource | "resource" | null;
 
 /**
  * One reference to a sub-resource. `owner` null or `at` null: counted (so the sub-resource is
- * not "referenced once"), but never used to match.
+ * not "referenced once"), but never used to match. `at` is the exact position inside the value
+ * (lossless, F121); `shownAt` is the same position for display only, with keys shortened (F127).
  */
 interface Site {
   owner: Owner;
   key: string;
   at: string | null;
+  shownAt: string;
   sub: SubResource;
 }
 
@@ -103,6 +120,10 @@ class Comparer {
   private readonly objIds = new Map<object, number>();
   private readonly reordered = new Map<SceneNode, string>();
   private readonly uncertain: [Set<SceneNode>, Set<SceneNode>] = [new Set(), new Set()];
+  /** Unmatched nodes left unclaimed because of a `parent_id_path` (F128); also in `uncertain`. */
+  private readonly idPathUncertain: [Set<SceneNode>, Set<SceneNode>] = [new Set(), new Set()];
+  /** Matched nodes whose parent or owner path changed beside a uid path (F128). */
+  private idPathChanges = 0;
 
   private readonly resolver: Resolver;
   private readonly sides: [Side, Side];
@@ -159,8 +180,13 @@ class Comparer {
   }
 
   private add(change: GodotChange): void {
-    if (this.full) this.omitted++;
-    else this.changes.push(change);
+    if (this.full) {
+      this.omitted++;
+      return;
+    }
+    change.target = shown(change.target);
+    change.text = cut(change.text, MAX_CHANGE_TEXT);
+    this.changes.push(change);
   }
 
   private leaveOut(reason: string): void {
@@ -189,6 +215,7 @@ class Comparer {
     this.subChanges();
     this.connections();
     this.editables();
+    if (this.idPathChanges) this.leaveOut(`${this.idPathChanges} parent or owner paths changed on nodes that also store a uid path into an instanced scene (parent_id_path, owner_uid_path); LoreHub does not resolve those, so the parent or owner may be the same node, renamed inside that scene`);
     if (this.unresolvedKeys) this.leaveOut(`${this.unresolvedKeys} dictionary keys refer to resources that could not be resolved; their dictionaries were compared as different`);
     return this.result();
   }
@@ -199,8 +226,10 @@ class Comparer {
   }
 
   private field(kind: ChangeKind, target: string, field: string, before: string | undefined, after: string | undefined): void {
-    const b = before ?? NOT_STORED, c = after ?? NOT_STORED;
-    this.add({ op: "changed", kind, target, field, before: b, after: c, text: `${target}: ${field} ${b} → ${c}` });
+    const b = before === undefined ? NOT_STORED : cut(before, MAX_VALUE_TEXT);
+    const c = after === undefined ? NOT_STORED : cut(after, MAX_VALUE_TEXT);
+    const f = shown(field);
+    this.add({ op: "changed", kind, target, field: f, before: b, after: c, text: `${target}: ${f} ${b} → ${c}` });
   }
 
   // ---- File header ------------------------------------------------------------------------
@@ -257,8 +286,8 @@ class Comparer {
   }
 
   private extChanges(): void {
-    const label = (e: ExtResource) => e.path ?? e.uid ?? e.id;
-    const desc = (e: ExtResource) => `external resource ${label(e)}${e.type ? ` (${e.type})` : ""}`;
+    const label = (e: ExtResource) => shown(e.path ?? e.uid ?? e.id);
+    const desc = (e: ExtResource) => `external resource ${label(e)}${e.type ? ` (${shown(e.type)})` : ""}`;
     for (const e of this.docs[1].ext) {
       if (!this.extById[1].has(e.id)) continue;
       const old = this.extPair[1].get(e);
@@ -266,7 +295,7 @@ class Comparer {
         if (!this.leftOutExt(1, e)) this.add({ op: "added", kind: "ext_resource", target: label(e), text: `${desc(e)}: added` });
         continue;
       }
-      const target = `external resource ${e.uid ?? label(e)}`;
+      const target = `external resource ${e.uid !== undefined ? shown(e.uid) : label(e)}`;
       if (old.path !== e.path) this.field("ext_resource", target, "path", old.path, e.path);
       if (old.type !== e.type) this.field("ext_resource", target, "type", old.type, e.type);
     }
@@ -374,6 +403,40 @@ class Comparer {
     }
     if (idsAdded) this.warnings.push(`${idsAdded} node${idsAdded === 1 ? "" : "s"} matched by path: unique ids added in this revision`);
     if (idsRemoved) this.warnings.push(`${idsRemoved} node${idsRemoved === 1 ? "" : "s"} matched by path: unique ids removed in this revision`);
+    this.idPathNodes();
+  }
+
+  /**
+   * F128. Godot 4.6 writes `parent_id_path` beside a parent path that reaches into an instanced
+   * scene (a chain of unique ids from this scene through instances). Godot resolves the path first
+   * and uses the ids only when the path no longer exists there (SceneState::
+   * _recover_node_path_index), so a rename inside the instanced scene can change the parent path
+   * of what is still the same node. LoreHub does not read other files: an unmatched node with a
+   * `parent_id_path`, and unmatched nodes of the same name and kind on the other side, are not
+   * claimed added or removed, and paths naming them compare as text.
+   */
+  private idPathNodes(): void {
+    const unmatched = (side: 0 | 1) => this.docs[side].nodes.filter(n => !this.nodeLeftOut[side].has(n) && !this.nodePair[side].has(n));
+    const u = [unmatched(0), unmatched(1)] as const;
+    const byName = u.map(list => {
+      const m = new Map<string, SceneNode[]>();
+      for (const n of list) {
+        const k = `${n.kind}\0${n.name}`;
+        const l = m.get(k);
+        if (l) l.push(n);
+        else m.set(k, [n]);
+      }
+      return m;
+    });
+    for (const side of [0, 1] as const) {
+      const other = side === 0 ? 1 : 0;
+      for (const n of u[side]) {
+        if (!n.attrs.has("parent_id_path")) continue;
+        this.idPathUncertain[side].add(n);
+        for (const m of byName[other].get(`${n.kind}\0${n.name}`) ?? []) this.idPathUncertain[other].add(m);
+      }
+    }
+    for (const side of [0, 1] as const) for (const n of this.idPathUncertain[side]) this.uncertain[side].add(n);
   }
 
   /** Where a node is: its parent (as matched on the current side) and its name. */
@@ -391,13 +454,13 @@ class Comparer {
   }
 
   private label(side: 0 | 1, n: SceneNode): string {
-    return n.parent === undefined ? n.name : n.path;
+    return shown(n.parent === undefined ? n.name : n.path);
   }
 
   private pathLabel(side: 0 | 1, path: string): string {
-    if (path !== ".") return path;
+    if (path !== ".") return shown(path);
     const root = this.docs[side].nodes.find(n => n.parent === undefined);
-    return root ? root.name : ".";
+    return root ? shown(root.name) : ".";
   }
 
   /** Sibling order under owned parents (all of whose children are in the file): moves of matched siblings. */
@@ -435,17 +498,18 @@ class Comparer {
 
   private nodeChanges(): void {
     const [a, b] = this.docs;
-    let unclaimed = 0;
+    let unclaimed = 0, unclaimedIdPath = 0;
     for (const n of b.nodes) {
       if (this.nodeLeftOut[1].has(n)) continue;
       const old = this.nodePair[1].get(n);
       const label = this.label(1, n);
       if (!old && this.uncertain[1].has(n)) {
-        unclaimed++;
+        if (this.idPathUncertain[1].has(n)) unclaimedIdPath++;
+        else unclaimed++;
         continue;
       }
       if (!old) {
-        const what = n.kind === "instance" ? `instance of ${this.instanceText(1, n)}` : n.kind === "owned" ? n.type! : "overrides on an instanced node";
+        const what = n.kind === "instance" ? `instance of ${this.instanceText(1, n)}` : n.kind === "owned" ? shown(n.type!) : "overrides on an instanced node";
         this.add({ op: "added", kind: "node", target: label, text: `node ${label}: added (${what})` });
         continue;
       }
@@ -454,21 +518,23 @@ class Comparer {
     for (const n of a.nodes) {
       if (this.nodeLeftOut[0].has(n) || this.nodePair[0].has(n)) continue;
       if (this.uncertain[0].has(n)) {
-        unclaimed++;
+        if (this.idPathUncertain[0].has(n)) unclaimedIdPath++;
+        else unclaimed++;
         continue;
       }
       const label = this.label(0, n);
-      const what = n.kind === "instance" ? `instance of ${this.instanceText(0, n)}` : n.kind === "owned" ? n.type! : "overrides on an instanced node";
+      const what = n.kind === "instance" ? `instance of ${this.instanceText(0, n)}` : n.kind === "owned" ? shown(n.type!) : "overrides on an instanced node";
       this.add({ op: "removed", kind: "node", target: label, text: `node ${label}: removed (${what})` });
     }
     if (unclaimed) this.leaveOut(`${unclaimed} unmatched node${unclaimed === 1 ? " was" : "s were"} not reported added or removed, because they may be nodes that were left out`);
+    if (unclaimedIdPath) this.leaveOut(`${unclaimedIdPath} unmatched node${unclaimedIdPath === 1 ? " was" : "s were"} not reported added or removed, because a parent stored with parent_id_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same node`);
   }
 
   private instanceText(side: 0 | 1, n: SceneNode): string {
     if (n.instance) {
       const id = refId(n.instance, "ExtResource");
       const label = id !== undefined ? this.sides[side].extLabel(id) : undefined;
-      return label ?? render(n.instance, this.sides[side]);
+      return label !== undefined ? shown(label) : render(n.instance, this.sides[side]);
     }
     const placeholder = n.attrs.get("instance_placeholder");
     return placeholder ? render(placeholder, null) : "(unknown)";
@@ -476,13 +542,17 @@ class Comparer {
 
   private compareNode(a: SceneNode, b: SceneNode, label: string): void {
     const target = `node ${label}`;
-    if (a.name !== b.name) this.add({ op: "renamed", kind: "node", target: label, before: a.name, after: b.name, text: `${target}: renamed from ${a.name}` });
+    if (a.name !== b.name) this.add({ op: "renamed", kind: "node", target: label, before: shown(a.name), after: shown(b.name), text: `${target}: renamed from ${shown(a.name)}` });
     const pa = this.parentOf(0, a), pb = this.parentOf(1, b);
     const moved = pa && pb ? this.nodePair[0].get(pa) !== pb : a.parent !== b.parent;
     if (moved) {
       const from = this.pathLabel(0, a.parent ?? "."), to = this.pathLabel(1, b.parent ?? ".");
       this.add({ op: "moved", kind: "node", target: label, before: from, after: to, text: `${target}: moved from ${from} to ${to}` });
     }
+    // F128: a changed parent or owner path beside a uid path may be a rename inside an instanced scene.
+    if (moved && (a.attrs.has("parent_id_path") || b.attrs.has("parent_id_path"))) this.idPathChanges++;
+    const oa = a.attrs.get("owner"), ob = b.attrs.get("owner");
+    if ((oa || ob) && !(oa && ob && equal(oa, ob, this.resolver)) && (a.attrs.has("owner_uid_path") || b.attrs.has("owner_uid_path"))) this.idPathChanges++;
     const order = this.reordered.get(b);
     if (order) this.add({ op: "reordered", kind: "node", target: label, text: `${target}: ${order}` });
     if (a.type !== b.type) this.field("node", target, "type", a.type, b.type);
@@ -496,9 +566,10 @@ class Comparer {
 
   private groups(a: SceneNode, b: SceneNode, target: string, label: string): void {
     const names = (n: SceneNode) => (n.groups ?? []).map(v => (v.t === "str" ? quote(v.v) : render(v, null)));
+    const show = (g: string) => cut(g, MAX_VALUE_TEXT);
     const ga = names(a), gb = names(b);
-    for (const g of gb) if (!ga.includes(g)) this.add({ op: "added", kind: "group", target: label, field: "groups", after: g, text: `${target}: added to group ${g}` });
-    for (const g of ga) if (!gb.includes(g)) this.add({ op: "removed", kind: "group", target: label, field: "groups", before: g, text: `${target}: removed from group ${g}` });
+    for (const g of gb) if (!ga.includes(g)) this.add({ op: "added", kind: "group", target: label, field: "groups", after: show(g), text: `${target}: added to group ${show(g)}` });
+    for (const g of ga) if (!gb.includes(g)) this.add({ op: "removed", kind: "group", target: label, field: "groups", before: show(g), text: `${target}: removed from group ${show(g)}` });
   }
 
   private attrs(a: Map<string, Value>, b: Map<string, Value>, kind: ChangeKind, target: string): void {
@@ -535,10 +606,10 @@ class Comparer {
       }
       if (dup) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dup} sub-resources share an id and were left out`);
       this.cov.subResources.leftOut += dup;
-      this.forEachValue(side, (owner, key, value) => this.walkRefs(value, owner === null ? null : "", (id, at) => {
+      this.forEachValue(side, (owner, key, value) => this.walkRefs(value, owner === null ? null : "", "", (id, at, shownAt) => {
         const sub = this.subById[side].get(id);
         if (!sub) return;
-        const site = { owner, key, at, sub };
+        const site = { owner, key, at, shownAt, sub };
         this.sites[side].push(site);
         if (owner !== null && at !== null && !this.firstSite[side].has(sub)) this.firstSite[side].set(sub, site);
       }));
@@ -551,7 +622,7 @@ class Comparer {
     const doc = this.docs[side];
     const subs = new Set(doc.sub.map(s => s.id)), exts = new Set(doc.ext.map(e => e.id));
     let n = 0;
-    this.forEachValue(side, (_owner, _key, v) => this.walkRefs(v, null, id => { if (!subs.has(id)) n++; }, id => { if (!exts.has(id)) n++; }));
+    this.forEachValue(side, (_owner, _key, v) => this.walkRefs(v, null, "", id => { if (!subs.has(id)) n++; }, id => { if (!exts.has(id)) n++; }));
     return n;
   }
 
@@ -580,26 +651,29 @@ class Comparer {
 
   /**
    * Calls `onSub` (and `onExt`) for each reference in `v`, with its position inside the value.
-   * Not expanded: a reference is a leaf. Positions are lossless (F121). Under a dictionary key
-   * that holds a reference, the position is null: its identity is side-local, never matched.
+   * Not expanded: a reference is a leaf. `at` is lossless (F121) and is the only position used to
+   * match; under a dictionary key that holds a reference it is null: its identity is side-local,
+   * never matched. `shownAt` is for labels only: dictionary keys are shortened (F127).
    */
-  private walkRefs(v: Value, at: string | null, onSub: (id: string, at: string | null) => void, onExt?: (id: string) => void): void {
+  private walkRefs(v: Value, at: string | null, shownAt: string, onSub: (id: string, at: string | null, shownAt: string) => void, onExt?: (id: string) => void): void {
     const sub = refId(v, "SubResource");
-    if (sub !== undefined) return onSub(sub, at);
+    if (sub !== undefined) return onSub(sub, at, shownAt);
     const ext = refId(v, "ExtResource");
     if (ext !== undefined) return onExt?.(ext);
+    const step = (x: Value, s: string) => this.walkRefs(x, at === null ? null : at + s, shownAt + s, onSub, onExt);
     switch (v.t) {
-      case "arr": v.items.forEach((x, i) => this.walkRefs(x, at === null ? null : `${at}[${i}]`, onSub, onExt)); return;
+      case "arr": v.items.forEach((x, i) => step(x, `[${i}]`)); return;
       case "call":
-        v.typeArgs?.forEach((x, i) => this.walkRefs(x, at === null ? null : `${at}<${i}>`, onSub, onExt));
-        v.args.forEach((x, i) => this.walkRefs(x, at === null ? null : `${at}(${i})`, onSub, onExt));
+        v.typeArgs?.forEach((x, i) => step(x, `<${i}>`));
+        v.args.forEach((x, i) => step(x, `(${i})`));
         return;
-      case "pair": this.walkRefs(v.k, at === null ? null : `${at}:k`, onSub, onExt); this.walkRefs(v.v, at === null ? null : `${at}:v`, onSub, onExt); return;
+      case "pair": step(v.k, ":k"); step(v.v, ":v"); return;
       case "dict":
         for (const [k, x] of v.entries) {
           const key = at === null || hasReference(k) ? null : `${at}{${identityText(k)}}`;
-          this.walkRefs(k, key === null ? null : `${key}k`, onSub, onExt);
-          this.walkRefs(x, key, onSub, onExt);
+          const shownKey = `${shownAt}{${render(k, null, MAX_KEY_TEXT)}}`;
+          this.walkRefs(k, key === null ? null : `${key}k`, `${shownKey}k`, onSub, onExt);
+          this.walkRefs(x, key, shownKey, onSub, onExt);
         }
         return;
       default:
@@ -659,12 +733,13 @@ class Comparer {
     byReference(); // sub-resources owned by ones just matched by id
   }
 
+  /** A sub-resource for display, from its first reference: bounded, never used to match (F127). */
   private subLabel(side: 0 | 1, s: SubResource, depth = 0): string {
     const site = this.firstSite[side].get(s);
-    if (!site || site.owner === null || site.at === null || depth > 4) return `${s.type} ${s.id}`;
+    if (!site || site.owner === null || site.at === null || depth > 4) return shown(`${s.type} ${s.id}`);
     const o = site.owner;
     const owner = o === "resource" ? "resource" : "kind" in o ? this.label(side, o) : this.subLabel(side, o, depth + 1);
-    return `${s.type} (${owner}.${site.key}${site.at})`;
+    return shown(`${s.type} (${owner}.${site.key}${site.shownAt})`);
   }
 
   private subChanges(): void {
@@ -710,19 +785,33 @@ class Comparer {
       if (left) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${left} connections share a signal, source, target and method with another connection (on either side) and were left out`);
       this.cov.connections.leftOut += left;
     }
-    const label = (side: 0 | 1, c: Connection) => `connection ${this.pathLabel(side, c.from)}.${c.signal} → ${this.pathLabel(side, c.to)}.${c.method}`;
+    // F128: an endpoint stored with from_uid_path / to_uid_path reaches into an instanced scene, and
+    // Godot falls back to those ids when the path is gone there. An unmatched connection with one
+    // may be the same connection as an unmatched one with the same signal and method on the other
+    // side: none of those is claimed added or removed.
+    const hasUidPath = (c: Connection) => c.attrs.has("from_uid_path") || c.attrs.has("to_uid_path");
+    const group = (c: Connection) => `${c.signal}\0${c.method}`;
+    const unsure = new Set<string>();
+    for (const [k, c] of keyed[1]) if (!keyed[0].has(k) && hasUidPath(c)) unsure.add(group(c));
+    for (const [k, c] of keyed[0]) if (!keyed[1].has(k) && hasUidPath(c)) unsure.add(group(c));
+    let unclaimed = 0;
+    const label = (side: 0 | 1, c: Connection) => shown(`connection ${this.pathLabel(side, c.from)}.${c.signal} → ${this.pathLabel(side, c.to)}.${c.method}`);
     for (const [k, c] of keyed[1]) {
       const old = keyed[0].get(k);
       if (!old) {
-        this.add({ op: "added", kind: "connection", target: label(1, c), text: `${label(1, c)}: added` });
+        if (unsure.has(group(c))) unclaimed++;
+        else this.add({ op: "added", kind: "connection", target: label(1, c), text: `${label(1, c)}: added` });
         continue;
       }
       this.cov.connections.matched++;
       this.attrs(old.attrs, c.attrs, "connection", label(1, c));
     }
     for (const [k, c] of keyed[0]) {
-      if (!keyed[1].has(k)) this.add({ op: "removed", kind: "connection", target: label(0, c), text: `${label(0, c)}: removed` });
+      if (keyed[1].has(k)) continue;
+      if (unsure.has(group(c))) unclaimed++;
+      else this.add({ op: "removed", kind: "connection", target: label(0, c), text: `${label(0, c)}: removed` });
     }
+    if (unclaimed) this.leaveOut(`${unclaimed} unmatched connection${unclaimed === 1 ? " was" : "s were"} not reported added or removed, because an endpoint stored with from_uid_path or to_uid_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same connection`);
   }
 
   private editables(): void {

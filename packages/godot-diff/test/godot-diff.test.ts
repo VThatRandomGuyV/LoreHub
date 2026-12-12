@@ -226,6 +226,82 @@ test("F123: an id shared with a node left out for its path is not unique; a repe
   assert.deepEqual(c.changes, [], "the single connection is not claimed added or changed");
 });
 
+// Review F126–F128 ----------------------------------------------------------------------------
+
+test("F126: escaped UTF-16 surrogates must pair, as in Godot's VariantParser; valid pairs and other escapes are unchanged", () => {
+  const str = (s: string) => resource(`s = "${s}"`);
+  // A valid pair is one character: the same value as the \U escape and as the raw character.
+  for (const same of ["\\U01F600", "😀"]) {
+    const r = diffBytes(str("\\ud83d\\ude00"), str(same));
+    assert.deepEqual([r.status, r.changes], ["ok", []], same);
+  }
+  // Other escapes, and a backslash before a raw non-BMP character, decode as before.
+  assert.deepEqual(diffBytes(str("a\\\"b\\\\c\\n\\😀"), str("a\\\"b\\\\c\\n😀")).changes, []);
+  for (const bad of ["\\ud83d", "\\ud83dx", "\\ud83d\\n", "\\ud83d\\ud83d", "\\ude00", "x\\ude00\\ud83d", "\\U00D800"]) {
+    const r = diffBytes(str("ok"), str(bad));
+    assert.equal(r.status, "error", bad);
+    assert.match(r.reason!, /^current version: malformed text: invalid UTF-16 sequence in string, unpaired (lead|trail) surrogate \(line 4\)$/, bad);
+  }
+});
+
+test("F127: display labels are bounded; matching still uses the exact dictionary positions", () => {
+  const long = "k".repeat(5000);
+  const rect = (id: string, size: number) => `[sub_resource type="RectangleShape2D" id="${id}"]\nsize = Vector2(${size}, ${size})\n\n`;
+  const r = diffBytes(
+    resource(`d = {"${long}1": SubResource("A"), "${long}2": SubResource("B")}`, rect("A", 1) + rect("B", 1)),
+    resource(`d = {"${long}1": SubResource("C"), "${long}2": SubResource("D")}`, rect("C", 1) + rect("D", 2)),
+  );
+  // Both keys display the same shortened text, yet each sub-resource is matched through its own
+  // exact position: only the one under "…2" changed.
+  assert.equal(r.status, "ok");
+  assert.equal(r.coverage!.subResources.matchedByReference, 2);
+  assert.equal(r.changes.length, 1);
+  const c = r.changes[0];
+  assert.deepEqual([c.field, c.before, c.after], ["size", "Vector2(1, 1)", "Vector2(2, 2)"]);
+  assert.match(c.target, /^sub-resource RectangleShape2D \(resource\.d\{"k+…/);
+  assert.ok(c.target.length <= 201, `target has ${c.target.length} characters`);
+  assert.ok(c.text.length <= 1001, `summary line has ${c.text.length} characters`);
+  // Node names and paths are bounded the same way.
+  const scene = (extra: string) => text(`[gd_scene format=3]\n\n[node name="Root" type="Node" unique_id=1]\n${extra}`);
+  const added = diffBytes(scene(""), scene(`\n[node name="${"n".repeat(5000)}" type="Node" parent="." unique_id=2]\n`));
+  assert.ok(added.changes[0].target.length <= 201 && added.changes[0].text.length <= 1001);
+});
+
+test("F128: uid paths into instanced scenes are not resolved; entries they could make the same are not claimed", () => {
+  // Hand-written in the 4.6 layout (Godot writes these fields when a parent, owner or connection
+  // endpoint is inside an instanced scene). Between the versions, the instanced scene's Body was
+  // renamed Hull: the paths change, the uid paths do not.
+  const scene = (inner: string, ids = true) => {
+    const id = (field: string) => (ids ? ` ${field}=PackedInt32Array(100, 200)` : "");
+    return text(`[gd_scene format=3]\n\n[ext_resource type="PackedScene" uid="uid://enemy" path="res://enemy.tscn" id="1_e"]\n\n`
+      + `[node name="Root" type="Node2D" unique_id=1]\n\n[node name="Enemy" parent="." instance=ExtResource("1_e") unique_id=100]\n\n`
+      + `[node name="Light" parent="Enemy/${inner}"${id("parent_id_path")} index="0"]\nenergy = 2.0\n\n`
+      + `[node name="Extra" type="Node2D" parent="Enemy/${inner}"${id("parent_id_path")} owner="Enemy/${inner}"${id("owner_uid_path")} unique_id=7]\n\n`
+      + `[connection signal="hit" from="Enemy/${inner}" to="." method="_on_hit"${id("from_uid_path")}]\n`);
+  };
+  const r = diffBytes(scene("Body"), scene("Hull"));
+  assert.equal(r.status, "partial");
+  // Extra keeps its unique_id: its path changes are reported, with the caveat below. The Light
+  // override and the connection are neither added nor removed.
+  assert.deepEqual(lines(r), [
+    "node Enemy/Hull/Extra: moved from Enemy/Body to Enemy/Hull",
+    "node Enemy/Hull/Extra: owner \"Enemy/Body\" → \"Enemy/Hull\"",
+  ]);
+  assert.deepEqual(r.partialReasons, [
+    "2 unmatched nodes were not reported added or removed, because a parent stored with parent_id_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same node",
+    "2 unmatched connections were not reported added or removed, because an endpoint stored with from_uid_path or to_uid_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same connection",
+    "2 parent or owner paths changed on nodes that also store a uid path into an instanced scene (parent_id_path, owner_uid_path); LoreHub does not resolve those, so the parent or owner may be the same node, renamed inside that scene",
+  ]);
+  // Without uid paths, the same edit reads by path as before: removed plus added, complete.
+  const plain = diffBytes(scene("Body", false), scene("Hull", false));
+  assert.equal(plain.status, "ok");
+  assert.deepEqual(plain.changes.filter(c => c.op === "added" || c.op === "removed").map(c => `${c.op} ${c.kind}`).sort(), [
+    "added connection", "added node", "removed connection", "removed node",
+  ]);
+  // Unchanged paths with uid paths: matched as before, complete.
+  assert.deepEqual([diffBytes(scene("Body"), scene("Body")).status], ["ok"]);
+});
+
 // The handler, as the report pipeline calls it ------------------------------------------------
 
 test("handler output follows the shared engine-handler contract", () => {
