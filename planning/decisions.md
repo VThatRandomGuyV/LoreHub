@@ -1,6 +1,13 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
 
+## PR #49 merged — C1 closure and C2 handoff (2026-12-12 local)
+
+Observed #49 merged into main `6ad9e9a96c66c01951f5a93a53ad92a2330e8d98`, tree `e5ba73af0407f539b37c06588f00b2f7977dbc73` exactly matches approved head `8102ecc`; no open PRs. Owner accepted F140 topology and F142 deferral in `7f97ad4`.
+
+No new owner decision beyond approved C1 merge/ingress/F142 deferral. C2 handoff follows OD-1–15 as revised, particularly OD-8 guarded manual unlock and OD-12 conditional separate provisioning credential. Owner authorizes C2 by issuing prompt. No scope expansion or waiver.
+
+
 ## PR #49 — Owner disposition (2026-12-12 local)
 
 Owner explicitly accepts both reviewer recommendations: the revised Cloudflare-only ingress architecture and deferral of F142. PR #49 remains open and mergeable at exact reviewed head `8102ecc6f1ce9fee7df7a1b3819e2f01bab1669e`; main remains `e0e305a`.
