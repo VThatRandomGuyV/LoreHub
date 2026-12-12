@@ -8,7 +8,9 @@ is imported by a package, registered as a handler, or run by `npm test`.
 |---|---|
 | `generator/Assets/Y1/` | Unity editor generator plus two small runtime scripts. Original code |
 | `analyze.ts` | Lists the documents (fileIDs) that appear, disappear or change class between consecutive snapshots. Reads headers only |
-| `prototype/subset.ts`, `prototype/check.ts` | Feasibility prototype of a Unity YAML subset reader, and its check against the snapshots |
+| `prototype/subset.ts` | Feasibility prototype of a Unity YAML subset reader. Not a base for production code (research section 9.2.6) |
+| `prototype/check.ts` | Checks the prototype against the snapshots using oracles that do not come from the reader. A missing step, file or `.meta`, a missing `snapshot` line or a `REFUSED` step fails the check |
+| `prototype/controls.ts` | Negative controls: corrupts temporary copies of the snapshots, or injects reader faults, and requires `check.ts` to fail for each one with the expected message |
 | `library-probe/probe.mjs`, `library-probe/real.mjs` | eemeli/yaml and js-yaml on Unity's quirks (synthetic probes) and on the snapshots. They load the libraries from a directory given as an argument; neither is a LoreHub dependency |
 
 ## Editor and provenance
@@ -35,7 +37,8 @@ LOREHUB_OUT=<out> Unity -batchmode -nographics -projectPath <dir>/UnityY1 \
   -executeMethod LoreHubY1Generator.Resave -quit -logFile resave.log
 # 4. analysis (Node >= 22.13)
 node scripts/unity-y1/analyze.ts <out>
-node scripts/unity-y1/prototype/check.ts <out>
+node scripts/unity-y1/prototype/check.ts <out>      # exit 0 only if every check passes
+node scripts/unity-y1/prototype/controls.ts <out>   # exit 0 only if every control is detected
 # library probes: install yaml@2.9.1 and js-yaml@5.6.0 into a separate scratch directory
 # (npm install --ignore-scripts), then
 node scripts/unity-y1/library-probe/probe.mjs <deps dir>
@@ -44,8 +47,8 @@ node scripts/unity-y1/library-probe/real.mjs <deps dir> <out>/04-props/Data.asse
 
 `<out>/<step>/` holds a copy of every `.unity`, `.prefab`, `.mat`, `.asset` and `.meta` file
 after that step, and `<out>/steps.log` records the editor version and every step. A step the
-editor refuses is logged `REFUSED` rather than failing the run; none were refused with
-6000.3.19f1. fileIDs and guids are random per run, so a new run gives different ids with the
+editor refuses is logged `REFUSED` rather than stopping the generator, and `check.ts` then
+fails. None were refused with 6000.3.19f1. fileIDs and guids are random per run, so a new run gives different ids with the
 same structure.
 
 Steps: `00-created`, `01-resave`, `02-rename`, `03-reparent`, `04-props`, `05-components`,

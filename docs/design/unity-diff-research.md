@@ -4,6 +4,15 @@ Status: research and design proposal for owner and reviewer decision. Nothing he
 implemented in production code, registered as a handler, or approved. No new dependency is
 proposed.
 
+Revision 2 addresses review findings F129–F133 (planning `5b8fcd7`):
+
+- zero normalization is scoped to a declared field table (9.4.2);
+- fail-closed coverage for special prefab structures (9.5.1);
+- lossless reference and key rules, path-scoped keyed lists, membership versus reorder
+  (9.4.3, 9.4.4, 9.6);
+- an aggregate production reader safety contract that does not port the prototype (9.2);
+- a checker that fails on missing evidence, with negative controls (section 8).
+
 Baseline: [engine-support-proposal.md](engine-support-proposal.md) sections 3, 5, 6 and 7
 (approved as a proposal, PR #35), and the Godot slice as merged in PR #45
 ([../godot-diff.md](../godot-diff.md)). The reuse-first evaluation is required by planning
@@ -31,7 +40,9 @@ recommendations").
 - **A 357-line prototype** (`scripts/unity-y1/prototype`) reads all 76 editor-saved files.
   It keeps every fileID as exact text (965 of them beyond 2^53), decodes all 41 probe
   strings exactly as the C# generator wrote them, and refuses anchors, aliases, tags, block
-  scalars and out-of-range ids.
+  scalars and out-of-range ids. The checker compares it with facts that do not come from
+  the reader, fails on missing evidence, and has 20 negative controls (section 8). The
+  prototype is feasibility evidence only, and its known defects must not be ported (9.2.6).
 
 ## 2. Method
 
@@ -226,10 +237,10 @@ C#):
 
 | Approved statement (proposal section 5) | Evidence | Proposed resolution (owner decision) |
 |---|---|---|
-| "The modification container is spelled `m_Modification` in newer versions and `m_Modifications` in older ones; both are read" (5.3) | Contradicted. The manual: "m_Modification (singular) is the name of the block. m_Modifications (plural) is the name of the property-override array inside the block". The 6000.3 editor output, unityflow's normalizer and UnityYAMLMerge's rule (`*.Prefab.m_Modification.m_Modifications`) agree | **Y-D2**: read `PrefabInstance.m_Modification.m_Modifications`. A PrefabInstance without that structure is partial (not compared). Pre-2018.3 `Prefab` objects (`m_PrefabParentObject`, `m_PrefabInternal`) are not a first-slice format |
+| "The modification container is spelled `m_Modification` in newer versions and `m_Modifications` in older ones; both are read" (5.3) | Contradicted. The manual: "m_Modification (singular) is the name of the block. m_Modifications (plural) is the name of the property-override array inside the block". The 6000.3 editor output, unityflow's normalizer and UnityYAMLMerge's rule (`*.Prefab.m_Modification.m_Modifications`) agree | **Y-D2**: read `PrefabInstance.m_Modification.m_Modifications`. A PrefabInstance without that structure is `partial`, its overrides not compared on either side. Files with pre-2018.3 `Prefab` objects (`m_PrefabParentObject`, `m_PrefabInternal`) are `unsupported` (9.5.1, Y-D13) |
 | "The removed and added sets are sets of reference triples" (5.3, criterion 4) | Half contradicted. Removed sets are triples. Added sets are records with `targetCorrespondingSourceObject`, `insertIndex` and `addedObject` (step 07). This matches the reviewer's residual condition: "preserve complete added-object/component records including placement/target information" | **Y-D3**: removed sets are sets of triples. Added entries are keyed by their local `addedObject` fileID, with the target triple and `insertIndex` as compared fields. A repeated key gives partial |
 | "Hand-written fixtures… committed… at least one real editor-saved pair… verified locally and not committed" (5.5) | The generator makes original editor files with no Unity sample content; they only reference built-in resource ids such as the `Sprites/Default` shader | **Y-D7**: commit generator-made editor files as Track Y2 fixtures, with provenance, as Godot's are. Hand-derived files only for cases the editor cannot produce (duplicate fileIDs, malformed text) |
-| Scalars compared as source text (5.3: `value` "kept as its source scalar text") | Reparenting rewrites unchanged zeros as `-0` (step 03) | **Y-D4**: compare decoded text, except that `-0` and `0` compare equal. Otherwise every reparent reports rotation changes |
+| Scalars compared as source text (5.3: `value` "kept as its source scalar text") | Reparenting rewrites unchanged zeros as `-0` (step 03). In all 76 files, `-0` occurs only in Transform `m_LocalRotation` (26 times) and in the user float list of `Data.asset`, where the generator assigned `-0f` on purpose | **Y-D4** (revised for F129): compare decoded text exactly. Only plain scalars in a declared table of built-in Transform and RectTransform numeric fields treat `-0` as `0` (9.4.2). `identical` stays byte identity. Otherwise every reparent reports rotation changes |
 | fileIDs signed 64-bit, matched exactly; a duplicate gives partial (5.2) | Confirmed: ids beyond 2^53 and 2^63−1 occur in ordinary files, are stable, and are never re-derived | Unchanged |
 | Stripped objects are placeholders (5.3) | Confirmed: three fields only (`m_CorrespondingSourceObject`, `m_PrefabInstance`, `m_PrefabAsset`) | Unchanged |
 | No script GUID index (ES-5) | Unity 6 writes `m_EditorClassIdentifier` in the file | **Y-D6**: use it as a display label when non-empty. Not identity, and not an index |
@@ -285,23 +296,86 @@ C: the scalar rules are where general YAML is wrong for Unity.
 
 ## 8. Prototype results
 
-`node scripts/unity-y1/prototype/check.ts <generator output>` (Node 22.23.5):
+`node scripts/unity-y1/prototype/check.ts <generator output>` (Node 22.23.5). It exits 0 only
+if every check passes:
 
 ```
-editor files: 76 files, 534 documents, 3339 references, 965 ids beyond 2^53, 377 KiB in 28.4 ms
+editor files: 76/76, 534 documents, 3339 references (equal to the text scan), 965 ids beyond 2^53, 697 probe comparisons, 28.9 ms
 refused anchor | alias | block scalar | tag in body: line 5: anchors, aliases, tags and block scalars are not supported
 refused fileID beyond int64 | non-canonical fileID: line 1: fileID out of range or not canonical
 refused unterminated quote; refused depth limit; refused junk before header
 all checks passed
 ```
 
-The `probes` oracle compares every snapshot's 41 decoded strings with the strings the C#
-generator assigned. It caught one prototype bug during the run: `- ` (an empty string)
-followed by a sibling item was read as a nested sequence, because the rule differs between a
-mapping value and a sequence item. That is the kind of rule only editor output reveals.
+**What the reader is checked against.** None of these facts comes from the reader:
 
-The prototype is not production code. It has no partial results, no source-position caps per
-line, no diff, and it was not reviewed for hostile-input completeness beyond the checks above.
+1. **Completeness.**
+   - All 17 step directories and all 76 expected files exist, and each file has its `.meta`.
+   - `steps.log` records Force Text serialization and a `snapshot` line for every step.
+   - No generator step was `REFUSED`.
+
+   A missing input is a failure, never a skipped check.
+2. **Header scan.** Document headers found by a line regex over the raw text must equal the
+   reader's documents (class ID, fileID, stripped) in order. Every `---` line must be a
+   header. No fileID may repeat.
+3. **Reference scan.**
+   - References found by a regex over the raw text must equal the references the reader
+     yields, as a multiset. The reader's references are mappings whose key set is exactly
+     `{fileID}` or `{fileID, guid, type}`, in any key order.
+   - Each one must be canonical: a signed 64-bit decimal fileID, a 32-digit lowercase hex
+     guid and a decimal type.
+   - Any mapping with a `fileID` key (in any case) that is not an exact reference fails.
+   - Every `fileID` token in the text must be covered by the scan.
+4. **Values.** `Data.asset` must hold what the C# generator assigned:
+   - the 41 probe strings;
+   - the `long` field as exact decimal;
+   - `count`, step by step;
+   - the `List<long>` as little-endian hex. The expected hex is computed independently with
+     `BigInt`.
+5. **Structure.** Counts that follow from the generator's edits, step by step:
+   - PrefabInstances;
+   - stripped placeholders, each with exactly the three placeholder keys;
+   - added and removed records;
+   - GameObject names;
+   - the same counts for the variant.
+6. **Hostile inputs.** The nine cases above are refused.
+
+**Limits of the reference claim.** The text scan relies on Unity writing every reference as
+a one-line flow mapping with its keys in the order `fileID`, `guid`, `type`. That holds in
+all 76 files, and a reference written any other way fails the check rather than passing it.
+The check shows that the reader finds exactly the references in the text, with lossless
+values. It does not show that a reference is meaningful, for example that its target
+exists; 9.4.3 handles that with a counted warning.
+
+**Negative controls.** `node scripts/unity-y1/prototype/controls.ts <generator output>` runs
+`check.ts` on temporary corrupted copies, or with a reader fault injected
+(`Y1_CHECK_FAULT`). Every control must fail with its expected message, and the unmodified
+copy must pass. Result: 20 of 20 behaved as expected.
+
+| Control | Expected failure |
+|---|---|
+| Unmodified copy | passes |
+| Empty output directory | `steps.log` missing |
+| `07-instance-edits` deleted; `04-props/Data.asset` deleted; a variant `.meta` deleted | missing step, file or `.meta` |
+| `REFUSED` line appended; `snapshot 12-reorder` line removed | refused step; missing snapshot |
+| One probe string changed; the long hex changed | value mismatch |
+| A document header given another document's fileID | duplicate document fileID |
+| `{fileID: 00}` | not canonical int64 |
+| guid value uppercased; `guid` key renamed `GUID`; reference keys reordered | not lowercase hex; malformed reference mapping; uncovered `fileID` text |
+| A stripped placeholder removed; an added-component record removed; a rename reverted | structure counts |
+| Reader drops one reference; drops one document; misdecodes one probe | reference, header and value scans |
+
+The reference-key controls found a gap in the first version of the checker: a mapping with
+a renamed `guid` key was read as ordinary data by both the reader and the text scan, and
+passed. The checker now fails on any mapping that has a `fileID` key but is not an exact
+reference. The production rule is in 9.4.3.
+
+During the original run, the probe check caught one prototype bug. `- ` (an empty string)
+followed by a sibling item was read as a nested sequence, because the rule differs between a
+mapping value and a sequence item. Only editor output reveals rules like that.
+
+**The prototype is feasibility evidence, not a base for production code.** Its known
+defects are listed in 9.2.6.
 
 ## 9. Proposed Track Y2 contract
 
@@ -311,7 +385,8 @@ line, no diff, and it was not reviewed for hostile-input completeness beyond the
   and `.mat`. Standalone, with a type-only dependency on `@lorehub/core`, a CLI like
   godot-diff's, and no Lore, UI or editor at runtime.
 - **Unsupported:** a file not starting with `%YAML 1.1` and `%TAG !u! tag:unity3d.com,2011:`
-  (binary, Mixed-mode binary, or another YAML) is `unsupported`.
+  (binary, Mixed-mode binary, or another YAML) is `unsupported`. So is a legacy prefab file
+  (9.5.1).
 - **Unchanged:**
   - `.meta` files keep their line diff (no handler);
   - `.controller` and `.anim` are not accepted;
@@ -319,39 +394,136 @@ line, no diff, and it was not reviewed for hostile-input completeness beyond the
 
 ### 9.2 Reader safety and limits
 
-- **What is read:** UTF-8 (BOM tolerated), LF or CRLF, and only the two directives above
-  before the first header.
-- **Headers:** a header must match `^--- !u!(\d{1,10}) &(-?\d{1,19})( stripped)?$`. A fileID
-  must be canonical decimal (no leading zeros, no `-0`) within signed 64-bit range, and is
-  kept as text.
-- **Rejected with an error, never expanded:**
-  - anchors and aliases inside documents, tags, block scalars (`|`, `>`);
-  - flow collections that do not close;
-  - unterminated quotes, invalid escapes;
-  - escaped surrogate code points (Unity writes `\U` for non-BMP; F126 lesson);
-  - tab indentation;
-  - unexpected indentation.
-- **Plain scalars** run to the end of the line (no comments).
-- **Limits** (an error with a fixed message, never a silent partial result):
-  - documents ≤ 262,144;
-  - nesting depth ≤ 64;
-  - one scalar ≤ 16 MiB. Mesh and texture-like `.asset` files carry large hex blobs; the
-    value is to be measured in Y2, within the existing 64 MiB per-file and worker-heap
-    limits.
-- **Never throws for bad input:** the reader returns `error` with side and line.
+The Y2 reader is written new against this contract. The prototype shows that the subset is
+small. It does not show a safe implementation (9.2.6).
+
+#### 9.2.1 Input gate (before any decoding)
+
+- **Size.** The byte length must be at most `maxFileBytes` (64 MiB, `DEFAULT_REPORT_LIMITS`).
+  This is checked before decoding or splitting. Larger files get the existing too-large
+  outcome.
+- **Binary sniff.** Either of these makes the file `unsupported` without decoding the rest:
+  - a NUL byte in the first 8 KiB;
+  - the file does not start with the two directives in 9.1.
+- **Strict UTF-8.** Decoding uses `TextDecoder("utf-8", { fatal: true })`, and one leading
+  BOM is tolerated. Each of these is an `error`:
+  - an invalid sequence (overlong, surrogate-encoded or truncated);
+  - a NUL anywhere;
+  - a lone CR outside a CRLF.
+
+  Editor output is ASCII with LF line ends (section 5); non-ASCII text arrives as escapes.
+
+#### 9.2.2 Aggregate bounds
+
+Exceeding any bound is an `error` with a fixed message, never a silent partial result. All
+values are provisional (Y-D12). Y2 measures peak heap and time on a synthetic maximum-size
+file for each bound, and the measurement must stay within half of the worker's 1024 MiB heap
+and well inside its 10-minute timeout. A bound that cannot meet this is lowered, and the
+change is reported.
+
+| Bound | Value | Note |
+|---|---|---|
+| File bytes | 64 MiB | Existing per-file limit, checked first |
+| Documents | 262,144 | |
+| Nodes (mappings, sequences, scalars) in the file | 2,097,152 | Bounds memory independently of documents |
+| Nesting depth | 64 | Editor output in section 5 stays below 10 |
+| Line length | 16 MiB | Mesh-like hex blobs are one line, so equal to the scalar bound |
+| Decoded scalar | 16 MiB | Checked while accumulating (9.2.3) |
+| Mapping key | 1,024 characters | Checked while scanning a key line |
+| Flow collection | 64 KiB of source and 1,024 entries | Editor flow collections are references, vectors and `[]` |
+| Hierarchy walk | depth 1,024 | 9.2.4 |
+| Changes collected | 1,000 | Then counted only (9.8) |
+| Order comparison | 4M cells (`MAX_ORDER_CELLS`, as in godot-diff) | 9.6 |
+
+#### 9.2.3 Scanning rules
+
+- **Linear work.** One pass over the lines. Quoted and flow scalars are read by an
+  incremental state machine that carries its state from line to line: quote open, escape
+  pending, flow depth, quote inside flow. Accumulated text is never re-joined or rescanned,
+  so total work is linear in the input.
+- **Early length checks.** A scalar's length is checked before each fragment is appended,
+  for multi-line plain, single-quoted, double-quoted and flow scalars alike. A key line is
+  rejected once 1,024 characters pass without a `: ` or a line-final `:`.
+- **Strict block keys.** A key is rejected (`error`) if it:
+  - is empty;
+  - is quoted;
+  - is complex (`? `);
+  - starts with a YAML indicator (`- ? : , [ ] { } # & * ! | > ' " % @` or backtick);
+  - contains `: `;
+  - is longer than 1,024 characters.
+
+  `&a: 1` is therefore an error, not a key `&a`. Y2 records the key forms its fixtures
+  contain.
+- **Strict headers.**
+  - A header line matches `^--- !u!(\d{1,10}) &(-?\d{1,19})( stripped)?$` exactly, with a
+    canonical fileID within signed 64-bit range.
+  - The next line is the type line `^[A-Za-z][A-Za-z0-9_]*:$` at column 0.
+  - Any other `---` at column 0 is an `error`.
+- **Strict escapes.** Only the YAML 1.1 double-quote escapes are accepted. Each of these is
+  an `error`: a surrogate code point (`\uD800`–`\uDFFF`), a value above U+10FFFF, or an
+  unknown escape (`\q`).
+- **Fixed error messages.** A message names the side, the line and a fixed reason. It never
+  echoes input text, so messages are bounded and leak nothing.
+- **Never throws.** Unexpected internal failures are caught at the handler boundary and
+  reported as `error` with a fixed message.
+
+#### 9.2.4 Bounded hierarchy and labels
+
+- **Bounded walk.** Hierarchy paths come from an iterative walk up `m_Father`, with a
+  visited set and the depth cap of 1,024.
+  - A cycle, an over-deep chain or an unresolved step makes that label fall back to the
+    fileID.
+  - These fallbacks are counted in one warning ("N labels fell back to fileIDs"). The
+    status stays unchanged, because labels are display only.
+- **Bounded cost.** Labels are memoized per object and cut to 200 characters while they are
+  built, keeping the tail and adding a leading `…/`. Building them costs at most objects ×
+  cap steps.
+- **Component labels.** A component's GameObject is found through a map from fileID to
+  object, never by scanning.
+
+#### 9.2.5 Adversarial acceptance tests (Y2)
+
+| Area | Inputs | Expected |
+|---|---|---|
+| Size | Over 64 MiB | Too-large outcome; decoding is never called |
+| Binary | A NUL in the first 8 KiB | `unsupported` |
+| Encoding | Overlong UTF-8, `ED A0 80`, a truncated sequence, a NUL later in the file, a lone CR | `error` |
+| Aggregate bounds | Depth 65; 262,145 documents; 2,097,153 nodes | `error` |
+| Scalar bound | A scalar over 16 MiB as multi-line plain, single-quoted, double-quoted and flow | `error` at the limit |
+| Linear time | A 100,000-line quoted scalar; an unterminated quote running to the end of a 64 MiB file; deeply nested flow | Completes within a stated time budget (linear, not quadratic) |
+| Keys | `&a: 1`, `*a: 1`, `? x`, `"k": v`, `: v`, a 1,025-character key | `error` |
+| Headers | `&01`, `&-0`, a trailing space, `& 5`, a tag after the fileID other than `stripped`, a missing type line | `error` |
+| Type line | A type line that does not match the class ID for a modelled class | `partial` (9.5.1) |
+| Escapes | `\uD800`, `\U00110000`, `\q` | `error` |
+| Hierarchy | An `m_Father` cycle; a chain 10,000 deep | Labels fall back to fileIDs, with the counted warning; no hang |
+| Messages | Every error case above, run with a marker string in the input | The marker never appears in the message |
+
+#### 9.2.6 Prototype defects that must not be ported
+
+- It re-joins and rescans the accumulated parts to decide whether a quoted or flow scalar is
+  complete (`quotedComplete(parts.join(...))`, the `flowComplete` loop). That is quadratic
+  in the number of lines.
+- Flow scalars have no length check. Other scalars are checked only after assembly.
+- It accepts anchor-like and empty mapping keys (`&a: 1` becomes the key `&a`).
+- It reports line 0 for some quote failures.
+- It has no node, line-length, key-length or flow-size bounds.
+- It takes a JavaScript string, so the caller's decoding decides UTF-8 strictness.
+- Its error messages were checked only for the nine hostile cases.
+
+The prototype stays in `scripts/` as a research record. Y2 writes the reader against
+9.2.1–9.2.5 and its own tests.
 
 ### 9.3 Identity and matching
 
 - **Objects** are documents, matched by exact fileID text and nothing else: never by name,
   path, class or content.
   - Same fileID with a different class ID: removed plus added.
+  - Same fileID with a placeholder on one side and a full object on the other: 9.5.1.
   - A fileID repeated on either side: every document with that id is left out on both sides
     and not claimed added or removed, and the result is `partial` (F123 lesson).
-- **Stripped documents** are placeholders keyed by fileID.
-  - Only `m_CorrespondingSourceObject`, `m_PrefabInstance` and `m_PrefabAsset` are compared.
-  - Any other field gives `partial`, and that field is not compared.
-  - A placeholder is never shown as an object with properties.
-- **Readable labels** (display only):
+- **Stripped documents** are placeholders keyed by fileID (9.5.1 for their schema). A
+  placeholder is never shown as an object with properties.
+- **Readable labels** (display only, bounded as in 9.2.4):
   - a GameObject's `m_Name`;
   - a component as `<GameObject label>/<Type>` when `m_GameObject` resolves in the file;
   - hierarchy paths from Transform `m_Father`, when every step resolves in the file;
@@ -362,40 +534,116 @@ line, no diff, and it was not reviewed for hostile-input completeness beyond the
 
 ### 9.4 Values and references
 
-- **Mappings are keyed.** A repeated key in one mapping leaves that object's comparison
-  `partial`, and the key is not compared (Y-D11). Key order is not meaningful.
-- **Scalars** compare by decoded text, with `-0` ≡ `0` (Y-D4). Style alone (plain or quoted)
-  is not a change. Numbers are never converted.
-- **Sequences are ordered, with three exceptions:**
-  - `m_Modifications`: keyed;
-  - `m_RemovedComponents` and `m_RemovedGameObjects`: sets of triples;
-  - `m_AddedGameObjects` and `m_AddedComponents`: keyed by `addedObject`.
+#### 9.4.1 Mappings
 
-  Material `m_SavedProperties.{m_TexEnvs,m_Floats,m_Ints,m_Colors}` lists of single-key
-  mappings are keyed by property name (written sorted; Y-D8).
-- **A reference** is a flow mapping with exactly `fileID`, or exactly `fileID`, `guid` and
-  `type`.
-  - It is compared as the complete triple text, including `type`.
+- Mappings are keyed by exact key text. Key order is not meaningful.
+- A repeated key in one mapping makes that object's comparison `partial`, and the key is not
+  compared on either side (Y-D11).
+- A key present on only one side is a change line with `(not stored)` on the other side. A
+  missing property is never filled with an inferred default.
+
+#### 9.4.2 Scalars, zero sign and byte identity (F129)
+
+- **Byte identity.** `identical` means the before and after bytes are equal, and nothing
+  else sets it.
+- **Decoded text.** Scalars are compared by their decoded text.
+  - Style alone is not a change: a plain and a quoted scalar with the same decoded text are
+    the same.
+  - Numbers are never converted.
+- **Zero sign.** A plain scalar `-0` equals `0` only at these paths, for these classes:
+
+  | Class | Fields (each compared per component) |
+  |---|---|
+  | Transform (4), RectTransform (224) | `m_LocalRotation.{x,y,z,w}`, `m_LocalPosition.{x,y,z}`, `m_LocalScale.{x,y,z}`, `m_LocalEulerAnglesHint.{x,y,z}` |
+
+  - **Evidence.** Only `m_LocalRotation` was observed, 26 times in step 03. The other three
+    are listed because reparenting recomputes them from the same world matrix.
+  - **Y2 obligation.** Y2 must add a fixture that shows `-0` in each listed field, or drop
+    that field from the table. RectTransform-only fields such as `m_AnchoredPosition` are
+    not listed until a fixture shows the noise.
+- **Never normalized:**
+  - MonoBehaviour and ScriptableObject fields. `-0f` is a value a user can assign, and
+    `Data.asset` holds one on purpose (section 5);
+  - quoted scalars;
+  - override `value` text in `m_Modifications`, because the target's class is defined in
+    another file (F128);
+  - identity text: fileIDs, guids, reference types, `propertyPath`, mapping keys,
+    `addedObject`, `insertIndex`;
+  - every field of every other class.
+- **Zero-only differences.** If the bytes differ and the only differences are normalized
+  zeros, the result is:
+  - `identical: false`;
+  - no change lines;
+  - status `ok`;
+  - one counted warning: "N values differ only in the sign of zero and are treated as equal".
+
+#### 9.4.3 References (F131)
+
+- **Recognition.**
+  - A mapping is a reference candidate exactly when it has a `fileID` key.
+  - It is a reference when its key set, in any order, is exactly `{fileID}` or
+    `{fileID, guid, type}`, and all of these hold:
+    - its values are scalars;
+    - `fileID` is a canonical signed 64-bit decimal (no leading zeros, no `+`, no `-0`);
+    - `guid` is exactly 32 lowercase hex digits;
+    - `type` is a canonical decimal.
+- **Malformed references.**
+  - A candidate that fails any of these rules is compared as an ordinary mapping, so its
+    changes still show. It is never resolved, and the object becomes `partial`
+    ("malformed reference").
+  - Mappings without a `fileID` key are ordinary data, even with `guid` or `type` keys,
+    because a user field named `guid` is common.
+  - A user struct with a field named `fileID` would read as a malformed reference. That is
+    reported, not hidden.
+- **Comparison.**
+  - A reference is compared as the structured tuple (fileID, guid, type) of exact texts,
+    `type` included.
   - `{fileID: 0}` is none.
   - A local reference (no guid) to a fileID absent from the file gives one counted warning
     ("N references point to objects not in this file").
-  - References are found everywhere: properties, `objectReference`, the added records'
-    targets, and the removed sets (F122 lesson).
-- **A changed value is reported whole**, cut for display (9.8). Arrays and hex blobs are not
-  diffed element by element.
+- **Coverage.** References are found everywhere: properties, `objectReference`, the added
+  records' targets and the removed sets (F122 lesson).
+- **Whole values.** A changed value is reported whole, cut for display (9.8). Arrays and hex
+  blobs are not diffed element by element.
+
+#### 9.4.4 Identity keys and keyed sequences (F131)
+
+- **Internal keys are structured tuples** of exact texts, compared element by element. They
+  are never joined with a delimiter, so `a|b` + `c` cannot collide with `a` + `b|c`. Display
+  labels are built separately and cut (F121).
+- **Path-scoped keyed lists.** Sequences are ordered, except for these exceptions. Each one
+  is scoped by class ID and by the full path from the document root:
+
+  | Class | Path | Entry key | Compared fields |
+  |---|---|---|---|
+  | PrefabInstance (1001) | `m_Modification.m_Modifications` | (target fileID, target guid, target type, `propertyPath`) | `value`, `objectReference` |
+  | PrefabInstance (1001) | `m_Modification.m_RemovedComponents`, `m_Modification.m_RemovedGameObjects` | The reference tuple (a set) | none |
+  | PrefabInstance (1001) | `m_Modification.m_AddedGameObjects`, `m_Modification.m_AddedComponents` | `addedObject` fileID | `targetCorrespondingSourceObject`, `insertIndex` |
+  | Material (21) | `m_SavedProperties.m_TexEnvs`, `.m_Floats`, `.m_Ints`, `.m_Colors` | The single key of each entry | Its value |
+
+  A list with the same name anywhere else stays ordered: a MonoBehaviour field named
+  `m_Floats` or `m_Modifications`, or the same name at a nested path.
+- **Entry shape.** Each of these is an unrecognized structure: a Material entry that is not
+  a single-key mapping, an override without a reference `target` or a scalar
+  `propertyPath`, an added record without an `addedObject` reference, or a removed-set
+  entry that is not a reference. Such a list is handled as 9.5.1 says.
+- **Duplicate keys.** Every entry of a key repeated in a keyed list or set is left out on
+  both sides, never reported added, removed or changed. The result is `partial` with a
+  count (F123). The other keys are compared normally.
+- **Membership against change.** A key on one side only is added or removed. A key on both
+  sides with different compared fields is changed. Keyed lists report no order.
 
 ### 9.5 Prefab instances and variants
 
 - **Each `PrefabInstance`** is an object keyed by its fileID. Compared:
-  - `m_SourcePrefab` (triple);
-  - `m_Modification.m_TransformParent` (reference);
-  - the four sets as in 9.4;
+  - `m_SourcePrefab` (a reference);
+  - `m_Modification.m_TransformParent` (a reference);
+  - the four sets, as in 9.4.4;
   - the overrides.
-- **An override** is keyed by (instance fileID, `target` triple text, `propertyPath`).
-  - `value` (decoded text) and `objectReference` (reference) are fields.
+- **An override** is keyed within its instance by (target tuple, `propertyPath`), with
+  `value` (decoded text, never normalized) and `objectReference` (a reference) as fields.
   - An override is added or removed when its key appears or disappears (a revert removes
     entries, step 13).
-  - A repeated key within one instance leaves those entries out and the result is `partial`.
   - The same target and path under two instances are separate by construction (step 06).
 - **Added objects** inside an instance are ordinary documents in this file, compared like any
   other.
@@ -405,11 +653,56 @@ line, no diff, and it was not reviewed for hostile-input completeness beyond the
   `propertyPath`), never resolved into the source prefab. No claim is made about what the
   instance looks like.
 
+#### 9.5.1 Fail-closed coverage (F130)
+
+The modelled structures have these expected shapes, as observed in the 6000.3 output:
+
+| Structure | Required keys | Other known keys |
+|---|---|---|
+| PrefabInstance body | `m_Modification` (mapping), `m_SourcePrefab` (reference) | `m_ObjectHideFlags`, `serializedVersion` |
+| `m_Modification` | `m_TransformParent` (reference), `m_Modifications` (sequence) | `serializedVersion`, the four sets (sequences) |
+| Override entry | `target` (reference), `propertyPath` (scalar), `value` (scalar), `objectReference` (reference) | none |
+| Added record | `targetCorrespondingSourceObject` (reference), `insertIndex` (scalar), `addedObject` (local reference) | none |
+| Removed-set entry | a reference | none |
+| Stripped document | `m_CorrespondingSourceObject`, `m_PrefabInstance`, `m_PrefabAsset` (references) | none |
+| SceneRoots | `m_Roots` (sequence of references) | `m_ObjectHideFlags` |
+
+| Case | Result |
+|---|---|
+| Unknown key in a modelled structure | The key is compared generically as ordinary data. Known keys keep their rules. `partial` ("unrecognized field <path>", counted) |
+| Required key missing, or the wrong node kind (for example `m_Modifications` as a scalar, an override without `propertyPath`), in either side's `m_Modification` | That instance's overrides and sets are not compared on either side. The instance itself is still matched, added or removed by fileID. `partial` ("instance <label>: unrecognized prefab modification structure") |
+| One of the four sets present on one side only | That set is not compared. `partial` ("<set> present on one side only") |
+| A set absent on both sides | Nothing (older editor versions lack some of the sets; section 11) |
+| A property present on one side only, in any object | A change line with `(not stored)`. Never an inferred default |
+| Legacy prefab format: class 1001 with type line `Prefab:`, or any `m_PrefabParentObject` or `m_PrefabInternal` key | The whole file is `unsupported` ("legacy prefab format, before 2018.3") |
+| Placeholder on one side, full object on the other, same fileID | One line ("became a placeholder" / "no longer a placeholder"). Internals are not compared. `partial` |
+| Stripped document with an extra key | That key is not compared. `partial` |
+| Stripped document missing a key | Its placeholder fields are not compared. `partial` |
+| Type line that does not match the class ID for a modelled class (1 GameObject, 4 Transform, 224 RectTransform, 114 MonoBehaviour, 21 Material, 1001 PrefabInstance, 1660057539 SceneRoots) | The document is compared generically, as an unmodelled class. `partial` |
+
+**File status precedence:** `error` > `unsupported` > `partial` > `ok`. Partial reasons are
+listed one per cause, with counts.
+
 ### 9.6 Ordering
 
-Document order is not reported. Changed `m_Component`, `m_Children` and `SceneRoots.m_Roots`
-order is reported once per list as "order changed", with the list cut for display (Y-D9).
-Other ordered sequences are compared whole.
+Document order is not reported. Ordered reference lists get membership and reorder handled
+separately. They are `GameObject.m_Component` (entries `{component: <reference>}`),
+`Transform.m_Children` (also on RectTransform) and `SceneRoots.m_Roots`.
+
+- **Identity.** Each entry is identified by its reference tuple.
+- **Membership.** References present on one side only give one line per list, listing the
+  added and removed members ("m_Component: added Rigidbody, removed BoxCollider"), cut for
+  display.
+- **Reorder.**
+  - Among the members present on both sides, a different relative order gives one
+    "order changed" line, naming the members outside a longest common subsequence.
+  - The comparison is bounded by `MAX_ORDER_CELLS` (4M). Beyond that, the line says
+    "order changed" without naming members.
+  - An insertion or removal alone never makes other members count as moved (Y-D9 revised).
+- **Duplicates.** A reference repeated within one list (possible only after manual merges)
+  turns off membership and reorder analysis for that list. The list is compared whole, one
+  line if it differs, and the result is `partial` ("duplicate entries in <path>").
+- **Other ordered sequences** are compared whole, with one line if they differ.
 
 ### 9.7 Change lines
 
@@ -420,7 +713,8 @@ Other ordered sequences are compared whole.
 - **One line per changed property** of a matched object, by property path (`m_Size`,
   `m_LocalPosition`, `count`).
 - **One line per added, removed or changed override**, labelled with instance and target.
-- **One line per set change.**
+- **One line per set change**, and one membership line and at most one reorder line per
+  ordered reference list (9.6).
 - **Line order:** objects in ascending signed fileID order, then properties in the after
   side's key order (the before side's for removals).
 
@@ -432,8 +726,8 @@ Other ordered sequences are compared whole.
   - labels, values and property paths are cut at 200 characters with "…", and keys at 40;
   - a summary line is at most 1000 characters;
   - cuts are surrogate-safe (F126).
-- **Display never feeds matching:** keys, triples and override keys are matched on exact text
-  (F121).
+- **Display never feeds matching:** keys, triples and override keys are structured tuples
+  matched on exact text (F121, 9.4.4).
 - **Uncertain identities stay unclaimed:** an id left out on one side is never claimed added
   or removed on the other (F123). Partial reasons are explicit, one per cause.
 - **No cross-file resolution (F128):** where a meaning depends on another file (override
@@ -464,35 +758,66 @@ Other ordered sequences are compared whole.
 
 1. **Lossless ids.** FileIDs beyond 2^53, 2^63−1 and negative ones (from editor files) are
    kept and matched as text.
-2. **Resave noise.** Unchanged resave pairs (same session, second session, after a
-   source-prefab edit) give `identical`. A reparent gives no rotation lines (`-0` ≡ `0`).
+2. **Resave noise and byte identity (F129).**
+   - Unchanged resave pairs (same session, second session, after a source-prefab edit) give
+     `identical`.
+   - A reparent gives no rotation lines. A file whose only differences are normalized zeros
+     gives `identical: false`, no change lines and the counted zero-sign warning.
+   - A `-0` → `0` change in a MonoBehaviour float, in a quoted scalar, or in an override
+     `value` (even with `propertyPath: m_LocalRotation.x`) gives one change line.
+   - A guid, fileID or `propertyPath` differing only by `-0` against `0` is a different
+     identity.
 3. **Ordinary edits.**
    - A rename gives one `m_Name` line.
-   - A reparent gives `m_Father`, `m_Children` and `m_Roots` changes, with readable labels.
+   - A reparent gives `m_Father`, `m_Children` membership and `m_Roots` membership changes,
+     with readable labels.
    - Each property edit gives one line.
-   - A component add or remove gives one object line plus the `m_Component` list change.
-4. **References.** A reference differing only in guid, or only in type, gives one change.
+   - A component add or remove gives one object line plus one `m_Component` membership line.
+   - A reorder (step 12) gives one "order changed" line and no membership line.
+4. **References (F131).**
+   - A reference differing only in guid, or only in type, gives one change.
+   - The same reference written with its keys in another order is not a change.
+   - `{fileID: 00}`, an uppercase guid, a `GUID` key, a `{fileID, guid}` pair without type,
+     and an extra key each give a malformed reference: compared generically, `partial`.
+   - A user mapping with a `guid` key but no `fileID` key is ordinary data, with no partial.
 5. **Overrides.**
    - Two instances of one prefab stay separate.
    - A value change, an `objectReference` change, a revert (override removed) and an
      instance rename each give one line.
-   - A repeated override key gives `partial`.
-6. **Sets and added records.** Removed components and GameObjects are set changes. Added ones
-   are keyed by `addedObject`, with target and `insertIndex` compared. Their documents are
-   compared normally.
-7. **Stripped.** Placeholders never show properties. An extra field gives `partial`. An
-   unresolved local reference gives the counted warning.
-8. **Variant.** Variant edits (override, added component, added child) give the expected lines.
-9. **Bad input.**
-   - Binary gives `unsupported`.
-   - Malformed, over-limit, alias, anchor, tag or block-scalar input gives `error`, with no
-     throw and no expansion.
-   - A duplicate fileID gives `partial` with those objects left out on both sides.
-10. **Bounds.** Over 1000 changes, the excess is counted and the result is `partial`. Labels,
-    values and keys are cut independently of matching.
-11. **Integration.** The section 3 gate passes for `unity-diff`, and selective compatibility
+   - A repeated override key leaves all its entries out on both sides, `partial`.
+   - Keys built from texts that contain `|`, `/`, spaces or `.` do not collide.
+6. **Sets and added records.**
+   - Removed components and GameObjects are set changes.
+   - Added ones are keyed by `addedObject`, with the target and `insertIndex` compared.
+   - Their documents are compared normally.
+   - A repeated set key gives `partial` with those entries left out.
+7. **Scoped keyed lists (F131).** A MonoBehaviour field named `m_Floats` or
+   `m_Modifications`, and a `m_SavedProperties`-like path at another depth, stay ordered:
+   moving an entry gives an order change, not a keyed result.
+8. **Fail-closed coverage (F130).** Each row of 9.5.1 has a hand-derived fixture with the
+   stated result. That includes a legacy `Prefab:` document (`unsupported`), a set present
+   on one side only, a placeholder becoming a full object, an override without
+   `propertyPath`, an unknown `m_Modification` key and a class/type-line mismatch.
+9. **Stripped.** Placeholders never show properties. An extra or missing field gives
+   `partial`. An unresolved local reference gives the counted warning.
+10. **Variant.** Variant edits (override, added component, added child) give the expected
+    lines.
+11. **Order lists (F131).**
+    - An insertion gives a membership line only.
+    - A move gives a reorder line only.
+    - Both together give both lines.
+    - A duplicate member gives a whole-list comparison, `partial`.
+    - A list over the order cap gives "order changed" without names.
+12. **Bad input (F132).** Every row of 9.2.5 gives the stated result, with no throw, no
+    expansion and no echoed input.
+    - A duplicate fileID gives `partial`, with those objects left out on both sides.
+    - Peak heap and time at the aggregate bounds are measured and reported (9.2.2).
+13. **Bounds.** Over 1000 changes, the excess is counted and the result is `partial`. Labels,
+    values and keys are cut independently of matching. A hierarchy cycle or a chain over the
+    depth cap falls back to fileIDs, with the counted warning.
+14. **Integration.** The section 3 gate passes for `unity-diff`, and selective compatibility
     is tested (older reports with and without a `no_handler` Unity file).
-12. **Validation.** D028: focused tests and typecheck, one full suite before merge.
+15. **Validation.** D028: focused tests and typecheck, one full suite before merge.
 
 ### 9.11 Proposed Track Y2 scope
 
@@ -501,11 +826,11 @@ One PR:
 - `packages/unity-diff` (reader, model, diff, handler, CLI);
 - registration and the version 4 → 5 bump with the compatibility change;
 - `docs/unity-diff.md`;
-- fixtures from the committed generator (Y-D7) plus a few hand-derived malformed and
-  duplicate cases;
+- fixtures from the committed generator (Y-D7), plus hand-derived cases for 9.2.5, 9.5.1,
+  scoped keyed lists, malformed references and duplicates;
 - focused tests and one suite.
 
-The prototype is a reference, not a base to merge unchanged. Not in Y2:
+The reader is written new against 9.2; the prototype is not ported (9.2.6). Not in Y2:
 
 - Animator and animation files, `.meta` semantics;
 - binary formats;
@@ -520,15 +845,17 @@ The prototype is a reference, not a base to merge unchanged. Not in Y2:
 | Y-D1 | Implementation strategy | C: standalone TypeScript subset reader, no new dependency |
 | Y-D2 | Correct proposal 5.3: `m_Modification` is the container of `m_Modifications`, not a version spelling; legacy `Prefab` (pre-2018.3) not supported | Accept |
 | Y-D3 | Added sets are records keyed by `addedObject` (target triple and `insertIndex` compared); removed sets are triple sets | Accept |
-| Y-D4 | `-0` and `0` compare equal (editor noise on reparent); all other scalars by exact decoded text | Accept |
+| Y-D4 | Revised (F129): plain `-0` and `0` compare equal only at the declared Transform/RectTransform fields of 9.4.2. Everything else, including user fields, quoted scalars, override values and identity text, is compared by exact decoded text. `identical` stays byte identity, and zero-only differences give a counted warning | Accept |
 | Y-D5 | Added and removed objects (including PrefabInstances) give one line with counts, not per-property lines | Accept |
 | Y-D6 | Use `m_EditorClassIdentifier` as a MonoBehaviour display label (not identity, not an index) | Accept |
 | Y-D7 | Commit generator-made editor files as Y2 fixtures (replaces proposal 5.5's "not committed") | Accept. Original content, reproducible generator, editor version recorded |
-| Y-D8 | Keyed exceptions to ordered sequences: `m_Modifications`, the four sets, and material saved-property lists | Accept |
-| Y-D9 | Order changes in `m_Component`, `m_Children` and `SceneRoots.m_Roots` reported as one "order changed" line per list | Accept |
+| Y-D8 | Revised (F131): keyed exceptions to ordered sequences only at the class- and path-scoped entries of 9.4.4 (PrefabInstance `m_Modification` lists, Material `m_SavedProperties` lists). Internal keys are structured tuples. A duplicate key leaves its entries out on both sides, `partial` | Accept |
+| Y-D9 | Revised (F131): `m_Component`, `m_Children` and `SceneRoots.m_Roots` report membership (added and removed members) and reorder (members outside the common order, bounded) separately. A duplicate member gives a whole-list comparison, `partial` (9.6) | Accept |
 | Y-D10 | Extend selective compatibility to version 5 as in 9.9 (continues the ES-6 deviation) | Accept |
 | Y-D11 | A repeated mapping key makes that object `partial` | Accept |
-| Y-D12 | Reader limits: 262,144 documents, depth 64, scalar 16 MiB (to be measured in Y2) | Accept as provisional |
+| Y-D12 | Revised (F132): the reader safety contract of 9.2: input gate before decoding, strict UTF-8, the aggregate bounds table, linear scanning, strict keys, headers and escapes, bounded hierarchy, the adversarial tests, and no port of the prototype. Bound values are provisional until the Y2 heap and time measurement | Accept as provisional |
+| Y-D13 | New (F130): the fail-closed coverage table of 9.5.1. Legacy prefab files are `unsupported`. Unknown or malformed special structures are compared generically or left out on both sides, `partial`. Missing properties read `(not stored)`. Status precedence is `error` > `unsupported` > `partial` > `ok` | Accept |
+| Y-D14 | New (F131): a mapping with a `fileID` key is a reference only with an exact key set and canonical values; otherwise it is a malformed reference, compared generically and `partial`. A user field named `fileID` is therefore reported as malformed | Accept |
 
 ## 11. Remaining uncertainties
 
@@ -549,6 +876,18 @@ The prototype is a reference, not a base to merge unchanged. Not in Y2:
   - duplicate fileIDs and repeated keys do not occur in editor output (they can after manual
     merges) and need hand-derived fixtures;
   - legacy repeated keys (real-disunity's test) were not seen.
+- **Zero-sign table:** only `m_LocalRotation` was observed. The other listed fields stay in
+  9.4.2 only if Y2 fixtures show the noise. An override of a Transform field written as
+  `-0` by the editor would be reported, because override values are not normalized; no such
+  override was observed.
+- **Schemas in 9.5.1** come from one editor version. Another version's extra keys give
+  `partial` rather than wrong results, but how often that happens in practice is unknown.
+- **Checker scope:** the regex scans assume Unity's one-line reference form and header form,
+  which hold for the 76 files. They verify what the reader finds, not whether references
+  resolve. The structure counts come from the generator's plan, so they check the reader
+  and the plan against each other, not Unity's semantics.
+- **Reader bounds:** the values in 9.2.2 are provisional and not measured. The prototype was
+  not hardened, and its defects (9.2.6) were found by review, not by tests.
 - **External sources:** read, not executed, except the two YAML libraries. No exhaustive
   issue audit.
 
