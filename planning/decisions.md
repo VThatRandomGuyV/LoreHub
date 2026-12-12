@@ -1,5 +1,12 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, reviewed). Sole open PR #48.
+Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
+
+## PR #49 — Compose C1 independent review (2026-12-12 local)
+
+Main `e0e305ac34d3237c349fc1febd71bd8156b6377a` (#48 merged, exact reviewed tree); sole open #49 head `b3c213a12560c5808070bc2f6758167827ee86ab`, mergeable, 19 files +1533/-6. Planning before review `dc262cd`.
+
+Owner acceptance of OD-1–OD-15 as revised in #48 and separate C1 assignment confirmed from prior owner instructions. D028/D030 remain in force; no new architecture decision. F142 requires owner disposition if native Ubuntu cgroup v2 and actual host reboot evidence cannot be obtained; reviewer does not waive §18. F140/F141 are implementation safety corrections, not scope expansion. C2–C4 remain separately authorized.
+
 
 ## PR #48 — Compose design revision 3 re-review (2026-12-12 local)
 

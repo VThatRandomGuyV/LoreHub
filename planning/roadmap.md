@@ -1,5 +1,12 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, reviewed). Sole open PR #48.
+Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
+
+## PR #49 — Compose C1 independent review (2026-12-12 local)
+
+Main `e0e305ac34d3237c349fc1febd71bd8156b6377a` (#48 merged, exact reviewed tree); sole open #49 head `b3c213a12560c5808070bc2f6758167827ee86ab`, mergeable, 19 files +1533/-6. Planning before review `dc262cd`.
+
+Observed #48 merged as e0e305a, tree identical to reviewed af5b273; owner accepted OD-1–OD-15 as revised and assigned C1 only. #49 is in scope; changes requested F140/F141 and C1 acceptance hold F142. Targeted lifecycle ingress and safe build-context checks, one target host smoke or explicit owner deferral. No repeat full suite, C2, C3, C4, real-data use or deployment before separate review/authorization. See reviews.md.
+
 
 ## PR #48 — Compose design revision 3 re-review (2026-12-12 local)
 

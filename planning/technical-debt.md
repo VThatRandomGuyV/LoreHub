@@ -1,5 +1,12 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, reviewed). Sole open PR #48.
+Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
+
+## PR #49 — Compose C1 independent review (2026-12-12 local)
+
+Main `e0e305ac34d3237c349fc1febd71bd8156b6377a` (#48 merged, exact reviewed tree); sole open #49 head `b3c213a12560c5808070bc2f6758167827ee86ab`, mergeable, 19 files +1533/-6. Planning before review `dc262cd`.
+
+F140/F141 blocking on #49: lifecycle ingress fencing and build-context containment (see reviews.md). F142 acceptance hold: native cgroup v2 and actual host reboot not verified. Keep WSL v1 results, author-reported Godot/Unreal, worker-only OOM, allowed whole-runner SIGKILL simulation, active stop, namespace recovery and forwarder evidence as partial. Real Access/tunnel, LAN QUIC and Lore image cosign remain unverified; real tunnel is C2 acceptance with owner authorization or explicit disclosure. Full node suite had an unidentified transient failure followed by clean reruns; do not claim resolved or request repeated full suite absent targeted evidence. No independent tests or head workflow runs. C2 guarded setup/unlock, C3 recovery/upgrade and C4 migration remain future stages, not findings against C1.
+
 
 ## PR #48 — Compose design revision 3 re-review (2026-12-12 local)
 

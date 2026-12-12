@@ -1,5 +1,12 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-12 local · Merged baseline: `3d6b6ab` (#47, reviewed). Sole open PR #48.
+Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
+
+## PR #49 — Compose C1 independent review (2026-12-12 local)
+
+Main `e0e305ac34d3237c349fc1febd71bd8156b6377a` (#48 merged, exact reviewed tree); sole open #49 head `b3c213a12560c5808070bc2f6758167827ee86ab`, mergeable, 19 files +1533/-6. Planning before review `dc262cd`.
+
+C1 implementation preserves approved shared network namespace, separate API/runner mount and PID namespaces, fixed users, local image, API-owned SQLite/reports, source-derived processor version 5 and existing protocols. F140: one-shot ingress check does not protect an already running or Docker-restarted tunnel across an API mode change; retain fail-closed ingress throughout lifecycle. F141: explicit build-context boundaries needed to prevent arbitrary host checkout/state/secrets from being copied into image. No redesign, new dependency or additional infrastructure requested. F142 target-host evidence pending; no migration or production readiness implied.
+
 
 ## PR #48 — Compose design revision 3 re-review (2026-12-12 local)
 
