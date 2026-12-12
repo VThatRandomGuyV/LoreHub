@@ -1,6 +1,11 @@
 # LoreHub — Working architecture
 Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
 
+## PR #46 — Track Y1 re-review (2026-12-12 local)
+
+Y1 revised design preserves standalone TypeScript package, existing worker/handler/CLI and report boundaries; no product code or new dependency. Accept path-scoped numeric normalization, exact tuples, fail-closed special structures and bounded parser/label/order analysis as proposed. Y2 must resolve gate/status contradictions, validate whole two-sided comparison resource use and register in both handler configurations with existing integration/versioning. No deployment or operational changes.
+
+
 ## PR #46 — Track Y1 research review (2026-12-12 local)
 
 PR #46 is research only. Recommend standalone `packages/unity-diff`, type-only core dependency, existing handler/CLI/report integration; no runtime editor, external resolver, new service or dependency. Preserve byte-identical meaning, exact reference/override identities, explicit partial for unmodeled structures, bounded parser and label traversal (F129–F132). Version 4→5 and compatibility deviation only with owner-approved Y2; no architecture or product change now.
