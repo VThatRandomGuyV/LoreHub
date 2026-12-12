@@ -17,16 +17,38 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "3";
+export const PROCESSOR_VERSION = "4";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
- * PROCESSOR_VERSION exists for a revision: their semantic content is what PROCESSOR_VERSION
- * produces for the same input. Version 3 only added optional Blueprint graph views
- * (docs/design/blueprint-graph-visualization.md, section 5.9); its events are byte-identical to
- * version 2's. A version-2 report has no views (`no_views_in_report`).
+ * PROCESSOR_VERSION exists for a revision, when `servableAsCurrent` holds for the report: then
+ * its semantic content is what PROCESSOR_VERSION produces for the same input.
+ *
+ * - Version 3 only added optional Blueprint graph views
+ *   (docs/design/blueprint-graph-visualization.md, section 5.9); its events are byte-identical
+ *   to version 2's. A version-2 report has no views (`no_views_in_report`).
+ * - Version 4 registers godot-diff (docs/godot-diff.md). It changes exactly one outcome: a
+ *   changed `.tscn` / `.tres` file, `no_handler` before, is now compared. Everything else,
+ *   Unreal included, is unchanged.
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["3", "2"];
+
+/**
+ * Paths a handler added since the compatible versions takes (godot-diff's `.tscn` / `.tres`;
+ * a test keeps the two in step). Not imported from godot-diff: the store does not depend on
+ * parsers.
+ */
+export const HANDLED_SINCE_COMPATIBLE = /\.(tscn|tres)$/i;
+
+/**
+ * Whether a report of a compatible older version says what PROCESSOR_VERSION would: it has no
+ * file that it left `no_handler` and that a newer handler now takes. Otherwise the report is
+ * not served in place of the current version's, and the page shows that a report of another
+ * version exists (regeneration needed, ES-6); nothing is regenerated automatically.
+ */
+export function servableAsCurrent(report: { files: { path: string; processing: { code?: string } }[] }): boolean {
+  return !report.files.some(f => f.processing.code === "no_handler" && HANDLED_SINCE_COMPATIBLE.test(f.path));
+}
 
 export const STORED_REPORT_SCHEMA = "lorehub.stored-report/v1";
 

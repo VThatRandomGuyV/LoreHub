@@ -1,0 +1,703 @@
+/**
+ * Comparing two Godot documents: matching, then change events.
+ *
+ * Identity (docs/godot-diff.md):
+ * - Scene-owned nodes (declared with `type=`): by `unique_id` when both sides have one; two
+ *   different known ids are never matched. When one side has no id (first 4.6 save of an older
+ *   scene) or neither has, by path, only if unique on both sides; the mixed case is counted in
+ *   one warning.
+ * - Instance roots and override entries: by path only (Godot re-assigns their ids).
+ * - "Path" means the same name under the matched parent, so renaming or moving an ancestor does
+ *   not by itself make its descendants removed and added.
+ * - A duplicate path, a duplicate or malformed id among owned nodes: those nodes are left out
+ *   and the comparison is partial. Nothing is ever matched by content.
+ * - External resources: by `uid`, else by `path` (never by path when both have different uids).
+ * - Sub-resources: through their single reference from the same matched owner and property,
+ *   else by equal local id and type, else removed and added.
+ * Local resource ids are never compared: references compare by what they resolve to.
+ */
+import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } from "./model.ts";
+import type { Prop, Value } from "./parse.ts";
+import { equal, refId, render, quote, type Resolver, type Side } from "./values.ts";
+
+export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
+export type ChangeKind = "file" | "ext_resource" | "sub_resource" | "resource" | "node" | "group" | "connection" | "editable";
+
+/** One change. `text` is its summary line; `before`/`after` are bounded value texts. */
+export interface GodotChange {
+  op: ChangeOp;
+  kind: ChangeKind;
+  /** What changed: a node path, a resource label, a connection. */
+  target: string;
+  /** The property or attribute, for a field change. */
+  field?: string;
+  before?: string;
+  after?: string;
+  text: string;
+}
+
+export interface Coverage {
+  nodes: { before: number; after: number; matchedById: number; matchedByPath: number; leftOut: number };
+  extResources: { before: number; after: number; matched: number; leftOut: number };
+  subResources: { before: number; after: number; matchedByReference: number; matchedById: number; leftOut: number };
+  connections: { before: number; after: number; matched: number; leftOut: number };
+}
+
+export interface Comparison {
+  changes: GodotChange[];
+  warnings: string[];
+  /** Why the comparison is partial; empty when complete. */
+  partialReasons: string[];
+  coverage: Coverage;
+}
+
+const NOT_STORED = "(not stored)";
+/** Above this many sibling pairs, a parent's child order is not compared. */
+const MAX_ORDER_CELLS = 4_000_000;
+
+/** Compare `a` (previous version) with `b` (current version). */
+export function compareDocuments(a: GodotDocument, b: GodotDocument): Comparison {
+  return new Comparer(a, b).run();
+}
+
+type Owner = SceneNode | SubResource | "resource";
+
+interface Site {
+  owner: Owner;
+  key: string;
+  at: string;
+  sub: SubResource;
+}
+
+class Comparer {
+  private readonly docs: [GodotDocument, GodotDocument];
+  private readonly changes: GodotChange[] = [];
+  private readonly warnings: string[] = [];
+  private readonly partial: string[] = [];
+  private readonly cov: Coverage;
+
+  // Matching state.
+  private readonly extPair = [new Map<ExtResource, ExtResource>(), new Map<ExtResource, ExtResource>()] as const;
+  private readonly extById: [Map<string, ExtResource>, Map<string, ExtResource>] = [new Map(), new Map()];
+  private readonly nodePair = [new Map<SceneNode, SceneNode>(), new Map<SceneNode, SceneNode>()] as const;
+  private readonly nodeLeftOut: [Set<SceneNode>, Set<SceneNode>] = [new Set(), new Set()];
+  private readonly byPath: [Map<string, SceneNode[]>, Map<string, SceneNode[]>] = [new Map(), new Map()];
+  private readonly subPair = [new Map<SubResource, SubResource>(), new Map<SubResource, SubResource>()] as const;
+  private readonly subById: [Map<string, SubResource>, Map<string, SubResource>] = [new Map(), new Map()];
+  private readonly subLeftOut: [Set<SubResource>, Set<SubResource>] = [new Set(), new Set()];
+  private readonly sites: [Site[], Site[]] = [[], []];
+  private readonly firstSite: [Map<SubResource, Site>, Map<SubResource, Site>] = [new Map(), new Map()];
+  private readonly objIds = new Map<object, number>();
+  private readonly reordered = new Map<SceneNode, string>();
+  private readonly uncertain: [Set<SceneNode>, Set<SceneNode>] = [new Set(), new Set()];
+
+  private readonly resolver: Resolver;
+  private readonly sides: [Side, Side];
+
+  constructor(a: GodotDocument, b: GodotDocument) {
+    this.docs = [a, b];
+    this.cov = {
+      nodes: { before: a.nodes.length, after: b.nodes.length, matchedById: 0, matchedByPath: 0, leftOut: 0 },
+      extResources: { before: a.ext.length, after: b.ext.length, matched: 0, leftOut: 0 },
+      subResources: { before: a.sub.length, after: b.sub.length, matchedByReference: 0, matchedById: 0, leftOut: 0 },
+      connections: { before: a.connections.length, after: b.connections.length, matched: 0, leftOut: 0 },
+    };
+    const self = this;
+    this.resolver = {
+      ext(side, id) {
+        const e = self.extById[side].get(id);
+        if (!e) return undefined;
+        const theirs = side === 0 ? self.extPair[0].get(e) : e;
+        return theirs ? `e${self.objId(theirs)}` : `e${side}:${self.objId(e)}`;
+      },
+      sub(side, id) {
+        const s = self.subById[side].get(id);
+        if (!s) return undefined;
+        const theirs = side === 0 ? self.subPair[0].get(s) : s;
+        return theirs ? `s${self.objId(theirs)}` : `s${side}:${self.objId(s)}`;
+      },
+    };
+    const side = (i: 0 | 1): Side => ({
+      extLabel: id => {
+        const e = self.extById[i].get(id);
+        return e ? e.path ?? e.uid ?? e.id : undefined;
+      },
+      subLabel: id => id,
+    });
+    this.sides = [side(0), side(1)];
+  }
+
+  private objId(o: object): number {
+    let id = this.objIds.get(o);
+    if (id === undefined) {
+      id = this.objIds.size + 1;
+      this.objIds.set(o, id);
+    }
+    return id;
+  }
+
+  private add(change: GodotChange): void {
+    this.changes.push(change);
+  }
+
+  private leaveOut(reason: string): void {
+    this.partial.push(reason);
+    this.warnings.push(reason);
+  }
+
+  run(): Comparison {
+    const [a, b] = this.docs;
+    a.problems.forEach(p => this.leaveOut(`previous version: ${p}`));
+    b.problems.forEach(p => this.leaveOut(`current version: ${p}`));
+    if (a.kind !== b.kind) {
+      this.add({ op: "changed", kind: "file", target: "file", field: "kind", before: a.kind, after: b.kind, text: `file: changed from a ${a.kind} to a ${b.kind}` });
+      this.leaveOut("the file changed between a scene and a resource, so its contents were not compared");
+      return this.result();
+    }
+    this.header();
+    this.matchExt();
+    this.matchNodes();
+    this.collectSites();
+    this.matchSubs();
+    this.order();
+    this.extChanges();
+    if (a.kind === "resource") this.props(a.resource ?? [], b.resource ?? [], "resource", "resource");
+    this.nodeChanges();
+    this.subChanges();
+    this.connections();
+    this.editables();
+    return this.result();
+  }
+
+  private result(): Comparison {
+    return { changes: this.changes, warnings: this.warnings, partialReasons: this.partial, coverage: this.cov };
+  }
+
+  private field(kind: ChangeKind, target: string, field: string, before: string | undefined, after: string | undefined): void {
+    const b = before ?? NOT_STORED, c = after ?? NOT_STORED;
+    this.add({ op: "changed", kind, target, field, before: b, after: c, text: `${target}: ${field} ${b} → ${c}` });
+  }
+
+  // ---- File header ------------------------------------------------------------------------
+
+  private header(): void {
+    const [a, b] = this.docs;
+    // load_steps and format are loader hints (4.6 drops load_steps; 4 marks base64 byte arrays): not compared.
+    if (a.uid !== b.uid) this.field("file", "file", "uid", a.uid, b.uid);
+    if (a.kind === "resource") {
+      if (a.type !== b.type) this.field("file", "file", "type", a.type, b.type);
+      if (a.scriptClass !== b.scriptClass) this.field("file", "file", "script_class", a.scriptClass, b.scriptClass);
+    }
+  }
+
+  // ---- External resources -----------------------------------------------------------------
+
+  private matchExt(): void {
+    const usable: [ExtResource[], ExtResource[]] = [[], []];
+    for (const side of [0, 1] as const) {
+      const doc = this.docs[side];
+      const ids = counts(doc.ext, e => e.id);
+      const uids = counts(doc.ext.filter(e => e.uid !== undefined), e => e.uid!);
+      let dupIds = 0, dupUids = 0;
+      for (const e of doc.ext) {
+        if (ids.get(e.id)! > 1) { dupIds++; continue; }
+        this.extById[side].set(e.id, e);
+        if (e.uid !== undefined && uids.get(e.uid)! > 1) { dupUids++; continue; }
+        usable[side].push(e);
+      }
+      const name = side === 0 ? "previous version" : "current version";
+      if (dupIds) this.leaveOut(`${name}: ${dupIds} external resources share an id and were left out`);
+      if (dupUids) this.leaveOut(`${name}: ${dupUids} external resources share a uid and were left out`);
+      this.cov.extResources.leftOut += dupIds + dupUids;
+    }
+    const pair = (x: ExtResource, y: ExtResource) => {
+      this.extPair[0].set(x, y);
+      this.extPair[1].set(y, x);
+      this.cov.extResources.matched++;
+    };
+    const byUid = new Map(usable[1].filter(e => e.uid !== undefined).map(e => [e.uid!, e]));
+    for (const e of usable[0]) {
+      const o = e.uid !== undefined ? byUid.get(e.uid) : undefined;
+      if (o) pair(e, o);
+    }
+    const free = (side: 0 | 1) => usable[side].filter(e => !this.extPair[side].has(e) && e.path !== undefined);
+    const paths = [counts(free(0), e => e.path!), counts(free(1), e => e.path!)];
+    const byPath = new Map(free(1).filter(e => paths[1].get(e.path!) === 1).map(e => [e.path!, e]));
+    for (const e of free(0)) {
+      if (paths[0].get(e.path!) !== 1) continue;
+      const o = byPath.get(e.path!);
+      // Two different known uids are two resources, whatever their paths.
+      if (o && !(e.uid !== undefined && o.uid !== undefined)) pair(e, o);
+    }
+  }
+
+  private extChanges(): void {
+    const label = (e: ExtResource) => e.path ?? e.uid ?? e.id;
+    const desc = (e: ExtResource) => `external resource ${label(e)}${e.type ? ` (${e.type})` : ""}`;
+    for (const e of this.docs[1].ext) {
+      if (!this.extById[1].has(e.id)) continue;
+      const old = this.extPair[1].get(e);
+      if (!old) {
+        if (!this.leftOutExt(1, e)) this.add({ op: "added", kind: "ext_resource", target: label(e), text: `${desc(e)}: added` });
+        continue;
+      }
+      const target = `external resource ${e.uid ?? label(e)}`;
+      if (old.path !== e.path) this.field("ext_resource", target, "path", old.path, e.path);
+      if (old.type !== e.type) this.field("ext_resource", target, "type", old.type, e.type);
+    }
+    for (const e of this.docs[0].ext) {
+      if (this.extById[0].has(e.id) && !this.extPair[0].has(e) && !this.leftOutExt(0, e)) {
+        this.add({ op: "removed", kind: "ext_resource", target: label(e), text: `${desc(e)}: removed` });
+      }
+    }
+  }
+
+  /** Left out for a shared uid (counted already): neither added nor removed. */
+  private leftOutExt(side: 0 | 1, e: ExtResource): boolean {
+    return e.uid !== undefined && this.docs[side].ext.filter(x => x.uid === e.uid).length > 1;
+  }
+
+  // ---- Nodes ------------------------------------------------------------------------------
+
+  private resolveNode(side: 0 | 1, path: string): SceneNode | undefined {
+    const found = this.byPath[side].get(path);
+    return found && found.length === 1 && !this.nodeLeftOut[side].has(found[0]) ? found[0] : undefined;
+  }
+
+  private parentOf(side: 0 | 1, n: SceneNode): SceneNode | undefined {
+    return n.parent === undefined ? undefined : this.resolveNode(side, n.parent === "." ? "." : n.parent);
+  }
+
+  private pairNodes(x: SceneNode, y: SceneNode): void {
+    this.nodePair[0].set(x, y);
+    this.nodePair[1].set(y, x);
+  }
+
+  private matchNodes(): void {
+    for (const side of [0, 1] as const) {
+      const doc = this.docs[side];
+      const name = side === 0 ? "previous version" : "current version";
+      for (const n of doc.nodes) {
+        const list = this.byPath[side].get(n.path);
+        if (list) list.push(n);
+        else this.byPath[side].set(n.path, [n]);
+      }
+      let dupPaths = 0;
+      for (const list of this.byPath[side].values()) {
+        if (list.length > 1) for (const n of list) { this.nodeLeftOut[side].add(n); dupPaths++; }
+      }
+      if (dupPaths) this.leaveOut(`${name}: ${dupPaths} nodes share a path and were left out`);
+      const owned = doc.nodes.filter(n => n.kind === "owned" && !this.nodeLeftOut[side].has(n));
+      const malformed = owned.filter(n => n.uniqueId === "malformed");
+      malformed.forEach(n => this.nodeLeftOut[side].add(n));
+      if (malformed.length) this.leaveOut(`${name}: ${malformed.length} nodes have a malformed unique_id and were left out`);
+      const ids = counts(owned.filter(n => typeof n.uniqueId === "number"), n => String(n.uniqueId));
+      const dup = owned.filter(n => typeof n.uniqueId === "number" && ids.get(String(n.uniqueId))! > 1);
+      dup.forEach(n => this.nodeLeftOut[side].add(n));
+      if (dup.length) this.leaveOut(`${name}: ${dup.length} nodes share a unique_id and were left out`);
+      this.cov.nodes.leftOut += this.nodeLeftOut[side].size;
+    }
+
+    // 1. Owned nodes with ids on both sides: by id only.
+    const ownedById = new Map<number, SceneNode>();
+    for (const n of this.docs[1].nodes) {
+      if (n.kind === "owned" && typeof n.uniqueId === "number" && !this.nodeLeftOut[1].has(n)) ownedById.set(n.uniqueId, n);
+    }
+    for (const n of this.docs[0].nodes) {
+      if (n.kind !== "owned" || typeof n.uniqueId !== "number" || this.nodeLeftOut[0].has(n)) continue;
+      const o = ownedById.get(n.uniqueId);
+      if (o) {
+        this.pairNodes(n, o);
+        this.cov.nodes.matchedById++;
+      }
+    }
+
+    // 2. Everything else: the same name under the matched parent, unique on both sides, same kind.
+    const keyB = new Map<string, SceneNode[]>();
+    for (const n of this.docs[1].nodes) {
+      if (this.nodeLeftOut[1].has(n)) continue;
+      const k = this.placeKey(1, n);
+      const list = keyB.get(k);
+      if (list) list.push(n);
+      else keyB.set(k, [n]);
+    }
+    let idsAdded = 0, idsRemoved = 0;
+    for (const n of this.docs[0].nodes) {
+      if (this.nodeLeftOut[0].has(n) || this.nodePair[0].has(n)) continue;
+      const list = keyB.get(this.placeKey(0, n));
+      if (!list || list.length !== 1) continue;
+      const o = list[0];
+      if (o.kind !== n.kind || this.nodePair[1].has(o)) continue;
+      if (n.kind === "owned") {
+        const ha = typeof n.uniqueId === "number", hb = typeof o.uniqueId === "number";
+        if (ha && hb) continue; // two different known ids: never matched by path
+        if (hb && !ha) idsAdded++;
+        if (ha && !hb) idsRemoved++;
+      }
+      this.pairNodes(n, o);
+      this.cov.nodes.matchedByPath++;
+    }
+    // A node left out on one side may be any unmatched node of its kind on the other: those are
+    // uncertain, never claimed added or removed, and paths naming them compare as text.
+    for (const side of [0, 1] as const) {
+      const kinds = new Set([...this.nodeLeftOut[side === 0 ? 1 : 0]].map(n => n.kind));
+      for (const n of this.docs[side].nodes) {
+        if (!this.nodeLeftOut[side].has(n) && !this.nodePair[side].has(n) && kinds.has(n.kind)) this.uncertain[side].add(n);
+      }
+    }
+    if (idsAdded) this.warnings.push(`${idsAdded} node${idsAdded === 1 ? "" : "s"} matched by path: unique ids added in this revision`);
+    if (idsRemoved) this.warnings.push(`${idsRemoved} node${idsRemoved === 1 ? "" : "s"} matched by path: unique ids removed in this revision`);
+  }
+
+  /** Where a node is: its parent (as matched on the current side) and its name. */
+  private placeKey(side: 0 | 1, n: SceneNode): string {
+    if (n.parent === undefined) return "root";
+    const p = this.parentOf(side, n);
+    let parent: string;
+    if (!p) parent = `p:${n.parent}`;
+    else if (side === 1) parent = `n:${this.objId(p)}`;
+    else {
+      const theirs = this.nodePair[0].get(p);
+      parent = theirs ? `n:${this.objId(theirs)}` : `u:${this.objId(p)}`;
+    }
+    return `${parent}\0${n.name}`;
+  }
+
+  private label(side: 0 | 1, n: SceneNode): string {
+    return n.parent === undefined ? n.name : n.path;
+  }
+
+  private pathLabel(side: 0 | 1, path: string): string {
+    if (path !== ".") return path;
+    const root = this.docs[side].nodes.find(n => n.parent === undefined);
+    return root ? root.name : ".";
+  }
+
+  /** Sibling order under owned parents (all of whose children are in the file): moves of matched siblings. */
+  private order(): void {
+    const children = (side: 0 | 1) => {
+      const m = new Map<SceneNode, SceneNode[]>();
+      for (const n of this.docs[side].nodes) {
+        const p = this.nodeLeftOut[side].has(n) ? undefined : this.parentOf(side, n);
+        if (!p) continue;
+        const list = m.get(p);
+        if (list) list.push(n);
+        else m.set(p, [n]);
+      }
+      return m;
+    };
+    const kids = [children(0), children(1)];
+    for (const [pa, pb] of this.nodePair[0]) {
+      if (pa.kind !== "owned" || pb.kind !== "owned") continue;
+      const kidsA = kids[0].get(pa) ?? [];
+      const kidsB = kids[1].get(pb) ?? [];
+      const seqA = kidsA.map(n => this.nodePair[0].get(n)).filter((n): n is SceneNode => n !== undefined && this.parentOf(1, n) === pb);
+      const inA = new Set(seqA);
+      const seqB = kidsB.filter(n => inA.has(n));
+      if (seqA.length < 2) continue;
+      if (seqA.length * seqB.length > MAX_ORDER_CELLS) {
+        this.leaveOut(`the child order of ${this.label(1, pb)} (${seqB.length} children) was not compared`);
+        continue;
+      }
+      const kept = lcs(seqA, seqB);
+      for (const n of seqB) {
+        if (!kept.has(n)) this.reordered.set(n, `moved to position ${kidsB.indexOf(n)} among the children of ${this.label(1, pb)}`);
+      }
+    }
+  }
+
+  private nodeChanges(): void {
+    const [a, b] = this.docs;
+    let unclaimed = 0;
+    for (const n of b.nodes) {
+      if (this.nodeLeftOut[1].has(n)) continue;
+      const old = this.nodePair[1].get(n);
+      const label = this.label(1, n);
+      if (!old && this.uncertain[1].has(n)) {
+        unclaimed++;
+        continue;
+      }
+      if (!old) {
+        const what = n.kind === "instance" ? `instance of ${this.instanceText(1, n)}` : n.kind === "owned" ? n.type! : "overrides on an instanced node";
+        this.add({ op: "added", kind: "node", target: label, text: `node ${label}: added (${what})` });
+        continue;
+      }
+      this.compareNode(old, n, label);
+    }
+    for (const n of a.nodes) {
+      if (this.nodeLeftOut[0].has(n) || this.nodePair[0].has(n)) continue;
+      if (this.uncertain[0].has(n)) {
+        unclaimed++;
+        continue;
+      }
+      const label = this.label(0, n);
+      const what = n.kind === "instance" ? `instance of ${this.instanceText(0, n)}` : n.kind === "owned" ? n.type! : "overrides on an instanced node";
+      this.add({ op: "removed", kind: "node", target: label, text: `node ${label}: removed (${what})` });
+    }
+    if (unclaimed) this.leaveOut(`${unclaimed} unmatched node${unclaimed === 1 ? " was" : "s were"} not reported added or removed, because they may be nodes that were left out`);
+  }
+
+  private instanceText(side: 0 | 1, n: SceneNode): string {
+    if (n.instance) {
+      const id = refId(n.instance, "ExtResource");
+      const label = id !== undefined ? this.sides[side].extLabel(id) : undefined;
+      return label ?? render(n.instance, this.sides[side]);
+    }
+    const placeholder = n.attrs.get("instance_placeholder");
+    return placeholder ? render(placeholder, null) : "(unknown)";
+  }
+
+  private compareNode(a: SceneNode, b: SceneNode, label: string): void {
+    const target = `node ${label}`;
+    if (a.name !== b.name) this.add({ op: "renamed", kind: "node", target: label, before: a.name, after: b.name, text: `${target}: renamed from ${a.name}` });
+    const pa = this.parentOf(0, a), pb = this.parentOf(1, b);
+    const moved = pa && pb ? this.nodePair[0].get(pa) !== pb : a.parent !== b.parent;
+    if (moved) {
+      const from = this.pathLabel(0, a.parent ?? "."), to = this.pathLabel(1, b.parent ?? ".");
+      this.add({ op: "moved", kind: "node", target: label, before: from, after: to, text: `${target}: moved from ${from} to ${to}` });
+    }
+    const order = this.reordered.get(b);
+    if (order) this.add({ op: "reordered", kind: "node", target: label, text: `${target}: ${order}` });
+    if (a.type !== b.type) this.field("node", target, "type", a.type, b.type);
+    if ((a.instance || b.instance) && !(a.instance && b.instance && equal(a.instance, b.instance, this.resolver))) {
+      this.field("node", target, "instance", a.instance && render(a.instance, this.sides[0]), b.instance && render(b.instance, this.sides[1]));
+    }
+    this.groups(a, b, target, label);
+    this.attrs(a.attrs, b.attrs, "node", target);
+    this.props(a.props, b.props, "node", target);
+  }
+
+  private groups(a: SceneNode, b: SceneNode, target: string, label: string): void {
+    const names = (n: SceneNode) => (n.groups ?? []).map(v => (v.t === "str" ? quote(v.v) : render(v, null)));
+    const ga = names(a), gb = names(b);
+    for (const g of gb) if (!ga.includes(g)) this.add({ op: "added", kind: "group", target: label, field: "groups", after: g, text: `${target}: added to group ${g}` });
+    for (const g of ga) if (!gb.includes(g)) this.add({ op: "removed", kind: "group", target: label, field: "groups", before: g, text: `${target}: removed from group ${g}` });
+  }
+
+  private attrs(a: Map<string, Value>, b: Map<string, Value>, kind: ChangeKind, target: string): void {
+    for (const [k, v] of b) {
+      const w = a.get(k);
+      if (!w || !equal(w, v, this.resolver)) this.field(kind, target, k, w && render(w, this.sides[0]), render(v, this.sides[1]));
+    }
+    for (const [k, w] of a) if (!b.has(k)) this.field(kind, target, k, render(w, this.sides[0]), undefined);
+  }
+
+  /** Properties by name. A property Godot did not store has its default value, which this file does not say. */
+  private props(a: Prop[], b: Prop[], kind: ChangeKind, target: string): void {
+    const ma = new Map(a.map(p => [p.key, p.value]));
+    const mb = new Map(b.map(p => [p.key, p.value]));
+    this.attrs(ma, mb, kind, target);
+  }
+
+  // ---- Sub-resources ----------------------------------------------------------------------
+
+  private collectSites(): void {
+    for (const side of [0, 1] as const) {
+      const doc = this.docs[side];
+      const ids = counts(doc.sub, s => s.id);
+      let dup = 0;
+      for (const s of doc.sub) {
+        if (ids.get(s.id)! > 1) { this.subLeftOut[side].add(s); dup++; }
+        else this.subById[side].set(s.id, s);
+      }
+      if (dup) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dup} sub-resources share an id and were left out`);
+      this.cov.subResources.leftOut += dup;
+      const walk = (owner: Owner, props: Prop[]) => {
+        for (const p of props) this.walkRefs(p.value, "", (id, at) => {
+          const sub = this.subById[side].get(id);
+          if (!sub) return;
+          const site = { owner, key: p.key, at, sub };
+          this.sites[side].push(site);
+          if (!this.firstSite[side].has(sub)) this.firstSite[side].set(sub, site);
+        });
+      };
+      for (const n of doc.nodes) if (!this.nodeLeftOut[side].has(n)) walk(n, n.props);
+      if (doc.resource) walk("resource", doc.resource);
+      for (const s of doc.sub) if (!this.subLeftOut[side].has(s)) walk(s, s.props);
+      const dangling = this.dangling(side);
+      if (dangling) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dangling} references to resources the file does not declare`);
+    }
+  }
+
+  private dangling(side: 0 | 1): number {
+    const doc = this.docs[side];
+    const subs = new Set(doc.sub.map(s => s.id)), exts = new Set(doc.ext.map(e => e.id));
+    let n = 0;
+    const visit = (v: Value) => this.walkRefs(v, "", id => { if (!subs.has(id)) n++; }, id => { if (!exts.has(id)) n++; });
+    for (const node of doc.nodes) {
+      node.props.forEach(p => visit(p.value));
+      if (node.instance) visit(node.instance);
+    }
+    doc.resource?.forEach(p => visit(p.value));
+    doc.sub.forEach(s => s.props.forEach(p => visit(p.value)));
+    return n;
+  }
+
+  /** Calls `onSub` (and `onExt`) for each reference in `v`, with its position inside the value. Not expanded: a reference is a leaf. */
+  private walkRefs(v: Value, at: string, onSub: (id: string, at: string) => void, onExt?: (id: string) => void): void {
+    const sub = refId(v, "SubResource");
+    if (sub !== undefined) return onSub(sub, at);
+    const ext = refId(v, "ExtResource");
+    if (ext !== undefined) return onExt?.(ext);
+    switch (v.t) {
+      case "arr": v.items.forEach((x, i) => this.walkRefs(x, `${at}[${i}]`, onSub, onExt)); return;
+      case "call":
+        v.typeArgs?.forEach((x, i) => this.walkRefs(x, `${at}<${i}>`, onSub, onExt));
+        v.args.forEach((x, i) => this.walkRefs(x, `${at}(${i})`, onSub, onExt));
+        return;
+      case "pair": this.walkRefs(v.k, `${at}:k`, onSub, onExt); this.walkRefs(v.v, `${at}:v`, onSub, onExt); return;
+      case "dict": v.entries.forEach(([k, x]) => { const key = render(k, null, 256); this.walkRefs(k, `${at}{${key}}k`, onSub, onExt); this.walkRefs(x, `${at}{${key}}`, onSub, onExt); }); return;
+      default:
+    }
+  }
+
+  private ownerToken(side: 0 | 1, o: Owner): string | undefined {
+    if (o === "resource") return "resource";
+    if (side === 1) return `o${this.objId(o)}`;
+    const theirs = "kind" in o ? this.nodePair[0].get(o) : this.subPair[0].get(o);
+    return theirs ? `o${this.objId(theirs)}` : undefined;
+  }
+
+  private matchSubs(): void {
+    const refs = [counts(this.sites[0], s => s.sub.id), counts(this.sites[1], s => s.sub.id)];
+    const at = new Map<string, Site[]>();
+    for (const s of this.sites[1]) {
+      const k = `${this.ownerToken(1, s.owner)}\0${s.key}\0${s.at}`;
+      const list = at.get(k);
+      if (list) list.push(s);
+      else at.set(k, [s]);
+    }
+    const pair = (x: SubResource, y: SubResource) => {
+      this.subPair[0].set(x, y);
+      this.subPair[1].set(y, x);
+    };
+    const free = (side: 0 | 1, s: SubResource) => !this.subPair[side].has(s) && !this.subLeftOut[side].has(s);
+    const byReference = () => {
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const site of this.sites[0]) {
+          const s = site.sub;
+          if (!free(0, s) || refs[0].get(s.id) !== 1) continue;
+          const owner = this.ownerToken(0, site.owner);
+          if (owner === undefined) continue;
+          const there = at.get(`${owner}\0${site.key}\0${site.at}`);
+          if (!there || there.length !== 1) continue;
+          const t = there[0].sub;
+          if (!free(1, t) || refs[1].get(t.id) !== 1 || t.type !== s.type) continue;
+          pair(s, t);
+          this.cov.subResources.matchedByReference++;
+          changed = true;
+        }
+      }
+    };
+    byReference();
+    for (const s of this.docs[0].sub) {
+      if (!free(0, s)) continue;
+      const t = this.subById[1].get(s.id);
+      if (t && free(1, t) && t.type === s.type) {
+        pair(s, t);
+        this.cov.subResources.matchedById++;
+      }
+    }
+    byReference(); // sub-resources owned by ones just matched by id
+  }
+
+  private subLabel(side: 0 | 1, s: SubResource, depth = 0): string {
+    const site = this.firstSite[side].get(s);
+    if (!site || depth > 4) return `${s.type} ${s.id}`;
+    const o = site.owner;
+    const owner = o === "resource" ? "resource" : "kind" in o ? this.label(side, o) : this.subLabel(side, o, depth + 1);
+    return `${s.type} (${owner}.${site.key}${site.at})`;
+  }
+
+  private subChanges(): void {
+    for (const s of this.docs[1].sub) {
+      if (this.subLeftOut[1].has(s)) continue;
+      const old = this.subPair[1].get(s);
+      const label = `sub-resource ${this.subLabel(1, s)}`;
+      if (!old) this.add({ op: "added", kind: "sub_resource", target: label, text: `${label}: added` });
+      else this.props(old.props, s.props, "sub_resource", label);
+    }
+    for (const s of this.docs[0].sub) {
+      if (this.subLeftOut[0].has(s) || this.subPair[0].has(s)) continue;
+      const label = `sub-resource ${this.subLabel(0, s)}`;
+      this.add({ op: "removed", kind: "sub_resource", target: label, text: `${label}: removed` });
+    }
+  }
+
+  // ---- Connections and editable paths -----------------------------------------------------
+
+  /** A node path as an identity token: the matched node when the path names one, else the path text. */
+  private pathToken(side: 0 | 1, path: string): string {
+    const n = this.resolveNode(side, path);
+    if (!n || this.uncertain[side].has(n)) return `p:${path}`;
+    if (side === 1) return `n:${this.objId(n)}`;
+    const theirs = this.nodePair[0].get(n);
+    return theirs ? `n:${this.objId(theirs)}` : `gone:${this.objId(n)}`;
+  }
+
+  private connections(): void {
+    const keyed: [Map<string, Connection>, Map<string, Connection>] = [new Map(), new Map()];
+    for (const side of [0, 1] as const) {
+      const key = (c: Connection) => `${this.pathToken(side, c.from)}\0${c.signal}\0${this.pathToken(side, c.to)}\0${c.method}`;
+      const all = counts(this.docs[side].connections, key);
+      let dup = 0;
+      for (const c of this.docs[side].connections) {
+        const k = key(c);
+        if (all.get(k)! > 1) dup++;
+        else keyed[side].set(k, c);
+      }
+      if (dup) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dup} connections repeat the same signal, target and method and were left out`);
+      this.cov.connections.leftOut += dup;
+    }
+    const label = (side: 0 | 1, c: Connection) => `connection ${this.pathLabel(side, c.from)}.${c.signal} → ${this.pathLabel(side, c.to)}.${c.method}`;
+    for (const [k, c] of keyed[1]) {
+      const old = keyed[0].get(k);
+      if (!old) {
+        this.add({ op: "added", kind: "connection", target: label(1, c), text: `${label(1, c)}: added` });
+        continue;
+      }
+      this.cov.connections.matched++;
+      this.attrs(old.attrs, c.attrs, "connection", label(1, c));
+    }
+    for (const [k, c] of keyed[0]) {
+      if (!keyed[1].has(k)) this.add({ op: "removed", kind: "connection", target: label(0, c), text: `${label(0, c)}: removed` });
+    }
+  }
+
+  private editables(): void {
+    const tokens = (side: 0 | 1) => new Map(this.docs[side].editable.map(p => [this.pathToken(side, p), p]));
+    const ea = tokens(0), eb = tokens(1);
+    for (const [t, p] of eb) if (!ea.has(t)) this.add({ op: "added", kind: "editable", target: this.pathLabel(1, p), text: `editable children: ${this.pathLabel(1, p)} enabled` });
+    for (const [t, p] of ea) if (!eb.has(t)) this.add({ op: "removed", kind: "editable", target: this.pathLabel(0, p), text: `editable children: ${this.pathLabel(0, p)} disabled` });
+  }
+}
+
+function counts<T>(items: T[], key: (t: T) => string): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const t of items) {
+    const k = key(t);
+    m.set(k, (m.get(k) ?? 0) + 1);
+  }
+  return m;
+}
+
+/** The elements of a longest common subsequence of two orderings of the same items (deterministic). */
+function lcs<T>(a: T[], b: T[]): Set<T> {
+  const n = a.length, m = b.length;
+  const w = m + 1;
+  const len = new Uint32Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      len[i * w + j] = a[i] === b[j] ? len[(i + 1) * w + j + 1] + 1 : Math.max(len[(i + 1) * w + j], len[i * w + j + 1]);
+    }
+  }
+  const kept = new Set<T>();
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) { kept.add(a[i]); i++; j++; }
+    // On a tie, skip the current version's element: the node reported is the one that moved earlier.
+    else if (len[(i + 1) * w + j] > len[i * w + j + 1]) i++;
+    else j++;
+  }
+  return kept;
+}

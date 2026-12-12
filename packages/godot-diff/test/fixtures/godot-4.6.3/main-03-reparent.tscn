@@ -1,0 +1,39 @@
+[gd_scene format=3 uid="uid://bp7vy3lcgap3k"]
+
+[ext_resource type="Script" uid="uid://b0ru75t64g0ix" path="res://main.gd" id="1_h2yge"]
+[ext_resource type="Resource" uid="uid://dw41snn3n1sox" path="res://stats.tres" id="2_1bvp3"]
+[ext_resource type="PackedScene" uid="uid://blu8uw3aicfnv" path="res://enemy.tscn" id="3_lquwl"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_7mycd"]
+size = Vector2(16, 24)
+
+[node name="Main" type="Node2D" unique_id=1454408487]
+script = ExtResource("1_h2yge")
+stats = ExtResource("2_1bvp3")
+
+[node name="Player" type="CharacterBody2D" parent="." unique_id=1424723088 groups=["players", "savable"]]
+position = Vector2(64, 32)
+
+[node name="Shape" type="CollisionShape2D" parent="Player" unique_id=1227224707]
+shape = SubResource("RectangleShape2D_7mycd")
+
+[node name="Timer" type="Timer" parent="." unique_id=999242625]
+wait_time = 2.0
+
+[node name="ScoreLabel" type="Label" parent="." unique_id=1648294830]
+text = "0"
+
+[node name="Enemy" parent="." unique_id=1034083160 instance=ExtResource("3_lquwl")]
+position = Vector2(200, 40)
+
+[node name="Body" parent="Enemy" index="0" unique_id=2018930848]
+modulate = Color(0.2, 1, 0.2, 1)
+
+[node name="Sprite" type="Sprite2D" parent="." unique_id=575179316]
+modulate = Color(1, 0.5, 0.25, 1)
+position = Vector2(64, 32)
+
+[connection signal="timeout" from="Timer" to="." method="_on_timer_timeout" binds= [1]]
+[connection signal="body_entered" from="Enemy" to="." method="_on_enemy_hit" flags=3]
+
+[editable path="Enemy"]

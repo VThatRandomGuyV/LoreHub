@@ -121,9 +121,10 @@ file system errors, parse errors.
 
 The API reads a handler's `result` only for the allow-listed ids in
 `SEMANTIC_HANDLERS` (`packages/report-store`): `uasset-diff`, `godot-diff` and
-`unity-diff`. Only `uasset-diff` is registered with the generator. The other two
-are recognized so that their reports work once those handlers exist. Recognizing
-an id is not a claim that LoreHub supports that engine. For any other handler id,
+`unity-diff`. `uasset-diff` and, from processor version 4, `godot-diff`
+([godot-diff.md](godot-diff.md)) are registered with the generator. `unity-diff` is
+recognized so that its reports work once that handler exists; recognizing an id is not a
+claim that LoreHub supports that engine. For any other handler id,
 `result` is never read: `eventCount` is 0, `identical` and `assetClass` are null,
 and the summary lines are still sent.
 
@@ -139,8 +140,8 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
   output's, every change is an event (`op`, `kind`, `name`, `text`, optional
   `graph`), and `omittedChanges` is a count. Its changes are also sent as
   `events`, with `graphIds` and `eventsNotStored`.
-- **`godot-diff` and `unity-diff`** are validated strictly, because none of their
-  reports exist yet:
+- **`godot-diff` and `unity-diff`** are validated strictly (no reports existed before
+  these rules):
   - every change is a JSON object;
   - an `ok` or `partial` output says `identical` and has at least as many
     summary lines as changes;

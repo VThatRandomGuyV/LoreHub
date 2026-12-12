@@ -7,7 +7,7 @@
  * Node filesystem only: no Lore SDK, no parser.
  */
 export {
-  PROCESSOR_VERSION, COMPATIBLE_PROCESSOR_VERSIONS, STORED_REPORT_SCHEMA, MAX_STORED_BYTES, PATTERNS, LOCKS_DIR, WORK_DIR,
+  PROCESSOR_VERSION, COMPATIBLE_PROCESSOR_VERSIONS, HANDLED_SINCE_COMPATIBLE, servableAsCurrent, STORED_REPORT_SCHEMA, MAX_STORED_BYTES, PATTERNS, LOCKS_DIR, WORK_DIR,
   InvalidKeyError, isReportKey, isGeneration, checkKey, checkGeneration, keyDirSegments, reportFileName, lockFileName,
 } from "./key.ts";
 export type { ReportKey } from "./key.ts";

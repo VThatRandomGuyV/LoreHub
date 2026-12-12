@@ -101,7 +101,7 @@ test("a valid worker report is published at the key path, wrapped in a valid env
   assert.deepEqual(envelope.key, KEY);
   assert.match(envelope.generation, /^[0-9a-f]{32}$/);
   assert.deepEqual(envelope.limits, { maxHandledFiles: 10, maxFileBytes: 1024, timeoutMs: 30_000, heapMiB: 128 });
-  assert.deepEqual(envelope.processor, { version: PROCESSOR_VERSION, handlers: ["uasset-diff"], client: "@lore-vcs/sdk 0.14.0" });
+  assert.deepEqual(envelope.processor, { version: PROCESSOR_VERSION, handlers: ["uasset-diff", "godot-diff"], client: "@lore-vcs/sdk 0.14.0" });
   assert.deepEqual(envelope.report.files.map(f => [f.path, f.processing.status, f.processing.code ?? null]), [
     ["a.fake", "skipped", "added"], ["b.fake", "error", "read_failed"], ["c.fake", "diffed", null],
     ["d.fake", "error", "handler_error"], ["e.txt", "unsupported", "no_handler"],
