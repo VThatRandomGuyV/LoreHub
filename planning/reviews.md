@@ -1,5 +1,18 @@
 # LoreHub — Review log
 
+## PR #48 — Compose design revision 3 re-review (2026-12-12 local)
+
+Main `3d6b6ab` unchanged; sole open #48 revised head `af5b273bb61df37a3b80ed4a5b4898451c590850`, mergeable/clean on REST recheck (initial normalized metadata false). Revision 3 changes six files +385/-157. Planning before review `d1f15f5`; author response https://github.com/VThatRandomGuyV/LoreHub/pull/48#issuecomment-7657568638.
+
+**Recommend merge, design only.** F136 resolved at design level: host-only exclusive operation guard distinct from per-role hold flags, retained through ordered image checks and both ingress paths; explicit held failure state, resume/abort/rollback and C3 guard acceptance. F139 resolved sufficiently for disposable research scope: per-directory unique Compose project/image tag, explicit project/directory in commands, working-directory ownership and port checks before down, port checks before restart, normalized quoted paths; no fixed-path deletion. F134/F135/F137/F138 remain resolved. No new blocker or research round.
+
+Implementation review conditions, not additional design gates: verify guard ownership atomically across continuation, revalidate preflight after acquiring guard, preserve original image/ingress state on interrupted resume/abort, and fence ingress before proceeding after interrupted operation; use actual host port mappings and fail closed on failed Docker/ss inspection in any production helper. Existing C1–C4 scope and risk-based tests stand.
+
+Author reports dash syntax, YAML parse, stubbed Docker/ss refusal and identity/relative-path tests; no real Docker rerun. Reviewer inspected exact revised source, not independently executed; no head workflow runs returned. Original V1–V16 author-reported WSL2 cgroup v1 evidence unchanged. Native cgroup v2, real Access, LAN QUIC, reboot, active-job stop, wrapper, forwarding, signatures and migration remain unverified. D028/D030: no repeat suite or probe requested.
+
+Recommend owner merge exact head and accept OD-1–OD-15 as revised (OD-12 authenticated mode with separate credential only); decisions remain owner-controlled. C1 separately authorized after observed merge. No production edits, merge, formal GitHub review, deployment, real-data access or report regeneration.
+
+
 ## PR #48 — Compose design re-review (2026-12-12 local)
 
 Main `3d6b6ab` unchanged, sole open #48 revised head `605dd3457e83db99706240890f9610bec60499fc`, mergeable. Revision 2 changes four files (+825/-238); author response https://github.com/VThatRandomGuyV/LoreHub/pull/48#issuecomment-7657116137. Planning before review `9b34454`.
