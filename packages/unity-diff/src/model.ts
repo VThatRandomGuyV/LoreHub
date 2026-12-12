@@ -58,7 +58,16 @@ function localRef(v: Node | undefined): Ref | undefined {
   return v !== undefined && v.k === "r" && v.guid === undefined && v.fileID !== "0" ? v : undefined;
 }
 
-type Step = { to: "root" } | { to: "go"; doc: Doc } | { to: "placeholder"; label: string } | { to: "unresolved" };
+/**
+ * One step up the hierarchy (9.2.4), for every kind of path segment: a GameObject goes to its
+ * Transform's `m_Father` (a GameObject, or a placeholder of a prefab instance), a prefab
+ * instance to its `m_TransformParent`, a placeholder to its prefab instance. `top`: the walk
+ * ends with this text above (an instance that is not in the file); neither: the walk ends here.
+ */
+type Up = { next: Doc } | { top: string } | { root: true } | { fail: true };
+
+/** A finished path: its text and its depth (segments from it to the top, itself included). */
+interface PathMemo { readonly text: string; readonly depth: number }
 
 export class SideModel implements Labels {
   readonly docs: readonly Doc[];
@@ -68,16 +77,13 @@ export class SideModel implements Labels {
   readonly dupIds = new Set<string>();
   readonly malformedRefs: number;
   readonly repeatedKeys: number;
-  /** Labels that fell back to a fileID (cycle, chain over the depth cap, unresolved step). */
+  /** Labels that fell back to a fileID (cycle, a path over the depth cap, unresolved step). */
   fallbacks = 0;
 
   private readonly labels = new Map<Doc, string>();
-  private readonly paths = new Map<Doc, string>();
-  /** GameObjects whose path fell back to the fileID. */
-  private readonly failedPaths = new Set<Doc>();
+  /** Paths by document; null: the path failed, and every path through it fails too. */
+  private readonly paths = new Map<Doc, PathMemo | null>();
   private readonly transforms = new Map<Doc, Doc | null>();
-  private readonly instances = new Map<Doc, string>();
-  private readonly building = new Set<Doc>();
 
   constructor(read: ReadResult) {
     this.docs = read.docs;
@@ -107,8 +113,7 @@ export class SideModel implements Labels {
     if (memo !== undefined) return memo;
     let label: string;
     if (d.stripped) label = this.placeholderLabel(d);
-    else if (d.classId === GAME_OBJECT) label = this.goPath(d);
-    else if (d.classId === PREFAB_INSTANCE) label = this.instanceLabel(d);
+    else if (d.classId === GAME_OBJECT || d.classId === PREFAB_INSTANCE) label = this.path(d) ?? `&${d.fileId}`;
     else {
       const go = localRef(get(d.body, "m_GameObject"));
       if (go) label = cutTail(`${this.goLabel(go.fileID)}/${this.typeName(d)}`, MAX_VALUE_TEXT);
@@ -133,64 +138,9 @@ export class SideModel implements Labels {
   /** "placeholder for <source fileID> in <instance>" (9.3). */
   placeholderLabel(d: Doc): string {
     const src = get(d.body, "m_CorrespondingSourceObject");
-    return cut(`placeholder for ${src?.k === "r" ? src.fileID : "(unknown)"} in ${this.placeholderInstance(d)}`, MAX_VALUE_TEXT);
-  }
-
-  private placeholderInstance(d: Doc): string {
-    const inst = localRef(get(d.body, "m_PrefabInstance"));
-    const doc = inst && this.byId.get(inst.fileID);
-    return doc && doc.classId === PREFAB_INSTANCE && !doc.stripped ? this.instanceLabel(doc) : inst ? `{fileID: ${inst.fileID}}` : "(unknown instance)";
-  }
-
-  /** A placeholder as a path segment: `<instance>[<source fileID>]`. */
-  private placeholderSegment(d: Doc): string {
-    const src = get(d.body, "m_CorrespondingSourceObject");
-    return `${this.placeholderInstance(d)}[${src?.k === "r" ? src.fileID : "?"}]`;
-  }
-
-  /**
-   * A prefab instance: its parent's path (when `m_TransformParent` is a Transform in this file)
-   * and its name when exactly one override sets `m_Name`; otherwise its fileID. Display only:
-   * the instance's contents are never resolved (9.5).
-   */
-  instanceLabel(d: Doc): string {
-    const memo = this.instances.get(d);
-    if (memo !== undefined) return memo;
-    if (this.building.has(d)) {
-      this.fallbacks++;
-      return `&${d.fileId}`;
-    }
-    this.building.add(d);
-    const mod = get(d.body, "m_Modification");
-    let name: string | undefined;
-    let parent: string | undefined;
-    if (mod?.k === "m") {
-      const list = get(mod, "m_Modifications");
-      if (list?.k === "q") {
-        let count = 0;
-        for (const item of list.items) {
-          if (item.k === "m" && scalarText(get(item, "propertyPath")) === "m_Name") {
-            count++;
-            name = scalarText(get(item, "value"));
-          }
-        }
-        if (count !== 1) name = undefined;
-      }
-      const tp = localRef(get(mod, "m_TransformParent"));
-      const t = tp && this.byId.get(tp.fileID);
-      if (t && isTransform(t)) {
-        if (t.stripped) parent = this.placeholderSegment(t);
-        else {
-          const go = localRef(get(t.body, "m_GameObject"));
-          parent = go ? this.goLabel(go.fileID) : undefined;
-        }
-      }
-    }
-    const base = name ? cut(name, MAX_VALUE_TEXT) : `&${d.fileId}`;
-    const label = parent !== undefined ? cutTail(`${parent}/${base}`, MAX_VALUE_TEXT) : base;
-    this.building.delete(d);
-    this.instances.set(d, label);
-    return label;
+    const up = this.placeholderUp(d);
+    const instance = "next" in up ? this.path(up.next) ?? `&${up.next.fileId}` : "top" in up ? up.top : "(unknown instance)";
+    return cut(`placeholder for ${src?.k === "r" ? src.fileID : "(unknown)"} in ${instance}`, MAX_VALUE_TEXT);
   }
 
   /** The label of the GameObject a component's `m_GameObject` names. */
@@ -200,12 +150,28 @@ export class SideModel implements Labels {
       this.fallbacks++;
       return `{fileID: ${fileID}}`;
     }
-    return d.stripped ? this.placeholderSegment(d) : this.goPath(d);
+    return this.path(d) ?? `&${d.fileId}`;
   }
 
   private nameOf(go: Doc): string {
     const name = scalarText(get(go.body, "m_Name"));
     return name ? cut(name, MAX_VALUE_TEXT) : `&${go.fileId}`;
+  }
+
+  /** A prefab instance's name: the value of its single `m_Name` override, else its fileID. Display only (9.5). */
+  private instanceName(d: Doc): string {
+    const mod = get(d.body, "m_Modification");
+    const list = mod?.k === "m" ? get(mod, "m_Modifications") : undefined;
+    let name: string | undefined, count = 0;
+    if (list?.k === "q") {
+      for (const item of list.items) {
+        if (item.k === "m" && scalarText(get(item, "propertyPath")) === "m_Name") {
+          count++;
+          name = scalarText(get(item, "value"));
+        }
+      }
+    }
+    return count === 1 && name ? cut(name, MAX_VALUE_TEXT) : `&${d.fileId}`;
   }
 
   /** A GameObject's first Transform component, through `m_Component` (memoized). */
@@ -228,70 +194,97 @@ export class SideModel implements Labels {
     return found;
   }
 
-  private parentOf(go: Doc): Step {
-    const t = this.transformOf(go);
-    if (!t) return { to: "root" };
-    const f = get(t.body, "m_Father");
-    if (f === undefined || f.k !== "r" || f.guid !== undefined) return { to: "unresolved" };
-    if (f.fileID === "0") return { to: "root" };
-    const fd = this.byId.get(f.fileID);
-    if (!fd || !isTransform(fd)) return { to: "unresolved" };
-    if (fd.stripped) return { to: "placeholder", label: this.placeholderSegment(fd) };
-    const g = localRef(get(fd.body, "m_GameObject"));
+  /** The step above a Transform: its GameObject, or the Transform itself when it is a placeholder. */
+  private aboveTransform(t: Doc): Up {
+    if (t.stripped) return { next: t };
+    const g = localRef(get(t.body, "m_GameObject"));
     const gd = g && this.byId.get(g.fileID);
-    return gd && gd.classId === GAME_OBJECT && !gd.stripped ? { to: "go", doc: gd } : { to: "unresolved" };
+    return gd && gd.classId === GAME_OBJECT ? { next: gd } : { fail: true };
   }
 
-  /** A GameObject's hierarchy path: an iterative, bounded walk up m_Father (9.2.4). */
-  private goPath(go: Doc): string {
-    const memo = this.paths.get(go);
-    if (memo !== undefined) return memo;
+  private placeholderUp(d: Doc): Up {
+    const inst = localRef(get(d.body, "m_PrefabInstance"));
+    if (!inst) return { top: "(unknown instance)" };
+    const doc = this.byId.get(inst.fileID);
+    return doc && doc.classId === PREFAB_INSTANCE && !doc.stripped ? { next: doc } : { top: `{fileID: ${inst.fileID}}` };
+  }
+
+  private up(d: Doc): Up {
+    if (d.stripped) return this.placeholderUp(d);
+    if (d.classId === PREFAB_INSTANCE) {
+      const mod = get(d.body, "m_Modification");
+      const tp = mod?.k === "m" ? localRef(get(mod, "m_TransformParent")) : undefined;
+      const t = tp && this.byId.get(tp.fileID);
+      // A parent that is not a Transform in this file: the label is the instance's name alone.
+      return t && isTransform(t) ? this.aboveTransform(t) : { root: true };
+    }
+    const t = this.transformOf(d);
+    if (!t) return { root: true };
+    const f = get(t.body, "m_Father");
+    if (f === undefined || f.k !== "r" || f.guid !== undefined) return { fail: true };
+    if (f.fileID === "0") return { root: true };
+    const fd = this.byId.get(f.fileID);
+    return fd && isTransform(fd) ? this.aboveTransform(fd) : { fail: true };
+  }
+
+  /** A path segment and the separator before it: `/Name` for GameObjects and instances, `[<source fileID>]` for a placeholder. */
+  private segment(d: Doc): { sep: string; text: string } {
+    if (d.stripped) {
+      const src = get(d.body, "m_CorrespondingSourceObject");
+      return { sep: "", text: `[${src?.k === "r" ? src.fileID : "?"}]` };
+    }
+    return { sep: "/", text: d.classId === PREFAB_INSTANCE ? this.instanceName(d) : this.nameOf(d) };
+  }
+
+  /**
+   * The hierarchy path of a GameObject, a prefab instance or a placeholder: one iterative walk
+   * up through all three (F136). It fails, deterministically, on a cycle, an unresolved step, or
+   * a path of more than MAX_HIERARCHY_DEPTH segments; a cached path counts with its full depth,
+   * so reaching it does not shorten the walk. A failure is counted once and cached: every path
+   * through a failed one fails too. Undefined: failed (the caller shows the fileID).
+   */
+  private path(start: Doc): string | undefined {
+    const memo = this.paths.get(start);
+    if (memo !== undefined) return memo?.text;
     const chain: Doc[] = [];
     const seen = new Set<Doc>();
-    let prefix: string | undefined;
+    let base: PathMemo | undefined;
+    let top: string | undefined;
     let failed = false;
-    for (let cur = go; ;) {
+    for (let cur = start; ;) {
       chain.push(cur);
       seen.add(cur);
       if (chain.length > MAX_HIERARCHY_DEPTH) {
         failed = true;
         break;
       }
-      const step = this.parentOf(cur);
-      if (step.to === "root") break;
-      if (step.to === "placeholder") {
-        prefix = step.label;
-        break;
+      const step = this.up(cur);
+      if ("fail" in step) failed = true;
+      else if ("top" in step) top = step.top;
+      else if ("next" in step) {
+        const known = this.paths.get(step.next);
+        if (seen.has(step.next) || known === null || (known && chain.length + known.depth > MAX_HIERARCHY_DEPTH)) failed = true;
+        else if (known) base = known;
+        else {
+          cur = step.next;
+          continue;
+        }
       }
-      if (step.to === "unresolved" || seen.has(step.doc)) {
-        failed = true;
-        break;
-      }
-      const known = this.paths.get(step.doc);
-      if (this.failedPaths.has(step.doc)) {
-        failed = true;
-        break;
-      }
-      if (known !== undefined) {
-        prefix = known;
-        break;
-      }
-      cur = step.doc;
+      break;
     }
     if (failed) {
       this.fallbacks++;
-      const label = `&${go.fileId}`;
-      this.paths.set(go, label);
-      this.failedPaths.add(go);
-      return label;
+      this.paths.set(start, null);
+      return undefined;
     }
-    let path = prefix;
+    let text = base?.text ?? top;
+    let depth = base?.depth ?? 0;
     for (let i = chain.length - 1; i >= 0; i--) {
-      const name = this.nameOf(chain[i]);
-      path = path === undefined ? name : cutTail(`${path}/${name}`, MAX_VALUE_TEXT);
-      this.paths.set(chain[i], path);
+      const seg = this.segment(chain[i]);
+      text = text === undefined ? seg.text : cutTail(text + seg.sep + seg.text, MAX_VALUE_TEXT);
+      this.paths.set(chain[i], { text, depth: ++depth });
     }
-    return path!;
+    return text;
   }
 
   /** The asset label of a whole file (`before.class` / `after.class`). */

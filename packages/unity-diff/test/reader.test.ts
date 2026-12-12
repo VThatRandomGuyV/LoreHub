@@ -2,7 +2,7 @@
 // gate, aggregate limits, linear scanning, strict keys, headers and escapes, fixed messages.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Budget, DEFAULT_LIMITS, diffBytes, readUnityBytes, ReadError, type UnityDiffResult } from "../src/index.ts";
+import { Budget, DEFAULT_LIMITS, diffBytes, readUnityBytes, ReadError, type Scalar, type UnityDiffResult } from "../src/index.ts";
 
 const HEAD = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
 const text = (s: string) => new TextEncoder().encode(s);
@@ -206,4 +206,55 @@ test("hostile input never throws from diffBytes", () => {
     assert.doesNotThrow(() => outcome(c));
   }
   assert.equal(outcome(text(HEAD)).status, "ok", "directives only: no documents");
+});
+
+// ---- PR #47 review: F133 bounded scalar accumulation, F137 limit enforcement -------------------
+
+const valueOf = (b: Uint8Array, limits: Partial<typeof DEFAULT_LIMITS> = {}) => {
+  const body = readUnityBytes(b, new Budget({ ...DEFAULT_LIMITS, ...limits })).docs[0].body;
+  const v = body.values[body.keys.indexOf("v")];
+  assert.equal(v.k, "s");
+  return (v as Scalar).text;
+};
+
+test("F133: fragmented and escape-heavy multi-line scalars read exactly, up to the length limit and not past it", () => {
+  const max = 20_000;
+  const rows = (n: number, row: string) => Array.from({ length: n }, () => `    ${row}`).join("\n");
+  // Plain and single-quoted: one-character lines fold into "x x x …" (2n − 1 characters).
+  const n = max / 2;
+  assert.equal(valueOf(doc(`  v: x\n${rows(n - 1, "x")}\n`), { maxScalarLength: max - 1 }), Array(n).fill("x").join(" "));
+  assert.equal(valueOf(doc(`  v: 'x\n${rows(n - 1, "x")}'\n`), { maxScalarLength: max - 1 }), Array(n).fill("x").join(" "));
+  assertErrorWith(doc(`  v: x\n${rows(n, "x")}\n`), { maxScalarLength: max - 1 }, /value too long/);
+  assertErrorWith(doc(`  v: 'x\n${rows(n, "x")}'\n`), { maxScalarLength: max - 1 }, /value too long/);
+  // Double-quoted escapes joined by escaped line breaks; blank lines fold to line feeds.
+  const esc = Array.from({ length: 50 }, () => `    ${"\\t".repeat(100)}\\`).join("\n").trimStart();
+  assert.equal(valueOf(doc(`  v: "${esc}\n    \\u4e00"\n`)), "\t".repeat(5000) + "\u4e00");
+  assert.equal(valueOf(doc(`  v: "a\n\n\n    b\\\n\n    c"\n`)), "a\n\nb\nc");
+  assertErrorWith(doc(`  v: "${esc}\n    x"\n`), { maxScalarLength: 5000 }, /value too long/);
+  assert.equal(valueOf(doc(`  v: "${esc}\n    "\n`), { maxScalarLength: 5000 }), "\t".repeat(5000));
+  // Many blank lines in a row: counted before they are added.
+  assertErrorWith(doc(`  v: "a${"\n".repeat(200)}    b"\n`), { maxScalarLength: 100 }, /value too long/);
+});
+
+function assertErrorWith(after: Uint8Array, limits: Partial<typeof DEFAULT_LIMITS>, reason: RegExp): void {
+  const r = diffBytes(OK, after, { limits });
+  assert.equal(r.status, "error", `${reason}: ${r.status} ${r.reason}`);
+  assert.match(r.reason!, reason);
+}
+
+test("F137: repeated keys count toward the flow entry limit", () => {
+  const pairs = (n: number) => `{${Array.from({ length: n }, () => "a: 1").join(", ")}}`;
+  assertError(doc(`  v: ${pairs(1025)}\n`), /too many entries in a flow collection/);
+  assert.equal(outcome(doc(`  v: ${pairs(1024)}\n`)).status, "partial", "1,024 entries are read (a repeated key is partial)");
+});
+
+test("F137: physical lines inside multi-line quoted values are bounded, blank and closing lines included", () => {
+  const limits = { maxLineLength: 100 };
+  for (const q of ["'", '"']) {
+    assertErrorWith(doc(`  v: ${q}a\n${" ".repeat(101)}\n    b${q}\n`), limits, /line too long/);
+    assertErrorWith(doc(`  v: ${q}a\n${" ".repeat(150)}b${q}\n`), limits, /line too long/);
+    assertErrorWith(doc(`  v: ${q}a\n    ${"b".repeat(97)}${q}\n`), limits, /line too long/);
+    assertErrorWith(doc(`  v: ${q}a\n    b${q}${" ".repeat(100)}\n`), limits, /line too long/);
+    assert.equal(diffBytes(OK, doc(`  v: ${q}a\n${" ".repeat(100)}\n    ${"b".repeat(95)}${q}\n`), { limits }).status, "ok", `${q}: lines of exactly 100 are read`);
+  }
 });

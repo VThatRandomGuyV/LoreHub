@@ -310,8 +310,13 @@ class Parser {
   /** Continue after a value that ended at `end` on the current physical line: only spaces may follow. */
   private finishLine(end: number): void {
     const src = this.src;
+    // The line a quoted or flow value ends on may be a later physical line than the one it
+    // started on; it is bounded like every line (F137).
+    const lineStart = src.lastIndexOf("\n", end - 1) + 1;
     let i = end;
-    while (i < src.length && src.charCodeAt(i) === SP) i++;
+    const stop = Math.min(src.length, lineStart + this.L.maxLineLength + 1);
+    while (i < stop && src.charCodeAt(i) === SP) i++;
+    if (i - lineStart > this.L.maxLineLength) this.fail("line too long");
     if (i < src.length && src.charCodeAt(i) !== LF && !(src.charCodeAt(i) === CR && src.charCodeAt(i + 1) === LF)) this.fail("unexpected text after a value");
     const nl = src.indexOf("\n", i);
     this.n++;
@@ -508,9 +513,11 @@ class Parser {
     const src = this.src, max = this.L.maxScalarLength;
     let e = this.le;
     while (e > p && src.charCodeAt(e - 1) === SP) e--;
-    let text = src.slice(p, e);
-    if (text.includes(": ") || text.endsWith(":")) this.fail("unsupported syntax (a plain value with a colon)");
-    if (text.length > max) this.fail("value too long");
+    const first = src.slice(p, e);
+    if (first.includes(": ") || first.endsWith(":")) this.fail("unsupported syntax (a plain value with a colon)");
+    if (first.length > max) this.fail("value too long");
+    // Built only for a multi-line value: most are one line and need no builder (no garbage).
+    let text: TextBuilder | undefined;
     this.advance();
     for (;;) {
       let blanks = 0;
@@ -522,13 +529,17 @@ class Parser {
       const s = this.ls + this.ind;
       let f = this.le;
       while (f > s && src.charCodeAt(f - 1) === SP) f--;
-      if (text.length + Math.max(blanks, 1) + (f - s) > max) this.fail("value too long");
       const piece = src.slice(s, f);
       if (piece.includes(": ") || piece.endsWith(":")) this.fail("unsupported syntax (a plain value with a colon)");
-      text += (blanks ? "\n".repeat(blanks) : " ") + piece;
+      if (!text) {
+        text = new TextBuilder(max, () => this.fail("value too long"));
+        text.add(first);
+      }
+      text.breaks(blanks);
+      text.add(piece);
       this.advance();
     }
-    return this.scalar(text, true);
+    return this.scalar(text ? text.done() : first, true);
   }
 
   // ---- Quoted scalars -------------------------------------------------------------------------
@@ -542,13 +553,10 @@ class Parser {
   private scanQuoted(p: number, n: number, stopAt: number): { text: string; end: number } {
     const src = this.src, len = src.length, max = this.L.maxScalarLength, maxLine = this.L.maxLineLength;
     const dq = src.charCodeAt(p) === DQ;
-    let out = "";
+    const out = new TextBuilder(max, () => this.fail("value too long"));
     let i = p + 1;
     let lineStart = this.ls;
-    const append = (s: string): void => {
-      if (out.length + s.length > max) this.fail("value too long");
-      out += s;
-    };
+    const append = (s: string): void => out.add(s);
     // After a line break at `q`: blank lines, then the continuation line's first character.
     const next = (q: number): { at: number; blanks: number } => {
       let blanks = 0;
@@ -556,7 +564,10 @@ class Parser {
         this.n++;
         lineStart = q;
         let k = q;
-        while (k < len && src.charCodeAt(k) === SP) k++;
+        // A physical line inside a quoted value, blank or not, is bounded like any other (F137).
+        const stop = Math.min(len, q + maxLine + 1);
+        while (k < stop && src.charCodeAt(k) === SP) k++;
+        if (k - q > maxLine) this.fail("line too long");
         if (k >= len) this.fail("unterminated quoted value");
         const c = src.charCodeAt(k);
         if (c === TAB) this.fail("tab in indentation");
@@ -586,7 +597,7 @@ class Parser {
         while (k > i && (src.charCodeAt(k - 1) === SP || src.charCodeAt(k - 1) === TAB)) k--;
         append(src.slice(i, k));
         const r = next(c === CR ? j + 2 : j + 1);
-        append(r.blanks ? "\n".repeat(r.blanks) : " ");
+        out.breaks(r.blanks);
         i = r.at;
         continue;
       }
@@ -597,14 +608,14 @@ class Parser {
           i = j + 2;
           continue;
         }
-        return { text: out, end: j + 1 };
+        return { text: out.done(), end: j + 1 };
       }
-      if (c === DQ) return { text: out, end: j + 1 };
+      if (c === DQ) return { text: out.done(), end: j + 1 };
       const e = src.charCodeAt(j + 1);
       if (e === LF || e === CR) {
         // An escaped line break joins the lines without a space; blank lines still count.
         const r = next(e === CR ? j + 3 : j + 2);
-        append("\n".repeat(r.blanks));
+        out.newlines(r.blanks);
         i = r.at;
         continue;
       }
@@ -698,8 +709,9 @@ class Parser {
       this.fp++;
       return this.finish(map);
     }
-    for (;;) {
-      if (map.keys.length >= this.L.maxFlowEntries) this.fail("too many entries in a flow collection");
+    // Every parsed entry counts, a repeated key included (it is read, though not kept; F137).
+    for (let entries = 0; ; entries++) {
+      if (entries >= this.L.maxFlowEntries) this.fail("too many entries in a flow collection");
       this.flowSpace(n);
       const start = this.fp;
       let j = start;
@@ -777,6 +789,60 @@ class Parser {
   }
 }
 
+
+/**
+ * A scalar's decoded text, accumulated in bounded chunks (F133). Appending to one string makes
+ * V8 build a rope: one 32-byte node per piece, so a value written as millions of escapes or
+ * one-character lines held hundreds of MiB for 16 MiB of text. Here at most CHUNK_PIECES pieces
+ * are pending before they are joined into one flat string, and at most CHUNK_PIECES chunks are
+ * kept before they are joined in turn, so the memory is about the text's own size, with a fixed
+ * overhead. `length` is checked against `max` before each piece is kept.
+ */
+class TextBuilder {
+  length = 0;
+  private pieces: string[] = [];
+  private chunks: string[] = [];
+  private readonly max: number;
+  private readonly tooLong: () => never;
+
+  constructor(max: number, tooLong: () => never) {
+    this.max = max;
+    this.tooLong = tooLong;
+  }
+
+  add(s: string): void {
+    if (s.length === 0) return;
+    if (this.length + s.length > this.max) this.tooLong();
+    this.length += s.length;
+    this.pieces.push(s);
+    if (this.pieces.length >= CHUNK_PIECES) this.flush();
+  }
+
+  /** A folded line break: one space, or a newline per blank line. */
+  breaks(blanks: number): void {
+    if (blanks) this.newlines(blanks);
+    else this.add(" ");
+  }
+
+  newlines(n: number): void {
+    if (this.length + n > this.max) this.tooLong(); // before the newlines are made
+    if (n) this.add("\n".repeat(n));
+  }
+
+  private flush(): void {
+    if (!this.pieces.length) return;
+    this.chunks.push(this.pieces.join(""));
+    this.pieces = [];
+    if (this.chunks.length >= CHUNK_PIECES) this.chunks = [this.chunks.join("")];
+  }
+
+  done(): string {
+    this.flush();
+    return this.chunks.length === 1 ? this.chunks[0] : this.chunks.join("");
+  }
+}
+
+const CHUNK_PIECES = 4096;
 
 function exactSeq(seq: Sequence): Sequence {
   (seq as { items: Node[] }).items = seq.items.slice();

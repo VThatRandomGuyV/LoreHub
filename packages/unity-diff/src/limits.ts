@@ -63,6 +63,13 @@ export const MAX_HIERARCHY_DEPTH = 1024;
 export const MAX_VALUE_TEXT = 200;
 /** A mapping key inside a property path or label. */
 export const MAX_KEY_TEXT = 40;
+/**
+ * A change's `field` (a property path, an override's path and target, a list): cut as it is
+ * built and again when the change is kept (F137). Display only: matching uses exact keys.
+ */
+export const MAX_FIELD_TEXT = 300;
+/** One example in a partial reason or warning. */
+export const MAX_EXAMPLE_TEXT = 500;
 /** One summary line. */
 export const MAX_CHANGE_TEXT = 1000;
 /** Members named in one membership or order line. */

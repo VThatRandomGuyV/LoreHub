@@ -75,7 +75,15 @@ It refuses what Unity never writes instead of skipping it.
   decimal type). Any other mapping with a `fileID` key is a malformed reference: compared as
   data, and the result is `partial` (Y-D14).
 - **Repeated keys:** the first value is kept, the key is compared on neither side, and the
-  result is `partial` (Y-D11).
+  result is `partial` (Y-D11). In a flow mapping every entry counts toward the 1,024-entry
+  limit, repeated keys included.
+- **Long and fragmented scalars:** a multi-line scalar's text is gathered in bounded chunks
+  (4,096 pieces joined at a time), never by appending one string fragment to another, and its
+  length is checked before each piece, run of blank lines or escape is added. One-character
+  lines and escape-heavy values cost what their text costs (see "Measurements").
+- **Lines inside quoted values:** every physical line of a multi-line quoted value is held to
+  the line-length limit, blank continuation lines and the closing line (with its trailing
+  spaces) included.
 
 ## Identity and matching
 
@@ -113,6 +121,30 @@ repeated member is compared whole (`partial`).
 and `m_Colors`, keyed by each entry's single key. Lists with the same names anywhere else stay
 ordered and are compared whole.
 
+**Structure checks** (9.5.1): each version's modelled structures are checked by themselves,
+before and whatever the comparison does with them, so added and removed objects are checked
+too, and a malformed structure on one side is reported even when the other side is fine:
+
+| Structure | Checked | Cause (counted per version) |
+|---|---|---|
+| Placeholder | Exactly its three references | Extra or missing fields |
+| Modelled class | The type line matches the class id | Type-line mismatch |
+| `m_Component`, `m_Children` | A list of references (absent: none) | Unrecognized list; repeated member |
+| SceneRoots | `m_Roots` present, a list of references; no other keys | Missing content; unrecognized list or field |
+| PrefabInstance | Body and `m_Modification` keys; the modelled shape; override and set keys | Unrecognized field or structure; repeated key |
+| Material | `m_SavedProperties` present; each keyed list of one-key entries | Missing content; unrecognized list; repeated key |
+
+The comparison still leaves out, on both sides, what is ambiguous on either side (repeated
+fileIDs, override and set keys, Material keys), and compares an unrecognized structure
+generically; it claims nothing about a structure that failed its check. Counts are per version:
+an unknown key present in both versions counts twice, and a repeated key counts the entries that
+share it in the version where it repeats.
+
+**Identical bytes** are read and modelled once, and nothing is paired (there can be no change),
+but that one model's problems and structure checks are reported once, for "both versions": a
+byte-identical file with repeated fileIDs or keys, malformed references or unrecognized
+structures is `partial` with no changes, and `identical` stays true.
+
 **Everything else:** block mappings are compared key by key (recursively); sequences, flow
 values and scalars are compared whole, so a changed array is one line.
 
@@ -137,8 +169,13 @@ Labels are display only, built lazily for the lines that are kept, and cut at 20
 | Placeholder | `placeholder for <source fileID> in <instance>` |
 | Asset object | `<class> <m_Name>` (`Material Red`, `MonoBehaviour LoreHubY1Data Data`) |
 
-A missing parent, a cycle, or a chain deeper than 1,024 levels falls back to `&<fileID>`, with a
-counted warning.
+Paths are built by one iterative walk up through GameObjects (via their Transform's
+`m_Father`), prefab instances (via `m_TransformParent`) and placeholders (to their instance).
+Each GameObject, instance and placeholder is one segment. A missing or unresolved parent, a
+cycle, or a path of more than 1,024 segments falls back to `&<fileID>`, with a counted warning.
+The result does not depend on the order labels are built in: a cached path counts with its full
+depth, and a failed one fails every path through it. An instance whose parent Transform's
+GameObject cannot be resolved also falls back to `&<fileID>`.
 
 ## Representative output
 
@@ -200,7 +237,8 @@ in ascending signed fileID order, then by property in the current version's key 
 
 Hard limits make the file `error` with a fixed reason; nothing is compared from a file that was
 not read completely. Output bounds cut or count what is shown, never what is matched, and the
-result says so.
+result says so. Every displayed field of a change (`target`, `field`, `before`, `after`, `text`)
+is cut when the change is kept, whatever built it; matching uses the exact keys.
 
 | Hard limit (`DEFAULT_LIMITS`) | Value |
 |---|---|
@@ -218,34 +256,42 @@ result says so.
 | Changes kept | 1,000 | The rest counted in `omittedChanges` (`eventsNotStored` in reports), `partial` |
 | Order comparison | 4M cells per list, 4M members per file | "order changed" without names, counted warning |
 | Hierarchy walk | 1,024 levels | Label falls back to `&<fileID>`, counted warning |
-| Text | 200 characters per label or value, 40 per key, 1,000 per line, 10 named members per list line, 3 examples per reason | Cut with "…" (surrogate-safe) |
+| Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe) |
 
 ### Measurements
 
 `scripts/measure/unity-diff.ts` writes each pair to a temporary directory and diffs it in a
-child process started as the report worker is (`--max-old-space-size=1024`). It reports the
+child process with the given heap (`--heap`, default 1024, the report worker's). It reports the
 heap retained by both sides' models, the peak resident set over the baseline, and the time of
 one `diffBytes` call. The contract (research 9.2.2) requires every case to fit in half of the
-worker's heap (512 MiB) and well inside its 10-minute timeout. Measured on 2026-12-12, Windows
-11, Node 22.23.5:
+worker's heap (512 MiB) and well inside its 10-minute timeout, so the table was measured with
+`--heap 512`. Measured on 2026-12-12, Windows 11, Node 22.23.5:
 
 | Case | MiB per side | Status | Retained heap MiB | Peak RSS MiB | ms |
 |---|---|---|---|---|---|
-| Scene, 1,000 objects (4,001 documents) | 1.7 | ok, 12 changes | 10 | 44 | 183 |
-| Scene, 15,000 objects (60,001 documents, near the value limit) | 26.3 | ok, 166 changes | 152 | 299 | 2,091 |
-| Scene, 25,000 objects (over the value limit) | 43.8 | error | — | 248 | 1,997 |
-| 2,097,100 list values per side | 12.0 | ok | 56 | 187 | 772 |
-| 1,048,500 local references per side, rotated | 20.9 | ok | 189 | 363 | 2,418 |
-| `m_Children` of 1,048,500 members, reversed | 20.9 | ok | 147 | 512 | 4,756 |
-| 262,144 documents per side, all changed | 14.5 | partial (1,000 + 261,144) | 226 | 476 | 2,337 |
-| 100,000-Transform parent chain, all moved | 14.8 | partial (1,000 + 99,000) | 136 | 284 | 1,692 |
-| 232,000 overrides in one instance, all changed | 38.1 | partial (1,000 + 231,000) | 205 | 537 | 3,076 |
-| Material with 500,000 floats, all changed | 12.2 | partial (1,000 + 499,000) | 275 | 532 | 2,545 |
-| Four scalars just under 16 MiB per side | 64.0 | ok | 128 | 193 | 346 |
+| Scene, 1,000 objects (4,001 documents) | 1.7 | ok, 12 changes | 10 | 43 | 197 |
+| Scene, 15,000 objects (60,001 documents, near the value limit) | 26.3 | ok, 166 changes | 152 | 300 | 2,387 |
+| Scene, 25,000 objects (over the value limit) | 43.8 | error | — | 268 | 2,108 |
+| 2,097,100 list values per side | 12.0 | ok | 56 | 161 | 738 |
+| 1,048,500 local references per side, rotated | 20.9 | ok | 189 | 377 | 2,524 |
+| `m_Children` of 1,048,500 members, reversed | 20.9 | ok | 147 | 486–493 | 6,414 |
+| 262,144 documents per side, all changed | 14.5 | partial (1,000 + 261,144) | 226 | 455 | 2,806 |
+| 50,000 connected GameObjects and Transforms in one chain, all renamed | 10.7 | partial (1,000 + 49,000) | 111 | 211 | 1,675 |
+| 40,000 nested prefab instances, each under the previous one's placeholder | 34.6 | partial (1,000 + 39,000) | 202 | 391 | 3,555 |
+| 232,000 overrides in one instance, all changed | 38.1 | partial (1,000 + 231,000) | 205 | 504–510 | 4,532 |
+| Material with 500,000 floats, all changed | 12.2 | partial (1,000 + 499,000) | 271 | 493–499 | 3,545 |
+| Plain scalar of 7,990,000 one-character lines | 45.7 | ok | 122 | 230 | 1,896 |
+| Single-quoted scalar of 7,990,000 one-character lines | 45.7 | ok | 122 | 230 | 1,482 |
+| Double-quoted scalar of 15,990,000 `\t` / `\n` escapes | 30.6 | ok | 92 | 185 | 1,776 |
+| Double-quoted scalar of 10,000,000 `\u` escapes | 57.3 | ok | 153 | 280 | 2,206 |
+| Four scalars just under 16 MiB per side | 64.0 | ok | 128 | 194 | 381 |
 
-Every case also completes with `--max-old-space-size=512`. At 384 MiB, the order, override and
-Material cases run out of heap, so their peak heap is between 384 and 512 MiB. The slowest case
-takes under 5 s.
+Ranges are from three runs of the cases closest to the bound. The slowest case takes under
+7 s. Negative controls, the same cases at `--heap 512` on the code before the PR #47 review
+fixes: the four fragmented and escape-heavy scalars ran out of heap (exit 134), and the
+nested-instance case failed ("the comparison failed": the recursive label walk overflowed the
+stack). The previous deep-chain case did not connect its Transforms to GameObjects, so it did
+not exercise the hierarchy walk; it was replaced by the connected chain above.
 
 Two changes were needed to meet the 512 MiB bound, and no limit was lowered:
 
@@ -253,6 +299,10 @@ Two changes were needed to meet the 512 MiB bound, and no limit was lowered:
   one-key mapping cost about 300 bytes.
 - Keys, key lists, short plain scalars and references are shared between all documents of
   both versions. The tables are bounded at 65,536 entries each.
+
+The review fixes keep the Material case at the bound only because the structure check scans
+keys without building a second key-to-value map, and a single-line plain scalar (most values)
+allocates no text builder.
 
 The first measurement, before these changes, needed between 640 and 768 MiB for the override
 case.
@@ -282,8 +332,15 @@ selective compatibility) and `apps/cli/test/lorehub-diff.test.ts` (CLI routing).
 | 10 Variant | Override, added component and added child in step 10 |
 | 11 Order lists | Insertion, move, both, duplicates, over the cap |
 | 12 Bad input | Every 9.2.5 row; duplicate fileIDs; measurements above |
-| 13 Bounds | Over 1,000 changes; cut labels and values; cycle and deep-chain fallbacks |
+| 13 Bounds | Over 1,000 changes; cut labels, values and long property paths; cycle and deep-chain fallbacks; the 1,024-segment bound in either label order; nested instances and placeholders |
 | 14 Integration | Report built, validated, published and projected; both handler configurations; older versions with and without `no_handler` Unity files |
+
+The PR #47 review regressions (F133–F137) are the tests named `F13…` in both files: identical
+inputs with each partial cause, one-sided and added or removed malformed structures, SceneRoots
+without or with a malformed `m_Roots`, repeated `m_Modification` keys, the hierarchy bound,
+fragmented and escape-heavy scalars at their limit, flow entries with repeated keys and long
+lines inside quoted values. All but the scalar test fail on the code before the fixes; the
+scalar defect was memory, shown by the measurements.
 
 Fixtures: Unity 6000.3.19f1 editor saves from the Y1 generator, committed unchanged; see
 [the fixtures README](../packages/unity-diff/test/fixtures/README.md) for provenance and the
@@ -297,8 +354,15 @@ steps. Malformed and adversarial inputs are derived in the tests.
   fields, are not normalized, and a `-0` there is reported as a change.
 - **A two-sided value bound** (`maxNodesTotal`, 4,194,304, twice the per-file bound) was added,
   to bound the combined memory of both versions as the review asked.
-- **Identical bytes are read once** and give `ok` with no changes; a malformed file compared
+- **Identical bytes are read once** and give no changes. Their partial causes are still reported,
+  once, for "both versions" (so such a file is `partial`, not `ok`); a malformed file compared
   with itself is still `error`.
+- **Structure causes are counted per version** (see "Structure checks"), so an unknown key in
+  both versions counts twice, where the comparison previously counted it once.
+- **Missing content** is a cause only for SceneRoots (`m_Roots`) and Material
+  (`m_SavedProperties`), whose modelled content is that one field. A GameObject without
+  `m_Component` or a Transform without `m_Children` has none (minimal hand-written objects
+  omit them).
 - **`Type: {}`** is accepted as the type line of an empty document.
 - **Extra keys** in an override entry or an added record make that instance's modification
   structure unusable (compared generically, `partial`), rather than ignoring the extra key.

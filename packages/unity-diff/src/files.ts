@@ -76,7 +76,7 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOp
   const identical = sameBytes(before, after);
   const budget = new Budget(limits);
   const a = readSide(before, "previous version", budget);
-  // Identical bytes read the same: read once, and report no changes (there are none).
+  // Identical bytes read the same: read once and model once.
   const b = identical ? a : readSide(after, "current version", budget);
   const info = (s: Side, m: SideModel | undefined): SideInfo | null => ("read" in s && m ? { class: m.assetClass(options.path), documents: s.read.docs.length } : null);
   const ma = "read" in a ? new SideModel(a.read) : undefined;
@@ -91,14 +91,17 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOp
       reason: [...new Set(fails.map(f => (identical ? f.reason.replace(/^previous version: /, "") : f.reason)))].join("; "),
     };
   }
-  if (identical) return { status: "ok", identical, before: info(a, ma), after: info(b, mb), changes: [], warnings: [] };
   let comparison;
   try {
+    // Identical bytes are compared as one model (mb === ma): no pairing, so no changes, but the
+    // file's own problems, structure checks and notes are still reported once (F134).
     comparison = compareFiles(ma, mb, options.maxChanges ?? MAX_CHANGES);
   } catch {
     // Not expected: the comparison is bounded and total. A defect must not take the report down.
     return { status: "error", identical, before: info(a, ma), after: info(b, mb), changes: [], warnings: [], reason: "the comparison failed" };
   }
+  // Byte-identical inputs never report a change (9.4.2).
+  if (identical && comparison.changes.length) return { status: "error", identical, before: info(a, ma), after: info(b, mb), changes: [], warnings: [], reason: "the comparison failed" };
   const { partialReasons, warnings, changes, omitted } = comparison;
   return {
     status: partialReasons.length ? "partial" : "ok",

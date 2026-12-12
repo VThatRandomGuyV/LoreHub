@@ -27,7 +27,7 @@ const HEAD = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
 const unity = (...docs: string[]) => text(HEAD + docs.join(""));
 const GUID = "704f4cb2e17c4a34bbcefcfaffe6172d";
 const go = (id: string, name: string, components: string[]) =>
-  `--- !u!1 &${id}\nGameObject:\n  m_Component:\n${components.map(c => `  - component: {fileID: ${c}}\n`).join("")}  m_Name: ${name}\n`;
+  `--- !u!1 &${id}\nGameObject:\n  m_Component:${components.length ? "\n" + components.map(c => `  - component: {fileID: ${c}}\n`).join("") : " []\n"}  m_Name: ${name}\n`;
 const tr = (id: string, goId: string, father: string, children: string[] = []) =>
   `--- !u!4 &${id}\nTransform:\n  m_GameObject: {fileID: ${goId}}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n  m_Children:${children.length ? "\n" + children.map(c => `  - {fileID: ${c}}\n`).join("") : " []\n"}  m_Father: {fileID: ${father}}\n`;
 
@@ -290,7 +290,7 @@ test("criterion 5: a repeated override key leaves all its entries out on both si
   const r = diffBytes(fx("07-instance-edits", "Main.unity"), twice);
   assert.equal(r.status, "partial");
   assert.deepEqual(r.changes, [], "neither the kept nor the repeated entry is claimed");
-  assert.match(r.partialReasons!.join(), /3 entries of overrides, sets or Material property lists share a key and were left out on both sides \(for example &586358337: m_Modifications\)/);
+  assert.match(r.partialReasons!.join(), /2 entries of overrides, sets or Material property lists share a key with another entry of the same list; entries with such keys were left out on both sides \(for example &586358337: m_Modification.m_Modifications\)/);
 });
 
 test("criterion 5: override keys built from texts with |, /, spaces or . do not collide", () => {
@@ -356,7 +356,8 @@ test("criterion 8: an unknown key in PrefabInstance or m_Modification is compare
     "Box: m_Modification.m_Mystery (not stored) → 2",
     "Box: m_Extra 1 → 2",
   ].map(l => l.replace(/^Crate:/, "Box:")));
-  assert.match(r.partialReasons!.join(), /2 unrecognized fields in modelled structures were compared as ordinary data/);
+  // Counted per version: m_Extra in each, m_Mystery in the current one.
+  assert.match(r.partialReasons!.join(), /3 unrecognized fields in modelled structures were compared as ordinary data \(for example Crate: m_Extra; Box: m_Extra; Box: m_Modification.m_Mystery\)/);
 });
 
 test("criterion 8: a missing required key or an override without propertyPath leaves that instance's overrides and sets out", () => {
@@ -489,4 +490,162 @@ test("the handler returns the shared engine-handler contract", () => {
   for (const [path, accepted] of [["a.unity", true], ["b/c.PREFAB", true], ["d.asset", true], ["e.mat", true], ["a.uasset", false], ["a.unity.meta", false], ["a.controller", false], ["a.anim", false]] as const) {
     assert.equal(unityHandler.accepts(path), accepted, path);
   }
+});
+
+// ---- PR #47 review: F134 identical inputs, F135 structure checks, F136 hierarchy, F137 fields --
+
+const roots = (body: string) => `--- !u!1660057539 &9223372036854775807\nSceneRoots:\n  m_ObjectHideFlags: 0\n${body}`;
+const same = (b: Uint8Array) => diffBytes(b, Uint8Array.from(b));
+
+test("F134: identical bytes keep their partial diagnostics, once, with no changes", () => {
+  const cases: [string, Uint8Array, RegExp][] = [
+    ["duplicate fileID", unity(go("1", "A", []), go("1", "B", [])), /^both versions: 1 fileID is used by more than one document/],
+    ["repeated key", unity("--- !u!114 &1\nMonoBehaviour:\n  a: 1\n  a: 2\n"), /^both versions: 1 mapping has a repeated key/],
+    ["malformed reference", unity("--- !u!114 &1\nMonoBehaviour:\n  r: {fileID: 1, extra: 2}\n"), /^both versions: 1 mapping has a fileID key but is not an exact reference/],
+    ["unusable prefab modification", inst(MOD.replace("    m_TransformParent: {fileID: 0}\n", "") + SETS + SRC), /1 prefab instance has an unrecognized prefab modification structure/],
+    ["malformed ordered list", unity(roots("  m_Roots: 3\n")), /1 list has an unrecognized structure/],
+    ["missing m_Roots", unity(roots("")), /1 modelled object lacks its whole content/],
+    ["repeated override key", inst(MOD + MOD.split("    m_Modifications:\n")[1] + SETS + SRC), /2 entries of overrides, sets or Material property lists share a key/],
+    ["unknown field", inst(MOD + SETS + SRC + "  m_Extra: 1\n"), /1 unrecognized field in modelled structures was compared as ordinary data/],
+  ];
+  for (const [name, bytes, reason] of cases) {
+    const r = same(bytes);
+    assert.deepEqual([r.status, r.identical, r.changes], ["partial", true, []], name);
+    assert.equal(r.partialReasons!.length, 1, `${name}: reported once, not per side: ${r.partialReasons}`);
+    assert.match(r.partialReasons![0], reason, name);
+  }
+  // A clean file stays ok, and is read once: a value budget too small for two copies is enough.
+  const values = unity(`--- !u!114 &1\nMonoBehaviour:\n  list:\n${"  - 0\n".repeat(800)}`);
+  const r = diffBytes(values, Uint8Array.from(values), { limits: { maxNodes: 1000, maxNodesTotal: 1500 } });
+  assert.deepEqual([r.status, r.identical, r.changes, r.warnings], ["ok", true, [], []]);
+  assert.equal(r.coverage!.documents.matched, 1);
+});
+
+test("F135: SceneRoots m_Roots missing or malformed is partial on either side, whatever is compared", () => {
+  const list = "  m_Roots:\n  - {fileID: 1}\n";
+  for (const [name, before, after, reason] of [
+    ["missing after", list, "", /1 modelled object lacks its whole content \(SceneRoots m_Roots or Material m_SavedProperties\)/],
+    ["missing before", "", list, /1 modelled object lacks its whole content/],
+    ["missing on both", "", "", /2 modelled objects lack their whole content|2 modelled objects lack its whole content/],
+    ["scalar after", list, "  m_Roots: 3\n", /1 list has an unrecognized structure/],
+    ["mapping before", "  m_Roots: {a: 1}\n", list, /1 list has an unrecognized structure/],
+  ] as const) {
+    const r = diffBytes(unity(roots(before), go("1", "A", [])), unity(roots(after), go("1", "B", [])));
+    assert.equal(r.status, "partial", name);
+    assert.match(r.partialReasons!.join(), reason, name);
+  }
+});
+
+test("F135: a malformed ordered list on one side only is partial; a repeated m_Modification key is not compared", () => {
+  const ok = go("1", "A", ["2"]) + tr("2", "1", "0");
+  const bad = "--- !u!1 &1\nGameObject:\n  m_Component: 7\n  m_Name: A\n" + tr("2", "1", "0");
+  for (const [b, a] of [[ok, bad], [bad, ok]]) {
+    const r = diffBytes(unity(b), unity(a));
+    assert.equal(r.status, "partial");
+    assert.match(r.partialReasons!.join(), /1 list has an unrecognized structure/);
+  }
+  const children = (c: string) => unity(go("1", "A", ["2"]), tr("2", "1", "0").replace("  m_Children: []\n", c));
+  assert.match(diffBytes(children("  m_Children: []\n"), children("  m_Children: [{a: 1}]\n")).partialReasons!.join(), /1 list has an unrecognized structure/);
+  // Two m_Modification keys: a repeated key (not compared), and the instance's overrides are not claimed.
+  const twice = inst(MOD + MOD.replace("value: Crate", "value: Box") + SETS + SRC);
+  const r = diffBytes(inst(MOD + SETS + SRC), twice);
+  assert.equal(r.status, "partial");
+  assert.ok(!lines(r).some(l => /override/.test(l)), `no override claimed: ${lines(r)}`);
+  assert.match(r.partialReasons!.join(), /current version: 1 mapping has a repeated key/);
+  assert.match(r.partialReasons!.join(), /1 prefab instance has an unrecognized prefab modification structure/);
+});
+
+test("F135: added and removed objects with malformed structures are partial", () => {
+  const base = go("1", "A", []);
+  const brokenInstance = `--- !u!1001 &5\nPrefabInstance:\n  m_ObjectHideFlags: 0\n${MOD.replace("      propertyPath: m_Name\n", "")}${SETS}${SRC}`;
+  const brokenGo = "--- !u!1 &3\nGameObject:\n  m_Component: {a: 1}\n  m_Name: B\n";
+  const dupOverride = `--- !u!1001 &5\nPrefabInstance:\n  m_ObjectHideFlags: 0\n${MOD + MOD.split("    m_Modifications:\n")[1]}${SETS}${SRC}`;
+  const brokenMat = "--- !u!21 &7\nMaterial:\n  m_Name: M\n  m_SavedProperties:\n    m_Floats:\n    - a: 1\n    - a: 2\n";
+  for (const [name, extra, reason] of [
+    ["instance", brokenInstance, /1 prefab instance has an unrecognized prefab modification structure/],
+    ["GameObject", brokenGo, /1 list has an unrecognized structure/],
+    ["repeated override", dupOverride, /2 entries of overrides, sets or Material property lists share a key/],
+    ["Material", brokenMat, /2 entries of overrides, sets or Material property lists share a key/],
+  ] as const) {
+    const added = diffBytes(unity(base), unity(base, extra));
+    assert.deepEqual([added.status, added.changes.map(c => c.op)], ["partial", ["added"]], `added ${name}`);
+    assert.match(added.partialReasons!.join(), reason, `added ${name}`);
+    const removed = diffBytes(unity(base, extra), unity(base));
+    assert.deepEqual([removed.status, removed.changes.map(c => c.op)], ["partial", ["removed"]], `removed ${name}`);
+    assert.match(removed.partialReasons!.join(), reason, `removed ${name}`);
+  }
+});
+
+/** A connected chain: GameObject i's Transform is the child of GameObject i−1's. `id(i)` gives GameObject i's fileID (its Transform's is one more). */
+function chain(depth: number, id: (i: number) => number, name: (i: number) => string): Uint8Array {
+  const docs: string[] = [];
+  for (let i = 0; i < depth; i++) {
+    const g = id(i), t = g + 1;
+    docs.push(go(String(g), name(i), [String(t)]), tr(String(t), String(g), i ? String(id(i - 1) + 1) : "0", i + 1 < depth ? [String(id(i + 1) + 1)] : []));
+  }
+  return unity(...docs);
+}
+
+test("F136: the 1,024-segment bound is exact and independent of which label is computed first", () => {
+  const depth = 1025; // GameObject 1023 has a 1,024-segment path; GameObject 1024 one too many.
+  for (const [order, id] of [["root first", (i: number) => 2 * i + 2], ["leaf first", (i: number) => 2 * (depth - i) + 2]] as const) {
+    const edit = (v: string) => chain(depth, id, i => (i >= depth - 2 ? `${v}${i}` : `N${i}`));
+    const r = diffBytes(edit("A"), edit("B"));
+    const byId = new Map(r.changes.map(c => [c.target, c.text]));
+    const deepest = r.changes.find(c => c.target === `&${id(depth - 1)}`);
+    assert.ok(deepest, `${order}: the 1,025th level falls back: ${[...byId.keys()].map(k => k.slice(0, 40))}`);
+    const within = r.changes.find(c => c !== deepest)!;
+    assert.match(within.target, /^…\/.*\/N1021\/N1022\/B1023$/, `${order}: the 1,024th level keeps its path (cut at the front)`);
+    assert.match(r.warnings.join(), /^1 label fell back to fileIDs/, order);
+  }
+});
+
+test("F136: a cached path counts with its depth; cycles, nested instances and placeholders are bounded", () => {
+  // The 600th level is labelled first (lower fileID), then the 1,200th reaches its cached path.
+  const depth = 1200;
+  const edit = (v: string) => chain(depth, i => 2 * i + 2, i => (i === 599 || i === depth - 1 ? `${v}${i}` : `N${i}`));
+  const r = diffBytes(edit("A"), edit("B"));
+  assert.deepEqual(r.changes.map(c => c.target.startsWith("&")), [false, true], "the deeper label is not built on the cached one");
+  // A cycle through two GameObjects.
+  const cycle = (n: string) => unity(go("1", "A", ["2"]), tr("2", "1", "4"), go("3", n, ["4"]), tr("4", "3", "2"));
+  assert.deepEqual(lines(diffBytes(cycle("B"), cycle("C"))), ["&3: m_Name B → C"]);
+  // Nested prefab instances: each instance's parent is the stripped Transform placeholder of the one above.
+  const nested = (n: number, x: string) => {
+    const docs: string[] = [];
+    for (let d = 0; d < n; d++) {
+      const instId = 100 + 2 * d, ph = instId + 1;
+      const parent = d ? `{fileID: ${instId - 1}}` : "{fileID: 0}";
+      docs.push(`--- !u!1001 &${instId}\nPrefabInstance:\n  m_ObjectHideFlags: 0\n  m_Modification:\n    serializedVersion: 3\n    m_TransformParent: ${parent}\n    m_Modifications:\n    - target: {fileID: 7, guid: ${GUID}, type: 3}\n      propertyPath: m_Name\n      value: I${d}\n      objectReference: {fileID: 0}\n    - target: {fileID: 8, guid: ${GUID}, type: 3}\n      propertyPath: m_LocalPosition.x\n      value: ${d === n - 1 ? x : "0"}\n      objectReference: {fileID: 0}\n${SETS}${SRC}`);
+      docs.push(`--- !u!4 &${ph} stripped\nTransform:\n  m_CorrespondingSourceObject: {fileID: 8, guid: ${GUID}, type: 3}\n  m_PrefabInstance: {fileID: ${instId}}\n  m_PrefabAsset: {fileID: 0}\n`);
+    }
+    return unity(...docs);
+  };
+  assert.deepEqual(lines(diffBytes(nested(3, "1"), nested(3, "2"))).map(l => l.split(": ")[0]), ["I0[8]/I1[8]/I2"]);
+  const placeholder = (v: string) => unity(...[str(nested(2, "0")).slice(HEAD.length), `--- !u!1 &500 stripped\nGameObject:\n  m_CorrespondingSourceObject: {fileID: 9, guid: ${GUID}, type: 3}\n  m_PrefabInstance: {fileID: 102}\n  m_PrefabAsset: {fileID: 0}\n--- !u!114 &501\nMonoBehaviour:\n  m_GameObject: {fileID: 500}\n  v: ${v}\n`]);
+  assert.deepEqual(lines(diffBytes(placeholder("1"), placeholder("2"))).map(l => l.split(": v")[0]), ["I0[8]/I1[9]/MonoBehaviour"], "a component of a stripped GameObject: through the placeholder to the instance above");
+  // 600 nested instances alternate with 599 placeholders: 1,199 segments, over the bound.
+  const deep = diffBytes(nested(600, "1"), nested(600, "2"));
+  assert.deepEqual(deep.changes.map(c => c.target), [`&${100 + 2 * 599}`]);
+  assert.match(deep.warnings.join(), /label fell back to fileIDs/);
+  // 500 instances: 999 segments, within it (the label is cut at the front).
+  assert.ok(!diffBytes(nested(500, "1"), nested(500, "2")).changes[0].target.startsWith("&"));
+});
+
+test("F137: a long nested property path and every structured field are bounded for display", () => {
+  const key = "k".repeat(1000);
+  let body = "", indent = "  ";
+  for (let i = 0; i < 20; i++, indent += "  ") body += `${indent}${key}${i}:\n`;
+  const deep = (v: string) => unity(`--- !u!114 &1\nMonoBehaviour:\n${body}${indent}leaf: ${v.repeat(1000)}\n`);
+  const c = diffBytes(deep("a"), deep("b")).changes[0];
+  assert.ok(c.field!.length <= 301 && c.target.length <= 201 && c.before!.length <= 201 && c.after!.length <= 201 && c.text.length <= 1001, JSON.stringify([c.field!.length, c.target.length, c.text.length]));
+  // Two paths that differ only past the cut are still two changes: the identity is the exact key.
+  const two = (v: string) => unity(`--- !u!114 &1\nMonoBehaviour:\n${body}${indent}${"x".repeat(900)}a: ${v}\n${indent}${"x".repeat(900)}b: ${v}\n`);
+  assert.equal(diffBytes(two("1"), two("2")).changes.length, 2);
+  // An override with a long propertyPath, and a Material property with a long name.
+  const longPath = inst(MOD.replace("propertyPath: m_Name", `propertyPath: ${"p".repeat(5000)}`) + SETS + SRC);
+  const o = diffBytes(longPath, inst(MOD.replace("propertyPath: m_Name", `propertyPath: ${"p".repeat(5000)}`).replace("value: Crate", "value: Box") + SETS + SRC)).changes[0];
+  assert.ok(o.field!.length <= 301 && o.text.length <= 1001, String(o.field!.length));
+  const mat = (v: string) => unity(`--- !u!21 &7\nMaterial:\n  m_Name: M\n  m_SavedProperties:\n    m_Floats:\n    - ${"f".repeat(1000)}: ${v}\n`);
+  const m = diffBytes(mat("1"), mat("2")).changes[0];
+  assert.ok(m.field!.length <= 301, String(m.field!.length));
 });

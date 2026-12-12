@@ -150,12 +150,44 @@ const manyDocuments = (n: number, v: number) => {
   return parts.join("");
 };
 
-/** A chain of `n` Transforms, each the parent of the next, every one moved. */
-const chain = (n: number, x: number) => {
+/**
+ * A chain of `n` connected GameObjects and Transforms, each the parent of the next (F136). The
+ * deepest objects have the smallest fileIDs, so the 1,000 kept changes are the deepest ones and
+ * every one of their labels walks up to the 1,024-level cap. Every GameObject is renamed.
+ */
+const chain = (n: number, edit: boolean) => {
   const parts = [HEAD];
-  for (let i = 1; i <= n; i++) {
-    parts.push(`--- !u!4 &${i}\nTransform:\n  m_GameObject: {fileID: 0}\n  m_LocalPosition: {x: ${x}, y: 0, z: 0}\n  m_Children:${i < n ? `\n  - {fileID: ${i + 1}}` : " []"}\n  m_Father: {fileID: ${i - 1}}\n`);
+  const go = (d: number) => 1_000_000 + 2 * (n - d), tr = (d: number) => go(d) + 1;
+  for (let d = n - 1; d >= 0; d--) {
+    parts.push(`--- !u!1 &${go(d)}\nGameObject:\n  m_Component:\n  - component: {fileID: ${tr(d)}}\n  m_Name: ${edit ? "M" : "N"}${d}\n`);
+    parts.push(`--- !u!4 &${tr(d)}\nTransform:\n  m_GameObject: {fileID: ${go(d)}}\n  m_Children:${d < n - 1 ? `\n  - {fileID: ${tr(d + 1)}}` : " []"}\n  m_Father: {fileID: ${d > 0 ? tr(d - 1) : 0}}\n`);
   }
+  return parts.join("");
+};
+
+/**
+ * `n` prefab instances, each parented under a stripped Transform placeholder of the one before
+ * (F136): instance labels nest through placeholders `n` deep. The deepest have the smallest
+ * fileIDs. Every instance's position override changes.
+ */
+const nestedInstances = (n: number, x: number) => {
+  const parts = [HEAD];
+  const G = "0123456789abcdef0123456789abcdef";
+  const inst = (d: number) => 1_000_000 + 2 * (n - d), ph = (d: number) => inst(d) + 1;
+  for (let d = n - 1; d >= 0; d--) {
+    parts.push(`--- !u!1001 &${inst(d)}\nPrefabInstance:\n  m_ObjectHideFlags: 0\n  serializedVersion: 2\n  m_Modification:\n    serializedVersion: 3\n    m_TransformParent: {fileID: ${d > 0 ? ph(d - 1) : 0}}\n    m_Modifications:\n    - target: {fileID: 100, guid: ${G}, type: 3}\n      propertyPath: m_Name\n      value: I${d}\n      objectReference: {fileID: 0}\n    - target: {fileID: 400, guid: ${G}, type: 3}\n      propertyPath: m_LocalPosition.x\n      value: ${x}\n      objectReference: {fileID: 0}\n    m_RemovedComponents: []\n    m_RemovedGameObjects: []\n    m_AddedGameObjects: []\n    m_AddedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: ${G}, type: 3}\n`);
+    parts.push(`--- !u!4 &${ph(d)} stripped\nTransform:\n  m_CorrespondingSourceObject: {fileID: 400, guid: ${G}, type: 3}\n  m_PrefabInstance: {fileID: ${inst(d)}}\n  m_PrefabAsset: {fileID: 0}\n`);
+  }
+  return parts.join("");
+};
+
+/** One MonoBehaviour field holding one scalar written as `lines` source lines (F133). */
+const fragmented = (style: "plain" | "single" | "escapes" | "unicode", lines: number, c: string) => {
+  const parts = [`${HEAD}--- !u!114 &1\nMonoBehaviour:\n  m_Name: Fragments\n`];
+  if (style === "plain") parts.push(`  v: ${c}\n`, `    ${c}\n`.repeat(lines - 1));
+  if (style === "single") parts.push(`  v: '${c}\n`, `    ${c}\n`.repeat(lines - 1), `    ${c}'\n`);
+  // Double-quoted: 1,000 escapes per line, lines joined by an escaped line break (no space).
+  if (style === "escapes" || style === "unicode") parts.push(`  v: "${c.repeat(1000)}\\\n`, `    ${c.repeat(1000)}\\\n`.repeat(lines - 1), `    "\n`);
   return parts.join("");
 };
 
@@ -191,9 +223,14 @@ const CASES: Case[] = [
   { name: "refs-limit", what: "adversarial: 1,048,500 local references per side (two values each), rotated by one", path: "Refs.asset", before: () => refList(1_048_500, 0), after: () => refList(1_048_500, 1) },
   { name: "order-limit", what: "adversarial: one m_Children list of 1,048,500 members per side, reversed (the longest list the value limit allows)", path: "Order.prefab", before: () => children(1_048_500, false), after: () => children(1_048_500, true) },
   { name: "documents-limit", what: "adversarial: 262,144 documents per side (the document limit), every one changed", path: "Docs.asset", before: () => manyDocuments(DEFAULT_LIMITS.maxDocuments, 0), after: () => manyDocuments(DEFAULT_LIMITS.maxDocuments, 1) },
-  { name: "deep-chain", what: "adversarial: a 100,000-Transform parent chain, every one moved (hierarchy walks at their cap)", path: "Chain.prefab", before: () => chain(100_000, 0), after: () => chain(100_000, 1) },
+  { name: "deep-chain", what: "adversarial: 50,000 connected GameObjects and Transforms in one parent chain, every one renamed (hierarchy walks at their cap)", path: "Chain.prefab", before: () => chain(50_000, false), after: () => chain(50_000, true) },
+  { name: "nested-instances", what: "adversarial: 40,000 prefab instances, each under a placeholder of the one before, every override changed", path: "Nested.unity", before: () => nestedInstances(40_000, 0), after: () => nestedInstances(40_000, 1) },
   { name: "overrides", what: "adversarial: 232,000 property overrides (nine values each) in one instance, every value changed", path: "Overrides.unity", before: () => overrides(232_000, 0), after: () => overrides(232_000, 1) },
   { name: "material", what: "adversarial: a Material with 500,000 floats, every value changed", path: "Big.mat", before: () => material(500_000, 0), after: () => material(500_000, 1) },
+  { name: "plain-fragments", what: "adversarial (F133): a plain scalar of 7,990,000 one-character lines per side (about 16M characters)", path: "Frag.asset", before: () => fragmented("plain", 7_990_000, "a"), after: () => fragmented("plain", 7_990_000, "b") },
+  { name: "single-fragments", what: "adversarial (F133): a single-quoted scalar of 7,990,000 one-character lines per side", path: "Frag.asset", before: () => fragmented("single", 7_990_000, "a"), after: () => fragmented("single", 7_990_000, "b") },
+  { name: "escapes", what: "adversarial (F133): a double-quoted scalar of 15,990,000 \\t / \\n escapes per side, 1,000 per line", path: "Esc.asset", before: () => fragmented("escapes", 15_990, "\\t"), after: () => fragmented("escapes", 15_990, "\\n") },
+  { name: "unicode-escapes", what: "adversarial (F133): a double-quoted scalar of 10,000,000 \\u escapes (CJK characters, three UTF-8 bytes each) per side", path: "Esc.asset", before: () => fragmented("unicode", 10_000, "\\u4e00"), after: () => fragmented("unicode", 10_000, "\\u4e01") },
   { name: "long-scalars", what: "adversarial: four scalars just under 16 MiB per side (about 64 MiB per file), all changed", path: "Long.asset", before: () => longScalars("a"), after: () => longScalars("b") },
 ];
 
