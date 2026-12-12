@@ -38,8 +38,11 @@ Statuses:
 - `unsupported`: a binary file or a Godot 3 file.
 - `error`: malformed text, with the side and line. It never throws.
 
-Nesting deeper than 64 levels is an error. At most 1000 changes are kept per file, and the
-rest are counted in `omittedChanges` (the result is then `partial`).
+Nesting deeper than 64 levels is an error. At most 1000 changes are kept per file. The limit
+applies while changes are collected, so no more than 1000 are ever held. The rest are only
+counted, in `omittedChanges`, and the result is then `partial`. The kept changes are the first
+1000 in the usual order. A report shows the count as `eventsNotStored`
+([report-api.md](report-api.md#engine-handlers-shared-result-contract)).
 
 ## Identity and matching
 
@@ -64,6 +67,12 @@ For scene-owned nodes:
 3. **Neither side has ids** (before 4.6): matched by path. A rename or move is removed plus
    added.
 
+**The root node** is the exception to rule 3. A scene has exactly one root, so the root on one
+side is always matched with the root on the other, by position alone, when neither has an id
+(and for an instanced or inherited root, which is matched by path). A renamed root therefore
+reads as `renamed`, even in a scene saved before 4.6. With ids on both sides, rule 1 still
+applies: two roots with different ids are removed plus added.
+
 "Path" means the same name under the matched parent. Renaming or moving an id-matched
 ancestor therefore does not make its descendants removed and added.
 
@@ -79,10 +88,14 @@ renames, and would mark ordinary scenes partial. They are matched by path instea
 **Fail closed.** These are left out, and the result is `partial`:
 
 - nodes that share a path;
-- scene-owned nodes that share a `unique_id` or have a malformed one;
+- scene-owned nodes that share a `unique_id` or have a malformed one. This is checked over
+  all scene-owned nodes, separately from the path check, so a node left out for its path
+  still counts when looking for a repeated id;
 - external resources that share an id or a uid;
 - sub-resources that share an id;
-- connections that repeat the same signal, target and method.
+- connections that share a signal, source, target and method with another connection. If
+  such a key repeats on either side, every connection with that key is left out on both
+  sides, so none of them is claimed added or removed.
 
 A left-out node could be any unmatched node of its kind on the other side. So those
 unmatched nodes are not claimed added or removed, and paths naming them compare as text.
@@ -95,13 +108,26 @@ change is reported.
 **Sub-resources**, in order:
 
 1. Through their single reference from the same matched owner, property and position in the
-   value.
+   value. Every value in the file is searched for references, including node attributes
+   (such as `instance=`) and connection attributes (such as `binds`). A sub-resource
+   referenced more than once is not matched this way. References from connections or from
+   left-out entries have no reliable owner. They count towards this "more than once", but
+   are never used for a match. Neither is a position under a dictionary key that is itself
+   a reference.
 2. By equal local id and type.
 3. Otherwise removed and added.
 
 **References** (`ExtResource(...)`, `SubResource(...)`) compare by the resource they resolve
 to, never by local id. They are not expanded, so shared or cyclic resources are compared as
-references. A reference to an undeclared resource makes the result partial.
+references. A reference to an undeclared resource makes the result partial. This includes
+references in connection attributes.
+
+**Dictionary keys** are compared by their full value, never by the shortened text shown in a
+change. Keys that are references compare by the resource they resolve to, so renumbering is
+no change. If a key refers to a resource that cannot be resolved, the dictionary is compared
+as different, and the result is partial ("N dictionary keys refer to resources that could
+not be resolved; their dictionaries were compared as different"). A dictionary with a
+repeated key is compared entry by entry, in order.
 
 ## Changes
 
@@ -174,6 +200,9 @@ Not verified:
 - A renamed or moved instance root (and its overrides) reads as removed plus added.
 - A changed value is reported whole. Arrays and dictionaries are not diffed element by
   element, and long values are cut at 200 characters.
-- Dictionary keys that are resource references compare by local id.
+- A dictionary key that refers to an unresolvable resource makes its whole dictionary read
+  as changed (and the result partial), even if nothing else in it changed.
+- A sub-resource referenced only from a connection, or from a left-out entry, can only be
+  matched by its local id and type.
 - The handler accepts `.tscn` and `.tres` only. Binary `.scn` / `.res` stay without a
   handler, so a report shows them as `unsupported` / `no_handler`, as before.

@@ -149,9 +149,13 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
     and malformed (F107);
   - an `unsupported` or `error` output has no changes.
 
+  - an optional `omittedChanges` counts changes found beyond those kept; it
+    must be a whole number of zero or more.
+
   Their change objects are engine-specific and never sent: `events` and
-  `graphIds` stay empty, `eventsNotStored` is 0, and `eventsShown` counts the
-  change lines of the summary that were sent (`min(summary.length, eventCount)`).
+  `graphIds` stay empty, `eventsNotStored` is `omittedChanges` (0 when absent),
+  and `eventsShown` counts the change lines of the summary that were sent
+  (`min(summary.length, eventCount)`).
   The page shows the summary lines as the change list.
 - A result that breaks these rules is malformed output (see above): the file
   becomes `error` / `malformed_output`, and the generator refuses to publish it.

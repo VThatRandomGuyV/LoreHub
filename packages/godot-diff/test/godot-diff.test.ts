@@ -148,13 +148,82 @@ test("binary scenes and Godot 3 text are unsupported; malformed text is an error
   assert.equal(diffBytes(text("hello"), text("world")).status, "error");
 });
 
-test("changes beyond the limit are counted, not kept, and the result is partial", () => {
-  const nodes = (n: number) => Array.from({ length: n }, (_, i) => `[node name="N${i}" type="Node" parent="." unique_id=${i + 2}]\n`).join("\n");
+test("changes beyond the limit are counted while collected, never kept; the kept ones are the first, in order (F124)", () => {
+  const nodes = (n: number) => Array.from({ length: n }, (_, i) => `[node name="N${i}" type="Node" parent="." unique_id=${i + 2}]\nvalue = ${i}\n`).join("\n");
   const head = "[gd_scene format=3]\n\n[node name=\"Root\" type=\"Node\" unique_id=1]\n\n";
-  const r = diffBytes(text(head), text(head + nodes(MAX_CHANGES + 5)));
+  const added = diffBytes(text(head), text(head + nodes(MAX_CHANGES + 5)));
+  assert.equal(added.status, "partial");
+  assert.equal(added.changes.length, MAX_CHANGES);
+  assert.equal(added.omittedChanges, 5);
+  assert.deepEqual([added.changes[0].text, added.changes.at(-1)!.text], ["node N0: added (Node)", `node N${MAX_CHANGES - 1}: added (Node)`]);
+  assert.ok(added.partialReasons!.includes(`5 more changes were found than are kept (limit ${MAX_CHANGES})`));
+  // Property changes past the limit (counted without being rendered), with a small limit.
+  const changed = diffBytes(text(head + nodes(10)), text(head + nodes(10).replace(/value = (\d+)/g, "value = 1$1")), 3);
+  assert.deepEqual([changed.changes.map(c => c.text), changed.omittedChanges, changed.status], [
+    ["node N0: value 0 → 10", "node N1: value 1 → 11", "node N2: value 2 → 12"], 7, "partial",
+  ]);
+});
+
+// Review F121–F123 ----------------------------------------------------------------------------
+
+const resource = (body: string, subs = "", exts = "") => text(`[gd_resource type="Resource" format=3]\n\n${exts}${subs}[resource]\n${body}\n`);
+
+test("F121: dictionary keys are compared losslessly, also past any display length", () => {
+  const long = "k".repeat(5000);
+  const r = diffBytes(resource(`d = {"${long}x": 1}`), resource(`d = {"${long}y": 1}`));
+  assert.equal(r.changes.length, 1, "keys that differ after 5000 equal characters are different keys");
+  assert.equal(r.changes[0].field, "d");
+});
+
+test("F121: resource keys compare by the resource they resolve to; an unresolved key is never equal and is partial", () => {
+  const ext = (id: string) => `[ext_resource type="Texture2D" uid="uid://tex" path="res://t.png" id="${id}"]\n\n`;
+  const same = diffBytes(resource(`d = {ExtResource("1_a"): 1}`, "", ext("1_a")), resource(`d = {ExtResource("9_z"): 1}`, "", ext("9_z")));
+  assert.deepEqual([same.status, same.changes], ["ok", []], "a renumbered key resource is the same key");
+  // No ext declared; the bytes differ only by a trailing line break.
+  const dangling = diffBytes(resource(`d = {ExtResource("1_a"): 1}`), resource(`d = {ExtResource("1_a"): 1}\n`));
+  assert.equal(dangling.status, "partial");
+  assert.ok(dangling.partialReasons!.some(p => /dictionary keys refer to resources that could not be resolved/.test(p)));
+  assert.equal(dangling.changes.length, 1, "compared as different rather than claimed equal");
+});
+
+test("F121: sub-resources in dictionary values under keys with a long common prefix are matched by their exact position", () => {
+  const p = "p".repeat(300);
+  const subs = (x: string, y: string) => `[sub_resource type="Gradient" id="${x}"]\noffsets = PackedFloat32Array(0)\n\n[sub_resource type="Gradient" id="${y}"]\noffsets = PackedFloat32Array(1)\n\n`;
+  const r = diffBytes(
+    resource(`d = {"${p}1": SubResource("A"), "${p}2": SubResource("B")}`, subs("A", "B")),
+    resource(`d = {"${p}1": SubResource("C"), "${p}2": SubResource("D")}`, subs("C", "D")),
+  );
+  assert.deepEqual([r.status, r.changes], ["ok", []]);
+  assert.equal(r.coverage!.subResources.matchedByReference, 2);
+});
+
+test("F122: a reference from a connection's binds counts, so a shared sub-resource is not matched through its other reference", () => {
+  const scene = (shape: string, subs: string, bind: string) => text(`[gd_scene format=3]\n\n${subs}[node name="Root" type="Node2D" unique_id=1]\n\n[node name="S" type="CollisionShape2D" parent="." unique_id=2]\nshape = SubResource("${shape}")\n\n[connection signal="ready" from="S" to="." method="m" binds= [SubResource("${bind}")]]\n`);
+  const rect = (id: string, size: number) => `[sub_resource type="RectangleShape2D" id="${id}"]\nsize = Vector2(${size}, ${size})\n\n`;
+  // The shape now uses a new resource B; the binds keep A. Matching A to B through "S.shape" would
+  // report a size change of one resource instead of a different resource.
+  const r = diffBytes(scene("A", rect("A", 1), "A"), scene("B", rect("A", 1) + rect("B", 2), "A"));
+  assert.deepEqual(r.changes.map(c => c.text), [
+    "node S: shape SubResource(\"A\") → SubResource(\"B\")",
+    "sub-resource RectangleShape2D (S.shape): added",
+  ]);
+  const dangling = diffBytes(scene("A", rect("A", 1), "A"), scene("A", rect("A", 1), "Z"));
+  assert.ok(dangling.partialReasons!.includes("current version: 1 references to resources the file does not declare"));
+});
+
+test("F123: an id shared with a node left out for its path is not unique; a repeated connection makes no claims", () => {
+  const scene = (nodes: string, conns = "") => text(`[gd_scene format=3]\n\n[node name="Root" type="Node" unique_id=1]\n\n${nodes}${conns}`);
+  const node = (name: string, id: number) => `[node name="${name}" type="Node" parent="." unique_id=${id}]\n\n`;
+  const r = diffBytes(scene(node("A", 5)), scene(node("A", 5) + node("A", 6) + node("B", 5)));
   assert.equal(r.status, "partial");
-  assert.equal(r.changes.length, MAX_CHANGES);
-  assert.equal(r.omittedChanges, 5);
+  assert.deepEqual(r.changes, [], "B shares id 5 with a left-out A: never claimed as A renamed to B");
+  assert.ok(r.partialReasons!.includes("current version: 2 nodes share a path and were left out"));
+  assert.ok(r.partialReasons!.some(p => /share a unique_id/.test(p)));
+
+  const conn = `[connection signal="ready" from="." to="." method="m"]\n`;
+  const c = diffBytes(scene(node("A", 5), conn + conn), scene(node("A", 5), conn));
+  assert.equal(c.status, "partial");
+  assert.deepEqual(c.changes, [], "the single connection is not claimed added or changed");
 });
 
 // The handler, as the report pipeline calls it ------------------------------------------------

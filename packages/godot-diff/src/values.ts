@@ -20,6 +20,8 @@ export interface Side {
 export interface Resolver {
   ext(side: 0 | 1, id: string): string | undefined;
   sub(side: 0 | 1, id: string): string | undefined;
+  /** Called when a dictionary key names a resource that does not resolve: its identity is unknown. */
+  unresolvedKey?(): void;
 }
 
 /** The local id a reference call names, if it is ExtResource("id") / SubResource("id"). */
@@ -57,8 +59,8 @@ export function equal(a: Value, b: Value, r: Resolver): boolean {
     case "dict": {
       const d = b as typeof a;
       if (a.entries.length !== d.entries.length) return false;
-      const mine = new Map(a.entries.map(([k, v]) => [keyText(k), v] as const));
-      const other = new Map(d.entries.map(([k, v]) => [keyText(k), v] as const));
+      const mine = new Map(a.entries.map(([k, v]) => [keyIdentity(k, 0, r), v] as const));
+      const other = new Map(d.entries.map(([k, v]) => [keyIdentity(k, 1, r), v] as const));
       // Repeated keys (Godot does not write them): compared in order instead.
       if (mine.size !== a.entries.length || other.size !== d.entries.length) {
         return a.entries.every(([k, v], i) => equal(k, d.entries[i][0], r) && equal(v, d.entries[i][1], r));
@@ -75,9 +77,54 @@ function equalLists(a: Value[], b: Value[], r: Resolver): boolean {
   return a.length === b.length && a.every((v, i) => equal(v, b[i], r));
 }
 
-/** A dictionary key as text (keys are short scalars in practice; bounded anyway). */
-function keyText(v: Value): string {
-  return render(v, null, 4096);
+/**
+ * A dictionary key's identity on one side: lossless, with resource references replaced by what
+ * they resolve to. A reference that does not resolve gets a token of its own side, so it never
+ * equals a key of the other side, and is reported through `unresolvedKey`.
+ */
+function keyIdentity(v: Value, side: 0 | 1, r: Resolver): string {
+  return identityText(v, (kind, id) => {
+    const token = kind === "ExtResource" ? r.ext(side, id) : r.sub(side, id);
+    if (token !== undefined) return token;
+    r.unresolvedKey?.();
+    return `?${side}:${id}`;
+  });
+}
+
+/**
+ * A value as an unambiguous, unbounded text: equal texts mean equal values (for structural
+ * identity, never for display). Resource references go through `ref` when given, else they
+ * keep their local id.
+ */
+export function identityText(v: Value, ref?: (kind: "ExtResource" | "SubResource", id: string) => string): string {
+  if (ref) {
+    for (const kind of ["ExtResource", "SubResource"] as const) {
+      const id = refId(v, kind);
+      if (id !== undefined) return `${kind}#${JSON.stringify(ref(kind, id))}`;
+    }
+  }
+  const list = (items: Value[]) => items.map(x => identityText(x, ref)).join(",");
+  switch (v.t) {
+    case "num": return `n${v.text}`;
+    case "str": return `s${v.p}${JSON.stringify(v.v)}`;
+    case "id": return `i${v.name}`;
+    case "pair": return `p(${identityText(v.k, ref)}:${identityText(v.v, ref)})`;
+    case "arr": return `a[${list(v.items)}]`;
+    case "call": return `c${v.name}${v.typeArgs ? `<${list(v.typeArgs)}>` : ""}(${list(v.args)})`;
+    case "dict": return `d{${v.entries.map(([k, x]) => `${identityText(k, ref)}:${identityText(x, ref)}`).join(",")}}`;
+  }
+}
+
+/** Whether a value contains a resource reference anywhere. */
+export function hasReference(v: Value): boolean {
+  if (refId(v, "ExtResource") !== undefined || refId(v, "SubResource") !== undefined) return true;
+  switch (v.t) {
+    case "pair": return hasReference(v.k) || hasReference(v.v);
+    case "arr": return v.items.some(hasReference);
+    case "call": return (v.typeArgs ?? []).some(hasReference) || v.args.some(hasReference);
+    case "dict": return v.entries.some(([k, x]) => hasReference(k) || hasReference(x));
+    default: return false;
+  }
 }
 
 /** The longest value text kept in a change. */

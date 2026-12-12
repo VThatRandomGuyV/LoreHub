@@ -4,7 +4,7 @@
  * "unsupported".
  */
 import { readFileSync } from "node:fs";
-import { compareDocuments, type Coverage, type GodotChange } from "./diff.ts";
+import { compareDocuments, MAX_CHANGES, type Coverage, type GodotChange } from "./diff.ts";
 import { ModelError, readDocument, type GodotDocument } from "./model.ts";
 import { ParseError } from "./parse.ts";
 
@@ -36,8 +36,7 @@ export interface GodotDiffResult {
   coverage?: Coverage;
 }
 
-/** The most changes kept for one file. */
-export const MAX_CHANGES = 1000;
+export { MAX_CHANGES };
 
 /** Exit codes for a command-line diff, as the Unreal differ's: 0 diffed, 1 error, 3 unsupported. */
 export const EXIT_CODES: Readonly<Record<GodotDiffStatus, number>> = { ok: 0, partial: 0, error: 1, unsupported: 3 };
@@ -66,7 +65,7 @@ const info = (d: GodotDocument): SideInfo => ({
 });
 
 /** Diff two versions of a `.tscn` / `.tres` file. */
-export function diffBytes(before: Uint8Array, after: Uint8Array): GodotDiffResult {
+export function diffBytes(before: Uint8Array, after: Uint8Array, maxChanges = MAX_CHANGES): GodotDiffResult {
   const identical = before.length === after.length && before.every((b, i) => b === after[i]);
   const a = read(before, "previous version");
   const b = read(after, "current version");
@@ -83,23 +82,17 @@ export function diffBytes(before: Uint8Array, after: Uint8Array): GodotDiffResul
   }
   let comparison;
   try {
-    comparison = compareDocuments(a.doc, b.doc);
+    comparison = compareDocuments(a.doc, b.doc, maxChanges);
   } catch {
     // Not expected: the comparison is bounded and total. A defect must not take the report down.
     return { status: "error", identical, before: info(a.doc), after: info(b.doc), changes: [], warnings: [], reason: "the comparison failed" };
   }
-  const partialReasons = [...comparison.partialReasons];
-  const warnings = [...comparison.warnings];
+  const partialReasons = comparison.partialReasons;
+  const warnings = comparison.warnings;
   // Byte-identical input has no changes (the comparison is deterministic, so this only guards the contract).
-  let changes = identical ? [] : comparison.changes;
-  let omitted = 0;
-  if (changes.length > MAX_CHANGES) {
-    omitted = changes.length - MAX_CHANGES;
-    changes = changes.slice(0, MAX_CHANGES);
-    const reason = `${omitted} more changes were found than are kept (limit ${MAX_CHANGES})`;
-    partialReasons.push(reason);
-    warnings.push(reason);
-  }
+  // The limit is applied while the changes are collected (F124): no more than it are ever held.
+  const changes = identical ? [] : comparison.changes;
+  const omitted = identical ? 0 : comparison.omitted;
   return {
     status: partialReasons.length ? "partial" : "ok",
     identical,

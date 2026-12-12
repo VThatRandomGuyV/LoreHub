@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildCommitReport, type CommitReport, type FileChange } from "@lorehub/core";
-import { godotHandler, acceptsPath } from "@lorehub/godot-diff";
+import { godotHandler, acceptsPath, MAX_CHANGES } from "@lorehub/godot-diff";
 import { uassetHandler } from "@lorehub/uasset-diff";
 import {
   HANDLED_SINCE_COMPATIBLE, PROCESSING_MESSAGES, PROCESSOR_VERSION, handlerErrorSummary, validateStoredReport, type StoredReport,
@@ -87,6 +87,24 @@ describe("godot-diff in commit reports", () => {
 
     assert.equal(found.status, "partial");
     assert.deepEqual(found.coverage, { diffed: 4, partial: 1, skipped: 0, unsupported: 3, error: 1, limited: 0 });
+  });
+
+  test("F125: changes the differ found beyond its limit reach the page as eventsNotStored", async t => {
+    const head = "[gd_scene format=3]\n\n[node name=\"Root\" type=\"Node\" unique_id=1]\n\n";
+    const nodes = Array.from({ length: MAX_CHANGES + 7 }, (_, i) => `[node name="N${i}" type="Node" parent="." unique_id=${i + 2}]\n`).join("\n");
+    const report = await buildCommitReport({
+      source: { system: "lore", client: "@lore-vcs/sdk 0.15.0", access: "bare clone" },
+      repository: { id: ID, name: "game" },
+      revision: { id: REV, number: 2, parents: [BASE], base: BASE },
+      warnings: [],
+      changes: [modified("levels/big.tscn", new TextEncoder().encode(head), new TextEncoder().encode(head + nodes))],
+    }, HANDLERS);
+    const envelopeValue = stored(report);
+    assert.ok(validateStoredReport(envelopeValue, KEY).ok);
+    const { lookup, publish } = setup(t);
+    await publish(envelopeValue);
+    const semantic = available(await lookup()).files[0]!.semantic!;
+    assert.deepEqual([semantic.status, semantic.eventCount, semantic.eventsNotStored], ["partial", MAX_CHANGES, 7]);
   });
 
   test("the store's list of newly handled paths matches godot-diff's", () => {

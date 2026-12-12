@@ -18,7 +18,7 @@
  */
 import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } from "./model.ts";
 import type { Prop, Value } from "./parse.ts";
-import { equal, refId, render, quote, type Resolver, type Side } from "./values.ts";
+import { equal, hasReference, identityText, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
 export type ChangeKind = "file" | "ext_resource" | "sub_resource" | "resource" | "node" | "group" | "connection" | "editable";
@@ -44,7 +44,10 @@ export interface Coverage {
 }
 
 export interface Comparison {
+  /** At most the comparison's limit, in a fixed order. */
   changes: GodotChange[];
+  /** Changes found beyond the limit: counted, not kept. */
+  omitted: number;
   warnings: string[];
   /** Why the comparison is partial; empty when complete. */
   partialReasons: string[];
@@ -52,26 +55,36 @@ export interface Comparison {
 }
 
 const NOT_STORED = "(not stored)";
+/** The most changes kept for one file. */
+export const MAX_CHANGES = 1000;
 /** Above this many sibling pairs, a parent's child order is not compared. */
 const MAX_ORDER_CELLS = 4_000_000;
 
 /** Compare `a` (previous version) with `b` (current version). */
-export function compareDocuments(a: GodotDocument, b: GodotDocument): Comparison {
-  return new Comparer(a, b).run();
+export function compareDocuments(a: GodotDocument, b: GodotDocument, maxChanges = MAX_CHANGES): Comparison {
+  return new Comparer(a, b, maxChanges).run();
 }
 
-type Owner = SceneNode | SubResource | "resource";
+/** Who holds a value: a node, a sub-resource, the `[resource]` section, or null (a connection, a left-out entry: no reliable identity). */
+type Owner = SceneNode | SubResource | "resource" | null;
 
+/**
+ * One reference to a sub-resource. `owner` null or `at` null: counted (so the sub-resource is
+ * not "referenced once"), but never used to match.
+ */
 interface Site {
   owner: Owner;
   key: string;
-  at: string;
+  at: string | null;
   sub: SubResource;
 }
 
 class Comparer {
   private readonly docs: [GodotDocument, GodotDocument];
   private readonly changes: GodotChange[] = [];
+  private readonly max: number;
+  private omitted = 0;
+  private unresolvedKeys = 0;
   private readonly warnings: string[] = [];
   private readonly partial: string[] = [];
   private readonly cov: Coverage;
@@ -94,8 +107,9 @@ class Comparer {
   private readonly resolver: Resolver;
   private readonly sides: [Side, Side];
 
-  constructor(a: GodotDocument, b: GodotDocument) {
+  constructor(a: GodotDocument, b: GodotDocument, max: number) {
     this.docs = [a, b];
+    this.max = max;
     this.cov = {
       nodes: { before: a.nodes.length, after: b.nodes.length, matchedById: 0, matchedByPath: 0, leftOut: 0 },
       extResources: { before: a.ext.length, after: b.ext.length, matched: 0, leftOut: 0 },
@@ -115,6 +129,9 @@ class Comparer {
         if (!s) return undefined;
         const theirs = side === 0 ? self.subPair[0].get(s) : s;
         return theirs ? `s${self.objId(theirs)}` : `s${side}:${self.objId(s)}`;
+      },
+      unresolvedKey() {
+        self.unresolvedKeys++;
       },
     };
     const side = (i: 0 | 1): Side => ({
@@ -136,8 +153,14 @@ class Comparer {
     return id;
   }
 
+  /** Whether the limit is reached: further changes are only counted. */
+  private get full(): boolean {
+    return this.changes.length >= this.max;
+  }
+
   private add(change: GodotChange): void {
-    this.changes.push(change);
+    if (this.full) this.omitted++;
+    else this.changes.push(change);
   }
 
   private leaveOut(reason: string): void {
@@ -166,11 +189,13 @@ class Comparer {
     this.subChanges();
     this.connections();
     this.editables();
+    if (this.unresolvedKeys) this.leaveOut(`${this.unresolvedKeys} dictionary keys refer to resources that could not be resolved; their dictionaries were compared as different`);
     return this.result();
   }
 
   private result(): Comparison {
-    return { changes: this.changes, warnings: this.warnings, partialReasons: this.partial, coverage: this.cov };
+    if (this.omitted) this.leaveOut(`${this.omitted} more changes were found than are kept (limit ${this.max})`);
+    return { changes: this.changes, omitted: this.omitted, warnings: this.warnings, partialReasons: this.partial, coverage: this.cov };
   }
 
   private field(kind: ChangeKind, target: string, field: string, before: string | undefined, after: string | undefined): void {
@@ -287,7 +312,9 @@ class Comparer {
         if (list.length > 1) for (const n of list) { this.nodeLeftOut[side].add(n); dupPaths++; }
       }
       if (dupPaths) this.leaveOut(`${name}: ${dupPaths} nodes share a path and were left out`);
-      const owned = doc.nodes.filter(n => n.kind === "owned" && !this.nodeLeftOut[side].has(n));
+      // Ids are checked over every owned node, also those left out for their path: a conflict
+      // with a left-out node must not make the other node's id look unique.
+      const owned = doc.nodes.filter(n => n.kind === "owned");
       const malformed = owned.filter(n => n.uniqueId === "malformed");
       malformed.forEach(n => this.nodeLeftOut[side].add(n));
       if (malformed.length) this.leaveOut(`${name}: ${malformed.length} nodes have a malformed unique_id and were left out`);
@@ -477,9 +504,15 @@ class Comparer {
   private attrs(a: Map<string, Value>, b: Map<string, Value>, kind: ChangeKind, target: string): void {
     for (const [k, v] of b) {
       const w = a.get(k);
-      if (!w || !equal(w, v, this.resolver)) this.field(kind, target, k, w && render(w, this.sides[0]), render(v, this.sides[1]));
+      if (w && equal(w, v, this.resolver)) continue;
+      if (this.full) this.omitted++; // counted without rendering
+      else this.field(kind, target, k, w && render(w, this.sides[0]), render(v, this.sides[1]));
     }
-    for (const [k, w] of a) if (!b.has(k)) this.field(kind, target, k, render(w, this.sides[0]), undefined);
+    for (const [k, w] of a) {
+      if (b.has(k)) continue;
+      if (this.full) this.omitted++;
+      else this.field(kind, target, k, render(w, this.sides[0]), undefined);
+    }
   }
 
   /** Properties by name. A property Godot did not store has its default value, which this file does not say. */
@@ -502,18 +535,13 @@ class Comparer {
       }
       if (dup) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dup} sub-resources share an id and were left out`);
       this.cov.subResources.leftOut += dup;
-      const walk = (owner: Owner, props: Prop[]) => {
-        for (const p of props) this.walkRefs(p.value, "", (id, at) => {
-          const sub = this.subById[side].get(id);
-          if (!sub) return;
-          const site = { owner, key: p.key, at, sub };
-          this.sites[side].push(site);
-          if (!this.firstSite[side].has(sub)) this.firstSite[side].set(sub, site);
-        });
-      };
-      for (const n of doc.nodes) if (!this.nodeLeftOut[side].has(n)) walk(n, n.props);
-      if (doc.resource) walk("resource", doc.resource);
-      for (const s of doc.sub) if (!this.subLeftOut[side].has(s)) walk(s, s.props);
+      this.forEachValue(side, (owner, key, value) => this.walkRefs(value, owner === null ? null : "", (id, at) => {
+        const sub = this.subById[side].get(id);
+        if (!sub) return;
+        const site = { owner, key, at, sub };
+        this.sites[side].push(site);
+        if (owner !== null && at !== null && !this.firstSite[side].has(sub)) this.firstSite[side].set(sub, site);
+      }));
       const dangling = this.dangling(side);
       if (dangling) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dangling} references to resources the file does not declare`);
     }
@@ -523,35 +551,63 @@ class Comparer {
     const doc = this.docs[side];
     const subs = new Set(doc.sub.map(s => s.id)), exts = new Set(doc.ext.map(e => e.id));
     let n = 0;
-    const visit = (v: Value) => this.walkRefs(v, "", id => { if (!subs.has(id)) n++; }, id => { if (!exts.has(id)) n++; });
-    for (const node of doc.nodes) {
-      node.props.forEach(p => visit(p.value));
-      if (node.instance) visit(node.instance);
-    }
-    doc.resource?.forEach(p => visit(p.value));
-    doc.sub.forEach(s => s.props.forEach(p => visit(p.value)));
+    this.forEachValue(side, (_owner, _key, v) => this.walkRefs(v, null, id => { if (!subs.has(id)) n++; }, id => { if (!exts.has(id)) n++; }));
     return n;
   }
 
-  /** Calls `onSub` (and `onExt`) for each reference in `v`, with its position inside the value. Not expanded: a reference is a leaf. */
-  private walkRefs(v: Value, at: string, onSub: (id: string, at: string) => void, onExt?: (id: string) => void): void {
+  /**
+   * Every value in a document that may hold a resource reference, with its owner and key:
+   * node properties, attributes, `instance` and groups; the `[resource]` section;
+   * sub-resource properties; connection attributes (binds, ...). Values of left-out entries and
+   * of connections have no reliable owner (null).
+   */
+  private forEachValue(side: 0 | 1, visit: (owner: Owner, key: string, value: Value) => void): void {
+    const doc = this.docs[side];
+    for (const n of doc.nodes) {
+      const owner = this.nodeLeftOut[side].has(n) ? null : n;
+      for (const p of n.props) visit(owner, p.key, p.value);
+      for (const [k, v] of n.attrs) visit(owner, `@${k}`, v);
+      if (n.instance) visit(owner, "@instance", n.instance);
+      for (const g of n.groups ?? []) visit(owner, "@groups", g);
+    }
+    for (const p of doc.resource ?? []) visit("resource", p.key, p.value);
+    for (const s of doc.sub) {
+      const owner = this.subLeftOut[side].has(s) ? null : s;
+      for (const p of s.props) visit(owner, p.key, p.value);
+    }
+    for (const c of doc.connections) for (const [k, v] of c.attrs) visit(null, `@${k}`, v);
+  }
+
+  /**
+   * Calls `onSub` (and `onExt`) for each reference in `v`, with its position inside the value.
+   * Not expanded: a reference is a leaf. Positions are lossless (F121). Under a dictionary key
+   * that holds a reference, the position is null: its identity is side-local, never matched.
+   */
+  private walkRefs(v: Value, at: string | null, onSub: (id: string, at: string | null) => void, onExt?: (id: string) => void): void {
     const sub = refId(v, "SubResource");
     if (sub !== undefined) return onSub(sub, at);
     const ext = refId(v, "ExtResource");
     if (ext !== undefined) return onExt?.(ext);
     switch (v.t) {
-      case "arr": v.items.forEach((x, i) => this.walkRefs(x, `${at}[${i}]`, onSub, onExt)); return;
+      case "arr": v.items.forEach((x, i) => this.walkRefs(x, at === null ? null : `${at}[${i}]`, onSub, onExt)); return;
       case "call":
-        v.typeArgs?.forEach((x, i) => this.walkRefs(x, `${at}<${i}>`, onSub, onExt));
-        v.args.forEach((x, i) => this.walkRefs(x, `${at}(${i})`, onSub, onExt));
+        v.typeArgs?.forEach((x, i) => this.walkRefs(x, at === null ? null : `${at}<${i}>`, onSub, onExt));
+        v.args.forEach((x, i) => this.walkRefs(x, at === null ? null : `${at}(${i})`, onSub, onExt));
         return;
-      case "pair": this.walkRefs(v.k, `${at}:k`, onSub, onExt); this.walkRefs(v.v, `${at}:v`, onSub, onExt); return;
-      case "dict": v.entries.forEach(([k, x]) => { const key = render(k, null, 256); this.walkRefs(k, `${at}{${key}}k`, onSub, onExt); this.walkRefs(x, `${at}{${key}}`, onSub, onExt); }); return;
+      case "pair": this.walkRefs(v.k, at === null ? null : `${at}:k`, onSub, onExt); this.walkRefs(v.v, at === null ? null : `${at}:v`, onSub, onExt); return;
+      case "dict":
+        for (const [k, x] of v.entries) {
+          const key = at === null || hasReference(k) ? null : `${at}{${identityText(k)}}`;
+          this.walkRefs(k, key === null ? null : `${key}k`, onSub, onExt);
+          this.walkRefs(x, key, onSub, onExt);
+        }
+        return;
       default:
     }
   }
 
   private ownerToken(side: 0 | 1, o: Owner): string | undefined {
+    if (o === null) return undefined;
     if (o === "resource") return "resource";
     if (side === 1) return `o${this.objId(o)}`;
     const theirs = "kind" in o ? this.nodePair[0].get(o) : this.subPair[0].get(o);
@@ -562,6 +618,7 @@ class Comparer {
     const refs = [counts(this.sites[0], s => s.sub.id), counts(this.sites[1], s => s.sub.id)];
     const at = new Map<string, Site[]>();
     for (const s of this.sites[1]) {
+      if (s.owner === null || s.at === null) continue; // counted, never matched
       const k = `${this.ownerToken(1, s.owner)}\0${s.key}\0${s.at}`;
       const list = at.get(k);
       if (list) list.push(s);
@@ -577,7 +634,7 @@ class Comparer {
         changed = false;
         for (const site of this.sites[0]) {
           const s = site.sub;
-          if (!free(0, s) || refs[0].get(s.id) !== 1) continue;
+          if (site.at === null || !free(0, s) || refs[0].get(s.id) !== 1) continue;
           const owner = this.ownerToken(0, site.owner);
           if (owner === undefined) continue;
           const there = at.get(`${owner}\0${site.key}\0${site.at}`);
@@ -604,7 +661,7 @@ class Comparer {
 
   private subLabel(side: 0 | 1, s: SubResource, depth = 0): string {
     const site = this.firstSite[side].get(s);
-    if (!site || depth > 4) return `${s.type} ${s.id}`;
+    if (!site || site.owner === null || site.at === null || depth > 4) return `${s.type} ${s.id}`;
     const o = site.owner;
     const owner = o === "resource" ? "resource" : "kind" in o ? this.label(side, o) : this.subLabel(side, o, depth + 1);
     return `${s.type} (${owner}.${site.key}${site.at})`;
@@ -638,17 +695,20 @@ class Comparer {
 
   private connections(): void {
     const keyed: [Map<string, Connection>, Map<string, Connection>] = [new Map(), new Map()];
+    const keys = ([0, 1] as const).map(side => this.docs[side].connections.map(c => `${this.pathToken(side, c.from)}\0${c.signal}\0${this.pathToken(side, c.to)}\0${c.method}`));
+    // A key repeated on either side is ambiguous on both: its connections are left out there and
+    // here, so none is claimed added, removed or changed.
+    const repeated = new Set<string>();
+    for (const list of keys) for (const [k, n] of counts(list, k => k)) if (n > 1) repeated.add(k);
     for (const side of [0, 1] as const) {
-      const key = (c: Connection) => `${this.pathToken(side, c.from)}\0${c.signal}\0${this.pathToken(side, c.to)}\0${c.method}`;
-      const all = counts(this.docs[side].connections, key);
-      let dup = 0;
-      for (const c of this.docs[side].connections) {
-        const k = key(c);
-        if (all.get(k)! > 1) dup++;
+      let left = 0;
+      this.docs[side].connections.forEach((c, i) => {
+        const k = keys[side][i];
+        if (repeated.has(k)) left++;
         else keyed[side].set(k, c);
-      }
-      if (dup) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dup} connections repeat the same signal, target and method and were left out`);
-      this.cov.connections.leftOut += dup;
+      });
+      if (left) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${left} connections share a signal, source, target and method with another connection (on either side) and were left out`);
+      this.cov.connections.leftOut += left;
     }
     const label = (side: 0 | 1, c: Connection) => `connection ${this.pathLabel(side, c.from)}.${c.signal} → ${this.pathLabel(side, c.to)}.${c.method}`;
     for (const [k, c] of keyed[1]) {

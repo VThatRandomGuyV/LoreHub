@@ -112,8 +112,8 @@ function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimi
       events: [],
       eventCount,
       eventsShown: Math.min(eventCount, limits.maxEventsPerFile),
-      // F092: the differ's own cap (validated as a count with the stored report).
-      eventsNotStored: uasset?.omittedChanges ?? 0,
+      // F092/F125: the handler's own cap, for every engine handler (validated as a count with the stored report).
+      eventsNotStored: result?.omittedChanges ?? 0,
       graphIds: graphIds(uasset),
       identical: result?.identical ?? null,
     };
