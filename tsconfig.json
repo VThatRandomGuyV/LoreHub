@@ -15,7 +15,8 @@
     "packages/*/src",
     "packages/*/test",
     "apps/*/src",
-    "apps/*/test"
+    "apps/*/test",
+    "deploy/container"
   ],
   "exclude": [
     "apps/web/src",

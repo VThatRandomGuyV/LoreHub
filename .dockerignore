@@ -1,0 +1,14 @@
+# The LoreHub image is built by deploy/container/build.sh from a staged `git archive HEAD`, so only
+# committed files reach the context (F141). This list is a second layer within that tree: nothing
+# here is committed, and dependencies are installed in the image.
+.git
+**/node_modules
+apps/web/dist
+samples
+.env
+.env.*
+!.env.example
+**/.lorehub-data
+**/.lorehub-reports
+lorehub.config.json
+**/*.log
