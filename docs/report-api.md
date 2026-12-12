@@ -121,10 +121,10 @@ file system errors, parse errors.
 
 The API reads a handler's `result` only for the allow-listed ids in
 `SEMANTIC_HANDLERS` (`packages/report-store`): `uasset-diff`, `godot-diff` and
-`unity-diff`. `uasset-diff` and, from processor version 4, `godot-diff`
-([godot-diff.md](godot-diff.md)) are registered with the generator. `unity-diff` is
-recognized so that its reports work once that handler exists; recognizing an id is not a
-claim that LoreHub supports that engine. For any other handler id,
+`unity-diff`. `uasset-diff`, from processor version 4 `godot-diff`
+([godot-diff.md](godot-diff.md)), and from processor version 5 `unity-diff`
+([unity-diff.md](unity-diff.md)) are registered with the generator. Recognizing an id says
+nothing about which files or engine versions that handler supports. For any other handler id,
 `result` is never read: `eventCount` is 0, `identical` and `assetClass` are null,
 and the summary lines are still sent.
 

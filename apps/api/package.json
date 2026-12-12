@@ -17,6 +17,7 @@
   "devDependencies": {
     "@lorehub/core": "0.0.0",
     "@lorehub/godot-diff": "0.0.0",
-    "@lorehub/uasset-diff": "0.0.0"
+    "@lorehub/uasset-diff": "0.0.0",
+    "@lorehub/unity-diff": "0.0.0"
   }
 }

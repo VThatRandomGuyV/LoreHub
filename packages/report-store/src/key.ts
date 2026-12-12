@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "4";
+export const PROCESSOR_VERSION = "5";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -30,15 +30,20 @@ export const PROCESSOR_VERSION = "4";
  * - Version 4 registers godot-diff (docs/godot-diff.md). It changes exactly one outcome: a
  *   changed `.tscn` / `.tres` file, `no_handler` before, is now compared. Everything else,
  *   Unreal included, is unchanged.
+ * - Version 5 registers unity-diff (docs/unity-diff.md; Y-D10). It changes exactly one
+ *   outcome: a changed `.unity` / `.prefab` / `.asset` / `.mat` file, `no_handler` before, is
+ *   now compared. Everything else, Unreal and Godot included, is unchanged.
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["4", "3", "2"];
 
 /**
- * Paths a handler added since the compatible versions takes (godot-diff's `.tscn` / `.tres`;
- * a test keeps the two in step). Not imported from godot-diff: the store does not depend on
- * parsers.
+ * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
+ * (since version 4) and unity-diff's `.unity` / `.prefab` / `.asset` / `.mat` (since version
+ * 5); tests keep them in step with the handlers. Not imported from the differs: the store does
+ * not depend on parsers. A version-4 report never has a Godot `no_handler`, so the Godot half
+ * only ever excludes version-3 and version-2 reports.
  */
-export const HANDLED_SINCE_COMPATIBLE = /\.(tscn|tres)$/i;
+export const HANDLED_SINCE_COMPATIBLE = /\.(tscn|tres|unity|prefab|asset|mat)$/i;
 
 /**
  * Whether a report of a compatible older version says what PROCESSOR_VERSION would: it has no
