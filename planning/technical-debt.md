@@ -1,6 +1,11 @@
 # LoreHub — Technical debt
 Last reviewed: 2026-12-12 local · Merged baseline: `35ee245` (#45). Sole open PR #46.
 
+## PR #46 — Track Y1 re-review (2026-12-12 local)
+
+F129–F133 resolved at design/source/reported focused-test level; close on observed merge. Y2 implementation conditions: reconcile BOM/header/encoding gate, invalid id acceptance wording, strict flow keys and missing/malformed special structures; aggregate both-side parse/diff work, bounded diagnostics/summary, cumulative order work and deterministic key lookup; measure and lower limits if needed. Preserve explicit warnings/partial and byte identity. One Unity editor version, scripted edits, no large asset measurement, no older/nested prefab corpus, regex oracle limited to generated one-line form, no independent execution or external pin audit. No additional Y1 correction gate.
+
+
 ## PR #46 — Track Y1 research review (2026-12-12 local)
 
 F129–F133 open design/research gates: exact string vs -0 and byte identity; unmodeled/legacy prefab and stripped coverage; validated lossless references, keyed duplicate policy and order/membership distinction; bounded parser work/memory/labels; non-vacuous fixture oracle. Residual one Unity version (6000.3.19f1), scripted edits only, untested legacy/nested prefab and large asset workloads, external source pins not independently re-audited, generated output not committed pending D7. Prototype defects are research limitations, not deployed defects. No independent execution/CI, no regression suite requested for docs/prototype correction; retain D028/D030 and operational gates.
