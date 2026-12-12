@@ -1,6 +1,13 @@
 # LoreHub — Technical debt
 Last reviewed: 2026-12-12 local · Merged baseline: `e0e305a` (#48, reviewed). Sole open PR #49.
 
+## PR #49 — Owner disposition (2026-12-12 local)
+
+Owner explicitly accepts both reviewer recommendations: the revised Cloudflare-only ingress architecture and deferral of F142. PR #49 remains open and mergeable at exact reviewed head `8102ecc6f1ce9fee7df7a1b3819e2f01bab1669e`; main remains `e0e305a`.
+
+F140/F141 resolved and topology deviation accepted. F142 remains open as explicitly deferred mandatory target acceptance: clean Ubuntu LTS cgroup v2, actual host/VM reboot, focused smoke before migration/real data. Prior unverified items and minor follow-ups retained.
+
+
 ## PR #49 — Compose C1 re-review (2026-12-12 local)
 
 Main `e0e305a` unchanged, sole open #49 revised head `8102ecc6f1ce9fee7df7a1b3819e2f01bab1669e`, mergeable, three commits ahead of previously reviewed `b3c213a` (eight revised files). Planning before review `a105e44`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/49#issuecomment-7661081366.
