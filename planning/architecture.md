@@ -1,5 +1,14 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). Open #52; narrow F154/F155 residual.
+Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). Open #52; ready for owner merge.
+
+## PR #52 — C4 final re-review (2026-12-13 local)
+
+Main a2c5fe821ba81e8ef1d9f1ee6469302f50e3221d unchanged; sole open #52 head 703f5df55e4a160379554552847cd555751f2c17, three commits, REST mergeable/clean on recheck (initial normalized metadata false), overall 5 files +772/-6; incremental docs/migration-compose.md +71/-42. Planning before review 3d1f43e277f89ae4975ce7f803acbfb724029416. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/52#issuecomment-7679818020. **Technical review passes; recommend owner merge exact reviewed head.**
+
+F154/F155 residual resolved at source/reported test level: checked Docker queries before emptiness, preflight daemon identity recorded and checked during copy/rollback even with no containers, setup daemon record compared when present, checked inspections and teardown/re-list; ss failure stops before filtering, scan distinguishes exit 1 from other grep/pgrep errors, crontab reads checked, known unit states required, /proc inspection errors stop except vanished process. Cutover checks daemon before marker. F156 remains resolved; F142 accepted on scoped author-reported Ubuntu KVM cgroup v2/reboot evidence. No new blocking findings.
+
+Recommend accepting all disclosed C4 deviations, including quiet jobs and manual guarded procedure. Owner merge and real migration remain separate decisions. After observed merge, close C4 and freeze speculative infrastructure; next proposed owner-authorized task: bounded product usage/demo/release readiness, review representative game commits with approved scratch assets and document concrete workflow gaps, prioritize only actual blockers. If owner elects real installation migration first, host-specific read-only preflight, off-host backups/recovery readiness and separate explicit cutover authorization are required; no actual migration or real-data use implied by this review. No dedicated migration helper, processor-version change, GHCR/signing, new service or routine test expansion. D028/D029/D030 retain. No formal GitHub review, merge, deployment or real source access performed.
+
 
 ## PR #52 — C4 second review (2026-12-13 local)
 
