@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
+Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). No open PRs.
+
+## PR #50 merged — C2 closure and C3 handoff (2026-12-12 local)
+
+Observed #50 merged into main `1e1cb4a638c7194c82844622614199f8bae8df38`, tree `a5be14f43c972242f6fc8700fba87f8fb0ae2126` exactly equals reviewed head `125861e90e586f32029937db77807eb218fed2e3`; no open PRs. F143–F147 closed on merged reviewed tree; F148 low missing-container diagnostic follow-up may be fixed in C3. Retain F142 mandatory native Ubuntu cgroup v2/reboot gate before migration/real data; no certification. Earlier C1/C2 unverified checks remain. C3 §18 targeted evidence including all-three-backup drill and original hashes, synthetic migration rollback and ordered guard/failure/continuation tests; no broad matrix, D028/D030 30-minute stop. No real data or production credentials.
 
 ## PR #50 — Compose C2 third review (2026-12-12 local)
 

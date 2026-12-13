@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
+Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). No open PRs.
+
+## PR #50 merged — C2 closure and C3 handoff (2026-12-12 local)
+
+Observed #50 merged into main `1e1cb4a638c7194c82844622614199f8bae8df38`, tree `a5be14f43c972242f6fc8700fba87f8fb0ae2126` exactly equals reviewed head `125861e90e586f32029937db77807eb218fed2e3`; no open PRs. C3 extends existing helper's host/root locks, guard and hold mechanism, recorded ingress state, ordered verified image transitions, offline backup and loss boundary, explicit continuation and reconciliation. Preserve C1 F140/F141, C2 identity and credential boundaries, OD-12; no broad bypass of identity checks for intentionally mixed guarded upgrade states. Reconcile checkout-side configuration layout with safe relocated restore and original installation unchanged. No new topology or core contracts.
 
 ## PR #50 — Compose C2 third review (2026-12-12 local)
 

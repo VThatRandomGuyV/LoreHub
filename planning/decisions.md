@@ -1,5 +1,9 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
+Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). No open PRs.
+
+## PR #50 merged — C2 closure and C3 handoff (2026-12-12 local)
+
+Observed #50 merged into main `1e1cb4a638c7194c82844622614199f8bae8df38`, tree `a5be14f43c972242f6fc8700fba87f8fb0ae2126` exactly equals reviewed head `125861e90e586f32029937db77807eb218fed2e3`; no open PRs. Merge observed for exact technically approved C2 head, including documented bounded F146 activation exception; no separate explicit owner statement recorded. Treat merged implementation as baseline; do not generalize that exception into unchecked C3 activation/cleanup. C3 per §13/18, owner authorizes by issuing prompt. Report any required deviations, including configuration layout or test-only migration approach; no production schema/processor change or C4 authority inferred.
 
 ## PR #50 — Compose C2 third review (2026-12-12 local)
 
