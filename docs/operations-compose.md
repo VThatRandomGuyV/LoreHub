@@ -7,11 +7,11 @@ reasoning are in [design/docker-compose-distribution.md](design/docker-compose-d
 contract described there (loopback listeners, the separate runner, API-owned jobs and report
 publication, authenticated least-privilege Lore over TLS, grants, backups) is unchanged here.
 
-**Status (stage C1).** The image, `compose.yaml`, the entry-point wrapper and this document. Not
-yet built: the `lorehub` helper (`setup`, `mint-token`, `unlock`: stage C2) and the guarded
-`backup`, `restore`, `upgrade` and `rollback` commands (C3); migration from systemd (C4). Until
-then, the first setup and lock recovery are the manual steps below. Nothing here migrates or
-touches an existing systemd installation.
+**Status (stages C1 and C2).** The image, `compose.yaml`, the entry-point wrapper (C1), and the
+[`lorehub` helper](#the-lorehub-helper) with `setup`, `mint-token`, `admin` and `unlock` (C2).
+Not yet built: the guarded `backup`, `restore`, `upgrade` and `rollback` commands (C3) and
+migration from systemd (C4); until then those are the manual procedures below. Nothing here
+migrates or touches an existing systemd installation.
 
 **Supported platform (OD-4):** linux/amd64, rootful Docker Engine with Compose v2 (Ubuntu LTS),
 without user namespace remapping. Not arm64 (Epic publishes no baseline arm64 Lore server),
@@ -57,28 +57,38 @@ $LOREHUB_ROOT/                         root 0755
   config/                              root 0755
     api/lorehub.config.json            dir root:10001 0750, file root:10001 0640  → api /config (ro)
     runner/runner.config.json          dir root:10002 0750, file root:10002 0640  → runner /config (ro)
-    lore/local.toml                    root 0644   → lore /etc/lore/config/local.toml (ro)
+    lore/local.toml                    dir root 0755, file root 0644   → lore /etc/lore/config/local.toml (ro)
     lore-ca.pem                        root 0644   → api, runner /etc/lorehub/lore-ca.pem (ro)
   secrets/                             root 0700   never in an image, environment or compose.yaml
-    ca/ca.key                          root 0600   move it offline after setup (operations.md, TLS)
-    issuer/issuer-key.pem              root 0600   only in one-shot mint runs
-    issuer/public/                     root 0755   → issuer (ro)
+    ca/ca.key, ca/ca.pem               dir root 0700, key 0600, cert 0644; move ca.key offline after
+                                                   setup (operations.md, TLS)
+    issuer/issuer-key.pem              dir root 0700, key root 0600   only in one-shot mint runs
+    issuer/public/                     root 0755 (files 0644)  → issuer (ro)
     lore-tls/server-{chain,key}.pem    dir 10004 0700, files 10004 0600  → lore (ro)
     api/lore.token                     dir 10001 0700, file 10001 0600   → api (ro)
+    api/lore-provisioner.token         10001 0600   only with repository creation (OD-12)
     runner/{runner,lore}.token         dir 10002 0700, files 10002 0600  → runner (ro)
     cloudflared/tunnel.token           dir 65532 0700, file 65532 0600   → cloudflared (ro)
-    people/                            root 0700   team tokens until handed over
-  data/lore/                           10004 0700  → lore /data (the Lore store)
-  data/lorehub/                        10001 0700  → api /var/lib/lorehub (data/: jobs.db, clones,
+    people/                            root 0700   team tokens until handed over (root 0600)
+  data/                                root 0755
+    lore/                              10004 0700  → lore /data (the Lore store)
+    lorehub/                           10001 0700  → api /var/lib/lorehub (data/: jobs.db, clones,
                                                      admin.token, lorehub.lock; reports/)
-  data/runner/                         10002 0700  → runner /var/lib/lorehub-runner (work/, runner.lock)
+    runner/                            10002 0700  → runner /var/lib/lorehub-runner (work/, runner.lock)
   backup/                              10001 0700  → api /backup
+  control/                             root 0700   host only, never mounted: the helper's lock,
+    lock, operation, maintenance.log   root 0600   operation guard and audit log
   hold/                                root 0755   → api, runner /run/lorehub-hold (ro): hold flags
+                                                     (root 0644 files, present only while set)
 ```
 
-The UIDs 10001–10006 are **host** UIDs: rootful Docker without `userns-remap` runs containers in
-the host's user namespace. Make sure no host user or group already has them
-(`getent passwd 10001`, …, `getent group 10001`, …), so that no host account owns LoreHub's files.
+`./lorehub setup` creates exactly this, and refuses an existing path whose owner, group, mode or
+type differs (it never "fixes" one).
+
+The UIDs 10001–10006 (and 65532, cloudflared's, with the `cloudflare` profile) are **host** UIDs:
+rootful Docker without `userns-remap` runs containers in the host's user namespace. No host user
+or group may already have them, so that no host account owns LoreHub's files; `setup` checks
+(`getent passwd`, `getent group`) and refuses.
 The API refuses state directories that aren't 0700 and its own, and both services refuse token
 files that others can read, exactly as under systemd.
 
@@ -121,19 +131,189 @@ The image: `node:22.23.5-trixie-slim` (pinned digest), the server workspaces' pr
 dependencies only (`npm ci --omit=dev --ignore-scripts`), the web bundle as static files, the
 complete source (AGPL-3.0-only). No secret is a build argument or layer.
 
-## First setup (manual until C2)
+## Installation
 
-As root on the host, in the checkout, with `.env` set. Synthetic or real, the steps are the same;
-the commands mint tokens, so run them on the host only.
+Five steps, as root on the Linux host (design §10). Synthetic or real, they are the same.
+
+1. **Obtain and build.** Clone LoreHub at a release tag on the host (never a Windows working
+   tree), outside the future `LOREHUB_ROOT`, then build the image from its committed tree:
+   `deploy/container/build.sh` ([Build the image](#build-the-image)).
+2. **Configure.** `cp .env.example .env && chmod 600 .env`, then set in `.env`:
+   - `LOREHUB_ROOT`, and `LORE_HOSTS`: the names and addresses team clients use for Lore (the
+     certificate's subject alternative names; `127.0.0.1` is always included);
+   - `AUTH_MODE`: `cloudflare-access`, with `CF_TEAM_DOMAIN`, `CF_AUDIENCE` and `PUBLIC_ORIGIN`
+     ([access-control.md](access-control.md)); or `development`, synthetic sandboxes only;
+   - `COMPOSE_PROFILES`: `cloudflare` (then save the tunnel token from the dashboard in a
+     root-only file, mode 0600, and set `CLOUDFLARE_TUNNEL_TOKEN_FILE` to its path) or `local`
+     (development mode) or nothing;
+   - optionally `LOREHUB_PROVISIONING=off` ([Repository creation](#repository-creation-od-12)).
+3. **Start:** `./lorehub setup`. It prints each step and ends with every service started:
+   `docker compose ps` shows them healthy.
+4. **Access LoreHub.**
+   - With Cloudflare: `https://<PUBLIC_ORIGIN>`, signed in through Access. Assign the first
+     administrator: `./lorehub admin access …` ([access-control.md](access-control.md)).
+   - In development mode: `ssh -L 4300:127.0.0.1:4300 <host>`, then `http://127.0.0.1:4300`.
+5. **Repository, push, report.**
+   - `./lorehub mint-token alice --actions read,write --days 90` writes
+     `secrets/people/alice.token`. Hand it over privately with `config/lore-ca.pem`
+     (operations.md, Lore authentication).
+   - Create the repository: with Cloudflare Access and repository creation enabled, from
+     LoreHub's New repository action; otherwise with the Lore CLI, then
+     `./lorehub admin discovery enroll main --repository-id <id>`.
+   - Push to `lores://<host>:41337/<repository>`: discovery enqueues it, the runner produces the
+     report, and it shows on the revision's page.
+
+### What setup does
+
+`setup` is idempotent: run it again at any time. It checks everything first and changes nothing
+if a check fails (the one file it may create beforehand is the host lock in `/run/lock`):
+- root; Docker reachable, linux/amd64, rootful, no `userns-remap`, Compose v2 (a cgroup v1 host
+  gets a warning: the supported target is cgroup v2); the image `LOREHUB_IMAGE` exists and was
+  built by `build.sh` (it never builds);
+- [the installation's identity](#the-installations-identity): the local daemon, the one recorded
+  at the first setup, seeing the host's files; every existing container of the project matching
+  what Compose resolves now;
+- `.env` is root-owned and not writable by others, every value the helper uses is well formed,
+  and Compose's own resolved configuration agrees with the helper: `LOREHUB_ROOT`,
+  `LOREHUB_HOSTNAME`, the image, and exactly the services of `COMPOSE_PROFILES`; no
+  `compose.override.yaml`, `COMPOSE_FILE`, `DOCKER_HOST` or `DOCKER_CONTEXT` (they could
+  publish what the helper doesn't check, or reach another daemon);
+- `LOREHUB_ROOT` is outside the checkout (and the checkout outside it), a real path (no link),
+  on local ext4 or xfs, root-owned; every existing path in it matches [Host layout](#host-layout);
+- no host user or group has a LoreHub UID or GID; the ports Compose will publish are free (unless
+  LoreHub's own, matching `net` holds them); no other checkout runs a project named `lorehub`;
+- `AUTH_MODE=development` with the `cloudflare` profile is refused: never a tunnel to an API
+  without sign-in.
+
+Then, holding the [helper's lock and guard](#concurrency-and-failed-operations), it creates what
+is missing and keeps what exists:
+1. the directories of [Host layout](#host-layout);
+2. the tunnel token (profile `cloudflare`): a copy of `CLOUDFLARE_TUNNEL_TOKEN_FILE`, owner 65532,
+   0600 (delete the source copy afterwards);
+3. the private CA and the Lore server certificate (`openssl` on the host, as in
+   [operations.md, TLS](operations.md#tls)). An existing certificate is checked: issued by the
+   CA, the key matches, and a warning names any `LORE_HOSTS` entry it lacks (re-issuing is a
+   manual step);
+4. the issuer key pair (`lore-token.ts keygen` in a one-shot container without network);
+5. the API's and the runner's read tokens (`lore-token.ts mint … --owner`, 365 days), and the
+   separate provisioning token when [repository creation](#repository-creation-od-12) is enabled;
+6. the API, runner and Lore configurations, rendered from `deploy/container/config/` and checked
+   with the services' own loaders. An existing configuration is never rewritten: setup refuses one
+   that is invalid or whose `auth.mode` differs from `AUTH_MODE`;
+7. starts `net`, `issuer`, `lore` and `api` (`docker compose up -d --no-recreate`) and waits for
+   the API to be healthy;
+8. registers the runner (`runner add`, below) and starts it;
+9. starts the chosen profile's services; with `cloudflare`, `ingress-check` must pass first.
+
+Each credential is made in a private staging directory (`secrets/.staging-*`) and moved into
+place under a name that must not exist (a rename of a new directory, or a hard link), so an
+interrupted run never leaves a half-written key or token under a real name. A staging directory
+left by an interrupted run holds unused material and is reported, never reused or deleted:
+check it and remove it by hand.
+
+`setup` never recreates a service (`--no-recreate`), and refuses when Compose would (below). An
+upgrade is the ordered procedure under [Backups](#backups-until-c3), not a rerun of `setup`.
+
+**Runner registration.** The runner's token goes from the API's answer through a pipe straight
+into `secrets/runner/runner.token`, written by a one-shot container as uid 10002 (exclusive
+create, 0600, fsync, then a hard link that fails if the name exists). It never appears in an
+argument, a variable, the environment, a log or the terminal. Then:
+
+| Found at the next `setup` | Means | setup |
+|---|---|---|
+| a token file and an active runner of that name | registered | keeps both |
+| no token file, no runner of that name | not registered yet | registers it |
+| no token file, but an active runner of that name | a registration was interrupted after the API made the record: its token is lost | **refuses**: it never revokes, replaces or adds a second record by itself. Decide: `./lorehub admin runner revoke runner-1`, set `LOREHUB_RUNNER_NAME=runner-2` in `.env` (names are never reused), then `./lorehub setup --resume` |
+| a token file, but no active runner of that name | the job store was replaced, or the runner revoked | **refuses**; nothing changes. Investigate |
+
+### Repository creation (OD-12)
+
+`setup` writes `provisioning` into a new API configuration only if **all** hold:
+`AUTH_MODE=cloudflare-access`; `PUBLIC_ORIGIN` is an `https://` origin without a path; the team
+domain and audience are set; `LOREHUB_PROVISIONING` isn't `off`; and a separately minted token
+(subject `lorehub-provisioner`, its own file `secrets/api/lore-provisioner.token`, a value that
+differs from the browsing token's) exists. Otherwise there is no `provisioning` section, setup
+says why, and repositories are created with the Lore CLI. Development mode never gets it (the
+API refuses it there too, [repository-provisioning.md](repository-provisioning.md)). An existing
+configuration is left as it is either way.
+
+## The lorehub helper
+
+[`lorehub`](../lorehub), in the checkout next to `compose.yaml`: a POSIX shell script around
+`docker compose -p lorehub -f compose.yaml`, run as root. Its in-image half,
+[`deploy/container/helper.ts`](../deploy/container/helper.ts), runs in one-shot containers
+(`--network none`, read-only, no capabilities) or, for the runner records, inside `api`.
+
+| Command | Does |
+|---|---|
+| `./lorehub setup [--resume]` | [Installation](#installation) step 3; `--resume` continues a failed or interrupted setup |
+| `./lorehub mint-token <name> [--actions read,write] [--days 90]` | a person's Lore token in `secrets/people/<name>.token` (root, 0600; default `read`, 90 days). Refuses an existing file and the service subjects |
+| `./lorehub admin <arguments>` | `lorehub-admin` in the `api` container ([processing.md](processing.md), [access-control.md](access-control.md)); serialized like every command, refused under an operation guard (one exception below) |
+| `./lorehub unlock api\|runner` | guarded removal of one stale lock ([Stale locks](#stale-locks)) |
+
+### The installation's identity
+
+Before it changes anything, every command (`admin` included) checks that it works on this
+installation and nothing else:
+- **The local daemon.** The Docker CLI uses `unix:///var/run/docker.sock` (no `DOCKER_HOST` or
+  other context). The daemon's ID and data root equal `control/daemon`, which the first `setup`
+  records (a host with both snap Docker and a packaged Docker Engine can reach the other one after
+  a restart; if a daemon was reinstalled on purpose, check, then update the file by hand). A
+  one-shot container sees `$LOREHUB_ROOT/data` with the same device and inode as the host: not a
+  remote daemon or one with another view of the filesystem.
+- **The project.** Every existing container of the Compose project `lorehub` was made by this
+  checkout's `compose.yaml`, belongs to a service of the current profile, and Compose itself would
+  keep it: `docker compose up --dry-run` (which changes nothing) reports no `Recreate`. That is
+  Compose's own comparison with what `.env` and the environment give now: the bind mounts (so
+  `LOREHUB_ROOT`), the hostname, the published ports (`LORE_BIND`), the image reference and
+  image. The `api` container's state mount must be `$LOREHUB_ROOT/data/lorehub`.
+
+A mismatch is refused: the helper never recreates containers or moves data. Put `.env` back, or
+stop and remove the old containers on purpose. A changed `LOREHUB_ROOT` with the old containers
+still present is refused before anything is written under the new root.
+
+### Concurrency and failed operations
+
+- **One command at a time.** Every command, `admin` included, takes two exclusive `flock`s for
+  its whole run and refuses at once if another holds either ("another lorehub command is
+  running"): `/run/lock/lorehub.lock` for the host (the project `lorehub` is one per daemon,
+  whatever `LOREHUB_ROOT` or checkout a command uses) and `control/lock`. The kernel releases
+  them when the command and every process it started have ended.
+- **The operation guard** `control/operation` (design §13), created exclusively by `setup` and
+  `unlock`, records the operation, an id, the pid, the start, the current step and a state. It is
+  removed only as the operation's last step. While it exists every command refuses and prints it,
+  `admin` included. The one exception: while a `setup` failed at step 10 (runner registration),
+  `./lorehub admin runner list` and `./lorehub admin runner revoke <name>` run, the recovery that
+  setup's refusal names (logged in `maintenance.log`). Containers never see `control/`.
+- **A failure** keeps the guard with `state=failed at step N: <reason>`, logs it in
+  `control/maintenance.log`, and prints what applies. A helper that was killed leaves
+  `state=running` with a pid that no longer runs; the next command reports that it died at that
+  step. Nothing takes the guard over by itself.
+- **Continuing:** a failed or interrupted `setup` continues with `./lorehub setup --resume`, which
+  takes the guard over (under the lock, in one rename) and runs every step again: each keeps what
+  exists. A failed `unlock` *tries* to set its service's hold flag and stop it, checks both, and
+  records each as confirmed or **NOT confirmed** in the guard and `maintenance.log`. Find the
+  cause in the output and `maintenance.log`, fix it, then remove the guard and the hold flag by
+  hand and `docker compose start <service>`. A *killed* `unlock` can't clean up at all; the next
+  command prints the step it had begun and the state observed now
+  ([Stale locks](#stale-locks), after the steps).
+- `control/maintenance.log` (root, 0600) records every operation's start, end or failure, each
+  `mint-token`, and every lock `unlock` deleted with its inode, hash and record.
+
+## Manual setup (the raw commands)
+
+What `setup` does, as plain commands, for an operator who wants to see or repeat a step. As root
+on the host, in the checkout, with `.env` set; the commands mint tokens, so run them on the host
+only. `setup` additionally checks everything listed above and never overwrites.
 
 1. **Directories**, with the owners and modes of [Host layout](#host-layout):
 
    ```sh
    . ./.env; R=$LOREHUB_ROOT
-   install -d -m 0755 "$R" "$R/config" "$R/config/lore" "$R/hold"
+   install -d -m 0755 "$R" "$R/config" "$R/config/lore" "$R/data" "$R/hold"
    install -d -m 0750 -o 0 -g 10001 "$R/config/api"
    install -d -m 0750 -o 0 -g 10002 "$R/config/runner"
-   install -d -m 0700 "$R/secrets" "$R/secrets/ca" "$R/secrets/issuer" "$R/secrets/people"
+   install -d -m 0700 "$R/secrets" "$R/secrets/ca" "$R/secrets/issuer" "$R/secrets/people" "$R/control"
    install -d -m 0700 -o 10004 -g 10004 "$R/secrets/lore-tls" "$R/data/lore"
    install -d -m 0700 -o 10001 -g 10001 "$R/secrets/api" "$R/data/lorehub" "$R/backup"
    install -d -m 0700 -o 10002 -g 10002 "$R/secrets/runner" "$R/data/runner"
@@ -323,22 +503,106 @@ command, forwarding SIGTERM and SIGINT, with no hold logic.
 
 ### Stale locks
 
-Locks are never taken over automatically (D016, OD-8). Until C2's guarded `lorehub unlock`, recover
-by hand, one lock at a time:
+Locks are never taken over or deleted automatically (D016, OD-8). An unclean stop (power loss,
+an OOM kill of the service, a kill from the host) leaves `lorehub.lock` or `runner.lock`; the
+restarted container is then held on it. Recover with **`./lorehub unlock api`** or
+**`./lorehub unlock runner`**, one lock at a time (design §12.3).
 
-1. `docker compose stop <service>` (it is held, so this is immediate).
-2. Make sure nothing else uses that mount root: no other container has it mounted
-   (`docker ps -a --format '{{.Names}} {{.Mounts}}'`), no host process has files open below it
-   (`fuser -vm "$LOREHUB_ROOT/data/lorehub"`, `lsof +D`), and no restore or other maintenance
-   runs.
-3. API only: no `.restore-staging-*` in `data/lorehub/`. If there is one, stop here: it is a
-   failed restore (above).
-4. Read the lock: `cat "$LOREHUB_ROOT/data/lorehub/data/lorehub.lock"` or
-   `"$LOREHUB_ROOT/data/runner/work/runner.lock"`. Its host must be the namespace's (`lorehub`).
-   The pid means nothing across containers: PID namespaces restart numbering.
-5. Remove exactly that file, then `docker compose start <service>` and check it becomes healthy.
-   The runner judges its leftover work directories itself at start (F062): an exit 4 is
-   runner.md's procedure.
+**Running versus held.** `unlock` refuses a service that is *running*: a running service's lock
+is its own, so removing it would let a second process in. It accepts a container that is
+*stopped*, or *held* by the wrapper. Held means the service never started (or exited) and the
+wrapper killed every other process in the container; `unlock` checks both the wrapper's status
+(`held …`) and that only Docker's init and the wrapper remain. Stopping such a container (step 2
+below) stops nothing that uses the lock: it only keeps Docker from starting the service while the
+lock is removed. A container that is `restarting`, `paused`, `starting`, or whose status can't
+be read is refused, as is a missing one (`docker compose up --no-start <service>` creates it; it
+holds on the lock).
+
+**Checks**, all read-only and all before anything changes; any failure refuses and changes
+nothing:
+1. No other helper command runs (the lock), and no operation guard exists (another operation
+   running or failed). The service's hold flag is not already set by someone else.
+2. The service is stopped or held, as above.
+3. **The real mount root comes from the container** (`docker inspect`, the bind mount at
+   `/var/lib/lorehub` or `/var/lib/lorehub-runner`), not from `.env`; it must be a real path and
+   equal this installation's. The lock path follows from the service's configuration, read by the
+   service's own loader.
+4. The lock is a regular file, not a link, with a complete record (pid, hostname, time, token),
+   written on this installation's host (`LOREHUB_HOSTNAME`). A partial or unreadable record, or
+   one from another host or the systemd installation, is refused as ambiguous.
+5. API: no `.restore-staging-*` in the state directory (a failed restore: its lock is kept on
+   purpose; follow operations.md, Backup and restore), and `data/jobs.db` exists.
+6. **Nothing else uses the mount root:** no running, paused or restarting container (of any
+   project, Compose or not) has a bind mount that is that path, inside it or a parent of it; and
+   no host process has an open file, working directory or root on an inode below it (every
+   `/proc/<pid>/{fd/*,cwd,root}` compared by device and inode, which also covers processes in
+   containers and other mount namespaces). If either inspection can't be completed, it refuses.
+7. API: the job store passes the backup check **without being written**: a one-off container
+   without network mounts the state directory **read-only**, copies `jobs.db` and `jobs.db-wal`
+   into a private tmpfs (refusing if a file changes while it is copied, or a rollback journal
+   exists) and runs the backup check (`backupJobStore`, which may checkpoint the WAL it opens) on
+   the copy. The helper compares every job store file (`jobs.db`, `-wal`, `-shm`: inode, size,
+   SHA-256) before and after, and refuses on any difference. An outstanding WAL stays as it was
+   for the API's own start.
+8. Runner: the work root's other entries are listed, never touched: the runner judges them at its
+   start (F062); an exit 4 stays runner.md's procedure.
+
+**Confirmation.** It prints the service, its state, the mount root, the lock's path, inode and
+record, and the checks, then asks you to **type the service's name**. Anything else ends it with
+nothing changed. There is no `--yes`.
+
+**Then**, under the operation guard: (1) set `hold/<service>`, so nothing can start the service;
+(2) `docker compose stop <service>`; (3) check again that the lock is the same file with the same
+content, that no restore staging appeared and nothing else uses the mount root; (4) delete exactly
+that file and record it in `control/maintenance.log` ("deleting" with inode, SHA-256 and record
+before, "deleted" after); (5) **activate**: clear the flag, `docker compose start <service>`, and
+wait until the wrapper reports the service running (past its hold check); (6) **verify**: set the
+flag again, so a restart of the service holds, and wait until it is healthy; (7) remove the flag
+and release the guard.
+
+**What the guard's step means.** Each step is written into the guard, with the lock's path,
+*before* it acts. So the recorded step is the one that had **begun**; its own action may not have
+completed. Only the earlier steps' results were confirmed.
+
+**If unlock fails** (a check or command fails, the helper exits normally): the guard stays with
+`state=failed at step N: <reason>; cleanup: …`. The cleanup tries to set `hold/<service>` and to
+stop the service, then checks each: the flag is a regular file, and the container's state is
+`exited` or `created`. Each is recorded as `(confirmed)` or **`NOT confirmed`**. When either is
+not confirmed, the helper says so: the service may be running and not held.
+
+**If the helper is killed** (`kill -9`, a closed SSH session without `nohup`, a host crash), there
+is no cleanup. The guard stays with `state=running`. The next command prints the step that had
+begun and **the state observed now** (the lock present or absent, the hold flag set or not, the
+container's state and the wrapper's status):
+
+| Recorded step (had begun) | Confirmed by earlier steps | Not known from the step |
+|---|---|---|
+| 1 hold flag | the checks and the confirmation | whether the flag was set. The lock is not deleted |
+| 2 stop | the flag was set | whether the service stopped. The lock is not deleted |
+| 3 check again | the flag was set; the service was confirmed stopped | nothing more. The lock is not deleted |
+| 4 delete the lock | every check passed again | whether the lock was deleted (`maintenance.log` writes "deleting" before, "deleted" after) |
+| 5 activate (seconds) | the lock was deleted | whether the flag was cleared and the service started: it **may be running, unverified, not held** |
+| 6 verify | the lock was deleted; the wrapper reported the service running | whether the flag was set again (if not, a restart would not hold); the service's health |
+| 7 finish | the service passed its health check, *then* | its health now; whether the flag was removed |
+
+**Decide from the observed state, not the step alone.** Inspect (`docker compose ps`,
+`docker compose logs <service>`, `maintenance.log`). The hold flag only stops a service from
+*starting*: if the service is running, it isn't held. When the service should run, remove
+`hold/<service>` and `control/operation` by hand, and start or restart it if it is held or
+stopped.
+
+Step 5 is the one state the design's "the service stays held" doesn't cover: the service can only
+start once the flag is cleared, and the wrapper reads the flag only at start. Step 6 extends the
+same possibility until the flag is set again, a moment after the wrapper's report. Both are bounded
+to seconds after a lock deletion that came only after every check and the confirmation, and the
+guard stays, so every command refuses until the operator resolves it.
+
+`unlock` never deletes anything but that one lock file, and never clears the runner's work root.
+
+**By hand**, if the helper can't be used: the same checks in the same order (`docker compose
+stop <service>`; `docker ps --format '{{.Names}} {{.Mounts}}'`; `fuser -vm`, `lsof +D`; no
+`.restore-staging-*`; read the lock and check its host), then remove exactly that file and
+`docker compose start <service>`.
 
 ## Resources
 
@@ -424,3 +688,26 @@ target environment. The acceptance run on a clean native Ubuntu LTS host with cg
 a real host reboot, is outstanding and awaits the owner's decision. So is a real Cloudflare Access
 application and tunnel (a stand-in was used), and LAN clients. Until then this distribution is
 not certified for a supported target. Details are in the C1 pull request.
+
+## Verification (C2)
+
+**Review fixes (F143–F147)**, on the same disposable WSL host with synthetic data: a port in use
+refused before anything was written; a changed `LOREHUB_ROOT`, image reference or `LORE_BIND`
+with the old containers running, a container of another profile, another daemon ID and
+`DOCKER_HOST` all refused (`setup`, `admin`, `unlock`, `mint-token`), and nothing was created
+under the other root; `admin` refused while another command held either lock and under an unlock
+guard or a setup guard before step 10, and ran only `runner list|revoke` at step 10;
+`unlock api` with an outstanding WAL (292 KB of frames after a kill of the API) left `jobs.db`,
+`-wal` and `-shm` byte-identical through a declined confirmation and a refusal, then recovered
+with the WAL's record intact; `unlock runner` killed at step 6 left the guard and the hold flag, the
+next command named the state, and a restart held. The step-5 window was not hit by a kill.
+
+The helper's checks ran on the same kind of disposable WSL2 Ubuntu 22.04 host (Docker Engine
+29.1.3, Compose 2.40.3, cgroup v1), with synthetic data only: two fresh installations
+(development mode with the `local` profile; `cloudflare-access` without a tunnel), a push of a
+committed Godot fixture to a report, every `unlock` refusal listed under
+[Stale locks](#stale-locks), recovery of both locks after a kill from the host, interrupted and
+concurrent commands. The `cloudflare` profile's tunnel token installation and a real Cloudflare
+Access application were **not** run (not authorized). The pre-migration target validation on
+native Ubuntu LTS with cgroup v2 and a real reboot (F142) remains outstanding: this is not a
+supported-target certification. Details are in the C2 pull request.

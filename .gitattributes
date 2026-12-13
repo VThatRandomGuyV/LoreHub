@@ -8,3 +8,4 @@ compose.yaml text eol=lf
 .env.example text eol=lf
 deploy/** text eol=lf
 scripts/ops/** text eol=lf
+lorehub text eol=lf
