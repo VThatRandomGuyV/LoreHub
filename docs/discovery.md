@@ -131,6 +131,6 @@ Per branch and pass: one repository listing per target, one branch lookup, and, 
 - **Order.** Revisions are enqueued oldest first, and runners claim jobs in that order. A large backlog delays the newest revision.
 - **Enrollment follows the default branch only.** Other branches of a repository created through LoreHub need a configured target.
 - **`not_enrolled` is not retried** when room frees up (see above).
-- **No backfill** of history older than the first sight, and **no automatic retention** (stage 7b).
+- **No automatic backfill** of history older than the first sight (an operator can enqueue it in bounded batches with `lorehub-admin enqueue-revisions`, docs/git-import.md), and **no automatic retention** (stage 7b).
 - **Stalled branches** need an operator to raise `historyLimit`. There is no reset command.
 - **Stale checkpoints and enrollments** of repositories removed from the configuration, replaced, or deleted in Lore stay in the job store. `lorehub-admin access stale` lists enrollments whose id is no longer listed; unenroll them. They are a few bytes each and are never used again.

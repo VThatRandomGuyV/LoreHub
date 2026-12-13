@@ -12,12 +12,13 @@ An npm workspaces monorepo:
 | `packages/godot-diff` | The Godot `.tscn` / `.tres` differ ([docs/godot-diff.md](docs/godot-diff.md)). Standalone, like the `.uasset` differ. |
 | `packages/unity-diff` | The Unity text-serialized `.unity` / `.prefab` / `.asset` / `.mat` differ ([docs/unity-diff.md](docs/unity-diff.md)). Standalone, like the others. |
 | `packages/lore-client` | Reads a Lore revision's changed files through Epic's official Lore SDK. |
+| `packages/git-import` | Imports one Git branch's first-parent history into a new Lore repository (`lorehub-git-import`, [docs/git-import.md](docs/git-import.md)). |
 | `packages/report-store` | The stored semantic report contract (store layout, checks, validation). |
 | `packages/api-types` | The browser API's JSON contract (types only). |
 | `apps/api` | The read-only browser API (`docs/browser-api.md`); also serves the web app. |
 | `apps/web` | The repository browser web app (`docs/web-app.md`). |
-| `apps/cli` | `lorehub-diff` and `lorehub-lore`. |
-| `scripts/` | Development scripts (seeding a Lore test repository); `scripts/ops/` operations tools. |
+| `apps/cli` | `lorehub-diff`, `lorehub-lore`, `lorehub-admin` and `lorehub-git-import`. |
+| `scripts/` | Development scripts (seeding a Lore test repository, building a Git import demo repository); `scripts/ops/` operations tools. |
 | `Dockerfile`, `compose.yaml`, `deploy/container/`, `lorehub` | The single-host Docker Compose distribution and its installation helper (`./lorehub setup`, `mint-token`, `admin`, `unlock`; [docs/operations-compose.md](docs/operations-compose.md)). `deploy/systemd/` is the systemd installation ([docs/operations.md](docs/operations.md)). |
 | `docs/` | Design notes, format support, the Lore integration. |
 

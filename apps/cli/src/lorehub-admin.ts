@@ -8,6 +8,7 @@
  *   lorehub-admin [--url <admin url>] [--token-file <path>] <command>
  *
  *   enqueue <server id> <repository name> <revision>
+ *   enqueue-revisions <server id> <repository name> --file <path> [--limit <n>]
  *   jobs [--state <state>] [--limit <n>]
  *   job <id>
  *   cancel <id> | retry <id> | replace <id>
@@ -54,6 +55,12 @@
  * `processing.admin` and `<dataDir>/admin.token`. The URL must be loopback http. The token is
  * sent as a bearer token and never printed; `runner add` prints the new runner's token once.
  *
+ * Backfill (G1, docs/git-import.md): `enqueue-revisions` enqueues the revisions listed in a file
+ * (one full hash per line, oldest first, such as `lorehub-git-import revisions` prints), one
+ * `enqueue` request each, and stops once it has created `--limit` new jobs (default 50). Enqueue is
+ * idempotent by job key, so running it again continues where it stopped: revisions that already
+ * have a job are counted as existing. It stops at the first refusal.
+ *
  * Exit codes: 0 the API accepted the command; 1 the API refused it (its answer is printed);
  * 2 usage or configuration; 3 the API could not be reached.
  */
@@ -65,6 +72,7 @@ export const EXIT = { ok: 0, refused: 1, usage: 2, unreachable: 3 } as const;
 
 const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <command>
   enqueue <server id> <repository name> <revision>
+  enqueue-revisions <server id> <repository name> --file <path> [--limit <n>]
   jobs [--state <state>] [--limit <n>]
   job <id> | cancel <id> | retry <id> | replace <id>
   status
@@ -162,6 +170,9 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
     case "enqueue":
       if (args.length !== 3) throw new Usage("enqueue needs <server id> <repository name> <revision>");
       return { method: "POST", path: "/admin/v1/jobs", body: { server: args[0], repository: args[1], revision: args[2] }, flags: [] };
+    case "enqueue-revisions":
+      if (args.length !== 2) throw new Usage("enqueue-revisions needs <server id> <repository name> --file <path>");
+      return { method: "POST", path: "/admin/v1/jobs", body: { server: args[0], repository: args[1] }, flags: ["--file", "--limit"] };
     case "jobs":
       return { method: "GET", path: "/admin/v1/jobs", flags: ["--state", "--limit"] };
     case "job":
@@ -233,10 +244,11 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
 
 export async function main(argv: string[], io: Io = defaultIo): Promise<number> {
   let url: URL, token: string, req: ReturnType<typeof request>;
+  let batch: { revisions: string[]; limit: number } | null = null;
   try {
     const parsed = parse(argv, [
       "--url", "--token-file", "--state", "--limit", "--servers", "--repositories", "--subject", "--issuer", "--email", "--repository-id", "--role",
-      "--to-subject", "--to-email", "--from-subject", "--from-email",
+      "--to-subject", "--to-email", "--from-subject", "--from-email", "--file",
     ]);
     const commandFlags = new Map([...parsed.flags].filter(([k]) => k !== "--url" && k !== "--token-file"));
     req = request(parsed.rest);
@@ -246,6 +258,16 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     token = readFileSync(where.tokenFile, "utf8").trim();
     const tokenFile = where.tokenFile;
     if (!/^[0-9a-f]{64}$/.test(token)) throw new Usage(`${tokenFile} does not hold an admin token`);
+    if (parsed.rest[0] === "enqueue-revisions") {
+      const file = commandFlags.get("--file");
+      if (!file) throw new Usage("enqueue-revisions needs --file <path>");
+      const lines = readFileSync(file, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const bad = lines.find(l => !/^[0-9a-f]{64}$/.test(l));
+      if (bad !== undefined) throw new Usage(`${file} must hold one full revision hash per line (found ${JSON.stringify(bad.slice(0, 80))})`);
+      const limit = commandFlags.get("--limit") ?? "50";
+      if (!/^[1-9][0-9]{0,5}$/.test(limit)) throw new Usage("--limit takes a positive number");
+      batch = { revisions: lines, limit: Number(limit) };
+    }
     if ((req.path === "/admin/v1/jobs" || req.path === "/admin/v1/provisioning" || req.path === "/admin/v1/discovery/enrollments") && req.method === "GET") {
       const q = new URLSearchParams();
       if (commandFlags.has("--state")) q.set("state", commandFlags.get("--state")!);
@@ -300,6 +322,8 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     return EXIT.usage;
   }
 
+  if (batch) return enqueueRevisions(url, token, req.body as { server: string; repository: string }, batch, io);
+
   let response: Response;
   try {
     response = await io.fetch(new URL(req.path, url), {
@@ -352,6 +376,45 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   }
   if (response.ok && req.path === "/admin/v1/runners" && req.method === "POST") io.err("The runner's token is shown only once: store it now (a file only the runner's user can read).");
   return response.ok ? EXIT.ok : EXIT.refused;
+}
+
+/**
+ * G1 backfill: one enqueue request per listed revision, oldest first, until `limit` jobs were
+ * created. A repeated run continues: revisions that already have a job answer 200 and count as
+ * existing. Stops at the first refusal, which is printed.
+ */
+async function enqueueRevisions(url: URL, token: string, where: { server: string; repository: string }, batch: { revisions: string[]; limit: number }, io: Io): Promise<number> {
+  let created = 0, existing = 0, done = 0;
+  const summary = (extra: Record<string, unknown> = {}) => io.out(JSON.stringify({
+    listed: batch.revisions.length, created, existing, notRequested: batch.revisions.length - done, ...extra,
+  }, null, 2));
+  for (const revision of batch.revisions) {
+    if (created >= batch.limit) break;
+    let response: Response;
+    try {
+      response = await io.fetch(new URL("/admin/v1/jobs", url), {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ ...where, revision }),
+        redirect: "error",
+      });
+    } catch (e) {
+      summary();
+      io.err(`Error: the admin listener at ${url.origin} could not be reached: ${(e as Error).message}`);
+      return EXIT.unreachable;
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      summary({ refusedAt: revision, answer: (() => { try { return JSON.parse(text) as unknown; } catch { return text; } })() });
+      return EXIT.refused;
+    }
+    done++;
+    if (response.status === 201) created++;
+    else existing++;
+  }
+  summary();
+  if (done < batch.revisions.length) io.err(`Stopped after ${created} new job(s) (--limit ${batch.limit}); run the same command again to continue.`);
+  return EXIT.ok;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
