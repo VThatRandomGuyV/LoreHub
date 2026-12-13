@@ -1,5 +1,17 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 re-review; F157/F160 residual, F158/F159 resolved.
+Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 third review; F157–F160 resolved, F161 open.
+
+## PR #53 — G1 third review (2026-12-13 local)
+
+Main bdb9ad4fd81dcdd71583e88f1ee4390c6866e1a7 unchanged; sole open PR #53 revised head 892fbf7c6bb4cdd707e854f8cadf65f9498db489, four commits, 32 files +3591/-12 overall; incremental 8 files +222/-30. REST mergeable/clean on recheck (initial normalized metadata false). Planning before review afbd86b8ccf991b9046f172bb6100c12d21773b3. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/53#issuecomment-7682460742. Architecture/scope pass; F157–F160 resolved within reviewed assumptions; one new narrow regression F161 blocks merge.
+
+F157 resolved: paths.ts exact parent component check, state.ts checks symbolic/hard links and nonregular files before acquisition/repair/append; manifest validation before destructive operations, owned lock required, verify early refusal no directory cleanup. F160 resolved: chainProblems recomputes actual first-parent history from pinned head, compares every SHA and refuses shallow sources; import/verify use it before target continuation, recorded omission policy enforced in planCommit. F158/F159 remain resolved.
+
+F161 (medium, blocking): state.ts validateManifest requires serverUrl.startsWith('lore://'), whereas shared packages/lore-client/src/server-url.ts parseRepositoryUrl and canonicalServerUrl explicitly accept lores://, and credentials.ts requires verified TLS for remote token use. A valid TLS import can write a manifest which subsequent import/verify refuses. Reuse existing canonicalServerUrl validation for both schemes (no credentials/path/query/fragment), preserve credential restrictions, add focused manifest acquisition/resume validation regression for lores:// and invalid schemes, correct CLI/docs wording (token allowed via TLS or loopback plaintext). No new TLS implementation or live remote test. Independently confirmed conflicting predicates in Node 22.16.0 isolated snippet, plus 4 corrected containment cases passed.
+
+Author reports clean typecheck, 19 non-live tests passed/1 symbolic-link test skipped (Windows EPERM), 2/2 live disposable Lore 0.15 tests passed. Hard-link variant exercised shared refusal, source inspection supports symbolic-link check. Reviewer performed static incremental source/test review and isolated predicate checks only, no independent package tests or live Lore. No head Actions runs; no full suite, Compose, browser or report-job rerun, prior milestone evidence remains applicable. D028/D030 focused correction only.
+
+Prior recommendations unchanged: accept manual stale-lock recovery, pre-push tree check with unreferenced failed revision, explicit INCOMPLETE exit 0 for valid prefix, web validator fix, private email state, author timestamp/names, opt-in omissions, manual bounded enqueue; defer author display and matchMedia fix unless needed. All owner decisions, not approvals. Correct only F161, typecheck and focused state test; no broad testing or architecture expansion. Owner merge and G1.4 real source/isolated target/readiness and credentials remain separately authorized; no real data, deployment, formal GitHub review or merge performed.
 
 ## PR #53 — G1 corrective review (2026-12-13 local)
 
