@@ -4,12 +4,13 @@ Status: **Approved.** Merged as PR #48 (`e0e305a`, reviewed head `af5b273`); the
 OD-1 to OD-15 as revised on 2026-12-12. Stage C1 is implemented in [`Dockerfile`](../../Dockerfile),
 [`compose.yaml`](../../compose.yaml), [`deploy/container/`](../../deploy/container/) and
 [operations-compose.md](../operations-compose.md); stage C2 in the [`lorehub`](../../lorehub)
-helper and [`deploy/container/helper.ts`](../../deploy/container/helper.ts); C3 and C4 are not.
+helper and [`deploy/container/helper.ts`](../../deploy/container/helper.ts); stage C3 in the same
+helper's backup, restore, upgrade and rollback commands; C4 is not.
 The text below is the design as reviewed: §15's "open owner decisions" wording predates that
 acceptance. Code baseline of the design: main `3d6b6ab` (PR #47, processor version 5). Planning
 read at `d1f15f5`.
 
-**Where the implementation differs (C1, C2).** operations-compose.md is authoritative:
+**Where the implementation differs (C1 to C3).** operations-compose.md is authoritative:
 - The owner-accepted Cloudflare topology (F140): `cloudflared` in its own namespace held by
   `edge`, reaching the API only through `ingress-relay` and `ingress-gate` (uid 10006, a socket
   volume); `ingress-check` still gates its start. UID 10006 (and 65532 with that profile) joins
@@ -39,6 +40,33 @@ read at `d1f15f5`.
   failed unlock records whether its cleanup (flag, stop) was confirmed (operations-compose.md,
   Stale locks).
 - The tunnel token reaches `setup` as a root-only file named by `CLOUDFLARE_TUNNEL_TOKEN_FILE`.
+- C3: a configuration backup holds `<root>/config`, `<root>/secrets` and the **checkout's**
+  `.env` and `compose.yaml` (they stay in the checkout). `restore-config` writes them as
+  `<new root>/control/env.restored` (`LOREHUB_ROOT` rewritten) and `compose.yaml.restored`,
+  never outside the new root; the operator installs them. Lore snapshots and configuration
+  backups go to a root-only `<root>/root-backup/` (never mounted).
+- C3: the restore drill is a helper command, `restore-drill`, running the new root's `issuer`,
+  `lore` and `api` in a throwaway namespace without a network or published port.
+- C3: an upgrade pins `.env` to the new image's **ID** (the old file in `.env.previous`), since a
+  moved tag would make Compose recreate on another image; `build.sh` refuses an ID as its tag.
+  During a guarded `upgrade` or `rollback` continuation the identity check tolerates containers on
+  either recorded image when Compose would keep them with that reference; nothing else.
+- C3: `admin` also runs while a `restore` or `rollback` is `reconciling` with the API running.
+  `backup` and `snapshot-lore` take no guard (they refuse under one). A rollback whose old code
+  accepts the live job store unchanged needs no reconciliation.
+- C3: the processor-version change (§13.3) is deferred: `upgrade` refuses any image of another
+  processor version, and there is no `--processor-change` option. `--drain` is not implemented
+  (a stopped runner's jobs are retried after their lease).
+- C3 (owner-narrowed scope): `resume` runs only after a restore or restore rollback recorded
+  reaching reconciliation (`phase=reconciling`, after the swap, the reconciliation configuration
+  and a healthy API), and always fences everything first. A restore that didn't get there has one
+  continuation, the whole restore again; there is no `restore --continue` and no way to give a
+  restore up. A rollback that chose restore mode keeps it on retry and repeats the restore. The ingress that ran is recorded right after the guard is
+  taken, before any flag, stop or cleanup, and an unreadable container state refuses.
+- C3: recovery onto a new host is `restore-config`, then `setup --restore <stores backup>`, which
+  restores the stores before the API first starts and ends in the restore's reconciliation
+  window (the runner and ingress not started). There is no manual undo of a failed upgrade:
+  recovery is the helper's `--resume`, `--abort` or `rollback`.
 
 **Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow
 findings open:

@@ -511,6 +511,9 @@ server's store can miss or tear the latest pushes. Run
 lore-snapshot.sh <store> <backup> 7     # LORE_SERVICE=<unit> if it is not loreserver
 ```
 
+For a server that is not a systemd unit, set `LORE_STOP` and `LORE_START` (both) to its stop and
+start commands; the Docker Compose distribution's `./lorehub snapshot-lore` does.
+
 It fails closed. It stops the server and copies the store into a new staging directory
 (`<backup>/.incoming-<date>`), hard-linking unchanged files to the current snapshot so they
 cost no space. Only a complete copy is renamed to `<backup>/<date>`, and `<backup>/latest` is

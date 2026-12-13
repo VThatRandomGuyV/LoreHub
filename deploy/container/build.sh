@@ -49,6 +49,9 @@ version=$(git show "HEAD:$key" | sed -n 's/^export const PROCESSOR_VERSION = "\(
 [ -n "$version" ] || { echo "build: cannot read PROCESSOR_VERSION from $key at HEAD" >&2; exit 1; }
 image=$(setting LOREHUB_IMAGE)
 image=${image:-lorehub:local}
+case "$image" in
+  sha256:*|*@sha256:*) echo "build: refused: LOREHUB_IMAGE is the image ID $image (./lorehub upgrade pins .env to the image it verified). Name the new build: LOREHUB_IMAGE=lorehub:<version> deploy/container/build.sh" >&2; exit 1 ;;
+esac
 
 if [ -n "$(git status --porcelain)" ]; then
   echo "build: note: uncommitted changes and untracked files are not built; the image is exactly HEAD ($revision)" >&2
