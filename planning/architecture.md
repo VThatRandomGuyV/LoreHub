@@ -1,5 +1,11 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). No open PRs.
+Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: changes requested.
+
+## PR #51 — Compose C3 independent review (2026-12-12 local)
+
+Main `1e1cb4a638c7194c82844622614199f8bae8df38` unchanged; sole open #51 at `868aed435332ab5738f16a682b675e4510bab61d`, 1 ahead/0 behind, mergeable, 10 files +1642/-57. Planning before review `0c2a942cea3a43fa4191b653c94500335d27eb9d`.
+
+C3 extends host/root flocks and guard, existing backup/restore tools, immutable image ID switching and isolated drill without new services/dependencies or semantic contracts. Preserve explicit restored/unchanged/unknown outcomes and reconciliation, fence actual running writers/ingress on continuation, persist pre-operation identity and ingress before actions/cleanup, fail closed on inspection errors, bootstrap restored credentials plus job store before setup starts discovery/provisioning/runner. F149–F152 require corrections in current PR, no architecture redesign or C4.
 
 ## PR #50 merged — C2 closure and C3 handoff (2026-12-12 local)
 
