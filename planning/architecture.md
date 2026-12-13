@@ -1,5 +1,14 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). Open #52; changes requested.
+Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). Open #52; narrow F154/F155 residual.
+
+## PR #52 — C4 second review (2026-12-13 local)
+
+Main a2c5fe821ba81e8ef1d9f1ee6469302f50e3221d unchanged; sole open #52 head 13b07b32e2c7f788304b99850af8a20ceb118a79, two commits, mergeable, overall 5 files +743/-6; incremental two documentation files +503/-227. Planning before review c9ec942be0ae5a993b90150e8fc8befe2442dfa7. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/52#issuecomment-7676376229. C4 scope and architecture pass, F156 resolved; F154/F155 substantially addressed but one residual blocking fail-open inspection issue.
+
+F154/F155 residual (high): migration-compose.md:169,249,253,325–329,365,509,514–532: `test -z "$(project_ids)"` masks a failed Docker query; `ss | ... | grep ... || true` masks a failed socket inspection, even under bash -euo pipefail. Docker daemon identity is checked only if project IDs were returned. On an unavailable or wrong daemon rollback can skip teardown and treat absence of observations as proof the target is down, then unmask source; fence can likewise pass when inspection fails. Independently reproduced the Docker and ss shell behavior with local Bash stubs. Require separately successful assignments for Docker queries and socket listings before testing emptiness; confirm local Docker endpoint/recorded daemon even with zero results if setup began; distinguish pgrep/grep no-match from errors (including crontab read), and do not mask unexpected inspection errors. No new helper/state machine or broad test; focused failed-query stub cases only. Keep source masked on uncertainty.
+
+Recommend accepting quiet jobs instead of drain and manual fail-closed blocks with corrections, plus previous C4 deviations. No additional Docker rehearsal, bare-metal test, full suite, product code, infrastructure or new milestone requested. After focused correction and review, owner merge; then prioritize product usage/demo/release. No formal GitHub review or merge, no production access or deployment.
+
 
 ## PR #52 — C4 independent review (2026-12-13 local)
 
