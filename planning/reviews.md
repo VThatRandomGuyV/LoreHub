@@ -1,5 +1,11 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 review pass at `050f1ad`; F157–F161 resolved; owner merge pending.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). G1.1–G1.3 complete on main; G1.4 readiness/owner authorization next.
+
+## PR #53 merged — G1.4 handoff (2026-12-13 local)
+
+Observed PR #53 merged at main 5b712e79f7b79497d6a381bd163e749f1e75936a; reviewed head 050f1ad3620ed5c527bc1cf9a17209fcd4ad502a. Identical full tree c5f43e8b7be3b987fac2660e023d70e5d4d77159. No open PRs. F157–F161 resolved; G1.1–G1.3 complete on main within reviewed scope, not deployment or real data validation. Prior planning 0d5ecc03c6de7f418a23189417ad0904024b4d64.
+
+Owner asked for next prompt. G1.4 real game-jam replay: selection and explicit authorization of one local complete clone/branch, isolated empty native Lore target, environment/credentials and operational readiness first. No private source access, network fetch, deployment or existing server changes inferred. Use inventory, strict default policy (owner approves omissions), bounded import, complete verify --content, existing bounded enqueue and ordinary runner, compare representative reports against original Git/editor where practical. Report coverage, correctness, performance, usability, defects/reproduction, priorities and owner decisions without private assets/metadata/credentials in public artifacts. G1.5 based on real findings, not speculative expansion. D028/D030 and 30-minute stop rule retained. No new infrastructure/SDK/scheduler or broad parser work; focused PR only if actual blocker warrants it and owner agrees. Reviewer reconciled merge and provided prompt; no real data/deployment/merge action or additional test execution.
 
 ## PR #53 — G1 final corrective review (2026-12-13 local)
 
