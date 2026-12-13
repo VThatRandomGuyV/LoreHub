@@ -1,5 +1,16 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: changes requested.
+Last reviewed: 2026-12-13 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: narrow changes requested.
+
+## PR #51 — C3 re-review and narrowed scope (2026-12-13 local)
+
+Main `1e1cb4a638c7194c82844622614199f8bae8df38` unchanged; sole open PR #51 head `e5b8b434be4ebc958d445608e0f8bf5d610779b0`, 2 ahead/0 behind, mergeable on recheck; revision touches 4 files +339/-140. Planning before re-review `caa47790fcc9d96edda8ef71f87a5eeb3f6340f1`.
+
+**Changes requested: remaining F149 and F153 only.** F149 partially resolved: normal restore now requires recorded reconciliation, but rollback at lorehub:2231–2242,2293–2295 can restore successfully, be killed before `restored=1`, then on retry classify the restored old-schema store as image-only and activate without reconciliation. Keep the already-recorded restore mode sticky on retry; repeat the confirmed restore or leave held for repair, never image-only after restore intent. F153 (high/blocking): docs/operations-compose.md:868–882 manual upgrade recovery explicitly starts discovery before reconciliation of restored grants/enrollments; remove this fallback or require verified restore and reconciliation before activation. Also remove or tighten the unsafe give-up shortcut at 746–749: `guard_resume` resets the step and a failed retry before step 3 or a retry's 'nothing was changed' is not proof that the original pre-operation store is intact. Prefer removing that shortcut. No new recovery state machine needed.
+
+F150/F151/F152 source and reported regression evidence sufficient for narrow scope, F148 resolved pending merge. Author reports 25 focused tests, typecheck, dash syntax, killed restore after swap and killed resume after runner activation, new-root recovery with restored runner token (same host/daemon), manual upgrade fallback and processor mismatch refusal. No independent Docker execution or Actions runs at head. WSL2/cgroup v1 only; cloudflare and physically different host untested. F142 unchanged; no migration, deployment, C4 or merge authorized by reviewer.
+
+Owner direction (2026-12-13): finish C3 narrowly, prioritize real product use and release over speculative infrastructure. Manual recovery is acceptable if safe; prefer removal/deferment to additional orchestration. Require a justification for each new requirement: needed at all, needed now, simpler alternative. Recommend accepting removal of restore --continue and upgrade --drain, deferral of processor-version changes (mismatch refused), new-host setup --restore, and documented snapshot interruption recovery. No additional feature work or broad test matrix. Finish C3, then separately authorized C4 and supported-target gate F142 before migration/real data; freeze infrastructure expansion and prioritize real game PR workflow/demo/release.
+
 ## PR #50 merged — C2 closure and C3 handoff (2026-12-12 local)
 ## PR #51 — Compose C3 independent review (2026-12-12 local)
 
