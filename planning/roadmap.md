@@ -1,5 +1,12 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). No open PRs; C4 handoff.
+Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). Open #52; changes requested.
+
+## PR #52 — C4 independent review (2026-12-13 local)
+
+Main `a2c5fe821ba81e8ef1d9f1ee6469302f50e3221d` unchanged; sole open #52 `ec99440dc6db7ca6759ea15fbac3f9cdc65c8000`, mergeable, 1 commit, 5 files +467/-6. Planning before review `f8b2cd74d00a2769887cab8a8617ec8d27996cf8`. **Changes requested F154–F156; do not merge yet.** C4 scope and architecture pass. See reviews.md for F154–F156: fail-closed pre-cutover rollback, fence scheduled/manual writers and verify roots/project, accurate setup continuation and stable error-checked validation. Reported C4 rehearsal: 5 units stopped/masked; source hashes and metadata (462 files/1079 paths) unchanged after rollback; 14 job tables and 5 report files equal; repo ids/heads, grants/enrollments/checkpoints, server key, runner registration, old team/service credentials and origin/Host retained; simulated cutover logged, Godot/Unreal report after cutover and reboot, all three backups succeeded. F142 reported evidence meets scoped gate: genuine Ubuntu 24.04.5 KVM guest with its own kernel/init, cgroup v2, Docker 29.1.3/Compose 2.40.3, actual guest reboot/new boot id, cgroup limits and healthy processing thereafter. Nested on WSL2 does not make guest WSL; no bare-metal rerun required for this gate. No independent Docker execution or head Actions runs; no raw rehearsal harness committed. Real Cloudflare/Access and external LAN clients, active-job fence, nonstandard layouts and actual target unverified; F142 is not full C1 acceptance or production certification.
+
+Recommend accepting manual migration/restore guard reuse, moved systemd unit files for masking, backup/restore of private state copy, regenerated admin token and rebuilt browser clones, deferred drain (require quiet jobs in the documented path), conservative cutover before publishing Lore and forward-only recovery, manual config carryover, hostname preservation and executable build.sh mode. Owner disposition remains separate; no weakening of fences. F142 meets scoped gate on author-reported evidence; real host-specific preflight, access/ingress and explicit owner authorization before actual migration/real-data use remain. No new infrastructure, processor change, GHCR, deployment, actual migration, formal GitHub review or merge. After C4 correction/re-review and owner merge, prioritize actual usage/demo/release.
+
 
 ## PR #51 merged — C3 closure and narrow C4 handoff (2026-12-13 local)
 
