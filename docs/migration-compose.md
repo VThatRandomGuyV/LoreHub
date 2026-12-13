@@ -20,10 +20,10 @@ The shape of it:
 
 | Phase | What happens | Can go back? |
 |---|---|---|
-| 1. Fence | every systemd writer stopped, disabled and masked; the source recorded and backed up | yes |
-| 2. Copy | the source copied into a **new** root, never changed | yes |
+| 1. Fence | schedules suspended, jobs quiet, every systemd writer stopped, disabled and masked; the baseline taken; the source recorded and backed up | yes: [pre-cutover rollback](#pre-cutover-rollback) |
+| 2. Copy | the source copied into a **new** root, never changed | yes: pre-cutover rollback |
 | 3. Validate | the copy starts with nothing that can write: Lore on loopback only, no runner, no discovery, no provisioning, no tunnel; everything compared | yes: [pre-cutover rollback](#pre-cutover-rollback) |
-| Cutover | Lore published on the LAN, then runner, discovery, provisioning and tunnel started | no: [forward recovery only](#after-cutover) |
+| Cutover | a durable marker written, Lore published on the LAN, then runner, discovery, provisioning and tunnel started | no: [forward recovery only](#after-cutover) |
 
 ## What is kept, and how
 
@@ -41,48 +41,157 @@ The shape of it:
 Not kept, on purpose: the browser's clones (rebuilt on demand) and the admin token (a new one is
 made at the API's first start; the old one stays with the source).
 
+## Rules for the whole migration
+
+- **One operator, one shell.** Everything runs as root from a single shell on the host, inside
+  `tmux` or `screen` so a dropped connection doesn't end it. That shell holds the migration lock
+  (below); every block checks it and refuses to run from any other shell. Nobody else runs
+  `./lorehub`, `lorehub-admin`, `lore`, Docker or systemd commands on this host until the
+  migration has ended.
+- **Blocks fail closed.** Each block runs in `bash -euo pipefail` and begins with the shared
+  settings and the lock check. A failed command, a failed comparison or an empty result ends the
+  block, with `STOP: …` where the block checks for it, before the next step. A block that passes
+  writes the file the next phase requires (`fence.passed`, `copy.passed`, `validation.passed`).
+  **A block that ends without its closing line in capitals is a STOP.** STOP means: run nothing
+  further, start no systemd unit, leave the source fenced as it is, and ask the owner.
+- **No writes to the copy before cutover.** The operation guard of phase 3 refuses the helper's
+  other commands, but it does **not** make LoreHub read-only: the API's admin listener still
+  accepts changes, and Lore on loopback still accepts pushes. Until the cutover, run only the
+  reads this runbook lists: no `./lorehub admin` command that changes anything, no push,
+  repository creation or grant, no other container or script against `$R`.
+- **The cutover is one-way.** Before it, the [pre-cutover rollback](#pre-cutover-rollback)
+  restores systemd exactly as it was; once the cutover block has written its marker, only forward
+  recovery remains.
+
 ## Before the window
 
 Nothing here stops or changes the running installation.
 
-1. **The host** must meet the supported target: Ubuntu LTS, cgroup v2 (`stat -fc %T /sys/fs/cgroup`
-   prints `cgroup2fs`), linux/amd64, **one** rootful Docker Engine with Compose v2 (for example
-   Ubuntu's `docker.io`, `docker-compose-v2`, `docker-buildx`), no snap `docker`
-   ([operations-compose.md](operations-compose.md)). Also `jq`, `rsync` and `sqlite3`.
-2. **The same LoreHub release.** Clone the checkout at the commit the systemd installation runs,
-   outside `/srv/lorehub` (for example `/opt/lorehub-compose/src`), and build the image:
-   `deploy/container/build.sh` ([Build the image](operations-compose.md#build-the-image)).
-   Migrating and upgrading are separate steps: upgrade afterwards with `./lorehub upgrade`.
-3. **Write down the source.** Read them from the unit files (`systemctl cat <unit>`), the
-   configurations and the Lore server's `local.toml`. The commands below use these variables;
-   set them in the root shell you migrate from:
+1. **The host** must meet the supported target: Ubuntu LTS, cgroup v2, linux/amd64, **one**
+   rootful Docker Engine with Compose v2 (for example Ubuntu's `docker.io`, `docker-compose-v2`,
+   `docker-buildx`), no snap `docker` ([operations-compose.md](operations-compose.md)). Also
+   `jq`, `rsync`, `sqlite3`, `flock`, `tmux` and the `lore` command-line client.
+2. **The same LoreHub release.** Clone the checkout at the commit the systemd installation runs
+   (for example to `/opt/lorehub-compose/src`) and build the image: `deploy/container/build.sh`
+   ([Build the image](operations-compose.md#build-the-image)). Migrating and upgrading are
+   separate steps: upgrade afterwards with `./lorehub upgrade`.
+3. **Inventory every writer of the source.** The five units are not the only ones:
 
    ```sh
-   W=/root/migration                     # private working directory (root, 0700)
+   systemctl list-units --all --no-legend --plain | grep -Ei 'lore|backup|snapshot|cloudflared'
+   systemctl list-timers --all --no-legend
+   grep -lE 'lore|backup\.sh|config-backup' /etc/crontab /etc/cron.d/* /etc/cron.hourly/* \
+     /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* /var/spool/cron/crontabs/* 2>/dev/null
+   pgrep -af 'loreserver|lorehub|lore-|cloudflared|backup\.sh|restore\.sh|snapshot'
+   ```
+
+   Write down:
+   - every timer, and the service it starts, that runs `backup.sh`, `lore-snapshot.sh`,
+     `config-backup.sh`, a restore drill or anything else that touches the source (`SCHED`
+     below);
+   - every file in `/etc/cron.d` or `/etc/cron.<period>` that does (`CRON_FILES`). A line in
+     `/etc/crontab` itself: move it, unchanged, into its own file in `/etc/cron.d` before the
+     window, and list that file;
+   - every user whose crontab does (`CRONTAB_USERS`);
+   - every process that isn't one of the five units. A Lore server, API or runner started by hand
+     must become a unit or be stopped for good before the window: the fence stops on any such
+     process.
+4. **The settings file**, in a new working directory. Read the values from the unit files
+   (`systemctl cat <unit>`), the configurations and the Lore server's `local.toml`:
+
+   ```sh
+   [ ! -e /root/migration ] && install -d -m 0700 /root/migration
+   cat > /root/migration/env.sh <<'EOF'
+   W=/root/migration                     # this directory (every block reads it from here)
    R=/srv/lorehub                        # LOREHUB_ROOT: must not exist yet
    C=/opt/lorehub-compose/src            # the Compose checkout
-   UNITS="cloudflared lorehub-runner lorehub-api loreserver lore-issuer"   # the units that exist
+   UNITS="cloudflared.service lorehub-runner.service lorehub-api.service loreserver.service lore-issuer.service"
+   SCHED=""                              # from the inventory, e.g. "lore-snapshot.timer lore-snapshot.service"
+   CRON_FILES=""                         # e.g. "/etc/cron.d/lorehub-backup"
+   CRONTAB_USERS=""                      # e.g. "lorehub"
    STATE=/var/lib/lorehub                # the API's state directory (dataDir's parent)
    RUNNER_WORK=/var/lib/lorehub-runner/work
    LORE_STORE=/var/lib/loreserver/store  # [immutable_store.local] and [mutable_store.local] path
    LORE_CONF=/opt/loreserver/config      # the Lore server's configuration directory
    LORE_CERTS=/opt/loreserver/certs      # holds server-chain.pem and server-key.pem
+   TEAM_TOKEN=/root/lore-tokens/alice.token   # one team member's existing token (read access)
    SOURCE="$STATE $LORE_STORE /etc/lorehub /etc/lorehub-runner /etc/lore-issuer $LORE_CONF $LORE_CERTS"
    N="/opt/lorehub/node/bin/node --experimental-strip-types --no-warnings"
    APP=/opt/lorehub/app
+   WRITERS='loreserver|apps/api/src/main|apps/runner/src/main|lore-issuer|lore-token|lorehub-(admin|jobs|lore|restore)|lore-restore-drill|snapshot-copy|lore-snapshot|config-backup|backup\.sh|restore\.sh|cloudflared'
+   PORTS=':(41337|41339|41340|4300|4301|4302)$'
+   stop_here() { echo "STOP: $*" >&2; exit 1; }
+   locked() { flock -n 8 2>/dev/null || stop_here "run this from the migration's shell (it holds $W/operator.lock)"; }
    admin_sd() { sudo -u lorehub env LOREHUB_CONFIG=/etc/lorehub/lorehub.config.json $N $APP/apps/cli/src/lorehub-admin.ts "$@"; }
-   install -d -m 0700 $W $W/units $W/records
+   admin_c() { (cd $C && ./lorehub admin "$@" </dev/null); }
+   jobs_active() { jq -e '[.jobs.queued, .jobs.running, .jobs.publishing] | if map(type) == ["number","number","number"] then add else null end'; }
+   lore_list() { LORE_ACCESS_TOKEN=$(cat $TEAM_TOKEN) SSL_CERT_FILE=$1 lore repository list lores://127.0.0.1:41337 | sort; }
+   tree_sums() { (cd "$1" && find . -xdev -type f -print0 | sort -z | xargs -0 -r sha256sum); }
+   src_sums() { find $SOURCE -xdev -type f -print0 | sort -z | xargs -0 -r sha256sum; }
+   src_stat() { find $SOURCE -xdev -printf '%y %U:%G %m %s %T@ %p\n' | sort -k7; }
+   saved_sums() { (cd $W && find units cron -type f -print0 | sort -z | xargs -0 -r sha256sum); }
+   unit_states() { for u in $SCHED $UNITS; do
+     printf '%s %s %s\n' $u "$(systemctl is-enabled $u 2>/dev/null || true)" "$(systemctl is-active $u 2>/dev/null || true)"; done; }
+   overlap() { case "$1/" in "$2/"*) return 0;; esac; case "$2/" in "$1/"*) return 0;; esac; return 1; }
+   project_ids() { docker ps -aq --filter label=com.docker.compose.project=lorehub; }
+   reconciling() { grep -qx operation=restore $R/control/operation && grep -qx state=reconciling $R/control/operation \
+     && grep -qx phase=reconciling $R/control/operation; }
+   dump() { # every table of a job store: name, row count, hash of its rows
+     tables=$(sqlite3 -readonly "$1" "select name from sqlite_master where type='table' order by name")
+     [ -n "$tables" ] || stop_here "no tables in $1"
+     for t in $tables; do
+       c=$(sqlite3 -readonly "$1" "select count(*) from \"$t\"")
+       h=$(sqlite3 -readonly "$1" "select * from \"$t\" order by rowid" | sha256sum)
+       printf '%s %s %s\n' "$t" "$c" "${h%% *}"
+     done
+   }
+   EOF
    ```
 
-   Check these assumptions, and stop to adapt the procedure if one doesn't hold:
-   - the API's `dataDir` is `/var/lib/lorehub/data` and `reportsDir` is `/var/lib/lorehub/reports`
-     (the container paths are the same; the publisher registration records `dataDir`);
-   - the Lore store has **one** path for both `immutable_store` and `mutable_store` (two different
-     paths need two copies and path settings in `config/lore/local.toml`; not rehearsed);
-   - `hostname` is lower-case letters, digits and hyphens (it becomes `LOREHUB_HOSTNAME`);
-   - no host user or group has a UID or GID 10001–10006 or 65532 (`getent passwd 10001`, …);
-   - free space for two more copies of the Lore store and of `$STATE`.
-4. **`.env`** in the checkout, root-owned, mode 0600, with the source's values:
+5. **The migration shell.** Open it (for example `tmux new -s migration`, then `sudo -i`) and take
+   the lock. It stays held for the life of this shell:
+
+   ```sh
+   exec 8>>/root/migration/operator.lock && flock -n 8 && echo "lock held"
+   ```
+
+6. **Preflight**, reads only. It must print `PREFLIGHT PASSED`:
+
+   ```sh
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   for p in $W $R $C $SOURCE; do [ "$p" = "$(realpath -m "$p")" ] || stop_here "$p is not an absolute path without links"; done
+   [ ! -e $R ] || stop_here "$R exists: the copy goes into a new root"
+   [ ! -e $W/units.state ] || stop_here "$W was used before: use a new working directory"
+   [ "$(stat -c '%U %a' $C/.env)" = "root 600" ] || stop_here "$C/.env must be root's, mode 0600"
+   for a in $W $R $C; do for b in $W $R $C $SOURCE /etc/systemd/system; do
+     [ "$a" = "$b" ] || ! overlap $a $b || stop_here "$a and $b overlap: the paths must be disjoint"; done; done
+   [ -z "$(project_ids)" ] || stop_here "a Compose project named lorehub already has containers"
+   grep -qx "LOREHUB_ROOT=$R" $C/.env && grep -qx 'LORE_BIND=127.0.0.1' $C/.env || stop_here "$C/.env: LOREHUB_ROOT or LORE_BIND"
+   [ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] || stop_here "not cgroup v2"
+   ! snap list docker >/dev/null 2>&1 || stop_here "snap docker is installed: one Docker daemon only"
+   for i in 10001 10002 10003 10004 10005 10006 65532; do
+     ! getent passwd $i >/dev/null && ! getent group $i >/dev/null || stop_here "UID or GID $i is in use"; done
+   hostname | grep -Eqx '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || stop_here "the host name can't be LOREHUB_HOSTNAME"
+   [ "$(jq -r .dataDir /etc/lorehub/lorehub.config.json)" = $STATE/data ] || stop_here "dataDir is not $STATE/data"
+   [ "$(jq -r .reportsDir /etc/lorehub/lorehub.config.json)" = $STATE/reports ] || stop_here "reportsDir is not $STATE/reports"
+   [ "$(grep -c "^path = \"$LORE_STORE\"" $LORE_CONF/local.toml)" = 2 ] || stop_here "the Lore store paths are not both $LORE_STORE"
+   for u in $UNITS $SCHED; do systemctl cat $u >/dev/null 2>&1 || stop_here "no unit $u"; done
+   for f in $CRON_FILES; do [ -f $f ] || stop_here "no cron file $f"; done
+   for u in $CRONTAB_USERS; do crontab -l -u $u >/dev/null || stop_here "$u has no crontab"; done
+   [ -s $TEAM_TOKEN ] || stop_here "no team token at $TEAM_TOKEN"
+   need=$(du -sk --total $STATE $LORE_STORE | tail -1 | cut -f1)
+   free=$(df -Pk $(dirname $R) | tail -1 | awk '{print $4}')
+   [ "$free" -gt $((need * 3)) ] || stop_here "less than three times the source's size is free"
+   echo "PREFLIGHT PASSED"
+   EOF
+   ```
+
+   A source that doesn't fit these assumptions (another
+   `dataDir`, two Lore store paths, another host name) needs the procedure adapted with the owner
+   first: those cases were not rehearsed.
+7. **`.env`** in the checkout (create it before the preflight), root-owned, mode 0600, with the
+   source's values:
 
    ```sh
    LOREHUB_ROOT=/srv/lorehub
@@ -101,254 +210,404 @@ Nothing here stops or changes the running installation.
 
    The tunnel token: copy it from the Cloudflare dashboard (or from the `--token` argument in
    `systemctl cat cloudflared`) into that file, root-owned, mode 0600.
-5. **Record the running installation** (reads only), for the comparisons in phase 3:
-
-   ```sh
-   record() { # directory admin-function
-     d=$1; a=$2; mkdir -p $d
-     $a status > $d/status.json; $a jobs --limit 100 > $d/jobs.json
-     $a access list > $d/access.json; $a access creators list > $d/creators.json
-     $a discovery list > $d/discovery.json; $a runner list > $d/runners.json
-     $a provisioning list > $d/provisioning.json
-   }
-   record $W/records/source admin_sd
-   curl -s -i -H 'Host: 127.0.0.1:4300' http://127.0.0.1:4300/api/me > $W/records/source/origin.txt
-   ```
-
-   With one team member's existing token (one kept in `/root/lore-tokens/`, or ask for it), list
-   the repositories as they would, and keep the output:
-   `LORE_ACCESS_TOKEN=$(cat <token>) SSL_CERT_FILE=/etc/lorehub/lore-ca.pem lore repository list
-   lores://127.0.0.1:41337`. For branch heads, `lore history` in a fresh clone of each repository.
-6. **Announce the window.** People can't push or use LoreHub from phase 1 until the cutover.
+8. **Announce the window.** From phase 1 until the cutover nobody pushes, creates repositories,
+   uses LoreHub or administers the host.
 
 ## Phase 1: fence every writer
 
-```sh
-date -u   # the window starts: note the time
-```
+Run each block in the migration shell, in order. From the first block on, the
+[pre-cutover rollback](#pre-cutover-rollback) is how to go back.
 
-1. Optionally, let running jobs finish: wait until `admin_sd status` shows `running` and
-   `publishing` 0. A job stopped mid-run is retried after its lease on the new installation.
-2. Stop the writers, outermost first:
+1. **Record the original state, and suspend the schedules.** The state file is what the rollback
+   restores. Timers stop; a run already in progress finishes, it is never killed:
 
    ```sh
-   systemctl stop cloudflared                    # people's writes through LoreHub end
-   systemctl stop lorehub-runner lorehub-api
-   systemctl stop loreserver lore-issuer         # pushes end
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   [ ! -e $W/units.state ] || stop_here "$W/units.state exists: phase 1 already began"
+   unit_states > $W/units.state
+   install -d -m 0700 $W/units $W/cron $W/records $W/records/source
+   for u in $SCHED; do case $u in *.timer) systemctl stop $u ;; esac; done
+   for f in $CRON_FILES; do mv $f $W/cron/; done
+   for u in $CRONTAB_USERS; do crontab -l -u $u > $W/cron/$u.crontab; done
+   saved_sums > $W/saved.sha256
+   date -u +"%FT%TZ schedules suspended" >> $W/timeline
+   echo "SCHEDULES SUSPENDED"
+   EOF
    ```
 
-3. Disable them, and mask them so that nothing starts them again. `systemctl mask` refuses a unit
-   whose file is in `/etc/systemd/system` (where operations.md installs them), and a runtime mask
-   doesn't override it, so move each unit file aside first:
+   Then remove the source's lines from the crontab of each user in `CRONTAB_USERS`
+   (`crontab -e -u <user>`); the copy in `$W/cron` is what the rollback puts back.
+2. **Wait for scheduled and administrative work, stop people's writes, let the jobs finish.** A
+   migration never starts with a job queued, running or publishing:
 
    ```sh
-   for u in $UNITS; do
-     systemctl disable --quiet $u
-     f=/etc/systemd/system/$u.service
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   for i in $(seq 1 120); do
+     busy=$(for u in $SCHED; do case $(systemctl is-active $u || true) in active|activating|deactivating|reloading) echo $u;; esac; done
+            pgrep -af 'lore-snapshot|config-backup|backup\.sh|restore\.sh|lore-restore-drill|snapshot-copy|lorehub-(admin|jobs|lore|restore)' || true)
+     [ -z "$busy" ] && break; sleep 5
+   done
+   [ -z "$busy" ] || stop_here "still running after 10 minutes: $busy"
+   for u in $CRONTAB_USERS; do ! crontab -l -u $u | grep -E 'backup\.sh|lore-snapshot|config-backup|lorehub|loreserver' \
+     || stop_here "the crontab of $u still has the lines above"; done
+   systemctl stop cloudflared.service
+   for i in $(seq 1 360); do
+     n=$(admin_sd status | jobs_active) || stop_here "cannot read the API's job counts"
+     [ "$n" = 0 ] && break; sleep 5
+   done
+   [ "$n" = 0 ] || stop_here "$n jobs still active after 30 minutes: postpone (pre-cutover rollback)"
+   date -u +"%FT%TZ cloudflared stopped; no active job" >> $W/timeline
+   echo "QUIET"
+   EOF
+   ```
+
+3. **Stop pushes, then take the baseline** that phase 3 compares against. The repository list is
+   taken just before Lore stops; LoreHub's records once Lore, the tunnel and the runner are
+   stopped. Every record must be obtained and readable:
+
+   ```sh
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   S=$W/records/source
+   lore_list /etc/lorehub/lore-ca.pem > $S/lore-list.txt
+   systemctl stop loreserver.service lorehub-runner.service
+   admin_sd status > $S/status.json
+   [ "$(jobs_active < $S/status.json)" = 0 ] || stop_here "a job became active: postpone (pre-cutover rollback)"
+   admin_sd jobs --limit 1000 > $S/jobs.json
+   [ "$(jq '.total' $S/jobs.json)" -le 1000 ] || stop_here "more than 1000 jobs: compare with --state, per state, instead"
+   admin_sd access list > $S/access.json
+   admin_sd access creators list > $S/creators.json
+   admin_sd discovery list > $S/discovery.json
+   admin_sd runner list > $S/runners.json
+   admin_sd provisioning list --limit 1000 > $S/provisioning.json
+   for f in $S/*; do [ -s $f ] || stop_here "empty record $f"; done
+   for f in $S/*.json; do jq -e . $f >/dev/null || stop_here "unreadable record $f"; done
+   systemctl stop lorehub-api.service lore-issuer.service
+   date -u +"%FT%TZ baseline recorded; every unit stopped" >> $W/timeline
+   echo "BASELINE RECORDED"
+   EOF
+   ```
+
+4. **Disable, move aside and mask** every fenced unit. `systemctl mask` refuses a unit whose file
+   is in `/etc/systemd/system` (where operations.md installs them), and a runtime mask doesn't
+   override it, so each such file is moved into `$W/units` first:
+
+   ```sh
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   for u in $SCHED $UNITS; do
+     systemctl disable --quiet $u 2>/dev/null || true
+     f=/etc/systemd/system/$u
      if [ -f $f ] && [ ! -L $f ]; then mv $f $W/units/; fi
    done
+   saved_sums > $W/saved.sha256
    systemctl daemon-reload
-   for u in $UNITS; do systemctl mask --quiet $u; done   # "does not exist, proceeding anyway" is expected
-   sha256sum $W/units/* > $W/units.sha256
+   for u in $SCHED $UNITS; do systemctl mask --quiet $u 2>/dev/null; done
+   echo "MASKED"
+   EOF
    ```
 
-4. Check the fence. Every line must hold:
+5. **Check the fence, and record the source.** It must print `FENCE PASSED`:
 
    ```sh
-   for u in $UNITS; do echo "$u $(systemctl is-active $u) $(systemctl is-enabled $u)"; done   # inactive masked
-   ls $STATE/data/lorehub.lock $RUNNER_WORK/runner.lock     # both absent; else operations.md, Recovery
-   pgrep -a -u lorehub,lorehub-runner                       # nothing (and nothing as the Lore server's user)
-   for d in $STATE /var/lib/lorehub-runner $LORE_STORE; do
-     find /proc/[0-9]*/fd /proc/[0-9]*/cwd -maxdepth 1 \( -lname "$d" -o -lname "$d/*" \) 2>/dev/null
-   done                                                     # nothing: no process has a file open below the source
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   for u in $SCHED $UNITS; do
+     a=$(systemctl is-active $u || true); e=$(systemctl is-enabled $u || true)
+     [ "$a" = inactive ] || [ "$a" = failed ] || stop_here "$u is $a"
+     [ "$e" = masked ] || stop_here "$u is $e"
+   done
+   for f in $CRON_FILES; do [ ! -e $f ] || stop_here "$f is back"; done
+   [ ! -e $STATE/data/lorehub.lock ] || stop_here "$STATE/data/lorehub.lock: operations.md, Recovery"
+   [ ! -e $RUNNER_WORK/runner.lock ] || stop_here "$RUNNER_WORK/runner.lock: docs/runner.md"
+   p=$(pgrep -af "$WRITERS" || true); [ -z "$p" ] || stop_here "still running: $p"
+   l=$(ss -Hltnu | awk '{print $5}' | grep -E "$PORTS" || true); [ -z "$l" ] || stop_here "still listening: $l"
+   for d in $SOURCE /var/lib/lorehub-runner; do
+     o=$(find /proc/[0-9]*/fd /proc/[0-9]*/cwd -maxdepth 1 \( -lname "$d" -o -lname "$d/*" \) 2>/dev/null || true)
+     [ -z "$o" ] || stop_here "open below $d: $o"
+   done
+   src_sums > $W/source.sha256; src_stat > $W/source.stat
+   [ -s $W/source.sha256 ] && [ -s $W/source.stat ] || stop_here "the source record is empty"
+   date -u +"%FT%TZ fence passed; source recorded ($(wc -l < $W/source.sha256) files)" | tee -a $W/timeline > $W/fence.passed
+   echo "FENCE PASSED"
+   EOF
    ```
 
-5. Record the source, content and metadata, to prove later that it never changed:
+6. **Back up the source.** None of these opens it for writing:
 
    ```sh
-   find $SOURCE -xdev -type f -print0 | sort -z | xargs -0 sha256sum > $W/source.sha256
-   find $SOURCE -xdev -printf '%y %U:%G %m %s %T@ %p\n' | sort -k7 > $W/source.stat
-   ```
-
-6. Back up the source. None of these opens it for writing:
-
-   ```sh
-   $APP/scripts/ops/config-backup.sh $W/backups /etc/lorehub /etc/lorehub-runner /etc/lore-issuer $LORE_CONF $LORE_CERTS $W/units
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   [ -f $W/fence.passed ] || stop_here "the fence has not passed"
+   $APP/scripts/ops/config-backup.sh $W/backups /etc/lorehub /etc/lorehub-runner /etc/lore-issuer $LORE_CONF $LORE_CERTS $W/units $W/cron
    install -d -m 0700 $W/backups/lore
    LORE_STOP=true LORE_START=true $APP/scripts/ops/lore-snapshot.sh $LORE_STORE $W/backups/lore 7   # the server is already stopped
+   echo "SOURCE BACKED UP"
+   EOF
    ```
 
    The job store and report store are backed up from a copy in phase 2.
 
 ## Phase 2: copy into a new root
 
-The source is only read. As root, with `.env` in place:
+The copy first checks its destination and the project's identity again, then copies; the source
+is only read. It must print `COPY PASSED`:
 
-1. The directories, as in [Manual setup](operations-compose.md#manual-setup-the-raw-commands):
+```sh
+bash -euo pipefail <<'EOF'
+. /root/migration/env.sh; locked
+[ -f $W/fence.passed ] || stop_here "the fence has not passed"
+[ ! -e $R ] && [ ! -e $W/state-copy ] || stop_here "$R or $W/state-copy exists"
+[ "$R" = "$(realpath -m $R)" ] || stop_here "$R is not an absolute path without links"
+for b in $W $C $SOURCE /etc/systemd/system; do ! overlap $R $b || stop_here "$R and $b overlap"; done
+[ -z "$(project_ids)" ] || stop_here "a Compose project named lorehub has containers"
+grep -qx "LOREHUB_ROOT=$R" $C/.env && grep -qx 'LORE_BIND=127.0.0.1' $C/.env || stop_here "$C/.env: LOREHUB_ROOT or LORE_BIND"
+# The job store, first: a private copy; no job may be active in it.
+rsync -aHAX --numeric-ids $STATE/ $W/state-copy/
+a=$(sqlite3 -readonly $W/state-copy/data/jobs.db "select count(*) from jobs where state in ('queued','running','publishing')")
+[ "$a" = 0 ] || stop_here "$a active jobs in the fenced job store"
+NODE=${N%% *} $APP/scripts/ops/backup.sh $W/stores $W/state-copy
+# The directories (operations-compose.md, Manual setup, step 1).
+install -d -m 0755 $R $R/config $R/config/lore $R/data $R/hold
+install -d -m 0750 -o 0 -g 10001 $R/config/api
+install -d -m 0750 -o 0 -g 10002 $R/config/runner
+install -d -m 0700 $R/secrets $R/secrets/issuer $R/secrets/people $R/control
+install -d -m 0700 -o 10004 -g 10004 $R/secrets/lore-tls $R/data/lore
+install -d -m 0700 -o 10001 -g 10001 $R/secrets/api $R/data/lorehub $R/backup
+install -d -m 0700 -o 10002 -g 10002 $R/secrets/runner $R/data/runner
+# The Lore store, owned by the lore container's user on the copy only, then compared.
+rsync -aHAX --numeric-ids $LORE_STORE/ $R/data/lore/
+chown -R 10004:10004 $R/data/lore; chmod 0700 $R/data/lore
+tree_sums $LORE_STORE > $W/lore.sha256; tree_sums $R/data/lore > $W/lore-copy.sha256
+[ -s $W/lore.sha256 ] && cmp -s $W/lore.sha256 $W/lore-copy.sha256 || stop_here "the Lore store copy differs"
+# Keys, certificates and tokens, unchanged.
+install -m 0644 -o 0 -g 0 /etc/lorehub/lore-ca.pem $R/config/lore-ca.pem
+install -m 0600 -o 10004 -g 10004 $LORE_CERTS/server-chain.pem $LORE_CERTS/server-key.pem $R/secrets/lore-tls/
+install -m 0600 -o 0 -g 0 /etc/lore-issuer/issuer-key.pem $R/secrets/issuer/
+cp -r /etc/lore-issuer/public $R/secrets/issuer/public; chown -R 0:0 $R/secrets/issuer/public
+find $R/secrets/issuer/public -type d -exec chmod 0755 {} +; find $R/secrets/issuer/public -type f -exec chmod 0644 {} +
+install -m 0600 -o 10001 -g 10001 /etc/lorehub/lore.token $R/secrets/api/
+if [ -f /etc/lorehub/lore-provisioner.token ]; then install -m 0600 -o 10001 -g 10001 /etc/lorehub/lore-provisioner.token $R/secrets/api/; fi
+install -m 0600 -o 10002 -g 10002 /etc/lorehub-runner/runner.token /etc/lorehub-runner/lore.token $R/secrets/runner/
+# The configurations: the same values, the containers' paths.
+jq '.loreAccessTokenFile = "/run/secrets/lorehub/lore.token"
+    | if .provisioning then .provisioning.servers[].loreAccessTokenFile = "/run/secrets/lorehub/lore-provisioner.token" else . end' \
+  /etc/lorehub/lorehub.config.json > $W/lorehub.config.json
+install -m 0640 -o 0 -g 10001 $W/lorehub.config.json $R/config/api/lorehub.config.json
+jq '.tokenFile = "/run/secrets/runner/runner.token" | .loreAccessTokenFile = "/run/secrets/runner/lore.token"
+    | .workRoot = "/var/lib/lorehub-runner/work"' /etc/lorehub-runner/runner.config.json > $W/runner.config.json
+install -m 0640 -o 0 -g 10002 $W/runner.config.json $R/config/runner/runner.config.json
+install -m 0644 -o 0 -g 0 $C/deploy/container/config/local.toml $R/config/lore/local.toml
+strip() { jq -S 'del(.loreAccessTokenFile, .provisioning.servers[]?.loreAccessTokenFile)' "$1"; }
+[ "$(strip /etc/lorehub/lorehub.config.json)" = "$(strip $R/config/api/lorehub.config.json)" ] || stop_here "the API configuration differs beyond its token paths"
+auth() { sed -n '/^\[server.auth\]/,$p' "$1" | grep -v -e '^#' -e '^$' || true; }
+[ -n "$(auth $LORE_CONF/local.toml)" ] && [ "$(auth $LORE_CONF/local.toml)" = "$(auth $R/config/lore/local.toml)" ] || stop_here "the Lore auth settings differ"
+date -u +"%FT%TZ copy passed" | tee -a $W/timeline > $W/copy.passed
+echo "COPY PASSED"
+EOF
+```
 
-   ```sh
-   install -d -m 0755 $R $R/config $R/config/lore $R/data $R/hold
-   install -d -m 0750 -o 0 -g 10001 $R/config/api
-   install -d -m 0750 -o 0 -g 10002 $R/config/runner
-   install -d -m 0700 $R/secrets $R/secrets/issuer $R/secrets/people $R/control
-   install -d -m 0700 -o 10004 -g 10004 $R/secrets/lore-tls $R/data/lore
-   install -d -m 0700 -o 10001 -g 10001 $R/secrets/api $R/data/lorehub $R/backup
-   install -d -m 0700 -o 10002 -g 10002 $R/secrets/runner $R/data/runner
-   ```
-
-2. The Lore store, owned by the `lore` container's user **on the copy only**, then compared:
-
-   ```sh
-   rsync -aHAX --numeric-ids $LORE_STORE/ $R/data/lore/
-   chown -R 10004:10004 $R/data/lore; chmod 0700 $R/data/lore
-   diff <(cd $LORE_STORE && find . -type f -print0 | sort -z | xargs -0 sha256sum) \
-        <(cd $R/data/lore && find . -type f -print0 | sort -z | xargs -0 sha256sum) && echo same
-   ```
-
-3. Keys, certificates and tokens, unchanged:
-
-   ```sh
-   install -m 0644 -o 0 -g 0 /etc/lorehub/lore-ca.pem $R/config/lore-ca.pem
-   install -m 0600 -o 10004 -g 10004 $LORE_CERTS/server-chain.pem $LORE_CERTS/server-key.pem $R/secrets/lore-tls/
-   install -m 0600 -o 0 -g 0 /etc/lore-issuer/issuer-key.pem $R/secrets/issuer/
-   cp -r /etc/lore-issuer/public $R/secrets/issuer/public && chown -R 0:0 $R/secrets/issuer/public
-   find $R/secrets/issuer/public -type d -exec chmod 0755 {} +; find $R/secrets/issuer/public -type f -exec chmod 0644 {} +
-   install -m 0600 -o 10001 -g 10001 /etc/lorehub/lore.token $R/secrets/api/
-   [ ! -f /etc/lorehub/lore-provisioner.token ] || install -m 0600 -o 10001 -g 10001 /etc/lorehub/lore-provisioner.token $R/secrets/api/
-   install -m 0600 -o 10002 -g 10002 /etc/lorehub-runner/runner.token /etc/lorehub-runner/lore.token $R/secrets/runner/
-   ```
-
-   Team tokens not handed over yet can go to `$R/secrets/people/` (root, 0600). If the CA key is
-   on this host, put it at `$R/secrets/ca/ca.key` (0600) with `ca.pem`; otherwise leave it offline.
-
-4. The configurations: the same values, with the containers' paths:
-
-   ```sh
-   jq '.loreAccessTokenFile = "/run/secrets/lorehub/lore.token"
-       | if .provisioning then .provisioning.servers[].loreAccessTokenFile = "/run/secrets/lorehub/lore-provisioner.token" else . end' \
-     /etc/lorehub/lorehub.config.json > $W/lorehub.config.json
-   install -m 0640 -o 0 -g 10001 $W/lorehub.config.json $R/config/api/lorehub.config.json
-   jq '.tokenFile = "/run/secrets/runner/runner.token" | .loreAccessTokenFile = "/run/secrets/runner/lore.token"
-       | .workRoot = "/var/lib/lorehub-runner/work"' /etc/lorehub-runner/runner.config.json > $W/runner.config.json
-   install -m 0640 -o 0 -g 10002 $W/runner.config.json $R/config/runner/runner.config.json
-   install -m 0644 -o 0 -g 0 $C/deploy/container/config/local.toml $R/config/lore/local.toml
-   ```
-
-   Then compare. The API configuration must differ only in its token paths, and the Lore
-   `[server.auth…]` settings must be identical:
-
-   ```sh
-   diff <(jq -S 'del(.loreAccessTokenFile, .provisioning.servers[]?.loreAccessTokenFile)' /etc/lorehub/lorehub.config.json) \
-        <(jq -S 'del(.loreAccessTokenFile, .provisioning.servers[]?.loreAccessTokenFile)' $R/config/api/lorehub.config.json)
-   diff <(sed -n '/^\[server.auth\]/,$p' $LORE_CONF/local.toml | grep -v '^#' | grep -v '^$') \
-        <(sed -n '/^\[server.auth\]/,$p' $R/config/lore/local.toml | grep -v '^#' | grep -v '^$')
-   ```
-
-   Any other setting in the source's `local.toml` besides the store paths and certificate paths
-   (which the Compose image sets itself) must be added to `$R/config/lore/local.toml` by hand.
-5. The job store and report store: a private copy of the state directory, backed up with the
-   unchanged `backup.sh`. The source's `jobs.db` is never opened:
-
-   ```sh
-   rsync -aHAX --numeric-ids $STATE/ $W/state-copy/
-   NODE=/opt/lorehub/node/bin/node $APP/scripts/ops/backup.sh $W/stores $W/state-copy
-   ```
+Team tokens not handed over yet can go to `$R/secrets/people/` (root, 0600). If the CA key is on
+this host, put it at `$R/secrets/ca/ca.key` (0600) with `ca.pem`; otherwise leave it offline. Any
+other setting in the source's `local.toml` besides the store and certificate paths (which the
+Compose image sets itself) must be added to `$R/config/lore/local.toml` by hand.
 
 ## Phase 3: validate, before cutover
 
-1. Start the copy with nothing that can write:
+1. **Start the copy with nothing that can write:**
 
    ```sh
-   cd $C && ./lorehub setup --restore $W/stores/lorehub-<time>
+   cd /opt/lorehub-compose/src && ./lorehub setup --restore /root/migration/stores/lorehub-<time>
    ```
 
    `setup --restore` ([Restore onto a new host](operations-compose.md#restore-onto-a-new-host))
    checks the imported tree against the host layout and keeps every key, token, certificate and
-   configuration as found; restores the stores with their checks; replaces the API configuration
-   by a copy without `discovery` and `provisioning` (the original is kept as
-   `lorehub.config.json.pre-restore`); starts `net`, `issuer`, `lore` (on `LORE_BIND=127.0.0.1`)
-   and `api`; checks that the runner's token matches the restored runner record; holds the runner;
-   and ends with the operation guard `restore` in `reconciling`. Neither the runner nor the tunnel
-   starts. Under that guard, `unlock`, `restore`, `upgrade` and the other commands refuse, and only
-   `./lorehub admin` runs. If it refuses before its step 9, nothing was changed: fix what it names
-   and run it again. A failure after that continues with `./lorehub setup --resume`.
-2. Compare. These are reads only: no push, no repository creation, no grant.
+   configuration as found. Then it:
+   - restores the stores with their checks;
+   - replaces the API configuration with a copy without `discovery` and `provisioning` (the
+     original is kept as `lorehub.config.json.pre-restore`);
+   - starts `net`, `issuer`, `lore` (on `LORE_BIND=127.0.0.1`) and `api`;
+   - checks the runner's token against the restored runner record and holds the runner;
+   - ends with the operation guard `restore` in `reconciling`.
+
+   Neither the runner nor the tunnel starts. What to do next depends on the guard file
+   `$R/control/operation`, not on the message alone:
+
+   | Guard file after `setup --restore` | Means | Do |
+   |---|---|---|
+   | none (it refused) | a preflight refusal, before the guard: nothing in `$R` was changed | fix what it names (for example a mode the copy carried), then run the same `setup --restore` again |
+   | `operation=setup` | it failed or was killed **after** taking its guard (it writes from its step 1) | fix the cause the message and `$R/control/maintenance.log` name, then `./lorehub setup --resume`. Never `setup --restore` again: it refuses under the guard, and `--resume` doesn't restore the stores twice. Then look at the guard file again |
+   | `operation=restore`, `state=reconciling`, `phase=reconciling` | the validation window | step 2 |
+   | anything else | | STOP. The [pre-cutover rollback](#pre-cutover-rollback) is open until the cutover |
+
+2. **Compare.** Reads only. It must print `VALIDATION PASSED`; only then does it write
+   `$W/validation.passed`, which the cutover requires:
 
    ```sh
-   admin_c() { (cd $C && ./lorehub admin "$@" </dev/null); }
-   record $W/records/target admin_c
-   for f in jobs access creators discovery runners provisioning status; do
-     cmp -s $W/records/source/$f.json $W/records/target/$f.json && echo "same: $f" || { echo "DIFFERS: $f"; diff $W/records/source/$f.json $W/records/target/$f.json; }
-   done
-   tables() { sqlite3 -readonly "$1" "select name from sqlite_master where type='table' order by name"; }
-   dump() { for t in $(tables "$1"); do printf '%s %s %s\n' "$t" "$(sqlite3 -readonly "$1" "select count(*) from \"$t\"")" \
-     "$(sqlite3 -readonly "$1" "select * from \"$t\" order by rowid" | sha256sum | cut -c1-16)"; done; }
-   diff <(dump $W/state-copy/data/jobs.db) <(dump $R/data/lorehub/data/jobs.db) && echo "same: job store, every table, row for row"
-   diff <(cd $STATE/reports && find . -type f -print0 | sort -z | xargs -0 sha256sum) \
-        <(cd $R/data/lorehub/reports && find . -type f -print0 | sort -z | xargs -0 sha256sum) && echo "same: report store"
-   ss -Hltnu | grep 41337      # 127.0.0.1 only
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   [ -f $W/copy.passed ] || stop_here "the copy has not passed"
+   [ ! -e $W/CUTOVER ] && [ ! -e $W/rollback.checked ] || stop_here "a cutover or a rollback has begun"
+   reconciling || stop_here "the guard is not restore, reconciling"
+   S=$W/records/source; T=$W/records/target; rm -rf $T; install -d -m 0700 $T
+   admin_c status > $T/status.json
+   admin_c jobs --limit 1000 > $T/jobs.json
+   admin_c access list > $T/access.json
+   admin_c access creators list > $T/creators.json
+   admin_c discovery list > $T/discovery.json
+   admin_c runner list > $T/runners.json
+   admin_c provisioning list --limit 1000 > $T/provisioning.json
+   lore_list $R/config/lore-ca.pem > $T/lore-list.txt
+   for f in $T/*; do [ -s $f ] || stop_here "empty record $f"; done
+   for f in jobs access discovery runners provisioning; do cmp -s $S/$f.json $T/$f.json || stop_here "$f differs"; done
+   nop='walk(if type == "object" then del(.provisioningEnabled) else . end)'
+   [ "$(jq -S "$nop" $S/creators.json)" = "$(jq -S "$nop" $T/creators.json)" ] || stop_here "creators differ"
+   [ "$(jq -S .jobs $S/status.json)" = "$(jq -S .jobs $T/status.json)" ] || stop_here "job counts differ"
+   cmp -s $S/lore-list.txt $T/lore-list.txt || stop_here "the team token's repository list differs"
+   dump $W/state-copy/data/jobs.db > $W/tables-source.txt
+   dump $R/data/lorehub/data/jobs.db > $W/tables-target.txt
+   cmp -s $W/tables-source.txt $W/tables-target.txt || stop_here "the job store differs"
+   tree_sums $STATE/reports > $W/reports.sha256; tree_sums $R/data/lorehub/reports > $W/reports-copy.sha256
+   [ -s $W/reports.sha256 ] && cmp -s $W/reports.sha256 $W/reports-copy.sha256 || stop_here "the report store differs"
+   l=$(ss -Hltnu | awk '{print $5}' | grep ':41337$' | sort -u)
+   [ "$l" = 127.0.0.1:41337 ] || stop_here "Lore listens on: $l"
+   reconciling || stop_here "the guard changed during validation"
+   date -u +"%FT%TZ validation passed" | tee -a $W/timeline > $W/validation.passed
+   echo "VALIDATION PASSED"
+   EOF
    ```
 
-   And with the same team token as before, against the copy:
-   `LORE_ACCESS_TOKEN=$(cat <token>) SSL_CERT_FILE=$R/config/lore-ca.pem lore repository list
-   lores://127.0.0.1:41337`: the same repositories and ids (order may differ), and the same
-   branch heads.
-
-   **Expected differences**, and nothing else:
-
-   | Where | Difference | Why |
-   |---|---|---|
-   | `creators` | `provisioningEnabled` false | provisioning is off until cutover |
-   | `status` | discovery and provisioning sections, runner connection counters, `lastReconciliation` | discovery is off, no runner is connected, the API started anew |
-   | job store | none in the rehearsal; if a job was running at the fence, its rows may differ | start-up recovery ends its lease (not rehearsed) |
-
-3. Decide. **Any other difference: the [pre-cutover rollback](#pre-cutover-rollback).**
-   Otherwise, the cutover.
+   The only differences it allows: `provisioningEnabled` in the creators record (off until
+   cutover), and everything in `status` but the job counts (discovery and provisioning off, no
+   runner connected, a new start). The job store must be identical table by table, row by row:
+   the jobs were quiet at the fence. If the repository list differs, someone wrote to Lore after
+   the baseline: the baseline isn't stable, so roll back and start again.
+3. **Decide.** `VALIDATION PASSED`: the cutover. Anything else, including a STOP or a block that
+   ended without that line: the [pre-cutover rollback](#pre-cutover-rollback).
 
 ## Pre-cutover rollback
 
-Possible at any time before the cutover. The source was fenced, so it was never written:
-nothing is lost.
+Open from phase 1 until the cutover block writes `$W/CUTOVER`. The source was fenced, so it was
+never written and nothing is lost. Two blocks: the checks, which start nothing on the source, then
+the restore, which runs only once the checks have passed.
 
-```sh
-cd $C && docker compose -p lorehub -f compose.yaml --project-directory . down
-find $SOURCE -xdev -type f -print0 | sort -z | xargs -0 sha256sum | cmp - $W/source.sha256 && echo "source content unchanged"
-find $SOURCE -xdev -printf '%y %U:%G %m %s %T@ %p\n' | sort -k7 | cmp - $W/source.stat && echo "source metadata unchanged"
-for u in $UNITS; do systemctl unmask --quiet $u; done
-mv $W/units/*.service /etc/systemd/system/
-(cd /etc/systemd/system && sed "s#$W/units/##" $W/units.sha256 | sha256sum -c --quiet) && echo "unit files unchanged"
-systemctl daemon-reload && systemctl enable --quiet $UNITS
-systemctl start lore-issuer loreserver lorehub-api      # wait until the API answers, then:
-systemctl start lorehub-runner cloudflared
-```
+1. **Checks.** It must print `ROLLBACK CHECKS PASSED`. On STOP the source stays fenced and masked
+   and nothing is started: find the cause with the owner.
 
-Then compare `record $W/records/after-rollback admin_sd` with `$W/records/source`. Keep `$R` for
-diagnosis, or delete it (`rm -rf $R`: it holds copies of every key). Delete `$W/state-copy` and
-`$W/stores` too, or keep them root-only. A new attempt starts again at phase 1 with a new root.
+   ```sh
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   [ -f $W/units.state ] && [ -f $W/saved.sha256 ] || stop_here "phase 1 did not record the original state"
+   [ ! -e $W/CUTOVER ] || stop_here "the cutover began ($W/CUTOVER): forward recovery only"
+   log=$R/control/maintenance.log
+   if [ -f $log ] && grep -qE 'migrate cutover| restore resumed| restore completed' $log; then
+     stop_here "$log records a cutover or a resume"; fi
+   if [ ! -f $W/fence.passed ]; then
+     # Phase 1 stopped before its fence passed: no copy may exist.
+     [ ! -e $R ] && [ -z "$(project_ids)" ] || stop_here "a copy exists without a passed fence"
+   else
+     grep -qx 'LORE_BIND=127.0.0.1' $C/.env || stop_here "LORE_BIND in $C/.env is no longer 127.0.0.1"
+     grep -qx "LOREHUB_ROOT=$R" $C/.env || stop_here "$C/.env names another root"
+     exec 9>>/run/lock/lorehub.lock; flock -n 9 || stop_here "a lorehub command is running"
+     if [ -n "$(project_ids)" ]; then
+       [ "$(docker info -f '{{.ID}} {{.DockerRootDir}}')" = "$(cat $R/control/daemon)" ] || stop_here "not the Docker daemon of $R"
+       for id in $(project_ids); do
+         wd=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' $id)
+         [ "$wd" = "$C" ] || stop_here "container $id belongs to the checkout $wd"
+         svc=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' $id)
+         case $svc in net|issuer|lore|api) ;; *) stop_here "$svc exists: only setup's services may";; esac
+         if [ "$svc" = api ]; then
+           m=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/lorehub"}}{{.Source}}{{end}}{{end}}' $id)
+           [ "$m" = $R/data/lorehub ] || stop_here "api mounts $m"
+         fi
+         for b in $(docker inspect -f '{{range $p, $c := .HostConfig.PortBindings}}{{range $c}}[{{.HostIp}}] {{end}}{{end}}' $id); do
+           [ "$b" = '[127.0.0.1]' ] || stop_here "$svc publishes on $b: Lore may have been reachable"
+         done
+       done
+       (cd $C && docker compose -p lorehub -f compose.yaml --project-directory . down)
+     fi
+     [ -z "$(project_ids)" ] || stop_here "the project still has containers"
+     l=$(ss -Hltnu | awk '{print $5}' | grep -E "$PORTS" || true); [ -z "$l" ] || stop_here "still listening: $l"
+     src_sums > $W/rollback.sha256; src_stat > $W/rollback.stat
+     cmp -s $W/source.sha256 $W/rollback.sha256 || stop_here "the source's content changed"
+     cmp -s $W/source.stat $W/rollback.stat || stop_here "the source's owners, modes, sizes or times changed"
+   fi
+   saved_sums | cmp -s - $W/saved.sha256 || stop_here "a saved unit, timer or cron file changed, appeared or is missing"
+   date -u +"%FT%TZ rollback checks passed" | tee -a $W/timeline > $W/rollback.checked
+   echo "ROLLBACK CHECKS PASSED"
+   EOF
+   ```
+
+2. **Restore** systemd, timers and cron exactly as `units.state` and `$W/cron` recorded them. It
+   must print `ROLLBACK DONE`:
+
+   ```sh
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   [ -f $W/rollback.checked ] && [ ! -e $W/CUTOVER ] || stop_here "the rollback checks have not passed"
+   for u in $SCHED $UNITS; do systemctl unmask --quiet $u; done
+   for f in $W/units/*; do if [ -f "$f" ]; then mv "$f" /etc/systemd/system/; fi; done
+   for f in $CRON_FILES; do if [ -f $W/cron/${f##*/} ]; then mv $W/cron/${f##*/} $f; fi; done
+   for u in $CRONTAB_USERS; do crontab -u $u $W/cron/$u.crontab; done
+   systemctl daemon-reload
+   while read -r u e a; do if [ "$e" = enabled ]; then systemctl enable --quiet $u; fi; done < $W/units.state
+   was_active() { grep -q "^$1 [^ ]* active$" $W/units.state; }
+   for u in lore-issuer.service loreserver.service lorehub-api.service; do if was_active $u; then systemctl start $u; fi; done
+   if was_active lorehub-api.service; then
+     for i in $(seq 1 60); do if admin_sd status >/dev/null 2>&1; then break; fi; sleep 2; done
+     admin_sd status >/dev/null || stop_here "the API doesn't answer"
+   fi
+   for u in lorehub-runner.service cloudflared.service; do if was_active $u; then systemctl start $u; fi; done
+   for u in $SCHED; do case $u in *.timer) if was_active $u; then systemctl start $u; fi;; esac; done
+   unit_states | diff $W/units.state - || stop_here "a unit's state differs from before the window (lines above)"
+   date -u +"%FT%TZ rollback done" >> $W/timeline
+   echo "ROLLBACK DONE"
+   EOF
+   ```
+
+   Then check LoreHub as before the window: `admin_sd status`, the records, a team member's
+   `lore repository list`. Keep `$R` for diagnosis, or delete it (`rm -rf $R`: it holds copies of
+   every key). A new attempt starts with a new working directory and a new root.
 
 ## Cutover
 
-The cutover is the first moment someone else can write to the new installation. Record it:
+The cutover is the first moment someone else can write to the new installation. The block
+requires `validation.passed`, and writes the durable marker `$W/CUTOVER` **before** its first
+change; from then on the rollback refuses.
 
-```sh
-printf '%s %s - migrate cutover: Lore published on the LAN\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(id -un)" >> $R/control/maintenance.log
-```
-
-1. Publish Lore on the LAN. `LORE_BIND` is a port of `net`, so `net` and the services in its
-   namespace are recreated (a plain Compose command; the helper refuses to recreate containers):
+1. **Mark, then publish Lore on the LAN.** `LORE_BIND` is a port of `net`, so `net` and the
+   services in its namespace are recreated (a plain Compose command; the helper refuses to
+   recreate containers):
 
    ```sh
+   bash -euo pipefail <<'EOF'
+   . /root/migration/env.sh; locked
+   [ -f $W/validation.passed ] || stop_here "validation has not passed"
+   [ ! -e $W/rollback.checked ] || stop_here "a rollback has begun"
+   reconciling || stop_here "the guard is not restore, reconciling"
+   (set -C; date -u +%FT%TZ > $W/CUTOVER) 2>/dev/null || stop_here "$W/CUTOVER exists"
+   printf '%s %s - migrate cutover: Lore published on the LAN\n' "$(date -u +%FT%TZ)" root >> $R/control/maintenance.log
    cd $C && sed -i 's/^LORE_BIND=.*/LORE_BIND=0.0.0.0/' .env
    docker compose -p lorehub -f compose.yaml --project-directory . up -d net issuer lore api
+   echo "CUTOVER: Lore published"
+   EOF
    ```
 
    Wait until `docker compose -p lorehub ps` shows `api` healthy.
-2. `./lorehub resume`. It fences again, puts the configuration back (with discovery and
-   provisioning), starts `api`, then `runner` (and checks that it claims), aligns the ingress
-   containers to the image, starts the tunnel (`cloudflared` through `ingress-check`), checks every
-   image ID, and releases the guard. `maintenance.log` records `restore resumed` and
-   `restore completed`. If it fails, the installation is held: fix the cause and run
-   `./lorehub resume` again ([Restore](operations-compose.md#restore)).
+2. **`./lorehub resume`.** It does the following, and `maintenance.log` records `restore resumed`
+   and `restore completed`:
+   - fences again;
+   - puts the configuration back, with discovery and provisioning;
+   - starts `api`, then `runner`, and checks that it claims;
+   - aligns the ingress containers to the image;
+   - starts the tunnel (`cloudflared` through `ingress-check`);
+   - checks every image ID, and releases the guard.
+
+   If it fails, the installation is held: fix the cause and run `./lorehub resume` again
+   ([Restore](operations-compose.md#restore)). A failure anywhere after the marker is recovered
+   forward, never by the rollback.
 
 ## After cutover
 
@@ -358,15 +617,17 @@ printf '%s %s - migrate cutover: Lore published on the LAN\n' "$(date -u +%Y-%m-
    owner agrees to.
 2. Take the three backups of the new installation at once: `./lorehub backup`,
    `./lorehub backup --config` and `./lorehub snapshot-lore` ([Backups](operations-compose.md#backups)),
-   and set up their timers. Remove the systemd installation's backup timers (they would fail on
-   masked units).
-3. **Forward recovery only.** From the cutover on, the Compose installation is authoritative.
-   A problem is fixed there, with its own procedures and backups. Returning to systemd would lose
-   everything written since the cutover; it needs a separately approved reverse migration with
-   its own fence, copy and validation. **Never** unmask the old units and start them on the stale
+   and schedule them.
+3. **The old writers stay off.** The five units and every timer and service in `SCHED` stay
+   masked, with their files in `$W/units`; the cron files stay in `$W/cron`, and the crontab
+   lines removed. Never unmask, re-enable or restore them, and never start a unit on the stale
    source.
-4. **Keep the source** (its directories, keys and masked units, and `$W/units`) unchanged until
-   the owner confirms the migration, for example after a [restore drill](operations-compose.md#restore-drill)
+4. **Forward recovery only.** From the cutover on, the Compose installation is authoritative. A
+   problem is fixed there, with its own procedures and backups. Returning to systemd would lose
+   everything written since the cutover; it needs a separately approved reverse migration with its
+   own fence, copy and validation.
+5. **Keep the source** (its directories, keys, masked units and `$W`) unchanged until the owner
+   confirms the migration, for example after a [restore drill](operations-compose.md#restore-drill)
    of the new installation's backups. Removing it is a separate, explicit step. `$W` holds copies
    of every key: root-only, deleted when no longer needed.
 
@@ -377,7 +638,8 @@ For the owner's and reviewer's decision; none weakens a fence or a check of the 
 1. **Masking.** Design step 5 masks the units. `systemctl mask` refuses a unit file in
    `/etc/systemd/system`, and a runtime mask under `/run` doesn't override it (observed on systemd
    255: the unit still started). The unit files are moved into `$W/units` first, then masked; the
-   rollback moves them back, checked unchanged.
+   rollback moves them back, checked unchanged. The same applies to the backup and snapshot
+   timers; cron entries are moved aside or removed, and restored by the rollback.
 2. **No `migrate` command or guard.** `setup --restore` already gives the validation window the
    design asks for: the operation guard (`restore`, `reconciling`) refuses `unlock`, `restore` and
    `upgrade`; the runner is held; discovery and provisioning are off; no ingress runs. Lore stays
@@ -387,17 +649,23 @@ For the owner's and reviewer's decision; none weakens a fence or a check of the 
    `jobs.db` is never opened, and the restore's checks (checksums, integrity, schema, member
    names) apply. The browser's clones aren't carried (rebuilt on demand), and the admin token is
    made anew.
-4. **No separate drain step.** Design step 1 (pause discovery, drain or cancel) relied on the
-   drain that C3 removed. Waiting for running jobs is optional; a job stopped mid-run is retried
-   after its lease (operations.md, Stopping).
+4. **Quiet jobs instead of a drain.** Design step 1 (pause discovery, drain or cancel) relied on
+   the drain that C3 removed. Instead, the tunnel is stopped and the fence waits until no job is
+   queued, running or publishing (at most 30 minutes, else postpone); the baseline and the copy
+   are checked for that again, so the job store must compare equal row for row. A migration with
+   jobs in flight is not a documented path.
 5. **Cutover order.** Lore is published first (`net`, `issuer`, `lore` and `api` recreated with
    the new `LORE_BIND`, a plain Compose command inside the restore guard), then `./lorehub resume`
-   starts the runner, discovery, provisioning and the tunnel. The cutover time is an operator's
-   line in `maintenance.log`, followed by the helper's own `resume` entries.
-6. **Lore configuration.** `config/lore/local.toml` comes from the Compose example; the
+   starts the runner, discovery, provisioning and the tunnel. The cutover boundary is the file
+   `$W/CUTOVER`, written before the first change, with an operator's line in `maintenance.log`
+   and the helper's own `resume` entries after it; the rollback refuses once any of them exists.
+6. **Manual, fail-closed gates.** The gates (preflight, fence, copy,
+   validation, rollback checks, cutover) are shell blocks in this runbook that stop on the first
+   failed check and leave a file the next gate requires. No helper command or guard was added.
+7. **Lore configuration.** `config/lore/local.toml` comes from the Compose example; the
    `[server.auth…]` settings are compared with the source's, and any other source setting is
    carried by hand.
-7. **Host name.** `LOREHUB_HOSTNAME` is the host's name (OD-13's first option), so the report
+8. **Host name.** `LOREHUB_HOSTNAME` is the host's name (OD-13's first option), so the report
    store's publisher registration is kept rather than deleted.
 
 ## Rehearsal (C4)
@@ -424,6 +692,14 @@ community mark, a creator allowance, `runner-1`, team tokens `alice` (read, writ
 | Reboot | real guest reboot (new boot id): every service started by Docker, healthy and running, not held; no guard; the source units still masked; the same cgroup v2 limits (api 1 GiB, runner 2 GiB and 4 CPUs); a Godot and an Unreal push each made a report afterwards |
 | Backups after cutover | `backup`, `backup --config` and `snapshot-lore` succeeded |
 
+The rehearsal ran the procedure as first written (commit `ec99440`). The fail-closed gates added
+after review F154 to F156 (the migration lock, schedule suspension, quiet jobs, the passed-gate
+files, the rollback's checks before any unit starts, the setup outcome table, the cutover marker)
+were checked with a shell-stub run of the blocks above, not on the virtual machine again: see the
+pull request.
+
 Not rehearsed: a real Cloudflare tunnel (`cloudflared` and the token installation), a Lore store
 with separate immutable and mutable paths, a source whose state paths differ from operations.md,
-a job running at the fence, a migration to another host, and the real installation.
+real backup timers or cron entries (the synthetic source had none), a migration to another host,
+and the real installation. A job running at the fence is no longer a path: the fence waits or the
+migration is postponed.

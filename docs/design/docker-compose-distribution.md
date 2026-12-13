@@ -1048,8 +1048,8 @@ Goal: keep repositories, jobs, reports, grants, enrollments, checkpoints, runner
 tokens. **Rehearsed in C4** on a synthetic installation, never on the persistent server: the
 runbook is [migration-compose.md](../migration-compose.md), which lists where it differs from this
 section (masking moved unit files, `setup --restore` as the validation window instead of a
-`migrate` guard, the stores through `backup.sh` and `lorehub-restore`, no drain step, the cutover
-order).
+`migrate` guard, the stores through `backup.sh` and `lorehub-restore`, quiet jobs required
+instead of a drain, the cutover order and its marker, manual fail-closed gates).
 
 | Kept by | How |
 |---|---|
