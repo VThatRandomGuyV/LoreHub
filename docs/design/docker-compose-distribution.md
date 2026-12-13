@@ -54,8 +54,19 @@ read at `d1f15f5`.
 - C3: `admin` also runs while a `restore` or `rollback` is `reconciling` with the API running.
   `backup` and `snapshot-lore` take no guard (they refuse under one). A rollback whose old code
   accepts the live job store unchanged needs no reconciliation.
-- C3: `--processor-change` is refused: the processor-version change procedure (§13.3) is not
-  implemented.
+- C3: the processor-version change (§13.3) is deferred: `upgrade` refuses any image of another
+  processor version, and there is no `--processor-change` option. `--drain` is not implemented
+  (a stopped runner's jobs are retried after their lease).
+- C3 (owner-narrowed scope): `resume` runs only after a restore or restore rollback recorded
+  reaching reconciliation (`phase=reconciling`, after the swap, the reconciliation configuration
+  and a healthy API), and always fences everything first. A restore that didn't get there has one
+  continuation, the whole restore again; there is no `restore --continue`, and giving a restore
+  up is a documented manual step. The ingress that ran is recorded right after the guard is
+  taken, before any flag, stop or cleanup, and an unreadable container state refuses.
+- C3: recovery onto a new host is `restore-config`, then `setup --restore <stores backup>`, which
+  restores the stores before the API first starts and ends in the restore's reconciliation
+  window (the runner and ingress not started). A failed upgrade can also be undone by hand from
+  the offline backup and `.env.previous` (operations-compose.md).
 
 **Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow
 findings open:

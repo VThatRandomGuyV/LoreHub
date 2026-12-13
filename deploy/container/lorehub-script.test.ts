@@ -98,8 +98,39 @@ test("continuations: --abort is offered only while step 10 has not begun", { ski
     assert.match(run(dir, "continuations upgrade failed").out, /step 10 never began .*--abort puts the old image back without loss/);
     writeFileSync(join(dir, "root/control/operation"), "operation=upgrade\nid=0123456789abcdef\npid=1\nstarted=x\nstep=8 backup\nstate=failed\n");
     assert.match(run(dir, "continuations upgrade failed").out, /no offline backup yet, so no rollback/, "no 'rollback' without a backup to name");
+  });
+});
+
+test("restore continuations (F149): resume is offered only once the restore recorded reaching reconciliation", { skip: !POSIX }, () => {
+  withRoot(dir => {
+    const g = (extra: string) => writeFileSync(join(dir, "root/control/operation"), `operation=restore\nid=0123456789abcdef\npid=1\nstarted=x\nstep=3 restore\nstate=failed\nbackup=/b/lorehub-1\n${extra}`);
+    // Swapped or not, killed before the reconciliation window: the outcome is unknown.
+    g("phase=restoring\n");
+    const unknown = run(dir, "continuations restore failed").out;
+    assert.match(unknown, /did not reach reconciliation: whether the backup is applied is not known/);
+    assert.match(unknown, /\.\/lorehub restore <backup> again/);
+    assert.match(unknown, /resume is refused/);
+    g("phase=reconciling\n");
     assert.match(run(dir, "continuations restore reconciling").out, /Reconcile .* then: \.\/lorehub resume/);
-    assert.match(run(dir, "continuations restore failed").out, /restore --continue .*resume.*refuse while a \.restore-staging-\* directory/);
+    assert.match(run(dir, "continuations restore failed").out, /had reached reconciliation; \.\/lorehub resume again \(it stops everything first\)/);
+  });
+});
+
+test("ingress record (F151): taken before any flag, and an unreadable state refuses instead of counting as stopped", { skip: !POSIX }, () => {
+  withRoot(dir => {
+    // Compose can't list the ingress: refused, nothing recorded, no flag set.
+    const err = run(dir, 'PROFILE=local; guard_take upgrade; quiesce', { STUB_PS: "error" });
+    assert.equal(err.code, 1);
+    assert.match(err.err, /cannot tell whether local-access runs \(error\): nothing was stopped/);
+    assert.doesNotMatch(readFileSync(join(dir, "root/control/operation"), "utf8"), /^ingress=/m);
+    assert.throws(() => readFileSync(join(dir, "root/hold/api")), "no hold flag before the record");
+    rmSync(join(dir, "root/control/operation"));
+    // Running: recorded before the flags; a later continuation keeps the first record.
+    const ok = run(dir, 'PROFILE=local; guard_take upgrade; hold_on_fail; set_flag api; printf "%s" "$(gx ingress)"; GUARD_OWNED=0', { STUB_PS: "c1", STUB_STATE: "running" });
+    assert.equal(ok.code, 0, ok.err);
+    assert.equal(ok.out, "local-access");
+    const again = run(dir, 'guard_resume upgrade; record_ingress; printf "%s" "$(gx ingress)"; GUARD_OWNED=0', { STUB_PS: "c1", STUB_STATE: "exited" });
+    assert.equal(again.out, "local-access", "a continuation that finds the ingress stopped still starts it again at the end");
   });
 });
 

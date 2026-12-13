@@ -254,9 +254,10 @@ configuration is left as it is either way.
 | `./lorehub admin <arguments>` | `lorehub-admin` in the `api` container ([processing.md](processing.md), [access-control.md](access-control.md)); serialized like every command, refused under an operation guard (one exception below) |
 | `./lorehub unlock api\|runner` | guarded removal of one stale lock ([Stale locks](#stale-locks)) |
 | `./lorehub backup [--config]`, `./lorehub snapshot-lore [keep]` | the three [backups](#backups) |
-| `./lorehub restore [--continue] <backup>`, `./lorehub resume` | [restore](#restore) of the job store and report store, with reconciliation; `resume` ends it (or a failed restore, once repaired) |
-| `./lorehub restore-config <config backup> <new root>`, `./lorehub restore-drill <new root> <config> <stores> <Lore snapshot>` | [restore into a new root](#restore-into-a-new-root) |
-| `./lorehub upgrade [--drain] <image>`, `upgrade --resume`, `upgrade --abort` | the ordered [upgrade](#upgrades) and its continuations |
+| `./lorehub restore <backup>`, `./lorehub resume` | [restore](#restore) of the job store and report store; `resume` ends its reconciliation |
+| `./lorehub restore-config <config backup> <new root>`, `./lorehub setup --restore <stores backup>` | [restore onto a new host](#restore-onto-a-new-host) |
+| `./lorehub restore-drill <new root> <config> <stores> <Lore snapshot>` | [restore drill](#restore-drill) of all three backups, the installation untouched |
+| `./lorehub upgrade <image>`, `upgrade --resume`, `upgrade --abort` | the ordered [upgrade](#upgrades) and its continuations |
 | `./lorehub rollback <upgrade backup>` | [rollback](#rollback), image-only or through the backup |
 
 ### The installation's identity
@@ -522,6 +523,14 @@ an OOM kill of the service, a kill from the host) leaves `lorehub.lock` or `runn
 restarted container is then held on it. Recover with **`./lorehub unlock api`** or
 **`./lorehub unlock runner`**, one lock at a time (design §12.3).
 
+**During a failed operation.** `unlock` refuses while an operation guard exists. If a guarded
+operation (`resume`, `restore`, `upgrade`, `rollback`) fails because a service is held on a lock
+left by an earlier unclean stop, its cleanup has already stopped the service. Check that
+`docker compose ps -a <service>` shows it `exited` and that the lock's time (in the record) is
+older than the operation, then remove `data/runner/work/runner.lock` (or the API's
+`data/lorehub/data/lorehub.lock`, never while a `.restore-staging-*` exists) by hand and run the
+operation's continuation again. It stops everything first.
+
 **Running versus held.** `unlock` refuses a service that is *running*: a running service's lock
 is its own, so removing it would let a second process in. It accepts a container that is
 *stopped*, or *held* by the wrapper. Held means the service never started (or exited) and the
@@ -678,26 +687,32 @@ paths it held by absolute name, so it records the installation's root and checko
 
 `./lorehub restore <backup>` restores a job-store and report-store backup in
 `$LOREHUB_ROOT/backup/` (copy one from elsewhere there first) into this installation, under the
-operation guard (design §13.2):
+operation guard (design §13.2). The ingress that runs is recorded first; then:
 
-1. both hold flags; the ingress (whichever ran, recorded), `runner`, then `api` stopped, each
-   confirmed;
-2. nothing else uses `$LOREHUB_ROOT/data/lorehub`;
+1. both hold flags; the ingress, `runner`, then `api` stopped, each confirmed;
+2. no `.restore-staging-*` directory and no data directory lock are left from an earlier failure,
+   and nothing else uses `$LOREHUB_ROOT/data/lorehub`;
 3. [lorehub-restore](../apps/cli/src/lorehub-restore.ts) in a one-off `api` container. It checks
    the backup, takes the data directory's lock, stages, and swaps by rename; the replaced files
    are kept in `data/lorehub/pre-restore-<time>-*` (delete it once the restore is confirmed);
 4. `config/api/lorehub.config.json` is saved once as `lorehub.config.json.pre-restore`, and a
    copy without discovery and provisioning replaces it (checked by the API's own loader);
-5. `api` starts with it. The guard stays with state `reconciling`; `runner` and the ingress stay
-   stopped.
+5. `api` starts with it and is healthy on the expected image. Only then does the guard record
+   that the restore **reached reconciliation** (`phase=reconciling`, state `reconciling`); the
+   runner and the ingress stay stopped.
 
 **Reconcile** what the backup can't know, as for systemd
 ([operations.md, Backup and restore](operations.md#backup-and-restore)): discovery decisions and
-targets, grants and community marks, repositories created since. While the guard is
-`reconciling` and `api` runs, `./lorehub admin ...` is allowed (logged in `maintenance.log`).
-Then **`./lorehub resume`** puts the configuration back, starts `api`, then `runner` (checking
-that it claims), aligns `issuer` and the ingress containers to the image, starts the recorded
-ingress, checks every container's image ID, and only then removes the guard.
+targets, grants and community marks, repositories created since. In the reconciliation window
+(and only then) `./lorehub admin ...` is allowed while `api` runs (logged in `maintenance.log`).
+
+Then **`./lorehub resume`**. It first fences everything again (both flags; the ingress, runner
+and api stopped and confirmed) and checks the data directory for restore leftovers, so it is safe
+after a resume that failed or was killed. It then puts the configuration back, starts `api`, then
+`runner` (checking that it claims), aligns `issuer` and the ingress containers to the image,
+starts the ingress recorded when the restore began, checks every container's image ID, and only
+then removes the guard. A failed or killed resume can simply be run again. `resume` is refused
+unless the restore recorded reaching reconciliation.
 
 The Lore store is not part of `restore`. Restoring it in place is the systemd procedure
 ([operations.md, Lore server backup and restore](operations.md#lore-server-backup-and-restore))
@@ -710,40 +725,61 @@ Any failure puts the installation in the **held state** (design §13): the guard
 `state=failed at step N: <reason>; cleanup: ...`, both hold flags are set, and the ingress,
 `runner` and `api` are stopped. Each part of that cleanup is reported as observed, or as
 **NOT confirmed**; check `docker compose ps` and `hold/` first if anything is unconfirmed. `net`,
-`lore` and `issuer` keep running, so Lore keeps serving pushes.
+`lore` and `issuer` keep running, so Lore keeps serving pushes. A *killed* helper leaves
+`state=running` with a pid that no longer runs.
 
-- If the restore tool said **nothing was changed**, the originals are back in place:
-  `./lorehub resume` brings the installation back as it was, or `./lorehub restore --continue
-  <the same backup>` tries again under the same guard.
-- If it said the originals **could not all be put back** (F077), or gave **no verdict** (killed),
-  the state is unknown. The staging directory `data/lorehub/.restore-staging-*` and the data
-  directory's lock `data/lorehub/data/lorehub.lock` remain on purpose: the wrapper keeps the API
-  held while staging exists, and `resume`, `restore --continue` and `unlock` refuse. Repair by
-  hand: put the originals from `data/lorehub/pre-restore-*` back where the message says,
-  check them (`lorehub-restore`'s checks, or `./lorehub restore --continue` afterwards), then
-  delete the staging directory and the lock. Then continue or resume as above.
+Until a restore reaches reconciliation, **whether the backup is applied is not known** (it may be
+fully, partly or not at all), so the helper never assumes either. `resume` and `admin` are
+refused. There is one continuation: **`./lorehub restore <backup>` again**, which takes the guard
+over and runs the whole restore from step 1. It refuses while restore leftovers remain:
 
-### Restore into a new root
+- the staging directory `data/lorehub/.restore-staging-*` (the wrapper also keeps the API held
+  while it exists), or
+- the data directory's lock `data/lorehub/data/lorehub.lock` with the API stopped.
 
-For a new host, or a drill that proves the backups work. Both commands write **only** inside the
-new root, which must not exist yet (or be empty), must not contain or lie inside the installation
-or the checkout, and must not be this installation's root.
+**Repair by hand** before restoring again. Read the restore tool's message in the output (and
+`maintenance.log`). If it said the originals **could not all be put back** (F077), put them back
+from `data/lorehub/pre-restore-*` as it says. Then delete the staging directory and the lock
+(`unlock` is refused under the guard). An unclean stop of the API (a host or daemon restart)
+also leaves the lock: check its record, it names the process that held it.
 
-`./lorehub restore-config <config backup> <new root>` checks `SHA256SUMS`, then every member of
-`config.tar`: only `<root>/config`, `<root>/secrets`, one checkout's `.env` and `compose.yaml`,
-regular files and directories only. It extracts `config/` and `secrets/` with their numeric
-owners and modes (compared afterwards with `tar --compare`), and writes
-`<new root>/control/env.restored` (the backup's `.env` with `LOREHUB_ROOT` set to the new root,
-root 0600) and `<new root>/control/compose.yaml.restored`; it says whether that `compose.yaml`
-equals the checkout's. It needs no installation on this host. Then, on the new host: compare
-`compose.yaml`, install `env.restored` as the checkout's `.env` (root, 0600), copy the Lore
-snapshot into `data/lore` (`rsync -aHAX --numeric-ids`), run `./lorehub setup` (it keeps every
-key and token that exists), copy the stores backup into `$LOREHUB_ROOT/backup/` and run
-`./lorehub restore` (then reconcile and resume). That sequence on a new host was **not**
-exercised by C3; the drill below was.
+**Giving a restore up** instead of restoring again is manual, and only safe when the restore
+tool reported that **nothing was changed** (the originals are back in place), or the failure came
+before step 3: remove the leftovers as above, then `rm control/operation hold/api hold/runner` and
+`docker compose up -d`.
+
+### Restore onto a new host
+
+The tested sequence, as root, on the new host with the checkout of the same release:
+
+1. Build the image: `LOREHUB_IMAGE=lorehub:<version> deploy/container/build.sh` (a temporary
+   `.env` from `.env.example` with the new `LOREHUB_ROOT` is enough for the build).
+2. `./lorehub restore-config <config backup> <new root>`. It checks `SHA256SUMS`, then every
+   member of `config.tar`: only `<root>/config`, `<root>/secrets`, one checkout's `.env` and
+   `compose.yaml`, regular files and directories only. It extracts `config/` and `secrets/` with
+   their numeric owners and modes (compared with `tar --compare`), and writes
+   `<new root>/control/env.restored` (the backup's `.env` with `LOREHUB_ROOT` set to the new
+   root) and `control/compose.yaml.restored`. It writes nothing outside the new root, which must
+   not exist yet (or be empty).
+3. Compare `compose.yaml.restored` with the checkout's `compose.yaml`. Install the restored
+   settings: `install -m 600 <new root>/control/env.restored .env`, and set `LOREHUB_IMAGE` in it
+   to the tag built in step 1 (an image ID recorded by an upgrade is the old host's).
+4. The Lore store: `install -d -m 755 <new root>/data` and
+   `rsync -aHAX --numeric-ids <Lore snapshot>/ <new root>/data/lore/`.
+5. **`./lorehub setup --restore <stores backup>`**: `setup` with every restored key, token and
+   configuration kept, refusing a root that already has a job store. At its step 9 it copies the
+   backup into `backup/`, restores it with `lorehub-restore` and applies the reconciliation
+   configuration **before** the API first starts; the API then starts without discovery and
+   provisioning. Step 10 finds the restored runner record matching the restored runner token.
+   It records the new daemon, holds the runner, and ends in the restore's reconciliation window
+   (guard `restore`, `reconciling`): the runner and the ingress have not started. A failure is
+   continued with `./lorehub setup --resume` (the stores are not restored twice).
+6. Reconcile, then `./lorehub resume`, as after a [restore](#restore).
+
+### Restore drill
 
 `./lorehub restore-drill <new root> <config backup> <stores backup> <Lore snapshot>` restores all
-three into the new root on this host and starts it in isolation, without stopping or changing the
+three into a new root on this host and starts it in isolation, without stopping or changing the
 running installation (which may also be stopped):
 1. the configuration, as `restore-config`;
 2. the Lore snapshot into `data/lore`, compared with `rsync -n` afterwards;
@@ -766,7 +802,7 @@ Build the new image first, under a new tag, with the documented build:
 image ID, which `build.sh` refuses as a tag). Then:
 
 ```sh
-./lorehub upgrade [--drain] lorehub:<version>
+./lorehub upgrade lorehub:<version>
 ```
 
 Before anything is stopped it refuses: an image whose `io.lorehub.processor-version` label
@@ -777,8 +813,8 @@ already runs; a stopped API. Then, under the guard (design §13.3):
 
 | Step | |
 |---|---|
-| 4 | both hold flags |
-| 5–7 | the ingress (recorded), `runner` (after up to 600 s for running jobs with `--drain`), `api` stopped, each confirmed |
+| 4 | the guard, with both image IDs and the running ingress recorded before anything changes; both hold flags |
+| 5–7 | the ingress, `runner`, `api` stopped, each confirmed (running jobs are not waited for: they are retried after their lease) |
 | 8 | an offline backup with the **old** image, and `upgrade.json` in it (both image IDs, the processor and schema versions, the time: the loss boundary of a later rollback) |
 | 9 | `.env`: `LOREHUB_IMAGE=<the new image's ID>`; the old file in `.env.previous` |
 | 10 | `api` on the new image (its job store migrations run here): image ID, health, processor version, no unfinished jobs of another processor version, nothing blocked |
@@ -829,11 +865,34 @@ Never automatic. `./lorehub rollback <upgrade backup>`:
      reconciliation configuration and starts the old `api`; the guard stays `reconciling`.
      Reconcile as after a restore, then `./lorehub resume`.
 
+### A failed upgrade without the helper
+
+If the helper itself can't continue (for example the checkout is damaged), the offline backup of
+step 8 and `.env.previous` are enough to go back by hand, losing what was recorded after the
+backup's time (`upgrade.json`'s `time`):
+1. `docker compose stop local-access runner api` (with the `cloudflare` profile, `cloudflared`
+   instead of `local-access`);
+2. `cp .env.previous .env` (the old image; if its tag moved since, set `LOREHUB_IMAGE` to
+   `upgrade.json`'s `old_id`);
+3. `docker compose run --rm --no-deps -T api node --experimental-strip-types --no-warnings
+   /opt/lorehub/app/apps/cli/src/lorehub-restore.ts /backup/<upgrade backup> /var/lib/lorehub`
+   (the old image's own restore; delete `data/lorehub/pre-restore-*` once checked);
+4. remove `control/operation` and `hold/*`, then `docker compose up -d`. Discovery starts at once
+   (there is no reconciliation window on this path): check grants and repositories created since
+   the backup's time as after a restore.
+
 ## Processor-version change
 
-Not implemented in C3: `./lorehub upgrade` refuses an image of another processor version, and
-`--processor-change` is refused too. Don't change the processor version of a Compose
-installation until the helper implements design §13.3's procedure (owner decision).
+Not supported yet (deferred): `./lorehub upgrade` refuses an image whose processor version differs
+from the running API's. Don't change the processor version of a Compose installation until the
+helper implements design §13.3's procedure.
+
+## Lore snapshot interrupted
+
+`snapshot-lore` stops `lore` for the copy and starts it again, also on failure. If it is killed (or
+the host stops) meanwhile, `lore` may stay stopped: `docker compose start lore`. The
+`root-backup/lore/.incoming-*` staging directory it leaves is removed by the next run; `latest`
+and the dated snapshots are never touched by an incomplete run.
 
 ## Security boundaries
 
@@ -899,16 +958,36 @@ migration 8 that exists only in that test image):
 - an upgrade without a migration and its image-only rollback; an upgrade with the synthetic
   migration, a push after it, a rollback refused for a wrong typed boundary (held), then through
   the backup, reconciliation and `resume`; the later revision's report made again by discovery;
-- refusals of an inconsistent label, a processor-version change with and without
-  `--processor-change`, an already mixed `runner`, and the running image;
-- a restore killed while staging: held; `resume`, `restore --continue`, a new `restore`,
-  `upgrade` and `unlock` refused (also with the guard moved aside), the wrapper holding a
-  manually started API; after the repair `resume` completed;
-- upgrades failed at step 11 (runner configuration made unreadable) and at step 13 (a foreign
+- refusals of an inconsistent label, a processor-version change, an already mixed `runner`, and
+  the running image;
+- a restore killed while staging: held; `resume`, `upgrade` and `unlock` refused (also with the
+  guard moved aside), the wrapper holding a manually started API; after the repair the restore
+  was run again;
+- after the review (F149–F151): a restore SIGKILLed at step 4, after the swap: `resume` and
+  `admin` refused, `restore` again reached reconciliation, where `admin status` was allowed; a
+  `resume` failed on a stale `runner.lock` from an earlier host restart (held, cleaned up); with
+  the lock removed by hand as [Stale locks](#stale-locks) says, a `resume` SIGKILLed at its step
+  6, with the runner running and no hold flags, then `resume` again fenced first and completed
+  (the recorded ingress running and every image ID the expected one when the guard disappeared;
+  a later revision's report ready); the ingress record and its refusal of an unreadable state
+  (F151) by unit tests only;
+- after the review (F152): [Restore onto a new host](#restore-onto-a-new-host) as written, into a
+  fresh root on the same host with the original installation stopped (one Compose project at a
+  time): `setup --restore` first failed at its step 9 because `net` was not running (fixed: it now
+  starts `net` before the one-off restore; nothing had been changed), then `setup --resume`
+  restored the stores, kept the restored runner token, and stopped in reconciliation; `admin
+  status` there, `resume` completed, and the report pushed before the backups was served;
+- a processor-version change refused before anything changed (no guard, nothing stopped);
+- [A failed upgrade without the helper](#a-failed-upgrade-without-the-helper) as written: an
+  upgrade to the synthetic-migration image SIGKILLed at step 11 (the new API had migrated the job
+  store), then the four steps by hand: the old image, the upgrade backup's schema-7 job store
+  restored, no guard or flags, every service on the old image ID, and a report made before the
+  upgrade served;
+- before the review's revision (with the then-current helper): upgrades failed at step 11 (runner configuration made unreadable) and at step 13 (a foreign
   listener on local-access's port), each held, with `upgrade`, `restore`, `unlock`, `admin` and
   `--abort` refused meanwhile; `--resume` completed with ingress running and every image ID the
   new one when the guard disappeared; a failure at step 8 then `--abort`.
 
 The `cloudflare` profile's paths (cloudflared, the ingress gate and relay during upgrades), an
-in-place Lore restore, a restore onto a new host and a processor-version change were **not** run.
+in-place Lore restore and a restore onto a different machine were **not** run.
 This is not a supported-target certification (F142 remains outstanding).

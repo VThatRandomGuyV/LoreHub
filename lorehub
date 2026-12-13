@@ -3,6 +3,9 @@
 # design docs/design/docker-compose-distribution.md §§8-10, 12.3, 13).
 #
 #   ./lorehub setup [--resume]          initialize or complete an installation (idempotent)
+#   ./lorehub setup --restore <stores backup>
+#                                       a new root from restored configuration and keys: the
+#                                       stores restored before anything starts, then reconciliation
 #   ./lorehub mint-token <name> [--actions read,write] [--days 90]
 #                                       a Lore token for a person, in secrets/people/<name>.token
 #   ./lorehub admin <lorehub-admin arguments>
@@ -11,15 +14,16 @@
 #   ./lorehub backup [--config]         online job and report store backup, or (--config) the
 #                                       configuration and keys (design §13.1)
 #   ./lorehub snapshot-lore [keep]      Lore store snapshot, lore stopped for the copy
-#   ./lorehub restore [--continue] <backup>   guarded restore of the job and report stores
-#   ./lorehub resume                    the continuation of a restore or restore rollback
+#   ./lorehub restore <backup>          guarded restore of the job and report stores (also the
+#                                       one continuation of a restore that did not complete)
+#   ./lorehub resume                    ends a restore's (or restore rollback's) reconciliation
 #   ./lorehub restore-config <config backup> <new root>
 #                                       configuration and keys into a new, empty root
 #   ./lorehub restore-drill <new root> <config backup> <stores backup> <lore snapshot>
 #                                       all three backups into a new root, started and checked
 #                                       in a throwaway namespace (this installation untouched)
-#   ./lorehub upgrade <image> [--drain] | --resume | --abort
-#                                       ordered, checked image upgrade (same processor version)
+#   ./lorehub upgrade <image> | --resume | --abort
+#                                       ordered, checked image upgrade (same processor version only)
 #   ./lorehub rollback <upgrade backup> never automatic: image-only, or through the backup
 #
 # Run it as root, from the checkout that holds compose.yaml and .env. Every step stays expressible
@@ -65,7 +69,7 @@ warn() { printf 'lorehub: warning: %s\n' "$*" >&2; }
 die()  { FAIL_REASON=$*; printf 'lorehub: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -249,10 +253,14 @@ refuse_guard() {
 continuations() { # operation state
   case "$1" in
     restore)
-      if [ "$2" = reconciling ]; then
-        printf 'lorehub: the restore completed; the API runs without discovery and provisioning, the runner and ingress are stopped. Reconcile (docs/operations-compose.md, Restore), then: ./lorehub resume\n'
+      if [ "$(gfile_get phase || true)" = reconciling ]; then
+        if [ "$2" = reconciling ]; then
+          printf 'lorehub: the restore completed; the API runs without discovery and provisioning, the runner and ingress are stopped. Reconcile (docs/operations-compose.md, Restore), then: ./lorehub resume\n'
+        else
+          printf 'lorehub: the restore had reached reconciliation; ./lorehub resume again (it stops everything first), or ./lorehub restore <backup> to start over\n'
+        fi
       else
-        printf 'lorehub: continue with ./lorehub restore --continue <backup> (the restore again, under this guard) or ./lorehub resume (brings the current state back up). Both refuse while a .restore-staging-* directory or the data directory'"'"'s lock remains: repair first (docs/operations-compose.md, A failed restore)\n'
+        printf 'lorehub: the restore did not reach reconciliation: whether the backup is applied is not known. The one continuation is ./lorehub restore <backup> again, under this guard; it refuses while a .restore-staging-* directory or the data directory'"'"'s lock remains (repair first). resume is refused. To give the restore up instead: docs/operations-compose.md, A failed restore\n'
       fi ;;
     upgrade)
       ub=$(gfile_get backup || true)
@@ -267,8 +275,8 @@ continuations() { # operation state
         printf 'lorehub: step 10 never began (no new code ran): ./lorehub upgrade --abort puts the old image back without loss\n'
       fi ;;
     rollback)
-      if [ "$2" = reconciling ]; then
-        printf 'lorehub: the rollback restored the backup; the API runs the old image without discovery and provisioning. Reconcile (docs/operations-compose.md, Rollback), then: ./lorehub resume\n'
+      if [ "$(gfile_get phase || true)" = reconciling ]; then
+        printf 'lorehub: the rollback restored the backup and reached reconciliation (the API runs the old image without discovery and provisioning). Reconcile (docs/operations-compose.md, Rollback), then: ./lorehub resume\n'
       else
         printf 'lorehub: continue with ./lorehub rollback %s (the same backup, under this guard)\n' "$(gfile_get backup || true)"
       fi ;;
@@ -1022,8 +1030,11 @@ common_checks() {
 }
 
 cmd_setup() {
-  resume=0
-  if [ "${1-}" = --resume ]; then resume=1; shift; fi
+  resume=0; rfrom=""
+  case "${1-}" in
+    --resume) resume=1; shift ;;
+    --restore) [ $# -eq 2 ] || usage; rfrom=$2; shift 2 ;;
+  esac
   [ $# -eq 0 ] || usage
   common_checks
   setup_settings
@@ -1032,6 +1043,18 @@ cmd_setup() {
   [ ! -e "$R" ] || check_tree
   check_ports
   if [ -e "$R/control/operation" ] && [ "$resume" = 0 ]; then refuse_guard; fi
+  if [ -n "$rfrom" ]; then
+    # Recovery onto a new root: the configuration and keys restored first (restore-config), the
+    # stores restored here before the API ever starts, then reconciliation (docs, Restore onto a
+    # new host). Never on a root that has a job store.
+    a=$rfrom
+    rfrom=$(realpath -e -- "$a" 2>/dev/null) || die "no stores backup at $a"
+    [ -d "$rfrom" ] && [ -f "$rfrom/SHA256SUMS" ] && [ -f "$rfrom/jobs.db" ] && [ -f "$rfrom/reports.tar" ] || die "refused: $rfrom is not a LoreHub backup (SHA256SUMS, jobs.db, reports.tar)"
+    case "${rfrom##*/}" in lorehub-*) ;; *) die "refused: a stores backup is a directory named lorehub-<time>" ;; esac
+    [ -f "$R/config/api/lorehub.config.json" ] && [ -f "$R/secrets/runner/runner.token" ] \
+      || die "refused: setup --restore needs the configuration and keys restored into $R first: ./lorehub restore-config <config backup> $R (docs/operations-compose.md, Restore onto a new host)"
+    [ ! -e "$R/data/lorehub/data/jobs.db" ] || die "refused: $R already has a job store: setup --restore is only for a new root; on an installation use ./lorehub restore"
+  fi
   say "installing into $R: image $IMAGE ($IMAGE_ID, processor version $IMAGE_PV, revision $IMAGE_REV), AUTH_MODE=$AUTH_MODE, profile ${PROFILE:-none}"
 
   # The first changes: the root and control/, then the lock and the guard.
@@ -1041,9 +1064,11 @@ cmd_setup() {
   if [ "$resume" = 1 ]; then
     [ -e "$(guard_file)" ] || die "nothing to resume: there is no operation guard; run ./lorehub setup"
     guard_resume setup
+    rfrom=$(gx restore_from)
   else
     refuse_guard
     guard_take setup
+    [ -z "$rfrom" ] || gx_set restore_from "$rfrom"
   fi
 
   step 1 "checks again, under the lock"
@@ -1063,11 +1088,29 @@ cmd_setup() {
   step 6 "service tokens"; setup_tokens
   step 7 "configuration"; setup_configs
   step 8 "owners and modes"; check_tree
-  step 9 "start net, issuer, lore and api"
+  if [ -n "$rfrom" ]; then
+    step 9 "restore the stores, then start net, issuer, lore and api without discovery and provisioning"
+    setup_restore_stores "$rfrom"
+  else
+    step 9 "start net, issuer, lore and api"
+  fi
   note_images
   compose up -d --no-recreate net issuer lore api
   wait_healthy api 240
   step 10 "runner registration"; setup_runner
+  if [ -n "$rfrom" ]; then
+    # The runner and the ingress wait for the reconciliation: the guard becomes the restore's.
+    step 11 "hold the runner; owners and modes, final"
+    set_flag runner
+    check_tree final
+    GUARD_OP=restore
+    gx_set backup "$BK"
+    ing=$(ingress_services); gx_set ingress "${ing:-none}"
+    reconciling_reached "setup --restore: restored $BK into a new root"
+    say "restored $BK into $R. The API runs without discovery and provisioning; the runner and ingress wait; the guard stays (restore, reconciling)."
+    say "Reconcile (docs/operations-compose.md, Restore), with ./lorehub admin. Then: ./lorehub resume"
+    return 0
+  fi
   step 11 "start the runner"
   compose up -d --no-recreate runner
   wait_healthy runner 120
@@ -1078,6 +1121,30 @@ cmd_setup() {
   fi
   guard_release
   say "done. docker compose ps shows the services. Next: docs/operations-compose.md, Installation, steps 4 and 5"
+}
+
+# setup --restore, step 9: the stores backup copied into backup/ (where the one-off api container
+# sees it), restored once (recorded only after it succeeded), and the reconciliation configuration.
+setup_restore_stores() { # stores backup
+  dest=$R/backup/${1##*/}
+  if [ "$1" != "$dest" ]; then
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+      diff -rq "$1" "$dest" >/dev/null 2>&1 || die "refused: $dest exists and differs from $1"
+    else
+      cp -a "$1" "$dest.copy.$$" && mv "$dest.copy.$$" "$dest" || die "copying $1 into $R/backup failed"
+      chown -R 10001:10001 "$dest"; chmod 700 "$dest"
+    fi
+  fi
+  stores_backup "$dest"
+  api_paths
+  if [ "$(gx restored)" != 1 ]; then
+    restore_clear
+    # The one-off api container joins net's namespace: a new root has no net running yet.
+    compose up -d --no-recreate net || die "net did not start"
+    restore_run "$BKC"
+    gx_set restored 1
+  fi
+  reconcile_config
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -1131,7 +1198,7 @@ cmd_admin() {
   if [ -e "$(guard_file)" ] || [ -L "$(guard_file)" ]; then
     gstep=$(guard_get step)
     case "$(guard_get operation)" in restore|rollback) gop=reconcile ;; *) gop="" ;; esac
-    if [ "$gop" = reconcile ] && [ "$(guard_get state)" = reconciling ] && [ -n "$(running api || true)" ]; then
+    if [ "$gop" = reconcile ] && [ "$(guard_get state)" = reconciling ] && [ "$(gfile_get phase)" = reconciling ] && [ -n "$(running api || true)" ]; then
       # The reconciliation the restore (or restore rollback) waits for is done with lorehub-admin.
       GUARD_ID=$(guard_get id); GUARD_OP=$(guard_get operation)
       warn "a $GUARD_OP waits for reconciliation (guard $(guard_file)): allowing 'admin $*'"
@@ -1375,20 +1442,34 @@ stop_confirmed() { # service
   case "$st" in absent|exited|created|dead) ;; *) die "$1 did not stop (it is $st)" ;; esac
 }
 
-# Which ingress runs, recorded once: a continuation keeps the first record (what to start again
-# at the end), whatever it finds stopped now.
+# Which ingress runs, recorded once, right after the guard is taken and before any flag, stop or
+# cleanup: a continuation keeps the first record (what to start again at the end), whatever it
+# finds stopped now. A state that can't be read refuses: it is never taken for "stopped".
 record_ingress() {
   [ -z "$(gx ingress)" ] || return 0
   ing=""
-  for s in $(ingress_services); do [ -z "$(running "$s" || true)" ] || ing="$ing $s"; done
+  for s in $(ingress_services); do
+    st=$(container_state "$s")
+    case "$st" in
+      running|restarting|paused) ing="$ing $s" ;;
+      absent|exited|created|dead) ;;
+      *) die "cannot tell whether $s runs ($st): nothing was stopped; check docker compose ps -a" ;;
+    esac
+  done
   if [ -n "$ing" ]; then gx_set ingress "${ing# }"; else gx_set ingress none; fi
+}
+
+# From here on a failure enters the held state; the ingress record must exist first.
+hold_on_fail() {
+  record_ingress
+  HOLD_ON_FAIL=1
 }
 recorded_ingress() { i=$(gx ingress); [ "$i" = none ] || printf '%s' "$i"; }
 
 # Both hold flags, then the ingress, runner and api stopped, each confirmed (§13 steps 1-2).
 quiesce() {
-  set_flag api; set_flag runner
   record_ingress
+  set_flag api; set_flag runner
   for s in $(ingress_services) runner api; do stop_confirmed "$s"; done
 }
 
@@ -1540,7 +1621,7 @@ restore_run() { # container path of the backup
   printf '%s\n' "$out" | sed 's/^/    /'
   if [ "$rc" != 0 ]; then
     case "$out" in
-      *"could not all be put back"*) die "the restore failed AND the originals could not all be put back: the state is inconsistent and stays held (the wrapper holds the API while .restore-staging-* exists; unlock and resume refuse). Repair it by hand as the message above says (docs/operations-compose.md, A failed restore), then ./lorehub restore --continue <backup> or ./lorehub resume" ;;
+      *"could not all be put back"*) die "the restore failed AND the originals could not all be put back: the state is inconsistent and stays held (the wrapper holds the API while .restore-staging-* exists; unlock, resume and restore refuse). Repair it by hand as the message above says (docs/operations-compose.md, A failed restore), then ./lorehub restore <backup> again" ;;
       *"nothing was changed"*) die "the restore failed and the restore tool reports nothing was changed (the originals are back in place); see its message above" ;;
       *) die "the restore failed (exit $rc) without the restore tool's own verdict (killed or interrupted?): whether the originals are in place is NOT known. Inspect $R/data/lorehub (.restore-staging-*, pre-restore-*, data/lorehub.lock) before anything else (docs/operations-compose.md, A failed restore)" ;;
     esac
@@ -1638,45 +1719,52 @@ cmd_snapshot_lore() {
 # restore and resume (design §13.2)
 
 cmd_restore() {
-  cont=0
-  if [ "${1-}" = --continue ]; then cont=1; shift; fi
   [ $# -eq 1 ] || usage
   common_checks
   open_control
   stores_backup "$1"
   api_paths
-  if [ "$cont" = 1 ]; then
-    [ -e "$(guard_file)" ] || die "nothing to continue: there is no operation guard"
+  if [ -e "$(guard_file)" ] || [ -L "$(guard_file)" ]; then
+    # The one continuation of a restore that did not complete (or one to start over): the whole
+    # restore again, under the same guard. Its earlier outcome is never assumed.
     [ "$(guard_get operation)" = restore ] || refuse_guard
-    [ "$(guard_get state)" != reconciling ] || die "refused: the restore completed and waits for reconciliation: ./lorehub resume"
-    [ "$(gfile_get backup)" = "$BK" ] || die "refused: the guard's restore is of $(gfile_get backup), not $BK"
-    if [ -n "$(running api || true)" ]; then die "refused: the api is running: the guard's restore failed after starting it; stop it first (docker compose stop api) or ./lorehub resume"; fi
-    restore_clear
     guard_resume restore
   else
-    refuse_guard
     guard_take restore
-    gx_set backup "$BK"
   fi
-  HOLD_ON_FAIL=1
+  gx_set phase restoring
+  gx_set backup "$BK"
+  hold_on_fail
   step 1 "hold flags; stop ingress, runner and api"; quiesce
-  step 2 "exclusive access to $R/data/lorehub"
+  step 2 "the data directory: no restore leftovers, nothing else uses it"
+  restore_clear
   users=$(mount_users "$R/data/lorehub" "$(compose ps -aq api 2>/dev/null || true)") || die "the inspection of what uses $R/data/lorehub could not be completed"
   [ -z "$users" ] || die "something else uses $R/data/lorehub:$users"
   step 3 "restore $BK"; restore_run "$BKC"
   step 4 "reconciliation configuration"; reconcile_config
   step 5 "start api for reconciliation"
   clear_flag api
-  compose up -d --no-recreate --no-deps api >/dev/null || die "starting api failed"
+  compose up -d --no-deps api >/dev/null || die "starting api failed"
   wait_healthy api 240
-  STEP=6; STEP_NAME="reconciling"
-  guard_write reconciling
-  GUARD_OWNED=0; HOLD_ON_FAIL=0
-  log_event "restored $BK; reconciling"
+  expect_image api "$IMAGE_ID"
+  reconciling_reached "restored $BK"
   say "restored $BK. The API runs without discovery and provisioning; the runner and ingress stay stopped; the guard stays (state reconciling)."
   say "Reconcile discovery decisions, targets and authorization (docs/operations-compose.md, Restore), with ./lorehub admin. Then: ./lorehub resume"
 }
 
+# The proven outcome a resume needs: the backup applied, the reconciliation configuration in place
+# and the API healthy with it. Recorded only after all three were observed.
+reconciling_reached() { # log text
+  gx_set phase reconciling
+  STEP=$((STEP + 1)); STEP_NAME="reconciling"
+  guard_write reconciling
+  GUARD_OWNED=0; HOLD_ON_FAIL=0
+  log_event "$1; reconciling"
+}
+
+# Ends the reconciliation window of a restore (or restore rollback). Only after the operation
+# recorded that it reached it; never on a restore whose outcome isn't known. It fences everything
+# first, whatever a killed earlier resume left running, and checks the data directory again.
 cmd_resume() {
   [ $# -eq 0 ] || usage
   ALLOW_MIXED=1
@@ -1685,30 +1773,33 @@ cmd_resume() {
   [ -e "$(guard_file)" ] || die "nothing to resume: there is no operation guard"
   op=$(guard_get operation)
   case "$op" in restore|rollback) ;; *) refuse_guard ;; esac
-  [ "$op" = restore ] || [ "$(guard_get state)" = reconciling ] || die "refused: the rollback did not reach reconciliation: continue it with ./lorehub rollback $(gfile_get backup)"
+  if [ "$(gfile_get phase)" != reconciling ]; then
+    if [ "$op" = restore ]; then next="./lorehub restore <backup> again"; else next="./lorehub rollback $(gfile_get backup)"; fi
+    die "refused: the $op never reached reconciliation, so whether its backup is applied is not known; resume would start LoreHub on that state. Continue with $next (docs/operations-compose.md, A failed restore)"
+  fi
   api_paths
-  [ -n "$(running api || true)" ] || restore_clear
   guard_resume "$op"
-  HOLD_ON_FAIL=1
-  step 1 "configuration"; config_back
-  step 2 "api"
+  hold_on_fail
+  step 1 "fence: hold flags; stop ingress, runner and api"; quiesce
+  step 2 "the data directory: no restore leftovers"; restore_clear
+  step 3 "configuration"; config_back
+  step 4 "api"
   clear_flag api
-  stop_confirmed api
   compose up -d --no-deps api >/dev/null || die "starting api failed"
   wait_healthy api 240
   expect_image api "$IMAGE_ID"
-  step 3 "runner"
+  step 5 "runner"
   clear_flag runner
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   compose up -d --no-deps runner >/dev/null || die "starting runner failed"
   wait_healthy runner 120
   expect_image runner "$IMAGE_ID"
   runner_claims "$since"
-  step 4 "issuer and ingress containers on $IMAGE_ID"; align_images
-  step 5 "ingress"; start_ingress
+  step 6 "issuer and ingress containers on $IMAGE_ID"; align_images
+  step 7 "ingress"; start_ingress
   wait_healthy api 30
   check_all_images "$IMAGE_ID"
-  step 6 "finish"
+  step 8 "finish"
   guard_release
   HOLD_ON_FAIL=0
   say "resumed: api, runner and the recorded ingress run on $IMAGE ($IMAGE_ID); the guard is released"
@@ -1724,7 +1815,7 @@ cmd_restore_config() {
   # Without an installation here (a new host) there is no .env yet; with one, its root is refused.
   if [ -f "$here/.env" ]; then load_settings; else R=""; fi
   restore_config_into "$1" "$2"
-  say "next: compare $N/control/compose.yaml.restored with this checkout's compose.yaml, copy $N/control/env.restored to the checkout's .env (root, 0600), then follow docs/operations-compose.md, Restore into a new root"
+  say "next: compare $N/control/compose.yaml.restored with this checkout's compose.yaml, copy $N/control/env.restored to the checkout's .env (root, 0600), then follow docs/operations-compose.md, Restore onto a new host"
 }
 
 # Sets N (the new root). Every check comes before the first write; the only writes are inside N.
@@ -1912,31 +2003,29 @@ drill_wait() { # container seconds command...
 # upgrade (design §13.3): ordered, checked at each step, under one guard; never rolls back itself.
 
 cmd_upgrade() {
-  mode=new; ref=""; drain=0; pchange=0
+  mode=new; ref=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --resume) mode=resume ;;
       --abort) mode=abort ;;
-      --drain) drain=1 ;;
-      --processor-change) pchange=1 ;;
       -*) usage ;;
       *) [ -z "$ref" ] || usage; ref=$1 ;;
     esac
     shift
   done
   if [ "$mode" = new ]; then [ -n "$ref" ] || usage
-  else [ -z "$ref" ] && [ "$drain" = 0 ] && [ "$pchange" = 0 ] || usage; ALLOW_MIXED=1; fi
+  else [ -z "$ref" ] || usage; ALLOW_MIXED=1; fi
   [ -z "${LOREHUB_IMAGE-}" ] || die "LOREHUB_IMAGE is set in the environment: the upgrade records the image in .env; unset it"
   common_checks
   open_control
   case "$mode" in
-    new) upgrade_new "$ref" "$drain" "$pchange" ;;
+    new) upgrade_new "$ref" ;;
     resume) upgrade_resume ;;
     abort) upgrade_abort ;;
   esac
 }
 
-upgrade_new() { # reference drain processor-change
+upgrade_new() { # reference
   refuse_guard
   say "preflight: nothing is stopped yet"
   # 1. The new image: its ID, and its label equals its constant.
@@ -1948,8 +2037,7 @@ upgrade_new() { # reference drain processor-change
   facts=$(api_facts) || die "cannot read the running API's status"
   run_pv=$(fact "$facts" pv)
   if [ "$new_pv" != "$run_pv" ]; then
-    [ "$3" = 1 ] || die "refused: $1 has processor version $new_pv, the running API $run_pv: a processor-version change needs --processor-change and its own procedure (design §13.3)"
-    die "refused: --processor-change is not implemented by this helper (C3): follow docs/operations-compose.md, Processor-version change, by hand"
+    die "refused: $1 has processor version $new_pv, the running API $run_pv. A processor-version change is not supported yet (deferred; docs/operations-compose.md, Processor-version change)"
   fi
   # 3. The running images: api and runner the same, and LOREHUB_IMAGE's.
   a=$(image_of api); r=$(image_of runner)
@@ -1958,31 +2046,23 @@ upgrade_new() { # reference drain processor-change
   [ "$a" = "$IMAGE_ID" ] || die "refused: api runs $a, not LOREHUB_IMAGE's $IMAGE_ID"
   say "old $IMAGE ($IMAGE_ID), new $1 ($new_id), processor version $run_pv; issuer runs $(image_of issuer)"
 
-  # 4. The guard; then the flags.
+  # 4. The guard and the operation's identity and original ingress, recorded before anything is
+  # changed (or a failure's cleanup stops anything); then the flags.
   guard_take upgrade
-  HOLD_ON_FAIL=1
   gx_set old_ref "$IMAGE"; gx_set old_id "$IMAGE_ID"; gx_set new_ref "$1"; gx_set new_id "$new_id"; gx_set processor "$run_pv"
+  hold_on_fail
   step 4 "hold flags"; set_flag api; set_flag runner
-  upgrade_quiesce "$2"
+  upgrade_quiesce
   upgrade_backup
   upgrade_switch
 }
 
-upgrade_quiesce() { # drain
+# Running jobs are not drained: a stopped runner's jobs are retried after their lease.
+upgrade_quiesce() {
   step 5 "stop the ingress"
   record_ingress
   for s in $(ingress_services); do stop_confirmed "$s"; done
   step 6 "stop runner"
-  if [ "$1" = 1 ] && [ -n "$(running api || true)" ]; then
-    i=0
-    while :; do
-      f=$(api_facts) || die "cannot read the API's status while draining"
-      [ "$(fact "$f" running)" = 0 ] && [ "$(fact "$f" publishing)" = 0 ] && break
-      i=$((i + 5))
-      if [ "$i" -ge 600 ]; then warn "--drain: jobs still run after 600 s; stopping the runner anyway (they are retried after their lease)"; break; fi
-      sleep 5
-    done
-  fi
   stop_confirmed runner
   step 7 "stop api"; stop_confirmed api
 }
@@ -2054,13 +2134,13 @@ upgrade_resume() {
   [ -e "$(guard_file)" ] || die "nothing to resume: there is no operation guard"
   [ "$(guard_get operation)" = upgrade ] || refuse_guard
   guard_resume upgrade
-  HOLD_ON_FAIL=1
+  hold_on_fail
   step 1 "the recorded new image"
   image_facts "$(gx new_id)"
   [ "$F_LABEL" = "$(gx processor)" ] || die "the recorded new image's processor version is $F_LABEL, not $(gx processor)"
   # The helper may have stopped anywhere: hold and stop again (no-ops when already held).
   step 4 "hold flags"; set_flag api; set_flag runner
-  upgrade_quiesce 0
+  upgrade_quiesce
   [ "$(gx backup_done)" = 1 ] || upgrade_backup
   upgrade_switch
 }
@@ -2072,7 +2152,7 @@ upgrade_abort() {
   gs=$(guard_get step); gs=${gs%% *}
   [ "$gs" -lt 10 ] 2>/dev/null || die "refused: the guard records step $gs: --abort only works before step 10"
   guard_resume upgrade
-  HOLD_ON_FAIL=1
+  hold_on_fail
   old_ref=$(gx old_ref); old_id=$(gx old_id)
   step 1 "hold flags; stop ingress, runner and api"; quiesce
   step 2 ".env: the old image"
@@ -2132,7 +2212,7 @@ cmd_rollback() {
     if [ "$op" = upgrade ] && [ "$(guard_get id)" = "$mid" ]; then
       guard_resume upgrade rollback
     elif [ "$op" = rollback ] && [ "$(gfile_get upgrade_id)" = "$mid" ]; then
-      [ "$(guard_get state)" != reconciling ] || die "refused: this rollback restored its backup and waits for reconciliation: ./lorehub resume"
+      [ "$(gfile_get phase)" != reconciling ] || die "refused: this rollback restored its backup and reached reconciliation: reconcile, then ./lorehub resume"
       guard_resume rollback
     else
       refuse_guard
@@ -2141,9 +2221,9 @@ cmd_rollback() {
     case "$IMAGE_ID" in "$m_new_id"|"$m_old_id") ;; *) die "refused: this installation runs $IMAGE_ID, neither image of the upgrade $mid (old $m_old_id, new $m_new_id)" ;; esac
     guard_take rollback
   fi
-  HOLD_ON_FAIL=1
   [ -n "$(gx old_id)" ] || { gx_set old_ref "$m_old_ref"; gx_set old_id "$m_old_id"; gx_set new_id "$m_new_id"; }
   gx_set upgrade_id "$mid"; gx_set backup "$BK"
+  hold_on_fail
   step 1 "hold flags; stop ingress, runner and api"; quiesce
   # The old image's reference: the recorded one if it still names the old image, else its ID.
   tref=$m_old_ref
@@ -2224,10 +2304,8 @@ EOF
   wait_healthy api 240
   expect_image api "$m_old_id"
   [ "$(fact "$(api_facts)" pv)" = "$m_pv" ] || die "the old api does not report processor version $m_pv"
-  STEP=9; STEP_NAME="reconciling"
-  guard_write reconciling
-  GUARD_OWNED=0; HOLD_ON_FAIL=0
-  log_event "rollback restored $BK with $m_old_id; reconciling"
+  STEP=8
+  reconciling_reached "rollback restored $BK with $m_old_id"
   say "rolled back through $BK: the API runs the old image $m_old_id without discovery and provisioning; the runner and ingress stay stopped; the guard stays (reconciling)."
   say "Reconcile (docs/operations-compose.md, Rollback), with ./lorehub admin. Then: ./lorehub resume"
 }
