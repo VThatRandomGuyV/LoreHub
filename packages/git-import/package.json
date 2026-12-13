@@ -1,0 +1,14 @@
+{
+  "name": "@lorehub/git-import",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports the first-parent history of one local Git branch into a fresh native Lore repository (G1). Reads Git objects only; never runs hooks, filters or repository code.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@lorehub/lore-client": "0.0.0"
+  }
+}

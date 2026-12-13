@@ -434,6 +434,7 @@ Every admin route needs `Authorization: Bearer <admin.token>`. The admin CLI tal
 ```sh
 npm run admin -- status                       # URL and token file from LOREHUB_CONFIG
 npm run admin -- enqueue local game <revision>
+npm run admin -- enqueue-revisions local game --file revisions.txt --limit 50   # backfill in batches (docs/git-import.md)
 npm run admin -- runner add runner-1 --servers local
 npm run admin -- --url http://127.0.0.1:4302 --token-file data/admin.token jobs --state publishing
 ```

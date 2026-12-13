@@ -9,7 +9,8 @@
     "lorehub-diff": "src/lorehub-diff.ts",
     "lorehub-lore": "src/lorehub-lore.ts",
     "lorehub-jobs": "src/lorehub-jobs.ts",
-    "lorehub-admin": "src/lorehub-admin.ts"
+    "lorehub-admin": "src/lorehub-admin.ts",
+    "lorehub-git-import": "src/lorehub-git-import.ts"
   },
   "exports": {
     "./report/produce": "./src/report/produce.ts",
@@ -23,6 +24,7 @@
     "@lorehub/unity-diff": "0.0.0",
     "@lorehub/lore-client": "0.0.0",
     "@lorehub/report-store": "0.0.0",
-    "@lorehub/jobs-sqlite": "0.0.0"
+    "@lorehub/jobs-sqlite": "0.0.0",
+    "@lorehub/git-import": "0.0.0"
   }
 }

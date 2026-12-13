@@ -43,6 +43,34 @@ test("lorehub-admin: enqueue, job, jobs, status, runner add/list/revoke through 
   assert.deepEqual([unknown.code, unknown.json.code], [EXIT.refused, "unknown_server"]);
 });
 
+test("lorehub-admin enqueue-revisions (G1 backfill): bounded batches, reruns skip existing jobs, bad files refused", async t => {
+  const h = await harness(t);
+  const flags = ["--url", h.api.adminUrl!, "--token-file", h.api.processing!.adminTokenPath];
+  const run = async (...args: string[]) => {
+    const r = io();
+    const code = await main([...flags, ...args], r.io);
+    return { code, json: r.out.length ? JSON.parse(r.out.join("\n")) : null, err: r.err.join("\n") };
+  };
+  const file = join(h.dir, "revisions.txt");
+  writeFileSync(file, ["a", "b", "c"].map(c => c.repeat(64)).join("\r\n") + "\r\n\r\n");
+  const first = await run("enqueue-revisions", "local", "game", "--file", file, "--limit", "2");
+  assert.equal(first.code, EXIT.ok);
+  assert.deepEqual(first.json, { listed: 3, created: 2, existing: 0, notRequested: 1 });
+  assert.match(first.err, /run the same command again/);
+  const second = await run("enqueue-revisions", "local", "game", "--file", file, "--limit", "2");
+  assert.deepEqual(second.json, { listed: 3, created: 1, existing: 2, notRequested: 0 });
+  assert.equal(second.err, "");
+  assert.equal((await run("jobs")).json.total, 3, "no duplicate jobs");
+  const refused = await run("enqueue-revisions", "nowhere", "game", "--file", file);
+  assert.equal(refused.code, EXIT.refused);
+  assert.equal(refused.json.refusedAt, "a".repeat(64));
+  assert.equal(refused.json.answer.code, "unknown_server");
+  writeFileSync(file, `${"a".repeat(64)}\nnot-a-revision\n`);
+  assert.equal((await run("enqueue-revisions", "local", "game", "--file", file)).code, EXIT.usage);
+  assert.equal((await run("enqueue-revisions", "local", "game", "--file", file.replace(".txt", ".none"))).code, EXIT.usage);
+  assert.equal((await run("enqueue-revisions", "local", "game")).code, EXIT.usage);
+});
+
 test("lorehub-admin: the URL and token file come from LOREHUB_CONFIG; non-loopback URLs, bad tokens and bad usage are refused", async t => {
   const h = await harness(t);
   const configPath = join(h.dir, "lorehub.config.json");

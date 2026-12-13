@@ -239,7 +239,13 @@ function semanticEvent(v: unknown): SemanticEvent {
   return { op: str(o.op, "event op"), kind: str(o.kind, "event kind"), name: str(o.name, "event name"), graph, text: str(o.text, "event text") };
 }
 
-function semanticDiff(v: unknown): SemanticDiff {
+/**
+ * `handler` decides how changes are sent (the API's report-projection.ts): uasset-diff as
+ * structured events, so eventsShown counts the events; the other engines (godot-diff, unity-diff)
+ * as summary lines with no events, so eventsShown counts the change lines sent, at most the
+ * summary's length.
+ */
+function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
   const o = obj(v, "semantic result");
   const s: SemanticDiff = {
     status: oneOf(o.status, SEMANTIC_STATUSES, "semantic status"),
@@ -259,7 +265,10 @@ function semanticDiff(v: unknown): SemanticDiff {
       : g.state === "stored" ? { state: "stored", semantic: counted(g.semantic, "graph views"), layout: counted(g.layout, "graph views"), omitted: counted(g.omitted, "graph views") }
       : fail("graph views state is not stored or invalid");
   }
-  if (s.eventsShown !== s.events.length || s.eventsShown > s.eventCount) fail("the event counts do not fit the events");
+  const shownFits = handler === "uasset-diff" || s.events.length > 0
+    ? s.eventsShown === s.events.length
+    : s.eventsShown <= s.summary.length;
+  if (!shownFits || s.eventsShown > s.eventCount) fail("the event counts do not fit the events");
   const graphs = new Set(s.graphIds);
   if (s.events.some(e => e.graph !== null && !graphs.has(e.graph.id))) fail("an event names a graph that is not listed");
   return s;
@@ -270,11 +279,12 @@ function reportFile(v: unknown): ReportFile {
   const change = changedPath(o);
   const processing = oneOf(o.processing, ["diffed", "skipped", "unsupported", "error"] as const, "processing status");
   const code = o.code === null ? null : oneOf(o.code, CODES, "processing code");
-  const semantic = o.semantic === null ? null : semanticDiff(o.semantic);
+  const handler = nullableStr(o.handler, "handler");
+  const semantic = o.semantic === null ? null : semanticDiff(o.semantic, handler);
   if (processing !== (code === null ? "diffed" : PROCESSING_OF[code])) fail("a processing code does not fit its status");
   // A complete comparison must have said so itself; otherwise "no changes" would be a guess.
   if (processing === "diffed" && semantic?.status !== "ok" && semantic?.status !== "partial") fail("a compared file has no comparison result");
-  return { ...change, processing, code, handler: nullableStr(o.handler, "handler"), semantic };
+  return { ...change, processing, code, handler, semantic };
 }
 
 const GENERATION = /^[0-9a-f]{32}$/;
