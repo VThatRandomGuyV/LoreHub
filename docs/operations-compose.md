@@ -7,11 +7,12 @@ reasoning are in [design/docker-compose-distribution.md](design/docker-compose-d
 contract described there (loopback listeners, the separate runner, API-owned jobs and report
 publication, authenticated least-privilege Lore over TLS, grants, backups) is unchanged here.
 
-**Status (stages C1 to C3).** The image, `compose.yaml`, the entry-point wrapper (C1), the
+**Status (stages C1 to C4).** The image, `compose.yaml`, the entry-point wrapper (C1), the
 [`lorehub` helper](#the-lorehub-helper) with `setup`, `mint-token`, `admin` and `unlock` (C2), and
-its backup, restore, upgrade and rollback commands (C3). Not yet built: migration from systemd
-(C4) and the processor-version change procedure. Nothing here migrates or touches an existing
-systemd installation.
+its backup, restore, upgrade and rollback commands (C3). Migrating an existing systemd
+installation is a documented manual procedure with these tools, rehearsed on synthetic data (C4):
+[migration-compose.md](migration-compose.md). Not yet built: the processor-version change
+procedure.
 
 **Supported platform (OD-4):** linux/amd64, rootful Docker Engine with Compose v2 (Ubuntu LTS),
 without user namespace remapping. Not arm64 (Epic publishes no baseline arm64 Lore server),
@@ -985,3 +986,27 @@ migration 8 that exists only in that test image):
 The `cloudflare` profile's paths (cloudflared, the ingress gate and relay during upgrades), an
 in-place Lore restore and a restore onto a different machine were **not** run.
 This is not a supported-target certification (F142 remains outstanding).
+
+## Verification (C4)
+
+**Migration from systemd**, rehearsed on synthetic data with a pre-cutover rollback and a cutover:
+[migration-compose.md, Rehearsal](migration-compose.md#rehearsal-c4).
+
+**Target host (F142).** A disposable virtual machine: Ubuntu 24.04.5 LTS from Canonical's cloud
+image (checksum verified), kernel 6.8.0-147-generic, cgroup v2 (`cgroup2fs`), 6 vCPUs and 9 GiB,
+under KVM (QEMU on the WSL2 kernel of a Windows 11 workstation: a guest with its own kernel and
+init, not WSL itself). Ubuntu's `docker.io` 29.1.3 (cgroup v2, systemd driver), Compose 2.40.3,
+no snap. LoreHub `a2c5fe8`, built with `build.sh` from a fresh clone (processor version 5).
+
+| Check | Result |
+|---|---|
+| Clean host | a fresh clone could not run `deploy/container/build.sh` as documented: the file was committed without its execute bit (fixed in C4) |
+| Installation | `setup --restore` from the migrated systemd installation; `docker compose ps` all healthy |
+| cgroup v2 limits | api `memory.max` 1 GiB and `pids.max` 256; runner 2 GiB, 256, `cpu.max` 4 CPUs; issuer 128 MiB; net 32 MiB |
+| Push to report | a Godot fixture (`godot-diff`, diffed) and the owner's synthetic Blueprint (`uasset-diff`, diffed), through discovery and the runner, after the cutover and again after the reboot |
+| Recreated namespace | the cutover recreated `net`, `issuer`, `lore` and `api`: every service reachable again |
+| Host reboot | `systemctl reboot` of the guest (new boot id): Docker started every service, all healthy and `running`, none held, no guard; the helper's identity checks passed; the same limits; reports made afterwards |
+
+Not run here: the other C1 acceptance items (worker and runner OOM, isolation checks, holding,
+forwarder reach), a real Cloudflare tunnel and Access application, LAN clients on another machine,
+and bare metal. The real installation was not touched.

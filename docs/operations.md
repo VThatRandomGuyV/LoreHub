@@ -13,6 +13,10 @@ LoreHub listener binds loopback, and nothing here opens a network port: `cloudfl
 out to Cloudflare. Read [Security boundaries](#security-boundaries) before giving anyone
 access.
 
+**Moving to Docker Compose:** the supported distribution is now one Docker Compose project
+([operations-compose.md](operations-compose.md)). To move this installation there without losing
+data or credentials, follow [migration-compose.md](migration-compose.md).
+
 ## Layout
 
 | What | Where | Owner, mode |
