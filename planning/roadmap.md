@@ -1,5 +1,11 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). No open PRs.
+Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: changes requested.
+
+## PR #51 — Compose C3 independent review (2026-12-12 local)
+
+Main `1e1cb4a638c7194c82844622614199f8bae8df38` unchanged; sole open #51 at `868aed435332ab5738f16a682b675e4510bab61d`, 1 ahead/0 behind, mergeable, 10 files +1642/-57. Planning before review `0c2a942cea3a43fa4191b653c94500335d27eb9d`.
+
+C3 scope passes; changes requested F149–F152 (restore outcome/reconciliation, interrupted resume fencing, durable original ingress/identity record, new-host recovery bootstrap). F148 resolved at source/test level pending merge. Correct existing PR with narrow regressions and relevant typecheck, no full-suite repeat under D028/D030. F142 remains mandatory native Ubuntu LTS cgroup v2 and real reboot pre-migration/real-data gate. Owner disposition of implementation deviations, especially deferred processor-version change, remains separate. No C4, deployment, migration or real data authorized.
 
 ## PR #50 merged — C2 closure and C3 handoff (2026-12-12 local)
 
