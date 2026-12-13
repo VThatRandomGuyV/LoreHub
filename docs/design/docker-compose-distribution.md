@@ -1045,8 +1045,11 @@ version change in reverse: owner-approved, with the same drain and cancel steps.
 ## 14. Migration from an existing installation
 
 Goal: keep repositories, jobs, reports, grants, enrollments, checkpoints, runner records and team
-tokens. **Not rehearsed.** The persistent server was not touched; rehearsing is a separately
-authorized stage (C4), on a copy first.
+tokens. **Rehearsed in C4** on a synthetic installation, never on the persistent server: the
+runbook is [migration-compose.md](../migration-compose.md), which lists where it differs from this
+section (masking moved unit files, `setup --restore` as the validation window instead of a
+`migrate` guard, the stores through `backup.sh` and `lorehub-restore`, quiet jobs required
+instead of a drain, the cutover order and its marker, manual fail-closed gates).
 
 | Kept by | How |
 |---|---|
