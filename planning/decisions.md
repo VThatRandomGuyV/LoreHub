@@ -1,6 +1,10 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
 
+## PR #50 — Compose C2 second review (2026-12-12 local)
+
+Main `6ad9e9a` unchanged; sole open #50 revised head `4903278badc18b31b614b4aebe7def4c375b362a`, one correction commit (5 files +410/-70), REST mergeable clean on recheck. Planning before review `6b3a267`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7662544132. Recommend accepting revised F143 recovery exception (only runner list/revoke during failed/interrupted setup step 10, operator chooses intended runner), strict no-recreate refusal, daemon record, Compose v2 dry-run requirement and prior C2 choices. Recommend owner accept bounded F146 deviation only after truthful interruption/cleanup correction: guard remains, a service may already be running after confirmed lock deletion; hold flag is a start fence, not running-process suspension. No implied approval; owner must accept before merge. Preserve D028/D029/D030 and F142 deferral.
+
 ## PR #50 — Compose C2 independent review (2026-12-12 local)
 
 Main `6ad9e9a96c66c01951f5a93a53ad92a2330e8d98` (#49 merged, reviewed tree); sole open #50 at `b4a8ffc6c45ec854d57fe078225ad019a96d4d24`, mergeable, 8 files +1688/-43. Planning before review `e2c9a4c`. C2 authorization reported by PR author. Recommend disclosed choices (flock plus guard, held-or-stopped unlock and pre-confirmation refusal ordering conditional on F145/F146, stricter overrides, root-only tunnel-token source, setup defaults and starts profile, cgroup v1 warning, layout/CA public copy). Owner acceptance remains separate. F143–F147 are safety corrections; any weaker interruption contract needs explicit owner approval. Keep F142 prior deferral and D028/D029/D030. No new milestone, migration or deployment authorized.

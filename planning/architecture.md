@@ -1,6 +1,10 @@
 # LoreHub — Working architecture
 Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
 
+## PR #50 — Compose C2 second review (2026-12-12 local)
+
+Main `6ad9e9a` unchanged; sole open #50 revised head `4903278badc18b31b614b4aebe7def4c375b362a`, one correction commit (5 files +410/-70), REST mergeable clean on recheck. Planning before review `6b3a267`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7662544132. Preserve existing topology and contracts. Accept host-wide and per-root flock, local daemon record and Compose dry-run identity, read-only DB/WAL copy. F146: guard step is an intent checkpoint, not proof that following action completed. Correct recovery wording/cleanup reporting and distinguish current running/held status from last observed health; no new wrapper or runtime dependency needed. Bounded post-deletion activation deviation remains owner decision.
+
 ## PR #50 — Compose C2 independent review (2026-12-12 local)
 
 Main `6ad9e9a96c66c01951f5a93a53ad92a2330e8d98` (#49 merged, reviewed tree); sole open #50 at `b4a8ffc6c45ec854d57fe078225ad019a96d4d24`, mergeable, 8 files +1688/-43. Planning before review `e2c9a4c`. C2 authorization reported by PR author. No core topology, application contract or processor change requested; preserve F140/F141, fixed UIDs, per-service mounts, separate credentials and OD-12. F143–F147 require consistent helper/project exclusivity, actual mount identity and local daemon checks, non-mutating unlock validation and truthful activation interruption fencing. No new service or runtime dependency requested.

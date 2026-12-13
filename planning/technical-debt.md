@@ -1,6 +1,10 @@
 # LoreHub — Technical debt
 Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
 
+## PR #50 — Compose C2 second review (2026-12-12 local)
+
+Main `6ad9e9a` unchanged; sole open #50 revised head `4903278badc18b31b614b4aebe7def4c375b362a`, one correction commit (5 files +410/-70), REST mergeable clean on recheck. Planning before review `6b3a267`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7662544132. F143/F144/F145/F147 resolved sufficiently; F146 remaining issue is false certainty at guard step boundaries and suppressed cleanup failure. Focused checks only. Retain reported 7/7, 24/24, 16/16 and typecheck with disclosed intermediate revisions/failures; no independent execution/CI. Setup resume after changed preflight, step-5 kill and restore listing failure unverified; real Access/tunnel token path, LAN QUIC, cosign, native cgroup v2/reboot and earlier C1 follow-ups outstanding. F142 mandatory before migration/real data. No broad retest.
+
 ## PR #50 — Compose C2 independent review (2026-12-12 local)
 
 Main `6ad9e9a96c66c01951f5a93a53ad92a2330e8d98` (#49 merged, reviewed tree); sole open #50 at `b4a8ffc6c45ec854d57fe078225ad019a96d4d24`, mergeable, 8 files +1688/-43. Planning before review `e2c9a4c`. C2 authorization reported by PR author. Open blocking F143–F147 in reviews.md. Targeted concurrency, root mismatch/local-daemon identity, WAL preservation on unlock refusal, SIGKILL activation boundary/inspection failure and port/profile preflight checks. F142 remains deferred mandatory target acceptance; real Access/tunnel token path, LAN QUIC, cosign and prior C1 follow-ups remain unverified. No independent execution or CI runs; author WSL evidence partial. No full suite repeat or C3 assignment.
