@@ -1,5 +1,11 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 under review; F157–F160 open.
+Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 re-review; F157/F160 residual, F158/F159 resolved.
+
+## PR #53 — G1 corrective review (2026-12-13 local)
+
+Main bdb9ad4fd81dcdd71583e88f1ee4390c6866e1a7 unchanged; sole open #53 revised head 23bcc7b442482b02d398c914ed8769ec2760a06b, mergeable, 3 commits, 32 files +3388/-12 overall; incremental 17 files. Planning before review e5e38715a405edc5eef9ee08f2cbdabbcda0d620. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/53#issuecomment-7682099798. Architecture and scope pass; F158 and F159 resolved within stated quiescent-source/manual recovery assumptions; F157/F160 residual corrections required before merge.
+
+Maintain existing architecture. Correct only path containment/state ownership and pinned-chain/policy checks.
 
 ## PR #53 — G1 independent review (2026-12-13 local)
 
