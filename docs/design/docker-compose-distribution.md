@@ -33,8 +33,11 @@ read at `d1f15f5`.
   nothing). §12.3 check 5's job store check runs on a private copy (the state directory mounted
   read-only), so it can't checkpoint the WAL. §12.3 step 9 is split into activate (flag cleared,
   start, until the wrapper runs the service), verify (flag set again, health) and finish; a helper
-  killed during activation can leave the service running and not held, a bounded exception to
-  "the service stays held" (operations-compose.md, Stale locks).
+  killed during activation (or before verification sets the flag again) can leave the service
+  running and not held, a bounded exception to "the service stays held". The guard's step is the
+  step that had begun, not one that completed; the helper reports it with the observed state, and a
+  failed unlock records whether its cleanup (flag, stop) was confirmed (operations-compose.md,
+  Stale locks).
 - The tunnel token reaches `setup` as a root-only file named by `CLOUDFLARE_TUNNEL_TOKEN_FILE`.
 
 **Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow

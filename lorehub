@@ -44,7 +44,7 @@ RUNOPTS="--rm --network none --read-only --tmpfs /tmp:size=16m --cap-drop ALL --
 UIDS="10001 10002 10003 10004 10005 10006"
 
 R=""; IMAGE=""; NS_HOSTNAME=""; PROFILE=""; PORTS=""; DAEMON=""
-GUARD_OWNED=0; GUARD_OP=""; GUARD_ID=""; STEP=0; STEP_NAME="start"; FAIL_REASON=""
+GUARD_OWNED=0; GUARD_OP=""; GUARD_ID=""; GUARD_LOCK=""; STEP=0; STEP_NAME="start"; FAIL_REASON=""
 UNLOCK_SERVICE=""
 
 say()  { printf 'lorehub: %s\n' "$*"; }
@@ -208,33 +208,62 @@ refuse_guard() {
     setup) printf 'lorehub: continue it with: ./lorehub setup --resume\n' >&2 ;;
     unlock-api|unlock-runner)
       s=${op#unlock-}
-      # What each step of unlock has done (cmd_unlock); the operator's checks follow.
+      # The guard's step is the step that had BEGUN: it is written before the step acts, so its
+      # action may not have completed. Only what earlier steps confirmed is stated as done; the
+      # rest comes from what is observed now.
       case "${step%% *}" in
-        1|2|3) m="the lock was not deleted. The hold flag hold/$s is set, so $s is stopped or held" ;;
-        4) m="the lock may have been deleted (control/maintenance.log records 'deleting' before and 'deleted' after). The hold flag hold/$s is set and $s is stopped" ;;
-        5) m="activation was interrupted: the lock was deleted and the hold flag cleared to start $s, so $s may be running, unverified, and is NOT held" ;;
-        6) m="the lock was deleted and $s was started; its health was not confirmed. The hold flag is set again, so if $s restarts it holds" ;;
-        7) m="$s was unlocked and healthy; only removing the hold flag and the guard was left" ;;
-        *) m="it stopped before taking any step" ;;
+        1) m="setting the hold flag had begun and may not have completed. The lock was not deleted" ;;
+        2) m="the hold flag had been set; stopping $s had begun and may not have completed. The lock was not deleted" ;;
+        3) m="the hold flag had been set and $s had been confirmed stopped; the second check had begun. The lock was not deleted" ;;
+        4) m="every check had passed; deleting the lock had begun, so it may or may not be deleted (control/maintenance.log writes 'deleting' before the deletion and 'deleted' after)" ;;
+        5) m="the lock had been deleted; activation had begun: the hold flag may have been cleared and $s may have been started, so $s may be running, unverified and NOT held" ;;
+        6) m="the lock had been deleted and the wrapper had reported $s running; setting the hold flag again had begun and may not have completed, and health was not confirmed. If the flag is not set, a restart of $s would not hold" ;;
+        7) m="$s had passed its health check (then, not necessarily now); removing the hold flag had begun and may not have completed" ;;
+        *) m="no step had begun: unlock had changed nothing yet" ;;
       esac
-      printf 'lorehub: %s.\n' "$m" >&2
-      printf 'lorehub: inspect (docker compose ps; docker compose logs %s; %s/control/maintenance.log), then, once %s should run, remove %s/hold/%s and %s by hand (docs/operations-compose.md, Failed operations)\n' "$s" "$R" "$s" "$R" "$s" "$g" >&2 ;;
+      printf 'lorehub: recorded step %s: %s.\n' "$step" "$m" >&2
+      printf 'lorehub: observed now: %s\n' "$(observe_unlock "$s" "$(guard_get lock)")" >&2
+      printf 'lorehub: decide from what is observed now, not from the step alone. Inspect (docker compose ps; docker compose logs %s; %s/control/maintenance.log); if %s is running, it is not held. Once %s should run, remove %s/hold/%s and %s by hand, and start or restart %s if it is held or stopped (docs/operations-compose.md, Stale locks)\n' "$s" "$R" "$s" "$s" "$R" "$s" "$g" "$s" >&2 ;;
     *) printf 'lorehub: inspect what it left (docs/operations-compose.md, Failed operations), then remove %s by hand\n' "$g" >&2 ;;
   esac
   exit 1
 }
 
+# The current state of an unlocked service, as observed now: the lock file, the hold flag, the
+# container and the wrapper's status. Best effort: what can't be inspected is said so.
+observe_unlock() { # service lock-path
+  if [ -f "$R/hold/$1" ] && [ ! -L "$R/hold/$1" ]; then h=set
+  elif [ -e "$R/hold/$1" ] || [ -L "$R/hold/$1" ]; then h="present but not a regular file"
+  else h="NOT set"; fi
+  if [ -z "$2" ]; then l="lock: not recorded"
+  elif [ -e "$2" ] || [ -L "$2" ]; then l="lock $2: present"
+  else l="lock $2: absent"; fi
+  ids=$(compose ps -aq "$1" 2>/dev/null) || ids=error
+  set -- "$1" $ids
+  if [ "$2" = error ]; then c="cannot be listed"
+  elif [ $# -ne 2 ]; then c="$(($# - 1)) containers, not one"
+  else
+    c=$(docker inspect -f '{{.State.Status}}' "$2" 2>/dev/null) || c="cannot be inspected"
+    if [ "$c" = running ]; then
+      w=$(docker exec "$2" cat /run/lorehub/status 2>/dev/null) || w=unreadable
+      c="running, wrapper status: $w"
+    fi
+  fi
+  printf '%s; hold flag hold/%s: %s; %s container: %s' "$l" "$1" "$h" "$1" "$c"
+}
+
 guard_write() { # state
   t="$R/control/.operation.$$"
-  printf 'operation=%s\nid=%s\npid=%s\nstarted=%s\nstep=%s\nstate=%s\n' "$GUARD_OP" "$GUARD_ID" "$$" "$GUARD_STARTED" "$STEP $STEP_NAME" "$1" > "$t"
-  mv -f "$t" "$(guard_file)"
+  { printf 'operation=%s\nid=%s\npid=%s\nstarted=%s\nstep=%s\nstate=%s\n' "$GUARD_OP" "$GUARD_ID" "$$" "$GUARD_STARTED" "$STEP $STEP_NAME" "$1"
+    [ -z "$GUARD_LOCK" ] || printf 'lock=%s\n' "$GUARD_LOCK"; } > "$t" && mv -f "$t" "$(guard_file)"
 }
 
 guard_take() { # operation
   GUARD_OP=$1
   GUARD_ID=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   GUARD_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  (set -C; printf 'operation=%s\nid=%s\npid=%s\nstarted=%s\nstep=0 start\nstate=running\n' "$GUARD_OP" "$GUARD_ID" "$$" "$GUARD_STARTED" > "$(guard_file)") 2>/dev/null \
+  (set -C; { printf 'operation=%s\nid=%s\npid=%s\nstarted=%s\nstep=0 start\nstate=running\n' "$GUARD_OP" "$GUARD_ID" "$$" "$GUARD_STARTED"
+             [ -z "$GUARD_LOCK" ] || printf 'lock=%s\n' "$GUARD_LOCK"; } > "$(guard_file)") 2>/dev/null \
     || die "refused: the operation guard $(guard_file) appeared; another operation holds it"
   GUARD_OWNED=1
   log_event "started"
@@ -270,18 +299,37 @@ on_exit() {
   [ "$GUARD_OWNED" = 1 ] || return 0
   [ "$code" != 0 ] || return 0
   reason=${FAIL_REASON:-exited with status $code}
+  cleanup=""; unconfirmed=0
   if [ -n "$UNLOCK_SERVICE" ] && [ "$STEP" -ge 1 ]; then
-    # Unlock failed after taking the guard: the one service stays held and stopped (§13).
-    (set -C; : > "$R/hold/$UNLOCK_SERVICE") 2>/dev/null || true
-    chmod 644 "$R/hold/$UNLOCK_SERVICE" 2>/dev/null || true
-    compose stop "$UNLOCK_SERVICE" >/dev/null 2>&1 || true
+    # Unlock failed after taking the guard: set the hold flag and stop the service (§13), then
+    # check both. Nothing is claimed that wasn't observed.
+    s=$UNLOCK_SERVICE
+    (set -C; : > "$R/hold/$s") 2>/dev/null || true
+    chmod 644 "$R/hold/$s" 2>/dev/null || true
+    if [ -f "$R/hold/$s" ] && [ ! -L "$R/hold/$s" ]; then c1="hold flag set (confirmed)"
+    else c1="hold flag NOT confirmed ($R/hold/$s could not be created)"; unconfirmed=1; fi
+    compose stop "$s" >/dev/null 2>&1 || true
+    st=""; id=$(compose ps -aq "$s" 2>/dev/null) && [ -n "$id" ] && st=$(docker inspect -f '{{.State.Status}}' $id 2>/dev/null) || true
+    case "$st" in
+      exited|created) c2="$s stopped (confirmed: $st)" ;;
+      "") c2="stop of $s NOT confirmed (its container could not be inspected)"; unconfirmed=1 ;;
+      *) c2="stop of $s NOT confirmed (it is $st)"; unconfirmed=1 ;;
+    esac
+    cleanup="; cleanup: $c1, $c2"
   fi
-  guard_write "failed at step $STEP: $reason" 2>/dev/null || true
-  log_event "failed at step $STEP ($STEP_NAME): $reason"
+  guard_write "failed at step $STEP: $reason$cleanup" 2>/dev/null \
+    || printf 'lorehub: warning: could NOT record the failure in %s: it may still say state=running at step %s\n' "$(guard_file)" "$STEP" >&2
+  log_event "failed at step $STEP ($STEP_NAME): $reason$cleanup"
   printf 'lorehub: failed at step %s (%s). The guard %s stays.\n' "$STEP" "$STEP_NAME" "$(guard_file)" >&2
   case "$GUARD_OP" in
     setup) printf 'lorehub: fix the cause, then: ./lorehub setup --resume\n' >&2 ;;
-    unlock*) printf 'lorehub: %s is held and stopped. See docs/operations-compose.md, Failed operations.\n' "$UNLOCK_SERVICE" >&2 ;;
+    unlock*)
+      if [ -n "$cleanup" ]; then
+        printf 'lorehub: %s\n' "${cleanup#; }" >&2
+        [ "$unconfirmed" = 0 ] || printf 'lorehub: the cleanup is UNCONFIRMED: %s may be running and not held. Check docker compose ps and %s/hold before anything else.\n' "$UNLOCK_SERVICE" "$R" >&2
+      fi
+      printf 'lorehub: observed now: %s\n' "$(observe_unlock "$UNLOCK_SERVICE" "$GUARD_LOCK")" >&2
+      printf 'lorehub: see docs/operations-compose.md, Stale locks (if unlock fails or is killed).\n' >&2 ;;
   esac
 }
 trap on_exit EXIT
@@ -1059,9 +1107,11 @@ cmd_unlock() {
   [ "$answer" = "$svc" ] || die "not confirmed: nothing was changed"
 
   # 5. Guard, hold flag, stop; check again; delete exactly that file; activate, verify, finish.
-  # Each step is recorded in the guard before it acts, so an interrupted unlock says what it did
-  # (refuse_guard). A failure keeps the guard, sets the hold flag and stops the service (on_exit).
-  UNLOCK_SERVICE=$svc
+  # Each step is recorded in the guard (with the lock's path) before it acts: the record says which
+  # step had begun, not that it completed. refuse_guard states only what earlier steps confirmed,
+  # and the lock, hold flag and container as observed now. A failure keeps the guard, tries to set
+  # the hold flag and stop the service, and records whether each was confirmed (on_exit).
+  UNLOCK_SERVICE=$svc; GUARD_LOCK=$lock
   guard_take "unlock-$svc"
   step 1 "hold flag"
   (set -C; : > "$R/hold/$svc") 2>/dev/null || die "the hold flag $R/hold/$svc appeared meanwhile"

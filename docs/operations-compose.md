@@ -291,10 +291,12 @@ still present is refused before anything is written under the new root.
   step. Nothing takes the guard over by itself.
 - **Continuing:** a failed or interrupted `setup` continues with `./lorehub setup --resume`, which
   takes the guard over (under the lock, in one rename) and runs every step again: each keeps what
-  exists. A failed `unlock` leaves its service held (hold flag set) and stopped: find the cause in
-  the output and `maintenance.log`, fix it, then remove the guard and the hold flag by hand and
-  `docker compose start <service>`. A *killed* `unlock` can't stop anything; what it left depends
-  on its step, which the next command prints ([Stale locks](#stale-locks), after the steps).
+  exists. A failed `unlock` *tries* to set its service's hold flag and stop it, checks both, and
+  records each as confirmed or **NOT confirmed** in the guard and `maintenance.log`. Find the
+  cause in the output and `maintenance.log`, fix it, then remove the guard and the hold flag by
+  hand and `docker compose start <service>`. A *killed* `unlock` can't clean up at all; the next
+  command prints the step it had begun and the state observed now
+  ([Stale locks](#stale-locks), after the steps).
 - `control/maintenance.log` (root, 0600) records every operation's start, end or failure, each
   `mint-token`, and every lock `unlock` deleted with its inode, hash and record.
 
@@ -556,28 +558,44 @@ that file and record it in `control/maintenance.log` ("deleting" with inode, SHA
 before, "deleted" after); (5) **activate**: clear the flag, `docker compose start <service>`, and
 wait until the wrapper reports the service running (past its hold check); (6) **verify**: set the
 flag again, so a restart of the service holds, and wait until it is healthy; (7) remove the flag
-and release the guard. Each step is written into the guard before it acts. A failure in these
-steps leaves the guard (failed), the hold flag set and the service stopped: see
-[Concurrency and failed operations](#concurrency-and-failed-operations).
+and release the guard.
 
-**If the helper is killed** (`kill -9`, a closed SSH session without `nohup`, a host crash), nothing
-can stop the service, so the state is what the step left. The guard stays with `state=running`,
-and the next command prints the step and what it means:
+**What the guard's step means.** Each step is written into the guard, with the lock's path,
+*before* it acts. So the recorded step is the one that had **begun**; its own action may not have
+completed. Only the earlier steps' results were confirmed.
 
-| Killed at step | The lock | The service | Hold flag |
-|---|---|---|---|
-| 1–3 | not deleted | stopped or held | set |
-| 4 | possibly deleted (`maintenance.log`) | stopped | set |
-| 5 (activate, seconds) | deleted | **may be running, unverified, not held** | cleared |
-| 6 (verify) | deleted | running, health unconfirmed | set again: a restart holds |
-| 7 | deleted | running, healthy | possibly still set |
+**If unlock fails** (a check or command fails, the helper exits normally): the guard stays with
+`state=failed at step N: <reason>; cleanup: …`. The cleanup tries to set `hold/<service>` and to
+stop the service, then checks each: the flag is a regular file, and the container's state is
+`exited` or `created`. Each is recorded as `(confirmed)` or **`NOT confirmed`**. When either is
+not confirmed, the helper says so: the service may be running and not held.
 
-Inspect (`docker compose ps`, `docker compose logs <service>`, `maintenance.log`). When the
-service should run, remove `hold/<service>` and `control/operation` by hand, and start or restart
-it if it is held. Step 5 is the one state the design's "the service stays held" doesn't cover: the
-service can only start once the flag is cleared, and the wrapper reads the flag only at start.
-It is bounded to the seconds between clearing the flag and the wrapper's report, and the lock was
-deleted only after every check and the confirmation.
+**If the helper is killed** (`kill -9`, a closed SSH session without `nohup`, a host crash), there
+is no cleanup. The guard stays with `state=running`. The next command prints the step that had
+begun and **the state observed now** (the lock present or absent, the hold flag set or not, the
+container's state and the wrapper's status):
+
+| Recorded step (had begun) | Confirmed by earlier steps | Not known from the step |
+|---|---|---|
+| 1 hold flag | the checks and the confirmation | whether the flag was set. The lock is not deleted |
+| 2 stop | the flag was set | whether the service stopped. The lock is not deleted |
+| 3 check again | the flag was set; the service was confirmed stopped | nothing more. The lock is not deleted |
+| 4 delete the lock | every check passed again | whether the lock was deleted (`maintenance.log` writes "deleting" before, "deleted" after) |
+| 5 activate (seconds) | the lock was deleted | whether the flag was cleared and the service started: it **may be running, unverified, not held** |
+| 6 verify | the lock was deleted; the wrapper reported the service running | whether the flag was set again (if not, a restart would not hold); the service's health |
+| 7 finish | the service passed its health check, *then* | its health now; whether the flag was removed |
+
+**Decide from the observed state, not the step alone.** Inspect (`docker compose ps`,
+`docker compose logs <service>`, `maintenance.log`). The hold flag only stops a service from
+*starting*: if the service is running, it isn't held. When the service should run, remove
+`hold/<service>` and `control/operation` by hand, and start or restart it if it is held or
+stopped.
+
+Step 5 is the one state the design's "the service stays held" doesn't cover: the service can only
+start once the flag is cleared, and the wrapper reads the flag only at start. Step 6 extends the
+same possibility until the flag is set again, a moment after the wrapper's report. Both are bounded
+to seconds after a lock deletion that came only after every check and the confirmation, and the
+guard stays, so every command refuses until the operator resolves it.
 
 `unlock` never deletes anything but that one lock file, and never clears the runner's work root.
 
