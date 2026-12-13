@@ -60,13 +60,13 @@ read at `d1f15f5`.
 - C3 (owner-narrowed scope): `resume` runs only after a restore or restore rollback recorded
   reaching reconciliation (`phase=reconciling`, after the swap, the reconciliation configuration
   and a healthy API), and always fences everything first. A restore that didn't get there has one
-  continuation, the whole restore again; there is no `restore --continue`, and giving a restore
-  up is a documented manual step. The ingress that ran is recorded right after the guard is
+  continuation, the whole restore again; there is no `restore --continue` and no way to give a
+  restore up. A rollback that chose restore mode keeps it on retry and repeats the restore. The ingress that ran is recorded right after the guard is
   taken, before any flag, stop or cleanup, and an unreadable container state refuses.
 - C3: recovery onto a new host is `restore-config`, then `setup --restore <stores backup>`, which
   restores the stores before the API first starts and ends in the restore's reconciliation
-  window (the runner and ingress not started). A failed upgrade can also be undone by hand from
-  the offline backup and `.env.previous` (operations-compose.md).
+  window (the runner and ingress not started). There is no manual undo of a failed upgrade:
+  recovery is the helper's `--resume`, `--abort` or `rollback`.
 
 **Revision 3** answers the re-review of `605dd34` (planning `d1f15f5`), which left two narrow
 findings open:

@@ -743,10 +743,10 @@ from `data/lorehub/pre-restore-*` as it says. Then delete the staging directory 
 (`unlock` is refused under the guard). An unclean stop of the API (a host or daemon restart)
 also leaves the lock: check its record, it names the process that held it.
 
-**Giving a restore up** instead of restoring again is manual, and only safe when the restore
-tool reported that **nothing was changed** (the originals are back in place), or the failure came
-before step 3: remove the leftovers as above, then `rm control/operation hold/api hold/runner` and
-`docker compose up -d`.
+**There is no way to give a restore up.** Once a restore has begun, nothing proves that the store
+is still the one from before it (a retry's early failure, or its "nothing was changed", speaks
+only for that retry). The installation returns to service only through a restore (of the same or
+another backup) that reaches reconciliation, then `resume`.
 
 ### Restore onto a new host
 
@@ -865,21 +865,12 @@ Never automatic. `./lorehub rollback <upgrade backup>`:
      reconciliation configuration and starts the old `api`; the guard stays `reconciling`.
      Reconcile as after a restore, then `./lorehub resume`.
 
-### A failed upgrade without the helper
-
-If the helper itself can't continue (for example the checkout is damaged), the offline backup of
-step 8 and `.env.previous` are enough to go back by hand, losing what was recorded after the
-backup's time (`upgrade.json`'s `time`):
-1. `docker compose stop local-access runner api` (with the `cloudflare` profile, `cloudflared`
-   instead of `local-access`);
-2. `cp .env.previous .env` (the old image; if its tag moved since, set `LOREHUB_IMAGE` to
-   `upgrade.json`'s `old_id`);
-3. `docker compose run --rm --no-deps -T api node --experimental-strip-types --no-warnings
-   /opt/lorehub/app/apps/cli/src/lorehub-restore.ts /backup/<upgrade backup> /var/lib/lorehub`
-   (the old image's own restore; delete `data/lorehub/pre-restore-*` once checked);
-4. remove `control/operation` and `hold/*`, then `docker compose up -d`. Discovery starts at once
-   (there is no reconciliation window on this path): check grants and repositories created since
-   the backup's time as after a restore.
+Once a rollback has chosen a restore rollback (`mode=restore` in the guard), a retry keeps it: it
+never checks the store again (an interrupted restore may already have put the backup's older
+store in place, which the old image would accept), but asks for the typed time again and repeats
+the restore and its reconciliation. If the helper itself can't run, there is no manual
+substitute for this path: repair the helper (a fresh checkout of the same release) and run the
+rollback again.
 
 ## Processor-version change
 
@@ -978,11 +969,14 @@ migration 8 that exists only in that test image):
   restored the stores, kept the restored runner token, and stopped in reconciliation; `admin
   status` there, `resume` completed, and the report pushed before the backups was served;
 - a processor-version change refused before anything changed (no guard, nothing stopped);
-- [A failed upgrade without the helper](#a-failed-upgrade-without-the-helper) as written: an
-  upgrade to the synthetic-migration image SIGKILLed at step 11 (the new API had migrated the job
-  store), then the four steps by hand: the old image, the upgrade backup's schema-7 job store
-  restored, no guard or flags, every service on the old image ID, and a report made before the
-  upgrade served;
+- after the re-review (F149, rollback): an upgrade to the synthetic-migration image, then a
+  restore rollback SIGKILLed when its step 7 began; the guard's `restored=1` line was then deleted
+  by hand to stand for a kill just before it was written (the live job store was by then the
+  backup's schema 7, which the old image accepts). The retry kept `mode=restore`: no store check,
+  the typed time asked again, the restore repeated, reconciliation reached; `resume` refused
+  before it and completed after it, every image ID the old one, an earlier report served. The
+  first retry, started at once, was refused while the killed helper's child still held the host
+  lock;
 - before the review's revision (with the then-current helper): upgrades failed at step 11 (runner configuration made unreadable) and at step 13 (a foreign
   listener on local-access's port), each held, with `upgrade`, `restore`, `unlock`, `admin` and
   `--abort` refused meanwhile; `--resume` completed with ingress running and every image ID the

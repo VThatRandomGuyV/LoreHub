@@ -116,6 +116,26 @@ test("restore continuations (F149): resume is offered only once the restore reco
   });
 });
 
+test("rollback mode (F149): once restore mode is recorded, a retry restores again and never becomes image-only", { skip: !POSIX }, () => {
+  withRoot(dir => {
+    // The old image's check would accept the live store (as it would a store the interrupted restore put back).
+    const body = 'store_check() { echo "schema 7"; }; guard_take rollback; rollback_mode sha256:old; printf "mode=%s;" "$mode"; GUARD_OWNED=0';
+    const first = run(dir, body);
+    assert.equal(first.code, 0, first.err);
+    assert.match(first.out, /mode=image;/);
+    assert.match(first.out + first.err, /step 2: can the old image use the live job store\?/);
+    rmSync(join(dir, "root/control/operation"));
+    // Restore mode recorded, killed before restored=1: the retry keeps restore mode without checking.
+    const op = join(dir, "root/control/operation");
+    writeFileSync(op, "operation=rollback\nid=0123456789abcdef\npid=1\nstarted=x\nstep=6 restore\nstate=running\nmode=restore\n");
+    const retry = run(dir, 'store_check() { echo "schema 7"; }; guard_resume rollback; rollback_mode sha256:old; printf "mode=%s;" "$mode"; GUARD_OWNED=0');
+    assert.equal(retry.code, 0, retry.err);
+    assert.match(retry.out, /mode=restore;/);
+    assert.doesNotMatch(retry.out + retry.err, /step 2/);
+    assert.match(readFileSync(op, "utf8"), /^mode=restore$/m);
+  });
+});
+
 test("ingress record (F151): taken before any flag, and an unreadable state refuses instead of counting as stopped", { skip: !POSIX }, () => {
   withRoot(dir => {
     // Compose can't list the ingress: refused, nothing recorded, no flag set.

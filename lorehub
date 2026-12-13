@@ -260,7 +260,7 @@ continuations() { # operation state
           printf 'lorehub: the restore had reached reconciliation; ./lorehub resume again (it stops everything first), or ./lorehub restore <backup> to start over\n'
         fi
       else
-        printf 'lorehub: the restore did not reach reconciliation: whether the backup is applied is not known. The one continuation is ./lorehub restore <backup> again, under this guard; it refuses while a .restore-staging-* directory or the data directory'"'"'s lock remains (repair first). resume is refused. To give the restore up instead: docs/operations-compose.md, A failed restore\n'
+        printf 'lorehub: the restore did not reach reconciliation: whether the backup is applied is not known. The one continuation is ./lorehub restore <backup> again, under this guard; it refuses while a .restore-staging-* directory or the data directory'"'"'s lock remains (repair first). resume is refused, and there is no way to give the restore up: only a restore that reaches reconciliation, then resume, returns the installation to service (docs/operations-compose.md, A failed restore)\n'
       fi ;;
     upgrade)
       ub=$(gfile_get backup || true)
@@ -2228,18 +2228,7 @@ cmd_rollback() {
   # The old image's reference: the recorded one if it still names the old image, else its ID.
   tref=$m_old_ref
   [ "$(docker image inspect -f '{{.Id}}' "$m_old_ref" 2>/dev/null)" = "$m_old_id" ] || tref=$m_old_id
-  # 3. Image-only, only if the old code's own check accepts the live job store unchanged.
-  if [ "$(gx restored)" = 1 ]; then
-    mode=restore
-  else
-    step 2 "can the old image use the live job store?"
-    if out=$(store_check "$m_old_id"); then
-      mode=image; say "the old image accepts the live job store ($out): image-only rollback, nothing is lost"
-    else
-      mode=restore; say "the old image refuses the live job store: ${out#helper: }"
-    fi
-  fi
-  gx_set mode "$mode"
+  rollback_mode "$m_old_id"
   if [ "$mode" = image ]; then
     step 3 ".env: LOREHUB_IMAGE=$tref"; [ "$(env_image)" = "$tref" ] || env_set_image "$tref"
     IMAGE=$tref; IMAGE_ID=$m_old_id
@@ -2288,6 +2277,7 @@ EOF
     step 4 ".env: LOREHUB_IMAGE=$tref"; [ "$(env_image)" = "$tref" ] || env_set_image "$tref"
     IMAGE=$tref; IMAGE_ID=$m_old_id
     step 5 "exclusive access to $R/data/lorehub"
+    restore_clear
     users=$(mount_users "$R/data/lorehub" "$(compose ps -aq api 2>/dev/null || true)") || die "the inspection of what uses $R/data/lorehub could not be completed"
     [ -z "$users" ] || die "something else uses $R/data/lorehub:$users"
     step 6 "restore $BK with the old image"
@@ -2308,6 +2298,24 @@ EOF
   reconciling_reached "rollback restored $BK with $m_old_id"
   say "rolled back through $BK: the API runs the old image $m_old_id without discovery and provisioning; the runner and ingress stay stopped; the guard stays (reconciling)."
   say "Reconcile (docs/operations-compose.md, Rollback), with ./lorehub admin. Then: ./lorehub resume"
+}
+
+# 3. Image-only, only if the old code's own check accepts the live job store unchanged. Once
+# restore mode is recorded it stays (F149): a retry never checks again, because an interrupted
+# restore may already have put the backup's (old-schema) store in place, which the old image
+# accepts; the retry repeats the restore and its reconciliation instead.
+rollback_mode() { # old image ID; sets mode
+  if [ "$(gx restored)" = 1 ] || [ "$(gx mode)" = restore ]; then
+    mode=restore
+  else
+    step 2 "can the old image use the live job store?"
+    if out=$(store_check "$1"); then
+      mode=image; say "the old image accepts the live job store ($out): image-only rollback, nothing is lost"
+    else
+      mode=restore; say "the old image refuses the live job store: ${out#helper: }"
+    fi
+  fi
+  gx_set mode "$mode"
 }
 
 mget() { sed -n "s/^  \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" "$m" | head -1; }
