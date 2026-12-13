@@ -224,3 +224,27 @@ test("F157: a malformed manifest is refused before anything is changed or delete
   // And nothing deletes without the state taken.
   assert.throws(() => new ImportState(dir).removeOwnedDir(join(dir, "lore")), /needs the state taken/);
 });
+
+test("F161: a manifest for a TLS (lores://) target is taken on resume; non-canonical or other server URLs are refused", t => {
+  const root = tmp(t, "lorehub-gi-state-");
+  const withServer = (name: string, serverUrl: string) => {
+    const dir = join(root, name);
+    const state = new ImportState(dir);
+    state.acquire(true)();
+    writeFileSync(join(dir, "import.json"), JSON.stringify({ ...manifest(), target: { ...manifest().target, serverUrl } }));
+    writeFileSync(join(dir, "commits.txt"), `${P2}\n${P1}\n`);
+    return dir;
+  };
+  for (const ok of ["lores://lore.example.test:41337", "lore://127.0.0.1:41337"]) {
+    const dir = withServer(`ok-${ok.split(":")[0]}`, ok);
+    const state = new ImportState(dir);
+    const unlock = state.acquire(false);
+    assert.equal(state.manifest().target.serverUrl, ok);
+    unlock();
+  }
+  for (const bad of ["https://lore.example.test:41337", "lores://user:pw@lore.example.test:1", "lores://lore.example.test:1/repo", "lores://Lore.Example.test:1", "lores://"]) {
+    const dir = withServer(`bad-${bad.length}-${bad.split(":")[0]}`, bad);
+    assert.throws(() => new ImportState(dir).acquire(false), /not a valid import manifest/, bad);
+    assert.equal(existsSync(join(dir, "lock")), false);
+  }
+});

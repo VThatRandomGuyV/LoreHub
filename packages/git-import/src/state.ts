@@ -24,6 +24,7 @@
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
+import { canonicalServerUrl } from "@lorehub/lore-client";
 
 export const STATE_VERSION = 1;
 
@@ -276,6 +277,19 @@ const STATE_FILES = ["import.json", "commits.txt", "mapping.jsonl", "contents.js
 
 const HEX = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
 
+/**
+ * The importer stores the target's server in canonical form (parseRepositoryUrl): lore:// or
+ * lores:// (TLS), a host and port, nothing else. Which servers may receive a token is decided
+ * separately, by the credential policy (checkTokenServers), when a token is used.
+ */
+function isCanonicalServerUrl(url: string): boolean {
+  try {
+    return canonicalServerUrl(url) === url;
+  } catch {
+    return false;
+  }
+}
+
 /** A manifest this importer wrote: every field present, of the expected form. */
 function validateManifest(m: Manifest, path: string): void {
   const ok = typeof m === "object" && m !== null
@@ -286,7 +300,7 @@ function validateManifest(m: Manifest, path: string): void {
     && (m.source.objectFormat === "sha1" || m.source.objectFormat === "sha256")
     && Number.isInteger(m.source.commits) && m.source.commits > 0
     && typeof m.target === "object" && m.target !== null
-    && typeof m.target.serverUrl === "string" && m.target.serverUrl.startsWith("lore://")
+    && typeof m.target.serverUrl === "string" && isCanonicalServerUrl(m.target.serverUrl)
     && typeof m.target.repository === "string" && m.target.repository.length > 0
     && typeof m.target.repositoryId === "string" && HEX(32).test(m.target.repositoryId)
     && typeof m.target.branchId === "string" && HEX(32).test(m.target.branchId)

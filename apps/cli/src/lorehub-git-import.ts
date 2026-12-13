@@ -5,7 +5,7 @@
  * mapping. docs/git-import.md.
  *
  *   inventory --repo <path> --branch <name> [--omit-unsupported] [--omit-missing-lfs] [--json]
- *   import    --repo <path> --branch <name> --target lore://host:port/<repository> --state <dir>
+ *   import    --repo <path> --branch <name> --target lore[s]://host:port/<repository> --state <dir>
  *             [--limit <n>] [--omit-unsupported] [--omit-missing-lfs] [--lore-token-file <path>]
  *   verify    --repo <path> --state <dir> [--content] [--last <n>] [--lore-token-file <path>]
  *   map       --state <dir> [--json]
@@ -28,7 +28,7 @@ export const EXIT = { ok: 0, refused: 1, usage: 2, failed: 3 } as const;
 
 const USAGE = `usage: lorehub-git-import <command>
   inventory --repo <path> --branch <name> [--omit-unsupported] [--omit-missing-lfs] [--json]
-  import    --repo <path> --branch <name> --target lore://host:port/<repository> --state <dir>
+  import    --repo <path> --branch <name> --target lore[s]://host:port/<repository> --state <dir>
             [--limit <n>] [--omit-unsupported] [--omit-missing-lfs] [--lore-token-file <path>]
   verify    --repo <path> --state <dir> [--content] [--last <n>] [--lore-token-file <path>]
   map       --state <dir> [--json]

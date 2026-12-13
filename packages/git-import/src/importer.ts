@@ -48,7 +48,7 @@ export class ImportRefused extends Error {
 export interface ImportOptions {
   repoPath: string;
   branch: string;
-  /** `lore://host:port/<repository>`: an existing, empty repository. */
+  /** `lore://` or `lores://host:port/<repository>`: an existing, empty repository. */
   targetUrl: string;
   stateDir: string;
   policy: OmitPolicy;
