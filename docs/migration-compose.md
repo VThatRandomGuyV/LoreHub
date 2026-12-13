@@ -52,6 +52,8 @@ made at the API's first start; the old one stays with the source).
   settings and the lock check. A failed command, a failed comparison or an empty result ends the
   block, with `STOP: …` where the block checks for it, before the next step. A block that passes
   writes the file the next phase requires (`fence.passed`, `copy.passed`, `validation.passed`).
+  An empty result counts as "nothing found" only when the inspection itself succeeded: a Docker,
+  socket, process, crontab or open-file query that fails is a STOP, never an empty answer.
   **A block that ends without its closing line in capitals is a STOP.** STOP means: run nothing
   further, start no systemd unit, leave the source fenced as it is, and ask the owner.
 - **No writes to the copy before cutover.** The operation guard of phase 3 refuses the helper's
@@ -120,7 +122,17 @@ Nothing here stops or changes the running installation.
    APP=/opt/lorehub/app
    WRITERS='loreserver|apps/api/src/main|apps/runner/src/main|lore-issuer|lore-token|lorehub-(admin|jobs|lore|restore)|lore-restore-drill|snapshot-copy|lore-snapshot|config-backup|backup\.sh|restore\.sh|cloudflared'
    PORTS=':(41337|41339|41340|4300|4301|4302)$'
+   shopt -s inherit_errexit              # a failure inside $(…) fails the assignment too
    stop_here() { echo "STOP: $*" >&2; exit 1; }
+   scan() { "$@" || [ $? = 1 ]; }        # grep, pgrep: exit 1 = nothing found; any other failure stays one
+   listening() { s=$(ss -Hltnu) || stop_here "cannot list listening sockets"
+     printf '%s\n' "$s" | awk '{print $5}' | scan grep -E "$1"; }
+   docker_ok() { d=$(docker info -f '{{.ID}} {{.DockerRootDir}}') && [ -n "$d" ] || stop_here "cannot reach the Docker daemon"
+     [ "$d" = "$(cat $W/docker.daemon)" ] || stop_here "the Docker CLI reaches [$d], not the daemon the preflight recorded"; }
+   open_below() { # processes with a file or working directory below $1 (a process that ends meanwhile is no error)
+     o=$(find /proc/[0-9]*/fd /proc/[0-9]*/cwd -maxdepth 1 \( -lname "$1" -o -lname "$1/*" \) 2>$W/find.err) || {
+       u=$(scan grep -v 'No such file or directory' $W/find.err); [ -z "$u" ] || stop_here "cannot inspect open files: $u"; }
+     printf '%s' "$o"; }
    locked() { flock -n 8 2>/dev/null || stop_here "run this from the migration's shell (it holds $W/operator.lock)"; }
    admin_sd() { sudo -u lorehub env LOREHUB_CONFIG=/etc/lorehub/lorehub.config.json $N $APP/apps/cli/src/lorehub-admin.ts "$@"; }
    admin_c() { (cd $C && ./lorehub admin "$@" </dev/null); }
@@ -130,8 +142,10 @@ Nothing here stops or changes the running installation.
    src_sums() { find $SOURCE -xdev -type f -print0 | sort -z | xargs -0 -r sha256sum; }
    src_stat() { find $SOURCE -xdev -printf '%y %U:%G %m %s %T@ %p\n' | sort -k7; }
    saved_sums() { (cd $W && find units cron -type f -print0 | sort -z | xargs -0 -r sha256sum); }
-   unit_states() { for u in $SCHED $UNITS; do
-     printf '%s %s %s\n' $u "$(systemctl is-enabled $u 2>/dev/null || true)" "$(systemctl is-active $u 2>/dev/null || true)"; done; }
+   unit_states() { for u in $SCHED $UNITS; do   # is-enabled and is-active exit non-zero for a valid "disabled" or "inactive"
+     e=$(systemctl is-enabled $u 2>/dev/null) || true; a=$(systemctl is-active $u 2>/dev/null) || true
+     [ -n "$e" ] && [ -n "$a" ] || stop_here "cannot read the state of $u"
+     printf '%s %s %s\n' $u "$e" "$a"; done; }
    overlap() { case "$1/" in "$2/"*) return 0;; esac; case "$2/" in "$1/"*) return 0;; esac; return 1; }
    project_ids() { docker ps -aq --filter label=com.docker.compose.project=lorehub; }
    reconciling() { grep -qx operation=restore $R/control/operation && grep -qx state=reconciling $R/control/operation \
@@ -155,7 +169,8 @@ Nothing here stops or changes the running installation.
    exec 8>>/root/migration/operator.lock && flock -n 8 && echo "lock held"
    ```
 
-6. **Preflight**, reads only. It must print `PREFLIGHT PASSED`:
+6. **Preflight**, reads only; it records the Docker daemon it reached in `$W/docker.daemon`, and
+   every later Docker check requires that same daemon. It must print `PREFLIGHT PASSED`:
 
    ```sh
    bash -euo pipefail <<'EOF'
@@ -166,12 +181,16 @@ Nothing here stops or changes the running installation.
    [ "$(stat -c '%U %a' $C/.env)" = "root 600" ] || stop_here "$C/.env must be root's, mode 0600"
    for a in $W $R $C; do for b in $W $R $C $SOURCE /etc/systemd/system; do
      [ "$a" = "$b" ] || ! overlap $a $b || stop_here "$a and $b overlap: the paths must be disjoint"; done; done
-   [ -z "$(project_ids)" ] || stop_here "a Compose project named lorehub already has containers"
+   d=$(docker info -f '{{.ID}} {{.DockerRootDir}}') && [ -n "$d" ] || stop_here "cannot reach the Docker daemon"
+   [ ! -f $W/docker.daemon ] || [ "$d" = "$(cat $W/docker.daemon)" ] || stop_here "another Docker daemon than at the last preflight"
+   printf '%s\n' "$d" > $W/docker.daemon
+   ids=$(project_ids) || stop_here "cannot list the Docker containers"
+   [ -z "$ids" ] || stop_here "a Compose project named lorehub already has containers"
    grep -qx "LOREHUB_ROOT=$R" $C/.env && grep -qx 'LORE_BIND=127.0.0.1' $C/.env || stop_here "$C/.env: LOREHUB_ROOT or LORE_BIND"
    [ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] || stop_here "not cgroup v2"
    ! snap list docker >/dev/null 2>&1 || stop_here "snap docker is installed: one Docker daemon only"
-   for i in 10001 10002 10003 10004 10005 10006 65532; do
-     ! getent passwd $i >/dev/null && ! getent group $i >/dev/null || stop_here "UID or GID $i is in use"; done
+   for i in 10001 10002 10003 10004 10005 10006 65532; do for db in passwd group; do
+     r=0; getent $db $i >/dev/null || r=$?; [ $r = 2 ] || stop_here "$db $i is in use, or getent failed ($r)"; done; done
    hostname | grep -Eqx '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' || stop_here "the host name can't be LOREHUB_HOSTNAME"
    [ "$(jq -r .dataDir /etc/lorehub/lorehub.config.json)" = $STATE/data ] || stop_here "dataDir is not $STATE/data"
    [ "$(jq -r .reportsDir /etc/lorehub/lorehub.config.json)" = $STATE/reports ] || stop_here "reportsDir is not $STATE/reports"
@@ -237,7 +256,8 @@ Run each block in the migration shell, in order. From the first block on, the
    ```
 
    Then remove the source's lines from the crontab of each user in `CRONTAB_USERS`
-   (`crontab -e -u <user>`); the copy in `$W/cron` is what the rollback puts back.
+   (`crontab -e -u <user>`), keeping at least a comment line: the next block must still be able to
+   read it. The copy in `$W/cron` is what the rollback puts back.
 2. **Wait for scheduled and administrative work, stop people's writes, let the jobs finish.** A
    migration never starts with a job queued, running or publishing:
 
@@ -245,13 +265,18 @@ Run each block in the migration shell, in order. From the first block on, the
    bash -euo pipefail <<'EOF'
    . /root/migration/env.sh; locked
    for i in $(seq 1 120); do
-     busy=$(for u in $SCHED; do case $(systemctl is-active $u || true) in active|activating|deactivating|reloading) echo $u;; esac; done
-            pgrep -af 'lore-snapshot|config-backup|backup\.sh|restore\.sh|lore-restore-drill|snapshot-copy|lorehub-(admin|jobs|lore|restore)' || true)
+     busy=$(scan pgrep -af 'lore-snapshot|config-backup|backup\.sh|restore\.sh|lore-restore-drill|snapshot-copy|lorehub-(admin|jobs|lore|restore)')
+     for u in $SCHED; do a=$(systemctl is-active $u) || true
+       case $a in inactive|failed) ;; active|activating|deactivating|reloading) busy="$busy $u";; *) stop_here "cannot read the state of $u";; esac
+     done
      [ -z "$busy" ] && break; sleep 5
    done
    [ -z "$busy" ] || stop_here "still running after 10 minutes: $busy"
-   for u in $CRONTAB_USERS; do ! crontab -l -u $u | grep -E 'backup\.sh|lore-snapshot|config-backup|lorehub|loreserver' \
-     || stop_here "the crontab of $u still has the lines above"; done
+   for u in $CRONTAB_USERS; do
+     c=$(crontab -l -u $u) || stop_here "cannot read the crontab of $u"
+     l=$(printf '%s\n' "$c" | scan grep -E 'backup\.sh|lore-snapshot|config-backup|lorehub|loreserver')
+     [ -z "$l" ] || stop_here "the crontab of $u still has: $l"
+   done
    systemctl stop cloudflared.service
    for i in $(seq 1 360); do
      n=$(admin_sd status | jobs_active) || stop_here "cannot read the API's job counts"
@@ -315,19 +340,16 @@ Run each block in the migration shell, in order. From the first block on, the
    bash -euo pipefail <<'EOF'
    . /root/migration/env.sh; locked
    for u in $SCHED $UNITS; do
-     a=$(systemctl is-active $u || true); e=$(systemctl is-enabled $u || true)
+     a=$(systemctl is-active $u) || true; e=$(systemctl is-enabled $u) || true   # checked for exact values below
      [ "$a" = inactive ] || [ "$a" = failed ] || stop_here "$u is $a"
      [ "$e" = masked ] || stop_here "$u is $e"
    done
    for f in $CRON_FILES; do [ ! -e $f ] || stop_here "$f is back"; done
    [ ! -e $STATE/data/lorehub.lock ] || stop_here "$STATE/data/lorehub.lock: operations.md, Recovery"
    [ ! -e $RUNNER_WORK/runner.lock ] || stop_here "$RUNNER_WORK/runner.lock: docs/runner.md"
-   p=$(pgrep -af "$WRITERS" || true); [ -z "$p" ] || stop_here "still running: $p"
-   l=$(ss -Hltnu | awk '{print $5}' | grep -E "$PORTS" || true); [ -z "$l" ] || stop_here "still listening: $l"
-   for d in $SOURCE /var/lib/lorehub-runner; do
-     o=$(find /proc/[0-9]*/fd /proc/[0-9]*/cwd -maxdepth 1 \( -lname "$d" -o -lname "$d/*" \) 2>/dev/null || true)
-     [ -z "$o" ] || stop_here "open below $d: $o"
-   done
+   p=$(scan pgrep -af "$WRITERS"); [ -z "$p" ] || stop_here "still running: $p"
+   l=$(listening "$PORTS"); [ -z "$l" ] || stop_here "still listening: $l"
+   for d in $SOURCE /var/lib/lorehub-runner; do o=$(open_below $d); [ -z "$o" ] || stop_here "open below $d: $o"; done
    src_sums > $W/source.sha256; src_stat > $W/source.stat
    [ -s $W/source.sha256 ] && [ -s $W/source.stat ] || stop_here "the source record is empty"
    date -u +"%FT%TZ fence passed; source recorded ($(wc -l < $W/source.sha256) files)" | tee -a $W/timeline > $W/fence.passed
@@ -362,7 +384,8 @@ bash -euo pipefail <<'EOF'
 [ ! -e $R ] && [ ! -e $W/state-copy ] || stop_here "$R or $W/state-copy exists"
 [ "$R" = "$(realpath -m $R)" ] || stop_here "$R is not an absolute path without links"
 for b in $W $C $SOURCE /etc/systemd/system; do ! overlap $R $b || stop_here "$R and $b overlap"; done
-[ -z "$(project_ids)" ] || stop_here "a Compose project named lorehub has containers"
+docker_ok; ids=$(project_ids) || stop_here "cannot list the Docker containers"
+[ -z "$ids" ] || stop_here "a Compose project named lorehub has containers"
 grep -qx "LOREHUB_ROOT=$R" $C/.env && grep -qx 'LORE_BIND=127.0.0.1' $C/.env || stop_here "$C/.env: LOREHUB_ROOT or LORE_BIND"
 # The job store, first: a private copy; no job may be active in it.
 rsync -aHAX --numeric-ids $STATE/ $W/state-copy/
@@ -402,7 +425,7 @@ install -m 0640 -o 0 -g 10002 $W/runner.config.json $R/config/runner/runner.conf
 install -m 0644 -o 0 -g 0 $C/deploy/container/config/local.toml $R/config/lore/local.toml
 strip() { jq -S 'del(.loreAccessTokenFile, .provisioning.servers[]?.loreAccessTokenFile)' "$1"; }
 [ "$(strip /etc/lorehub/lorehub.config.json)" = "$(strip $R/config/api/lorehub.config.json)" ] || stop_here "the API configuration differs beyond its token paths"
-auth() { sed -n '/^\[server.auth\]/,$p' "$1" | grep -v -e '^#' -e '^$' || true; }
+auth() { sed -n '/^\[server.auth\]/,$p' "$1" | scan grep -v -e '^#' -e '^$'; }
 [ -n "$(auth $LORE_CONF/local.toml)" ] && [ "$(auth $LORE_CONF/local.toml)" = "$(auth $R/config/lore/local.toml)" ] || stop_here "the Lore auth settings differ"
 date -u +"%FT%TZ copy passed" | tee -a $W/timeline > $W/copy.passed
 echo "COPY PASSED"
@@ -471,7 +494,7 @@ Compose image sets itself) must be added to `$R/config/lore/local.toml` by hand.
    cmp -s $W/tables-source.txt $W/tables-target.txt || stop_here "the job store differs"
    tree_sums $STATE/reports > $W/reports.sha256; tree_sums $R/data/lorehub/reports > $W/reports-copy.sha256
    [ -s $W/reports.sha256 ] && cmp -s $W/reports.sha256 $W/reports-copy.sha256 || stop_here "the report store differs"
-   l=$(ss -Hltnu | awk '{print $5}' | grep ':41337$' | sort -u)
+   l=$(listening ':41337$' | sort -u)
    [ "$l" = 127.0.0.1:41337 ] || stop_here "Lore listens on: $l"
    reconciling || stop_here "the guard changed during validation"
    date -u +"%FT%TZ validation passed" | tee -a $W/timeline > $W/validation.passed
@@ -504,32 +527,36 @@ the restore, which runs only once the checks have passed.
    log=$R/control/maintenance.log
    if [ -f $log ] && grep -qE 'migrate cutover| restore resumed| restore completed' $log; then
      stop_here "$log records a cutover or a resume"; fi
+   docker_ok                              # the daemon answers, and is the one the preflight recorded
+   ids=$(project_ids) || stop_here "cannot list the project's containers"
    if [ ! -f $W/fence.passed ]; then
-     # Phase 1 stopped before its fence passed: no copy may exist.
-     [ ! -e $R ] && [ -z "$(project_ids)" ] || stop_here "a copy exists without a passed fence"
+     # Phase 1 stopped before its fence passed: no copy, no project may exist.
+     [ ! -e $R ] && [ -z "$ids" ] || stop_here "a copy exists without a passed fence"
    else
      grep -qx 'LORE_BIND=127.0.0.1' $C/.env || stop_here "LORE_BIND in $C/.env is no longer 127.0.0.1"
      grep -qx "LOREHUB_ROOT=$R" $C/.env || stop_here "$C/.env names another root"
      exec 9>>/run/lock/lorehub.lock; flock -n 9 || stop_here "a lorehub command is running"
-     if [ -n "$(project_ids)" ]; then
-       [ "$(docker info -f '{{.ID}} {{.DockerRootDir}}')" = "$(cat $R/control/daemon)" ] || stop_here "not the Docker daemon of $R"
-       for id in $(project_ids); do
-         wd=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' $id)
-         [ "$wd" = "$C" ] || stop_here "container $id belongs to the checkout $wd"
-         svc=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' $id)
-         case $svc in net|issuer|lore|api) ;; *) stop_here "$svc exists: only setup's services may";; esac
-         if [ "$svc" = api ]; then
-           m=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/lorehub"}}{{.Source}}{{end}}{{end}}' $id)
-           [ "$m" = $R/data/lorehub ] || stop_here "api mounts $m"
-         fi
-         for b in $(docker inspect -f '{{range $p, $c := .HostConfig.PortBindings}}{{range $c}}[{{.HostIp}}] {{end}}{{end}}' $id); do
-           [ "$b" = '[127.0.0.1]' ] || stop_here "$svc publishes on $b: Lore may have been reachable"
-         done
-       done
-       (cd $C && docker compose -p lorehub -f compose.yaml --project-directory . down)
+     if [ -e $R/control/daemon ]; then
+       [ "$(cat $R/control/daemon)" = "$(cat $W/docker.daemon)" ] || stop_here "$R was set up on another Docker daemon"
      fi
-     [ -z "$(project_ids)" ] || stop_here "the project still has containers"
-     l=$(ss -Hltnu | awk '{print $5}' | grep -E "$PORTS" || true); [ -z "$l" ] || stop_here "still listening: $l"
+     for id in $ids; do
+       wd=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' $id) || stop_here "cannot inspect $id"
+       [ "$wd" = "$C" ] || stop_here "container $id belongs to the checkout $wd"
+       svc=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' $id) || stop_here "cannot inspect $id"
+       case $svc in net|issuer|lore|api) ;; *) stop_here "$svc exists: only setup's services may";; esac
+       if [ "$svc" = api ]; then
+         m=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/lorehub"}}{{.Source}}{{end}}{{end}}' $id) || stop_here "cannot inspect $id"
+         [ "$m" = $R/data/lorehub ] || stop_here "api mounts $m"
+       fi
+       pb=$(docker inspect -f '{{range $p, $c := .HostConfig.PortBindings}}{{range $c}}[{{.HostIp}}] {{end}}{{end}}' $id) || stop_here "cannot inspect $id"
+       for b in $pb; do [ "$b" = '[127.0.0.1]' ] || stop_here "$svc publishes on $b: Lore may have been reachable"; done
+     done
+     if [ -n "$ids" ]; then
+       (cd $C && docker compose -p lorehub -f compose.yaml --project-directory . down) || stop_here "the project could not be stopped"
+     fi
+     docker_ok; ids=$(project_ids) || stop_here "cannot confirm that the project is down"
+     [ -z "$ids" ] || stop_here "the project still has containers"
+     l=$(listening "$PORTS"); [ -z "$l" ] || stop_here "still listening: $l"
      src_sums > $W/rollback.sha256; src_stat > $W/rollback.stat
      cmp -s $W/source.sha256 $W/rollback.sha256 || stop_here "the source's content changed"
      cmp -s $W/source.stat $W/rollback.stat || stop_here "the source's owners, modes, sizes or times changed"
@@ -587,6 +614,7 @@ change; from then on the rollback refuses.
    [ -f $W/validation.passed ] || stop_here "validation has not passed"
    [ ! -e $W/rollback.checked ] || stop_here "a rollback has begun"
    reconciling || stop_here "the guard is not restore, reconciling"
+   docker_ok
    (set -C; date -u +%FT%TZ > $W/CUTOVER) 2>/dev/null || stop_here "$W/CUTOVER exists"
    printf '%s %s - migrate cutover: Lore published on the LAN\n' "$(date -u +%FT%TZ)" root >> $R/control/maintenance.log
    cd $C && sed -i 's/^LORE_BIND=.*/LORE_BIND=0.0.0.0/' .env
@@ -694,7 +722,8 @@ community mark, a creator allowance, `runner-1`, team tokens `alice` (read, writ
 
 The rehearsal ran the procedure as first written (commit `ec99440`). The fail-closed gates added
 after review F154 to F156 (the migration lock, schedule suspension, quiet jobs, the passed-gate
-files, the rollback's checks before any unit starts, the setup outcome table, the cutover marker)
+files, the rollback's checks before any unit starts, the setup outcome table, the cutover marker,
+and inspections that must succeed before an empty result counts)
 were checked with a shell-stub run of the blocks above, not on the virtual machine again: see the
 pull request.
 
