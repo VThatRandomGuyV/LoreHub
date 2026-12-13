@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). No open PRs.
+Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: changes requested.
+
+## PR #51 — Compose C3 independent review (2026-12-12 local)
+
+Main `1e1cb4a638c7194c82844622614199f8bae8df38` unchanged; sole open #51 at `868aed435332ab5738f16a682b675e4510bab61d`, 1 ahead/0 behind, mergeable, 10 files +1642/-57. Planning before review `0c2a942cea3a43fa4191b653c94500335d27eb9d`.
+
+Recommend accepting immutable image ID pin, narrow guarded mixed-image tolerance, checkout-relative configuration backup rebase, root-only backup tree, isolated no-network drill, reconciliation admin and no reconciliation for verified image-only rollback. Owner explicitly decides whether §13.3 processor-change implementation may be deferred; keep mismatched version refused and no manual processor change pending safe procedure. Snapshot-lore no guard is a disclosed deviation requiring explicit disposition and interruption recovery instructions. F149–F152 safety/correctness fixes required; owner decisions do not substitute for correction. No deployment, migration, real-data or C4 authorization; F142 prior deferral unchanged.
 
 ## PR #50 merged — C2 closure and C3 handoff (2026-12-12 local)
 
