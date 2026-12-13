@@ -1,5 +1,15 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 third review; F157–F160 resolved, F161 open.
+Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 review pass at `050f1ad`; F157–F161 resolved; owner merge pending.
+
+## PR #53 — G1 final corrective review (2026-12-13 local)
+
+Main bdb9ad4fd81dcdd71583e88f1ee4390c6866e1a7 unchanged; sole open PR #53 reviewed head 050f1ad3620ed5c527bc1cf9a17209fcd4ad502a, five commits, 32 files +3629/-12 overall; incremental five files +44/-6. REST mergeable true/clean on recheck. Prior planning 99321543804dc13651f96a03b870c081e082af13. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/53#issuecomment-7682574889. **Review pass; recommend owner merge at this exact head. F157–F161 resolved; no remaining blocking findings.** G1.1–G1.3 reviewed implementation ready for merge, not yet on main or deployed.
+
+F161 resolved: state.ts isCanonicalServerUrl compares the stored server URL to shared canonicalServerUrl (export verified in lore-client index), catches invalid inputs; accepts canonical lore:// and lores:// without credentials/path/query/fragment. Existing CLI useToken still invokes checkTokenServers before loading token. CLI and docs corrected; test accepts TLS and loopback plaintext manifests and refuses invalid schemes, credentials, paths, noncanonical host and missing host without a lock. No change to credential policy or architecture. F157–F160 remain closed within documented private-state/quiescent-source assumptions.
+
+Author reports clean typecheck, 11 state tests pass/0 fail/1 skip (Windows symbolic-link EPERM; prior hard-link variant passed). Earlier revised head had 19 non-live pass/1 skip and 2 live disposable tests passed; earlier full-suite evidence 1425 pass/44 skip/0 fail. Reviewer inspected exact incremental diff, shared URL parser/export, CLI token path, regression and prior planning; no independent package/live/full suite execution. No Actions runs at reviewed head. No remote TLS test, Compose build, browser or report-job rerun; no further test cycle needed before merge within D028/D030. Retain deployment/readiness limitations and preexisting test:web matchMedia issue.
+
+Recommend owner accept previous decisions (manual stale-lock recovery, pre-push tree check and unreferenced failure boundary, valid incomplete exit 0 with explicit INCOMPLETE, web validator fix, author time/names with private email state, explicit policy-bounded omissions, manual bounded enqueue). These remain owner decisions, not approvals. Owner may merge reviewed head; do not mark G1.1–G1.3 merged until observed on main. G1.4 real game-jam replay next, requiring separate owner authorization of source local clone/branch, LFS inventory, disposable empty target, credentials and runtime readiness; verify all content before bounded ordinary enqueue and browser review. G1.5 record product gaps based on actual use. No new architecture, broad tests, real data access, deployment, formal GitHub approval or merge performed.
 
 ## PR #53 — G1 third review (2026-12-13 local)
 
