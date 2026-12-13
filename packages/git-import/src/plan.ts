@@ -99,7 +99,8 @@ export class ContentResolver {
  * Without `recorded` (a commit about to be imported): an LFS object missing from the local store
  * is an `lfs_missing` entry; entries the policy does not let it omit throw UnsupportedContentError.
  *
- * With `recorded` (a revision already imported): the omissions are exactly the recorded ones.
+ * With `recorded` (a revision already imported): the omissions are exactly the recorded ones, and
+ * each must be one the policy allows (the import's own options).
  * LFS files are planned from their pointers whether or not the object is present now, the
  * recorded `lfs_missing` paths are left out, and any disagreement between the record and Git
  * (an unsupported entry not recorded, a recorded omission Git does not explain) is in `problems`.
@@ -131,6 +132,9 @@ export async function planCommit(commit: Commit, trees: TreeReader, resolver: Co
   for (const o of recorded) {
     if (seen.has(o.path)) { problems.push(`${o.path}: recorded as omitted twice`); continue; }
     seen.add(o.path);
+    // The import's policy bounds what may have been omitted, also for a record read back.
+    const allowed = o.reason === "lfs_missing" ? policy.missingLfs : policy.unsupported;
+    if (!allowed) { problems.push(`${o.path}: recorded as omitted (${o.reason}), which the import's options do not allow`); continue; }
     if (o.reason === "lfs_missing") {
       const f = files.get(o.path);
       if (!f || f.content.kind !== "lfs") { problems.push(`${o.path}: recorded as an omitted LFS file, but Git has no LFS file there`); continue; }

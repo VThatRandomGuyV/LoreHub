@@ -2,18 +2,18 @@
 // terminated records, non-mutating readers, the lock, and nothing left behind by a failed start.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRepository } from "../src/git.ts";
 import { ImportRefused, runImport } from "../src/importer.ts";
-import { canonicalPath, overlapProblems } from "../src/paths.ts";
+import { canonicalPath, overlapProblems, within } from "../src/paths.ts";
 import { ImportState, StateError, type Manifest, type MappingRecord } from "../src/state.ts";
 import { GitFixture, hasGit } from "./git-fixture.ts";
 
 const P1 = "1".repeat(40), P2 = "2".repeat(40);
 const manifest = (): Manifest => ({
-  version: 1, importId: "i", createdAt: "", policy: { omitUnsupported: false, omitMissingLfs: false },
+  version: 1, importId: "a".repeat(32), createdAt: "", policy: { omitUnsupported: false, omitMissingLfs: false },
   source: { path: "/repo", branch: "main", head: P1, objectFormat: "sha1", commits: 2 },
   target: { serverUrl: "lore://127.0.0.1:1", repository: "r", repositoryId: "0".repeat(32), branchId: "0".repeat(32), branchName: "main" },
 });
@@ -151,4 +151,76 @@ test("F158: a run that fails before or after taking the lock leaves no lock and 
   await assert.rejects(runImport({ repoPath: g.dir, branch: "main", targetUrl: "lore://127.0.0.1:9/x", stateDir: s2, policy }),
     (e: unknown) => e instanceof ImportRefused && /not in the local LFS store/.test(e.message));
   assert.deepEqual(readdirSync(s2), []);
+});
+
+test("F157: a child whose name begins with two dots is inside; a real parent step is not", () => {
+  const sep = process.platform === "win32" ? "\\" : "/";
+  const repo = process.platform === "win32" ? "C:\\work\\repo" : "/work/repo";
+  assert.equal(within(`${repo}${sep}..state`, repo), true);
+  assert.equal(within(`${repo}${sep}..state${sep}sub`, repo), true);
+  assert.equal(within(`${repo}${sep}...`, repo), true);
+  assert.equal(within(`${repo}${sep}child`, repo), true);
+  assert.equal(within(repo, repo), true);
+  assert.equal(within(`${repo}${sep}..${sep}sibling`, repo), false);
+  assert.equal(within(`${repo}-other`, repo), false);
+  assert.equal(within(process.platform === "win32" ? "C:\\work" : "/work", repo), false);
+});
+
+/** Links `path` to `target`: a symbolic link where this account may make one, else a hard link. Both must be refused. */
+function linkTo(target: string, path: string, kind: "symbolic" | "hard"): boolean {
+  if (kind === "hard") { linkSync(target, path); return true; }
+  try {
+    symlinkSync(target, path, "file");
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EPERM") return false; // Windows without the symlink privilege
+    throw e;
+  }
+}
+
+for (const kind of ["hard", "symbolic"] as const) {
+  test(`F157: a state file that is a ${kind} link is refused before any repair or append; the outside file is unchanged`, t => {
+    const root = tmp(t, "lorehub-gi-state-");
+    const dir = join(root, "s");
+    const { state, unlock } = newState(dir);
+    state.appendMapping(record(1));
+    unlock();
+    const outside = join(root, "outside.jsonl");
+    writeFileSync(outside, '{"sentinel":true}'); // unterminated: a repair would cut it, an append would extend it
+    rmSync(join(dir, "mapping.jsonl"));
+    if (!linkTo(outside, join(dir, "mapping.jsonl"), kind)) return t.skip("this account cannot make symbolic links");
+    assert.throws(() => new ImportState(dir).acquire(false), /mapping\.jsonl (is not a plain file|has other hard links)/);
+    assert.equal(readFileSync(outside, "utf8"), '{"sentinel":true}');
+    // Linked after the state was taken: repair and append check again.
+    rmSync(join(dir, "mapping.jsonl"));
+    writeFileSync(join(dir, "mapping.jsonl"), JSON.stringify(record(1)) + "\n");
+    const s2 = new ImportState(dir);
+    const unlock2 = s2.acquire(false);
+    t.after(unlock2);
+    rmSync(join(dir, "mapping.jsonl"));
+    linkTo(outside, join(dir, "mapping.jsonl"), kind);
+    assert.throws(() => s2.repair(), /not a plain file|other hard links/);
+    assert.throws(() => s2.appendMapping(record(2)), /not a plain file|other hard links/);
+    assert.equal(readFileSync(outside, "utf8"), '{"sentinel":true}');
+  });
+}
+
+test("F157: a malformed manifest is refused before anything is changed or deleted", t => {
+  const root = tmp(t, "lorehub-gi-state-");
+  const dir = join(root, "s");
+  newState(dir).unlock();
+  mkdirSync(join(dir, "lore"));
+  writeFileSync(join(dir, "lore", "keep"), "x");
+  writeFileSync(join(dir, "mapping.jsonl"), JSON.stringify(record(1)) + "\n" + '{"partial"'); // a tail a repair would cut
+  const before = readFileSync(join(dir, "mapping.jsonl"), "utf8");
+  for (const bad of ["not json", JSON.stringify({ ...manifest(), importId: "x" }), JSON.stringify({ ...manifest(), target: null })]) {
+    writeFileSync(join(dir, "import.json"), bad);
+    assert.throws(() => new ImportState(dir).acquire(false), StateError);
+    assert.throws(() => new ImportState(dir).acquire(true), StateError);
+  }
+  assert.equal(existsSync(join(dir, "lock")), false);
+  assert.equal(readFileSync(join(dir, "mapping.jsonl"), "utf8"), before);
+  assert.equal(readFileSync(join(dir, "lore", "keep"), "utf8"), "x");
+  // And nothing deletes without the state taken.
+  assert.throws(() => new ImportState(dir).removeOwnedDir(join(dir, "lore")), /needs the state taken/);
 });

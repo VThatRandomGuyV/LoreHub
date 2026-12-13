@@ -42,7 +42,7 @@ npm run git-import -- revisions --state <dir> > revisions.txt
 |---|---|
 | `inventory` | The dry run. Reads the whole first-parent history and writes nothing anywhere. Prints commits, merges flattened, empty commits, date range, files, distinct contents and bytes to upload, LFS objects present and missing, unsupported entries, messages that are not valid in their encoding, signature headers that will be dropped, and the **blockers** that stop an import. `--json` for the full record. Exit 1 when there are blockers. |
 | `import` | Imports, or continues an import from `--state`. `--limit <n>` imports at most `n` commits in this run. `--lore-token-file` for a server that needs a token (loopback servers only, as for the API). |
-| `verify` | Checks the state and, from a fresh clone of the target, the import: the mapping is a gapless prefix of the pinned history (no missing, repeated or reordered record); the repository id; the branch tip is the last mapped revision; for every mapped revision, its Lore parent is the previous record's revision, its metadata is exactly what the importer writes for the Git commit (every key below), the mapping record's own provenance (parents, tree, author and committer with dates, subject) matches Git, and its file tree matches the commit with the omissions recorded when it was imported (paths, sizes, executable bit, content hashes). `--content` also downloads every distinct content once and compares its bytes with the Git blob or the LFS pointer's SHA-256 (the local LFS store is not needed). `--last <n>` checks only the newest `n` revisions (the continuity check covers all). An import still under way is reported as `INCOMPLETE` (exit 0 when nothing is wrong); any problem exits 1. Verify takes the state's lock. |
+| `verify` | Checks the state and, from a fresh clone of the target, the import: `commits.txt` is exactly the first-parent history of the pinned head as Git gives it, and the mapping is a gapless prefix of it (no missing, repeated or reordered record); the repository id; the branch tip is the last mapped revision; for every mapped revision, its Lore parent is the previous record's revision, its metadata is exactly what the importer writes for the Git commit (every key below), the mapping record's own provenance (parents, tree, author and committer with dates, subject) matches Git, and its file tree matches the commit with the omissions recorded when it was imported (paths, sizes, executable bit, content hashes). `--content` also downloads every distinct content once and compares its bytes with the Git blob or the LFS pointer's SHA-256 (the local LFS store is not needed). `--last <n>` checks only the newest `n` revisions (the continuity check covers all). An import still under way is reported as `INCOMPLETE` (exit 0 when nothing is wrong); any problem exits 1. Verify takes the state's lock. |
 | `map` | Prints the mapping (index, Git SHA, Lore revision, subject, omissions). |
 | `revisions` | Prints the imported Lore revisions, oldest first, one per line, for `lorehub-admin enqueue-revisions`. |
 
@@ -102,11 +102,14 @@ With `--omit-missing-lfs` / `--omit-unsupported` those files are **left out of t
 Never as a placeholder or a pointer. The options are fixed when an import starts; a continued run
 must give the same ones.
 
-**Omissions are fixed per revision.** Whether an LFS object is present is looked at only when its
-commit is imported. If you fetch a missing object between runs, revisions already imported keep
-their omission (resume and verify plan them from the record, not from the LFS store), and the
-commits imported after the fetch include the file. Removing an object after its revision was
-imported changes nothing either: verify compares Lore's bytes with the pointer.
+**Omissions are fixed per revision**, within the import's options: a recorded omission those
+options do not allow (an LFS omission without `--omit-missing-lfs`, any other without
+`--omit-unsupported`) is refused on resume, adoption and verify. Whether an LFS object is present
+is looked at only when its commit is imported. If you fetch a missing object between runs,
+revisions already imported keep their omission (resume and verify plan them from the record, not
+from the LFS store), and the commits imported after the fetch include the file. Removing an object
+after its revision was imported changes nothing either: verify compares Lore's bytes with the
+pointer.
 
 ## Safety
 
@@ -147,7 +150,11 @@ The state directory (`--state`):
 | `verify/` | verify's own Lore instance; removed after each check |
 
 A new import refuses a directory that is not empty; `import.json` then marks it as the import's.
-Keep one state directory per import, and do not put other files in it.
+Keep one state directory per import, and do not put other files in it. Before anything in an
+existing state is changed or deleted, `import.json` must be a valid manifest, and every state file
+must be a plain file with a single name: a symbolic link, a hard link or anything else is refused,
+so no repair or append can write outside the directory. The state is assumed private to your
+account; the importer does not defend against another local user changing it during a run.
 
 **One process at a time.** `import` and `verify` take the lock; a second one is refused. A lock is
 never taken over automatically, even when its process no longer runs (the message says whether it
@@ -165,7 +172,8 @@ Each commit is: upload the new contents → commit the revision → push the bra
 mapping line (synced). To continue, **run the same `import` command again**. Ctrl-C stops after
 the commit in hand; a second Ctrl-C, a crash or a power cut can leave a revision pushed whose
 mapping line is missing or unterminated. The next run cuts an unterminated last line off, checks
-that the mapping is a gapless prefix of the pinned history, then compares the server's branch tip
+that `commits.txt` is exactly the first-parent history of the pinned head as Git gives it (every
+entry; a shallow repository is refused) and that the mapping is a gapless prefix of it, then compares the server's branch tip
 with the mapping: a revision it does not know is adopted only if it carries this import's id and
 the next commit's `git.commit`, sits on the last mapped revision, has exactly the metadata the
 commit gives (including the omissions it records) and a tree that matches Git (it is marked

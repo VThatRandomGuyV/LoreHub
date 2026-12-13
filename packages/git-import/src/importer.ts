@@ -134,7 +134,7 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
     const chain = state.chain();
     const mapping = state.mapping();
     const contents = state.contents();
-    const continuity = mappingProblems(manifest, chain, mapping);
+    const continuity = [...mappingProblems(manifest, chain, mapping), ...await chainProblems(repo, manifest, chain)];
     if (continuity.length) throw new ImportRefused(continuity);
 
     // ------------------------------------------------------------ the target, as the server has it
@@ -287,6 +287,24 @@ export function mappingProblems(manifest: Manifest, chain: string[], mapping: Ma
     if (!Array.isArray(r.omitted)) problems.push(`${line} has no omission list`);
   });
   return problems.slice(0, 20);
+}
+
+/**
+ * commits.txt must be exactly the first-parent chain of the pinned head as the repository gives
+ * it now (not of the branch's current head): every entry, in order. A shallow repository cannot
+ * give the whole chain and is refused.
+ */
+export async function chainProblems(repo: GitRepository, manifest: Manifest, chain: string[]): Promise<string[]> {
+  if (repo.shallow) return ["the repository is a shallow clone: the pinned history cannot be read whole"];
+  let actual: string[];
+  try {
+    actual = await firstParentChain(repo, manifest.source.head);
+  } catch (e) {
+    return [`the first-parent history of the pinned head ${manifest.source.head} cannot be read: ${(e as Error).message}`];
+  }
+  if (actual.length !== chain.length) return [`commits.txt holds ${chain.length} commit(s), the pinned head's first-parent history has ${actual.length}`];
+  const i = actual.findIndex((c, k) => c !== chain[k]);
+  return i < 0 ? [] : [`commits.txt entry ${i + 1} is ${chain[i]}, the pinned head's first-parent history has ${actual[i]}`];
 }
 
 /** Lore metadata that differs from what the importer writes for the commit (`branch` aside). */

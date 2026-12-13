@@ -71,6 +71,8 @@ export class ImportState {
   readonly dir: string;
   /** Set when this process found the directory new or empty and took it for a new import. */
   #claimedEmpty = false;
+  /** Set by `acquire`: the directory was checked as this import's (or claimed empty) and is locked. */
+  #owned = false;
 
   constructor(dir: string) {
     this.dir = resolve(dir);
@@ -93,7 +95,11 @@ export class ImportState {
    * the lock. Returns the function that releases it.
    */
   acquire(forNew: boolean): () => void {
-    if (!this.exists()) {
+    this.#checkFiles();
+    if (this.exists()) {
+      // Ownership before anything that changes or deletes: a manifest this importer wrote.
+      validateManifest(this.manifest(), this.manifestPath);
+    } else {
       if (!forNew) throw new StateError(`${this.dir} holds no import (no import.json)`);
       if (existsSync(this.dir)) {
         if (!statSync(this.dir).isDirectory()) throw new StateError(`${this.dir} is not a directory`);
@@ -105,20 +111,50 @@ export class ImportState {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       this.#claimedEmpty = true;
     }
-    return this.#lock();
+    const unlock = this.#lock();
+    this.#owned = true;
+    return () => {
+      this.#owned = false;
+      unlock();
+    };
+  }
+
+  /**
+   * The state's files must be plain files with one name, not symbolic or hard links (a link would
+   * let a repair or an append write outside the state directory) and not anything else. Checked when the state is taken
+   * and again before each write.
+   */
+  #checkFiles(): void {
+    for (const name of STATE_FILES) {
+      const p = join(this.dir, name);
+      let st;
+      try {
+        st = lstatSync(p);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") continue;
+        throw e;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) throw new StateError(`${p} is not a plain file (a link?): the state is refused`);
+      if (st.nlink > 1) throw new StateError(`${p} has other hard links (it is also a file elsewhere): the state is refused`);
+    }
   }
 
   /** Creates the state for a new import, in a directory taken with `acquire(true)`. */
   create(manifest: Manifest, chain: string[]): void {
     if (this.exists()) throw new StateError(`${this.dir} already holds an import`);
-    if (!this.#claimedEmpty) throw new StateError(`${this.dir} was not taken for a new import`);
+    if (!this.#claimedEmpty || !this.#owned) throw new StateError(`${this.dir} was not taken for a new import`);
     writeAtomic(join(this.dir, "commits.txt"), chain.join("\n") + "\n");
     writeAtomic(this.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   }
 
   manifest(): Manifest {
-    const m = JSON.parse(readFileSync(this.manifestPath, "utf8")) as Manifest;
-    if (m.version !== STATE_VERSION) throw new StateError(`${this.manifestPath} has version ${m.version}; this importer reads version ${STATE_VERSION}`);
+    let m: Manifest;
+    try {
+      m = JSON.parse(readFileSync(this.manifestPath, "utf8")) as Manifest;
+    } catch (e) {
+      throw new StateError(`${this.manifestPath} cannot be read as an import manifest: ${(e as Error).message}`);
+    }
+    if (m?.version !== STATE_VERSION) throw new StateError(`${this.manifestPath} has version ${m?.version}; this importer reads version ${STATE_VERSION}`);
     return m;
   }
 
@@ -147,6 +183,8 @@ export class ImportState {
 
   /** The writer only, holding the lock: cuts unterminated tails off. Returns what it cut. */
   repair(): string[] {
+    this.#requireOwned("repair");
+    this.#checkFiles();
     const notes: string[] = [];
     for (const p of [this.#mappingPath, this.#contentsPath]) {
       const r = readJsonl(p);
@@ -159,11 +197,20 @@ export class ImportState {
   }
 
   appendMapping(r: MappingRecord): void {
+    this.#requireOwned("append");
+    this.#checkFiles();
     appendJsonl(this.#mappingPath, r);
   }
 
   appendContents(records: ContentRecord[]): void {
-    if (records.length) appendJsonl(this.#contentsPath, ...records);
+    if (!records.length) return;
+    this.#requireOwned("append");
+    this.#checkFiles();
+    appendJsonl(this.#contentsPath, ...records);
+  }
+
+  #requireOwned(what: string): void {
+    if (!this.#owned) throw new StateError(`${this.dir}: ${what} needs the state taken with acquire()`);
   }
 
   /**
@@ -177,7 +224,7 @@ export class ImportState {
 
   removeOwnedDir(path: string): void {
     if (path !== this.lorePath && path !== this.verifyPath) throw new StateError(`${path} is not one of the state's own directories`);
-    if (!this.exists() && !this.#claimedEmpty) throw new StateError(`${this.dir} holds no import: nothing in it is deleted`);
+    this.#requireOwned("deleting");
     let st;
     try {
       st = lstatSync(path);
@@ -222,6 +269,31 @@ export class ImportState {
       rmSync(path, { force: true });
     };
   }
+}
+
+/** The files of a state directory (lore/ and verify/ are directories, checked when deleted). */
+const STATE_FILES = ["import.json", "commits.txt", "mapping.jsonl", "contents.jsonl", "lock", "import.json.tmp", "commits.txt.tmp"];
+
+const HEX = (n: number) => new RegExp(`^[0-9a-f]{${n}}$`);
+
+/** A manifest this importer wrote: every field present, of the expected form. */
+function validateManifest(m: Manifest, path: string): void {
+  const ok = typeof m === "object" && m !== null
+    && typeof m.importId === "string" && HEX(32).test(m.importId)
+    && typeof m.source === "object" && m.source !== null
+    && typeof m.source.path === "string" && typeof m.source.branch === "string"
+    && typeof m.source.head === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(m.source.head)
+    && (m.source.objectFormat === "sha1" || m.source.objectFormat === "sha256")
+    && Number.isInteger(m.source.commits) && m.source.commits > 0
+    && typeof m.target === "object" && m.target !== null
+    && typeof m.target.serverUrl === "string" && m.target.serverUrl.startsWith("lore://")
+    && typeof m.target.repository === "string" && m.target.repository.length > 0
+    && typeof m.target.repositoryId === "string" && HEX(32).test(m.target.repositoryId)
+    && typeof m.target.branchId === "string" && HEX(32).test(m.target.branchId)
+    && typeof m.target.branchName === "string"
+    && typeof m.policy === "object" && m.policy !== null
+    && typeof m.policy.omitUnsupported === "boolean" && typeof m.policy.omitMissingLfs === "boolean";
+  if (!ok) throw new StateError(`${path} is not a valid import manifest: the state is refused and nothing in it is changed`);
 }
 
 function alive(pid: number): boolean {

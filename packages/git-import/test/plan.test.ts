@@ -2,12 +2,12 @@
 // provenance (F160), on small Git repositories, without a Lore server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitObjects, openRepository, type GitRepository } from "../src/git.ts";
 import { EMPTY_SHA256, readCommit, TreeReader } from "../src/history.ts";
-import { mappingProblems, metadata, metadataProblems } from "../src/importer.ts";
+import { chainProblems, mappingProblems, metadata, metadataProblems } from "../src/importer.ts";
 import { inventory } from "../src/inventory.ts";
 import { ContentResolver, planCommit, UnsupportedContentError } from "../src/plan.ts";
 import { ImportState, type Manifest, type MappingRecord } from "../src/state.ts";
@@ -65,8 +65,12 @@ test("F159: an omission is fixed when recorded; a later fetch or removal of the 
 
   g.storeLfs(art); // fetched after the revision was imported
   assert.deepEqual((await plan(c1)).omitted, [], "a new import would now include it");
-  const fixed = await plan(c1, strict, recorded);
+  const lfsOmitted = { unsupported: false, missingLfs: true }; // the import's options
+  const fixed = await plan(c1, lfsOmitted, recorded);
   assert.deepEqual([[...fixed.files.keys()], fixed.problems], [["a.txt"], []], "the imported revision keeps its omission");
+  // F160: a recorded omission the import's options do not allow is a problem, also when read back.
+  assert.match((await plan(c1, strict, recorded)).problems.join(), /art\/hero\.bin: recorded as omitted \(lfs_missing\), which the import's options do not allow/);
+  assert.match((await plan(c1, { unsupported: true, missingLfs: false }, recorded)).problems.join(), /do not allow/);
 
   // Recorded with the file (nothing omitted), then the object is removed locally: still planned
   // from the pointer, so verify can compare it with Lore's copy.
@@ -77,8 +81,8 @@ test("F159: an omission is fixed when recorded; a later fetch or removal of the 
   assert.equal(after.files.get("art/hero.bin")!.content.key, withFile.files.get("art/hero.bin")!.content.key);
 
   // A record Git does not explain, and an unsupported entry not recorded, are problems.
-  assert.match((await plan(c1, strict, [{ path: "a.txt", reason: "lfs_missing" }])).problems.join(), /a\.txt: recorded as an omitted LFS file/);
-  assert.match((await plan(c1, strict, [{ path: "art/hero.bin", reason: "lfs_missing" }, { path: "art/hero.bin", reason: "lfs_missing" }])).problems.join(), /recorded as omitted twice/);
+  assert.match((await plan(c1, lfsOmitted, [{ path: "a.txt", reason: "lfs_missing" }])).problems.join(), /a\.txt: recorded as an omitted LFS file/);
+  assert.match((await plan(c1, lfsOmitted, [{ path: "art/hero.bin", reason: "lfs_missing" }, { path: "art/hero.bin", reason: "lfs_missing" }])).problems.join(), /recorded as omitted twice/);
 });
 
 test("F159: zero-byte LFS pointers must name the empty object; extension pointers are unsupported, never resolved", { skip }, async t => {
@@ -126,6 +130,12 @@ test("F160: the mapping must be a gapless prefix of the pinned chain; metadata m
   assert.match(mappingProblems(m, chain, [records[0]!, { ...records[1]!, loreParent: null }]).join(), /not built on the record before it/);
   assert.match(mappingProblems(m, chain, [records[0]!, { ...records[1]!, lore: records[0]!.lore, loreParent: records[0]!.lore }]).join(), /repeats Lore revision/);
   assert.match(mappingProblems({ ...m, source: { ...m.source, commits: 2 } }, chain, records).join(), /import\.json says 2/);
+  // F160: commits.txt must be the pinned head's actual first-parent chain, entry by entry.
+  assert.deepEqual(await chainProblems(repo, m, chain), []);
+  const altered = [chain[0]!, "e".repeat(40), chain[2]!];
+  assert.match((await chainProblems(repo, m, altered)).join(), /commits\.txt entry 2 is e{40}, the pinned head's first-parent history has /);
+  assert.match((await chainProblems(repo, m, chain.slice(1))).join(), /holds 2 commit\(s\), the pinned head's first-parent history has 3/);
+  assert.match((await chainProblems({ ...repo, shallow: true }, m, chain)).join(), /shallow/);
 
   const c2 = await readCommit(objects, chain[1]!);
   const planned = await planCommit(c2, trees, new ContentResolver(repo, objects), strict, []);
@@ -140,14 +150,22 @@ test("F160: the mapping must be a gapless prefix of the pinned chain; metadata m
   // verify reports a gap in the mapping as a problem, without reaching the server.
   const stateDir = join(sc.dir(), "state");
   const state = new ImportState(stateDir);
-  state.acquire(true)();
+  const unlock = state.acquire(true);
   state.create(m, chain);
   for (const r of [records[0]!, records[2]!]) state.appendMapping(r);
+  unlock();
   const result = await verifyImport({ stateDir, repoPath: g.dir });
   assert.equal(result.checked, 0);
+  assert.equal(existsSync(join(stateDir, "verify")), false, "verify made no instance directory for a state it refused");
   assert.match(result.problems.join(), /a record is missing/);
   assert.equal(result.complete, false);
   // An altered record (another author email) fails the same way, before any revision is read.
   writeFileSync(join(stateDir, "mapping.jsonl"), [records[0]!, { ...records[1]!, index: 3 }].map(r => JSON.stringify(r)).join("\n") + "\n");
   assert.match((await verifyImport({ stateDir, repoPath: g.dir })).problems.join(), /index 3/);
+  // A same-length commits.txt with an intermediate commit replaced: refused against Git, before any revision is read.
+  writeFileSync(join(stateDir, "mapping.jsonl"), JSON.stringify(records[0]) + "\n");
+  writeFileSync(join(stateDir, "commits.txt"), altered.join("\n") + "\n");
+  const tampered = await verifyImport({ stateDir, repoPath: g.dir });
+  assert.deepEqual([tampered.checked, tampered.problems.length > 0], [0, true]);
+  assert.match(tampered.problems.join(), /commits\.txt entry 2/);
 });

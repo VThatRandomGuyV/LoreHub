@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { GitObjects, openRepository } from "./git.ts";
 import { gitBlobId, readCommit, TreeReader, type Commit } from "./history.ts";
-import { freshInstance, ImportRefused, mappingProblems, metadata, metadataProblems, remoteTip } from "./importer.ts";
+import { chainProblems, freshInstance, ImportRefused, mappingProblems, metadata, metadataProblems, remoteTip } from "./importer.ts";
 import { compareTree, walkTree, ZERO_HASH } from "./lore-tree.ts";
 import { overlapProblems } from "./paths.ts";
 import { ContentResolver, planCommit, type Content } from "./plan.ts";
@@ -71,6 +71,7 @@ export async function verifyImport(o: VerifyOptions): Promise<VerifyResult> {
   let objects: GitObjects | null = null;
   let session: Awaited<ReturnType<typeof freshInstance>> | null = null;
   let store: number | null = null;
+  let madeVerifyDir = false;
   try {
     const manifest = state.manifest();
     const chain = state.chain();
@@ -88,7 +89,14 @@ export async function verifyImport(o: VerifyOptions): Promise<VerifyResult> {
       return result(0, 0);
     }
 
+    const chainCheck = await chainProblems(repo, manifest, chain);
+    if (chainCheck.length) {
+      problems.push(...chainCheck);
+      return result(0, 0);
+    }
+
     objects = new GitObjects(repo.path, repo.gitDir);
+    madeVerifyDir = true;
     session = await freshInstance(state, `${manifest.target.serverUrl}/${manifest.target.repository}`, "verify");
     store = await session.storageOpen(manifest.target.serverUrl);
     const info = await session.repository();
@@ -154,7 +162,9 @@ export async function verifyImport(o: VerifyOptions): Promise<VerifyResult> {
   } finally {
     if (session && store !== null) await session.storageClose(store).catch(() => {});
     await objects?.close().catch(() => {});
-    try { state.removeOwnedDir(state.verifyPath); } catch { /* left for the next run to replace */ }
+    if (madeVerifyDir) {
+      try { state.removeOwnedDir(state.verifyPath); } catch { /* left for the next run to replace */ }
+    }
     unlock();
   }
 }
