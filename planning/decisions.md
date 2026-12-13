@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). C4 closed; G1 Git history import next (owner-directed).
+Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). G1 PR #53 under review; F157–F160 open.
+
+## PR #53 — G1 independent review (2026-12-13 local)
+
+Main bdb9ad4fd81dcdd71583e88f1ee4390c6866e1a7 unchanged; sole open PR #53 head 0f1035e3fc71e9113d81d0a388b559ce6083c707, mergeable, 2 commits, 28 files +2543/-12. Prior planning 0010ec959e9ea556da9cf3af275a70d453638e55. **Changes required; do not merge yet.** G1.1–G1.3 architecture/scope pass: official pinned SDK revision-tree writes, first-parent native replay, separate CLI package, existing enqueue/runner/browser, no new service, scheduler, Git backend or SDK bump.
+
+Recommend accepting separate small Godot/Unity web report validator fix in this PR (needed for G1 browser replay), author timestamp and names in Lore/private emails in state, first-parent flattening, opt-in explicitly recorded omissions only after F159, manual bounded enqueue for first scratch run; author display follow-up only if actual review workflow needs it, test:web environment fix separately if needed. Owner retains all decisions; no real game-jam source/target authorization inferred. No new infrastructure or broad suite rerun. Correct F157–F160 on same PR before owner merge; G1.4 separately authorized after reviewed merge/readiness and approved scratch repo/credentials.
 
 ## PR #52 merged — C4 closure and G1 Git history replay (2026-12-13 local)
 
