@@ -1,5 +1,14 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-12 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: changes requested.
+Last reviewed: 2026-12-13 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: narrow changes requested.
+
+## PR #51 — C3 re-review and narrowed scope (2026-12-13 local)
+
+Main `1e1cb4a638c7194c82844622614199f8bae8df38` unchanged; sole open PR #51 head `e5b8b434be4ebc958d445608e0f8bf5d610779b0`, 2 ahead/0 behind, mergeable on recheck; revision touches 4 files +339/-140. Planning before re-review `caa47790fcc9d96edda8ef71f87a5eeb3f6340f1`.
+
+Owner direction (2026-12-13): finish C3 narrowly, prioritize real product use and release over speculative infrastructure. Manual recovery is acceptable if safe; prefer removal/deferment to additional orchestration. Require a justification for each new requirement: needed at all, needed now, simpler alternative. Recommend accepting removal of restore --continue and upgrade --drain, deferral of processor-version changes (mismatch refused), new-host setup --restore, and documented snapshot interruption recovery. No additional feature work or broad test matrix. Finish C3, then separately authorized C4 and supported-target gate F142 before migration/real data; freeze infrastructure expansion and prioritize real game PR workflow/demo/release.
+
+Technical recommendation: accept previously disclosed image pinning, mixed-image constraints, checkout-relative backup, root-only backup tree, isolated drill, admin reconciliation, and verified image-only rollback only when no restore was attempted. Owner merge decision remains separate. Correct F149 residual and F153 before approval; manual procedures must not bypass restored authorization reconciliation. No requirement to implement deferred processor-change before first release.
+
 
 ## PR #51 — Compose C3 independent review (2026-12-12 local)
 
