@@ -359,6 +359,25 @@ test("F092: found, stored and received changes are said apart, whether or not th
   assert.equal(eventCountsNotice(semantic({ events })), null);
 });
 
+test("engine-neutral handlers: the API client accepts change lines without events, and still checks the counts", async () => {
+  // Regression (found replaying a Git history, G1): the client required eventsShown === events.length
+  // for every handler, so every changed Godot or Unity file's report was refused.
+  const neutral = (handler: string, s: Partial<ReturnType<typeof semantic>>) =>
+    ({ ...diffed("game/main.tscn", { assetClass: "PackedScene", events: [], graphIds: [], summary: ["node Player: position changed", "node Enemy added"], eventCount: 2, eventsShown: 2, ...s }), handler });
+  for (const handler of ["godot-diff", "unity-diff"]) {
+    const ok = available(ID, REV, report(BASE, [neutral(handler, {})]));
+    assert.deepEqual(await client(() => ok).api.report("s", "g", REV), ok, handler);
+    const cut = available(ID, REV, report(BASE, [neutral(handler, { summary: ["node Player: position changed"], eventsShown: 1 })]));
+    assert.deepEqual(await client(() => cut).api.report("s", "g", REV), cut, handler);
+    for (const bad of [{ eventsShown: 3 }, { eventsShown: 3, eventCount: 3 }]) {
+      await assert.rejects(client(() => available(ID, REV, report(BASE, [neutral(handler, bad)]))).api.report("s", "g", REV), isFailure("invalid_response"), JSON.stringify(bad));
+    }
+  }
+  // uasset-diff keeps the strict rule: its changes are the events.
+  const uasset = available(ID, REV, report(BASE, [diffed("Content/BP.uasset", { events: [], summary: ["a line"], eventCount: 1, eventsShown: 1 })]));
+  await assert.rejects(client(() => uasset).api.report("s", "g", REV), isFailure("invalid_response"));
+});
+
 test("engine-neutral handlers: a godot-diff or unity-diff entry without events is counted, filtered and worded from its counts", () => {
   // As the API projects them: summary lines, no events, eventsShown = change lines sent.
   const neutral = (handler: string, path: string, s: Partial<ReturnType<typeof semantic>>) =>
