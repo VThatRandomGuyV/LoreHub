@@ -1,20 +1,29 @@
 /**
- * The importer's durable state, in one directory the operator chooses (never inside the Git
- * repository):
+ * The importer's durable state, in one directory the operator chooses for this import alone
+ * (never inside the Git repository, and never one that holds anything else):
  *
  *   import.json     the import: source, pinned head, target identity, policy (written once)
  *   commits.txt     the pinned first-parent chain, oldest first (written once)
  *   mapping.jsonl   one line per imported commit: Git SHA → Lore revision, with its provenance
  *   contents.jsonl  one line per content uploaded: content key → Lore content hash and size
- *   lock            the running importer's process id
+ *   lock            the process using the state (import or verify)
  *   lore/           the importer's own Lore instance, recreated on every run
+ *   verify/         verify's own Lore instance, removed after each check
  *
- * The JSONL files are append-only and each line is synced before the next step, so an
- * interruption can only leave a torn last line, which loading drops. mapping.jsonl holds author
- * and committer email addresses: keep the directory private.
+ * Ownership: a new import needs a directory that does not exist or is empty; from then on
+ * `import.json` marks it as the importer's. Only `lore/` and `verify/` are ever deleted, and only
+ * as real directories inside an owned state directory (never a link).
+ *
+ * Records: a JSONL record counts only once its terminating newline is on disk. Each append is
+ * synced before the next step, so an interruption can only leave an unterminated tail. Readers
+ * ignore that tail and never change the files; the one writer, holding the lock, cuts it off
+ * (`repair`) before appending. A damaged line that is terminated is never repaired automatically.
+ *
+ * mapping.jsonl holds author and committer email addresses: keep the directory private.
  */
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, truncateSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
+import { hostname } from "node:os";
+import { join, resolve } from "node:path";
 
 export const STATE_VERSION = 1;
 
@@ -30,6 +39,8 @@ export interface Manifest {
 
 export interface PersonRecord { name: string; email: string; seconds: number; offset: string; raw?: string }
 
+export interface OmittedRecord { path: string; reason: string; detail?: string }
+
 export interface MappingRecord {
   /** 1-based position in the pinned chain. */
   index: number;
@@ -42,7 +53,8 @@ export interface MappingRecord {
   author: PersonRecord;
   committer: PersonRecord;
   subject: string;
-  omitted: Array<{ path: string; reason: string; detail?: string }>;
+  /** The files left out of this revision: fixed when it was imported, never recomputed. */
+  omitted: OmittedRecord[];
   /** True when this run found the revision already published by an interrupted run and adopted it. */
   recovered?: boolean;
   importedAt: string;
@@ -52,23 +64,54 @@ export interface ContentRecord { key: string; hash: string; size: number }
 
 export class StateError extends Error {}
 
+/** The complete records of a JSONL file, and how many bytes of an unterminated tail follow them. */
+interface JsonlRead<T> { records: T[]; validBytes: number; tornBytes: number }
+
 export class ImportState {
   readonly dir: string;
+  /** Set when this process found the directory new or empty and took it for a new import. */
+  #claimedEmpty = false;
+
   constructor(dir: string) {
-    this.dir = dir;
+    this.dir = resolve(dir);
   }
 
   get manifestPath(): string { return join(this.dir, "import.json"); }
   get lorePath(): string { return join(this.dir, "lore"); }
+  get verifyPath(): string { return join(this.dir, "verify"); }
+  get lockPath(): string { return join(this.dir, "lock"); }
+  get #mappingPath(): string { return join(this.dir, "mapping.jsonl"); }
+  get #contentsPath(): string { return join(this.dir, "contents.jsonl"); }
 
   exists(): boolean {
     return existsSync(this.manifestPath);
   }
 
-  /** Creates the state for a new import. Refuses a directory that already holds one. */
+  /**
+   * Takes the state for this process, before anything is written: a directory holding an import
+   * (`import.json`), or, when `forNew`, a directory that does not exist or is empty. Then takes
+   * the lock. Returns the function that releases it.
+   */
+  acquire(forNew: boolean): () => void {
+    if (!this.exists()) {
+      if (!forNew) throw new StateError(`${this.dir} holds no import (no import.json)`);
+      if (existsSync(this.dir)) {
+        if (!statSync(this.dir).isDirectory()) throw new StateError(`${this.dir} is not a directory`);
+        const entries = readdirSync(this.dir);
+        if (entries.length) {
+          throw new StateError(`${this.dir} is not empty and holds no import: give a new or empty directory for the import's state (found ${entries.slice(0, 5).join(", ")}${entries.length > 5 ? ", …" : ""})`);
+        }
+      }
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      this.#claimedEmpty = true;
+    }
+    return this.#lock();
+  }
+
+  /** Creates the state for a new import, in a directory taken with `acquire(true)`. */
   create(manifest: Manifest, chain: string[]): void {
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     if (this.exists()) throw new StateError(`${this.dir} already holds an import`);
+    if (!this.#claimedEmpty) throw new StateError(`${this.dir} was not taken for a new import`);
     writeAtomic(join(this.dir, "commits.txt"), chain.join("\n") + "\n");
     writeAtomic(this.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   }
@@ -83,40 +126,101 @@ export class ImportState {
     return readFileSync(join(this.dir, "commits.txt"), "utf8").split("\n").filter(Boolean);
   }
 
+  /** The complete mapping records. Never changes the file: an unterminated tail is ignored. */
   mapping(): MappingRecord[] {
-    return readJsonl<MappingRecord>(join(this.dir, "mapping.jsonl"));
-  }
-
-  appendMapping(r: MappingRecord): void {
-    appendJsonl(join(this.dir, "mapping.jsonl"), r);
+    return readJsonl<MappingRecord>(this.#mappingPath).records;
   }
 
   contents(): Map<string, ContentRecord> {
-    return new Map(readJsonl<ContentRecord>(join(this.dir, "contents.jsonl")).map(r => [r.key, r]));
+    return new Map(readJsonl<ContentRecord>(this.#contentsPath).records.map(r => [r.key, r]));
+  }
+
+  /** Bytes of unterminated tails that `repair` would cut off, by file. For readers to report. */
+  tornTails(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const p of [this.#mappingPath, this.#contentsPath]) {
+      const n = readJsonl(p).tornBytes;
+      if (n) out[p] = n;
+    }
+    return out;
+  }
+
+  /** The writer only, holding the lock: cuts unterminated tails off. Returns what it cut. */
+  repair(): string[] {
+    const notes: string[] = [];
+    for (const p of [this.#mappingPath, this.#contentsPath]) {
+      const r = readJsonl(p);
+      if (r.tornBytes) {
+        truncateSync(p, r.validBytes);
+        notes.push(`${p}: removed an unterminated last record (${r.tornBytes} bytes) left by an interrupted run`);
+      }
+    }
+    return notes;
+  }
+
+  appendMapping(r: MappingRecord): void {
+    appendJsonl(this.#mappingPath, r);
   }
 
   appendContents(records: ContentRecord[]): void {
-    if (records.length) appendJsonl(join(this.dir, "contents.jsonl"), ...records);
+    if (records.length) appendJsonl(this.#contentsPath, ...records);
   }
 
-  /** Takes the state's lock; a lock left by a process that no longer runs is taken over. */
-  lock(): () => void {
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    const path = join(this.dir, "lock");
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const fd = openSync(path, "wx", 0o600);
-        writeSync(fd, String(process.pid));
-        closeSync(fd);
-        return () => rmSync(path, { force: true });
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        const pid = Number(readFileSync(path, "utf8").trim());
-        if (Number.isInteger(pid) && pid > 0 && alive(pid)) throw new StateError(`another importer (process ${pid}) is using ${this.dir}`);
-        rmSync(path, { force: true });
-      }
+  /**
+   * Empties one of the state's own instance directories (`lore/`, `verify/`), creating it. Only
+   * in a directory this process owns (an import's, or one it took empty), and never through a link.
+   */
+  resetOwnedDir(path: string): void {
+    this.removeOwnedDir(path);
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+  }
+
+  removeOwnedDir(path: string): void {
+    if (path !== this.lorePath && path !== this.verifyPath) throw new StateError(`${path} is not one of the state's own directories`);
+    if (!this.exists() && !this.#claimedEmpty) throw new StateError(`${this.dir} holds no import: nothing in it is deleted`);
+    let st;
+    try {
+      st = lstatSync(path);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw e;
     }
-    throw new StateError(`could not lock ${this.dir}`);
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new StateError(`${path} is not a plain directory (a link?): not deleting it`);
+    rmSync(path, { recursive: true, force: true });
+  }
+
+  /**
+   * The lock: created exclusively, holding this process's id and host. A lock that is already
+   * there is never taken over automatically, whether or not its process still runs: the operator
+   * checks that no importer uses the state, deletes the file, and runs again.
+   */
+  #lock(): () => void {
+    const path = this.lockPath;
+    let fd: number;
+    try {
+      fd = openSync(path, "wx", 0o600);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      let holder = "";
+      try { holder = readFileSync(path, "utf8").trim(); } catch { /* removed meanwhile */ }
+      const pid = Number(holder.split(" ")[0]);
+      const host = holder.split(" ")[1] ?? "";
+      const running = host === hostname() && Number.isInteger(pid) && pid > 0 && alive(pid);
+      throw new StateError(`${this.dir} is in use${holder ? ` (lock: process ${pid} on ${host || "?"}${running ? ", running" : host === hostname() ? ", which no longer runs" : ""})` : ""}. `
+        + `If no importer or verify is using this state, delete ${path} and run again.`);
+    }
+    try {
+      writeSync(fd, `${process.pid} ${hostname()} ${new Date().toISOString()}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      rmSync(path, { force: true });
+    };
   }
 }
 
@@ -141,9 +245,16 @@ function writeAtomic(path: string, text: string): void {
   renameSync(tmp, path);
 }
 
+/** Appends whole records. Refuses a file whose last record is not terminated (repair first). */
 function appendJsonl(path: string, ...records: unknown[]): void {
-  const fd = openSync(path, "a", 0o600);
+  const fd = openSync(path, "a+", 0o600);
   try {
+    const size = statSync(path).size;
+    if (size > 0) {
+      const last = Buffer.alloc(1);
+      readSync(fd, last, 0, 1, size - 1);
+      if (last[0] !== 0x0a) throw new StateError(`${path} ends in an unterminated record: not appending to it`);
+    }
     writeSync(fd, records.map(r => JSON.stringify(r)).join("\n") + "\n");
     fsyncSync(fd);
   } finally {
@@ -151,24 +262,25 @@ function appendJsonl(path: string, ...records: unknown[]): void {
   }
 }
 
-/** Reads a JSONL file; a torn last line (an interrupted append) is dropped and cut off the file. */
-function readJsonl<T>(path: string): T[] {
-  if (!existsSync(path)) return [];
-  const lines = readFileSync(path, "utf8").split("\n");
-  const out: T[] = [];
-  let offset = 0; // bytes before the current line
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim()) {
-      try {
-        out.push(JSON.parse(line) as T);
-      } catch {
-        if (lines.slice(i + 1).some(l => l.trim())) throw new StateError(`${path} has a damaged line that is not its last; it was not left by an interrupted append`);
-        truncateSync(path, offset);
-        break;
-      }
+/**
+ * Reads a JSONL file without changing it. Only newline-terminated lines are records; whatever
+ * follows the last newline is an unterminated tail (an interrupted append), reported in
+ * `tornBytes`. A terminated line that does not parse is damage, not an interruption: refused.
+ */
+function readJsonl<T>(path: string): JsonlRead<T> {
+  if (!existsSync(path)) return { records: [], validBytes: 0, tornBytes: 0 };
+  const data = readFileSync(path);
+  const end = data.lastIndexOf(0x0a) + 1;
+  const records: T[] = [];
+  const lines = data.subarray(0, end).toString("utf8").split("\n");
+  lines.pop(); // after the last newline
+  lines.forEach((line, i) => {
+    if (!line.trim()) return;
+    try {
+      records.push(JSON.parse(line) as T);
+    } catch {
+      throw new StateError(`${path} line ${i + 1} is damaged (a complete line that is not valid JSON); it was not left by an interrupted append. Restore the file from a copy, or start a new import into a new repository`);
     }
-    offset += Buffer.byteLength(line) + 1;
-  }
-  return out;
+  });
+  return { records, validBytes: end, tornBytes: data.length - end };
 }

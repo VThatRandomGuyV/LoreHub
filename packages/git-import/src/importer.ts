@@ -4,7 +4,8 @@
  *
  * Each commit: plan its tree → upload new contents → edit the loaded tree (delete, modify, add)
  * → set the metadata (message, author time, author and committer names, Git provenance) →
- * commit → publish the branch (fast-forward only) → append the mapping line. The importer never
+ * commit → read the committed tree back and check it against Git → publish the branch
+ * (fast-forward only) → append the mapping line. The importer never
  * forces a push and never writes to a repository that has revisions it did not make.
  *
  * Interruption: the mapping is appended only after the branch is published, so a run stopped at
@@ -13,14 +14,16 @@
  * checks its tree against Git, and adopts it instead of committing the commit again.
  */
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
-import { LoreCallError, LoreErrorCodes, LoreSession, parseRepositoryUrl } from "@lorehub/lore-client";
+import { mkdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { LoreCallError, LoreErrorCodes, LoreSession, parseRepositoryUrl, type MetadataValue } from "@lorehub/lore-client";
 import { firstParentChain, GitError, GitObjects, openRepository, resolveBranch, type GitRepository } from "./git.ts";
 import { gitBlobId, readCommit, sha256File, TreeReader, type Commit } from "./history.ts";
 import { inventoryAt, type Inventory } from "./inventory.ts";
 import { compareTree, walkTree, ZERO_CONTEXT, ZERO_HASH, type FileNode } from "./lore-tree.ts";
 import { ContentResolver, planCommit, type Content, type OmitPolicy, type PlannedCommit } from "./plan.ts";
-import { ImportState, STATE_VERSION, type ContentRecord, type Manifest, type MappingRecord } from "./state.ts";
+import { overlapProblems } from "./paths.ts";
+import { ImportState, STATE_VERSION, type ContentRecord, type Manifest, type MappingRecord, type OmittedRecord } from "./state.ts";
 
 /** Metadata keys on every imported revision besides Lore's own `message`, `timestamp`, `created-by` and `committed-by`. */
 export const METADATA = {
@@ -77,15 +80,21 @@ const depth = (path: string) => (path ? path.split("/").length : 0);
 
 export async function runImport(o: ImportOptions): Promise<ImportResult> {
   const log = o.log ?? (() => {});
-  const state = new ImportState(o.stateDir);
-  const unlock = state.lock();
+  // Nothing is written before the source is open, the target named and the paths checked.
   const repo = await openRepository(o.repoPath);
   const target = parseRepositoryUrl(o.targetUrl);
+  const state = new ImportState(o.stateDir);
+  const overlap = overlapProblems(state.dir, repo);
+  if (overlap.length) throw new ImportRefused(overlap);
+  const unlock = state.acquire(true);
   let session: LoreSession | null = null;
   let store: number | null = null;
   let tree: number | null = null;
-  const objects = new GitObjects(repo.path, repo.gitDir);
+  let objects: GitObjects | null = null;
   try {
+    objects = new GitObjects(repo.path, repo.gitDir);
+    const git = objects;
+    for (const note of state.repair()) log(note);
     // ------------------------------------------------------------ the import's identity
     let manifest: Manifest;
     if (!state.exists()) {
@@ -116,15 +125,17 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
       if (manifest.source.branch !== o.branch) mismatch.push(`the import is of branch ${manifest.source.branch}, not ${o.branch}`);
       if (manifest.target.serverUrl !== target.serverUrl || manifest.target.repository !== target.name) mismatch.push(`the import targets lore ${manifest.target.serverUrl}/${manifest.target.repository}`);
       if (manifest.policy.omitUnsupported !== o.policy.unsupported || manifest.policy.omitMissingLfs !== o.policy.missingLfs) mismatch.push("the omission options differ from the ones the import started with");
+      if (manifest.source.objectFormat !== repo.objectFormat) mismatch.push(`the repository's object format is ${repo.objectFormat}, the import's ${manifest.source.objectFormat}`);
       if (mismatch.length) throw new ImportRefused(mismatch);
-      if (!(await objects.info(manifest.source.head))) throw new ImportRefused([`the repository no longer holds the pinned head ${manifest.source.head}`]);
+      if (!(await git.info(manifest.source.head))) throw new ImportRefused([`the repository no longer holds the pinned head ${manifest.source.head}`]);
       const now = await resolveBranch(repo, o.branch).catch(() => null);
       if (now !== manifest.source.head) log(`note: ${o.branch} now points at ${now?.slice(0, 12) ?? "nothing"}; the import continues with the pinned head ${manifest.source.head.slice(0, 12)}`);
     }
     const chain = state.chain();
     const mapping = state.mapping();
     const contents = state.contents();
-    checkMapping(chain, mapping);
+    const continuity = mappingProblems(manifest, chain, mapping);
+    if (continuity.length) throw new ImportRefused(continuity);
 
     // ------------------------------------------------------------ the target, as the server has it
     if (!session) session = await freshInstance(state, o.targetUrl);
@@ -132,48 +143,60 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
     if (info.id !== manifest.target.repositoryId) throw new ImportRefused([`${o.targetUrl} is now another repository (id ${info.id}, the import's is ${manifest.target.repositoryId})`]);
     store ??= await session.storageOpen(target.serverUrl);
     const repositoryId = manifest.target.repositoryId;
-    const trees = new TreeReader(objects, repo.objectFormat);
-    const resolver = new ContentResolver(repo, objects);
-    const plan = async (index: number): Promise<PlannedCommit> => planCommit(await readCommit(objects, chain[index]!), trees, resolver, o.policy);
+    const trees = new TreeReader(git, repo.objectFormat);
+    const resolver = new ContentResolver(repo, git);
+    /** A commit to import now: LFS availability decides, under the policy. */
+    const plan = async (index: number): Promise<PlannedCommit> => planCommit(await readCommit(git, chain[index]!), trees, resolver, o.policy);
+    /** A commit already imported: planned with the omissions recorded when it was. */
+    const replan = async (index: number, omitted: OmittedRecord[]): Promise<PlannedCommit> => {
+      const planned = await planCommit(await readCommit(git, chain[index]!), trees, resolver, o.policy, omitted);
+      if (planned.problems.length) throw new ImportRefused([`commit ${chain[index]} and its recorded omissions disagree: ${planned.problems.slice(0, 5).join("; ")}`]);
+      return planned;
+    };
 
     let tip = await remoteTip(session, store, repositoryId, manifest.target.branchName);
     let expected = mapping.at(-1)?.lore ?? null;
     let recovered = 0;
     if (tip !== expected) {
       // An interrupted run may have published revisions it did not record. Adopt them only if
-      // they are this import's own, in order, on top of the last recorded one.
+      // they are this import's own, in order, on top of the last recorded one, with the metadata
+      // and the tree the commit gives.
       const adopted = await adoptable(session, manifest, chain, mapping, tip);
       if (!adopted) {
         throw new ImportRefused([`the server's ${manifest.target.branchName} is at ${tip ?? "no revision"}, the import's last revision is ${expected ?? "none"}: the repository changed outside this import`]);
       }
       for (const a of adopted) {
-        const planned = await plan(mapping.length);
-        const t = await session.treeLoad(store, repositoryId, a);
+        const planned = await replan(mapping.length, a.omitted);
+        const where = `revision ${a.revision} (published by an interrupted run)`;
+        const metaProblems = metadataProblems(a.metadata, metadata(planned.commit, manifest, mapping.length + 1, planned));
+        if (metaProblems.length) throw new ImportRefused([`${where} has other metadata than Git commit ${planned.commit.oid} gives: ${metaProblems.slice(0, 5).join("; ")}`]);
+        const t = await session.treeLoad(store, repositoryId, a.revision);
         try {
           const problems = compareTree(await walkTree(session, t), planned, contents);
-          if (problems.length) throw new ImportRefused([`revision ${a} (published by an interrupted run) does not match Git commit ${planned.commit.oid}: ${problems.slice(0, 5).join("; ")}`]);
+          if (problems.length) throw new ImportRefused([`${where} does not match Git commit ${planned.commit.oid}: ${problems.slice(0, 5).join("; ")}`]);
         } finally {
           await session.treeClose(t);
         }
-        const record = mappingRecord(mapping.length + 1, planned, a, expected, true);
+        const record = mappingRecord(mapping.length + 1, planned, a.revision, expected, true);
         state.appendMapping(record);
         mapping.push(record);
-        expected = a;
+        expected = a.revision;
         recovered++;
-        log(`[${record.index}/${chain.length}] ${record.git.slice(0, 12)} → ${a.slice(0, 12)} (published by an interrupted run; checked and adopted)`);
+        log(`[${record.index}/${chain.length}] ${record.git.slice(0, 12)} → ${a.revision.slice(0, 12)} (published by an interrupted run; checked and adopted)`);
       }
     }
 
     // ------------------------------------------------------------ the tree to build on
     tree = await session.treeLoad(store, repositoryId, expected ?? ZERO_HASH);
-    const maps = await walkTree(session, tree);
-    if (expected !== null) {
-      const problems = compareTree(maps, await plan(mapping.length - 1), contents);
-      if (problems.length) throw new ImportRefused([`the last imported revision ${expected} does not match Git commit ${chain[mapping.length - 1]}: ${problems.slice(0, 5).join("; ")}`]);
-    }
-    // What each Lore file holds, as content keys: known for files of the last planned commit.
+    let maps = await walkTree(session, tree);
+    // What each Lore file holds, as content keys: known for files of the last imported commit.
     const keys = new Map<string, string>();
-    if (expected !== null) for (const [p, f] of (await plan(mapping.length - 1)).files) keys.set(p, f.content.key);
+    if (expected !== null) {
+      const last = await replan(mapping.length - 1, mapping.at(-1)!.omitted);
+      const problems = compareTree(maps, last, contents);
+      if (problems.length) throw new ImportRefused([`the last imported revision ${expected} does not match Git commit ${chain[mapping.length - 1]}: ${problems.slice(0, 5).join("; ")}`]);
+      for (const [p, f] of last.files) keys.set(p, f.content.key);
+    }
 
     // ------------------------------------------------------------ the commits
     const end = Math.min(chain.length, mapping.length + (o.limit ?? Infinity));
@@ -181,11 +204,16 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
     for (let i = mapping.length; i < end; i++) {
       if (o.shouldStop?.()) { log("stopping: interrupted"); break; }
       const planned = await plan(i);
-      await applyCommit(session, store, tree, repositoryId, repo, objects, planned, maps, keys, contents, state);
+      await applyCommit(session, store, tree, repositoryId, repo, git, planned, maps, keys, contents, state);
       const meta = metadata(planned.commit, manifest, i + 1, planned);
       if (i === 0) meta.branch = { context: manifest.target.branchId };
       await session.treeMetadataSet(tree, meta);
       const revision = await session.treeCommit(tree);
+      // The publication boundary: the revision is uploaded, but the branch does not name it until
+      // the push. Check the committed tree as Lore holds it first; on a mismatch nothing is published.
+      maps = await walkTree(session, tree);
+      const problems = compareTree(maps, planned, contents);
+      if (problems.length) throw new ImportRefused([`the revision built for Git commit ${planned.commit.oid} does not match it, so it was not published: ${problems.slice(0, 5).join("; ")}`]);
       let published: string;
       try {
         published = await session.branchPush(store, repositoryId, manifest.target.branchId);
@@ -210,14 +238,20 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
   } finally {
     if (session && tree !== null) await session.treeClose(tree).catch(() => {});
     if (session && store !== null) await session.storageClose(store).catch(() => {});
-    await objects.close();
+    await objects?.close().catch(() => {});
+    // A new import that stopped before its state was written leaves the directory empty again.
+    if (!state.exists()) {
+      try { state.removeOwnedDir(state.lorePath); } catch { /* the error in flight says what went wrong */ }
+    }
     unlock();
   }
 }
 
-/** A new bare instance of the target in the state directory (any earlier one is discarded). */
-export async function freshInstance(state: ImportState, url: string, dir = state.lorePath): Promise<LoreSession> {
-  rmSync(dir, { recursive: true, force: true });
+/** A new bare instance of the target in one of the state's own directories (any earlier one is discarded). */
+export async function freshInstance(state: ImportState, url: string, which: "lore" | "verify" = "lore"): Promise<LoreSession> {
+  const root = which === "lore" ? state.lorePath : state.verifyPath;
+  state.resetOwnedDir(root);
+  const dir = which === "lore" ? root : join(root, "lore");
   mkdirSync(dir, { recursive: true });
   return LoreSession.clone(url, dir, true, { ownStore: true });
 }
@@ -233,20 +267,61 @@ export async function remoteTip(session: LoreSession, store: number, repositoryI
   }
 }
 
-/** Every record must name the pinned chain's commit at its position, with no gap. */
-function checkMapping(chain: string[], mapping: MappingRecord[]): void {
+/**
+ * The mapping must be a gapless prefix of the pinned chain: record n names the chain's commit n,
+ * is built on record n-1's revision, and no Lore revision appears twice.
+ */
+export function mappingProblems(manifest: Manifest, chain: string[], mapping: MappingRecord[]): string[] {
+  const problems: string[] = [];
+  if (chain.length !== manifest.source.commits) problems.push(`commits.txt holds ${chain.length} commit(s), import.json says ${manifest.source.commits}`);
+  if (chain.at(-1) !== manifest.source.head) problems.push(`commits.txt does not end at the pinned head ${manifest.source.head}`);
+  if (mapping.length > chain.length) problems.push(`mapping.jsonl has ${mapping.length} records for ${chain.length} commits`);
+  const seen = new Set<string>();
   mapping.forEach((r, i) => {
-    if (r.index !== i + 1 || r.git !== chain[i]) throw new ImportRefused([`mapping.jsonl line ${i + 1} does not match the pinned history`]);
-    if (r.loreParent !== (i === 0 ? null : mapping[i - 1]!.lore)) throw new ImportRefused([`mapping.jsonl line ${i + 1} is not built on the line before it`]);
+    const line = `mapping.jsonl record ${i + 1}`;
+    if (r.index !== i + 1) problems.push(`${line} has index ${r.index}: a record is missing, repeated or out of order`);
+    else if (r.git !== chain[i]) problems.push(`${line} names Git commit ${r.git}, the pinned chain has ${chain[i]}`);
+    if (r.loreParent !== (i === 0 ? null : mapping[i - 1]!.lore)) problems.push(`${line} is not built on the record before it`);
+    if (seen.has(r.lore)) problems.push(`${line} repeats Lore revision ${r.lore}`);
+    seen.add(r.lore);
+    if (!Array.isArray(r.omitted)) problems.push(`${line} has no omission list`);
   });
-  if (mapping.length > chain.length) throw new ImportRefused(["mapping.jsonl has more lines than the pinned history"]);
+  return problems.slice(0, 20);
+}
+
+/** Lore metadata that differs from what the importer writes for the commit (`branch` aside). */
+export function metadataProblems(actual: Record<string, MetadataValue>, expected: ReturnType<typeof metadata>): string[] {
+  const problems: string[] = [];
+  for (const [k, v] of Object.entries(expected)) {
+    if (k === "branch") continue;
+    if (actual[k] !== v) problems.push(`${k} is ${actual[k] === undefined ? "missing" : JSON.stringify(String(actual[k]).slice(0, 80))}, expected ${JSON.stringify(String(v).slice(0, 80))}`);
+  }
+  for (const k of [METADATA.omitted, METADATA.gitMessageRaw]) if (!(k in expected) && actual[k] !== undefined) problems.push(`${k} is set, expected none`);
+  return problems;
+}
+
+interface Adoptable { revision: string; metadata: Record<string, MetadataValue>; omitted: OmittedRecord[] }
+
+/** The omissions a revision records in its metadata, or null when they cannot be read back whole. */
+function omittedFromMetadata(v: MetadataValue | undefined): OmittedRecord[] | null {
+  if (v === undefined) return [];
+  try {
+    const parsed = JSON.parse(String(v)) as unknown;
+    if (!Array.isArray(parsed)) return null; // the truncated form
+    return parsed.map(e => {
+      if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "string") throw new Error("bad entry");
+      return { path: e[0], reason: e[1] };
+    });
+  } catch {
+    return null;
+  }
 }
 
 /**
  * The revisions between the last recorded one and the server's tip, oldest first, when every
  * one of them is this import's next commit in order; null otherwise.
  */
-async function adoptable(session: LoreSession, manifest: Manifest, chain: string[], mapping: MappingRecord[], tip: string | null): Promise<string[] | null> {
+async function adoptable(session: LoreSession, manifest: Manifest, chain: string[], mapping: MappingRecord[], tip: string | null): Promise<Adoptable[] | null> {
   if (tip === null) return null;
   const expected = mapping.at(-1)?.lore ?? null;
   const history = await session.history(tip, 16);
@@ -259,12 +334,16 @@ async function adoptable(session: LoreSession, manifest: Manifest, chain: string
   const lastSeen = history.find(r => r.revision === expected) ?? null;
   if (expected !== null && !lastSeen) return null;
   let parent = expected ?? ZERO_HASH;
+  const result: Adoptable[] = [];
   for (let k = 0; k < out.length; k++) {
     const r = history.find(h => h.revision === out[k])!;
     if (r.metadata[METADATA.importId] !== manifest.importId || r.metadata[METADATA.gitCommit] !== chain[mapping.length + k] || r.parents[0] !== parent) return null;
+    const omitted = omittedFromMetadata(r.metadata[METADATA.omitted]);
+    if (!omitted) return null;
+    result.push({ revision: r.revision, metadata: r.metadata, omitted });
     parent = r.revision;
   }
-  return out.length ? out : null;
+  return result.length ? result : null;
 }
 
 function person(s: Commit["author"]): MappingRecord["author"] {
@@ -414,11 +493,19 @@ async function upload(
   }
   for (let k = 0; k < lfs.length; k += 16) {
     const batch = lfs.slice(k, k + 16);
-    for (const item of batch) {
-      const c = item.content as Extract<Content, { kind: "lfs" }>;
-      if ((await sha256File(c.path)) !== c.oid) throw new GitError(`the local LFS object for ${item.path} does not match its SHA-256 ${c.oid}`);
-    }
+    // The object must match its pointer (size and SHA-256) before the upload and still after it:
+    // a store that changes while the importer reads it stops the import before anything refers to
+    // the upload. The source must be left alone during an import (docs/git-import.md).
+    const check = async (when: string) => {
+      for (const item of batch) {
+        const c = item.content as Extract<Content, { kind: "lfs" }>;
+        const size = statSync(c.path).size;
+        if (size !== c.size || (await sha256File(c.path)) !== c.oid) throw new GitError(`the local LFS object for ${item.path} does not match its pointer (sha256:${c.oid}, ${c.size} bytes) ${when}`);
+      }
+    };
+    await check("before the upload");
     const addrs = await session.putFile(store, repositoryId, batch.map(b => ({ context: b.context, path: (b.content as Extract<Content, { kind: "lfs" }>).path })));
+    await check("after the upload (it changed while being read)");
     batch.forEach((b, j) => { out.set(b.path, addrs[j]!); note(b, addrs[j]!.hash); });
   }
   state.appendContents(fresh);

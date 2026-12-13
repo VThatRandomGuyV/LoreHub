@@ -11,9 +11,10 @@ export { ContentResolver, planCommit, UnsupportedContentError } from "./plan.ts"
 export type { Content, OmitPolicy, PlannedCommit, Unsupported } from "./plan.ts";
 export { inventory, isoDate } from "./inventory.ts";
 export type { Inventory } from "./inventory.ts";
-export { runImport, ImportRefused, METADATA } from "./importer.ts";
+export { runImport, ImportRefused, METADATA, mappingProblems, metadataProblems } from "./importer.ts";
 export type { ImportOptions, ImportResult } from "./importer.ts";
 export { verifyImport } from "./verify.ts";
 export type { VerifyOptions, VerifyResult } from "./verify.ts";
 export { ImportState, StateError } from "./state.ts";
-export type { Manifest, MappingRecord } from "./state.ts";
+export type { Manifest, MappingRecord, OmittedRecord } from "./state.ts";
+export { canonicalPath, overlapProblems } from "./paths.ts";

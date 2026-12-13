@@ -22,8 +22,11 @@ and `apps/cli/src/lorehub-git-import.ts`.
   default branch already has a revision.
 - **A complete local clone.** Shallow clones are refused. Fetch the Git LFS objects you want
   imported first (`git lfs fetch --all` in the repository): the importer never fetches anything.
-- **A private state directory** outside the Git repository (see *State*). It holds author email
-  addresses.
+- **A new, private state directory** for this import alone (see *State*): a path that does not
+  exist yet or an empty directory, outside the repository. It holds author email addresses: put it
+  under your own user profile or home directory (not a shared or synced folder) so only your
+  account can read it. On Linux and macOS it is created with mode `0700`; on Windows it inherits
+  the parent folder's permissions.
 
 ## Commands
 
@@ -39,7 +42,7 @@ npm run git-import -- revisions --state <dir> > revisions.txt
 |---|---|
 | `inventory` | The dry run. Reads the whole first-parent history and writes nothing anywhere. Prints commits, merges flattened, empty commits, date range, files, distinct contents and bytes to upload, LFS objects present and missing, unsupported entries, messages that are not valid in their encoding, signature headers that will be dropped, and the **blockers** that stop an import. `--json` for the full record. Exit 1 when there are blockers. |
 | `import` | Imports, or continues an import from `--state`. `--limit <n>` imports at most `n` commits in this run. `--lore-token-file` for a server that needs a token (loopback servers only, as for the API). |
-| `verify` | Checks, from a fresh clone of the target: the repository id, that the branch tip is the last mapped revision, and for every mapped revision its parent, `git.commit`, import id, message, timestamp, author name, and its file tree against the Git tree (paths, sizes, executable bit, content hashes). `--content` also downloads every distinct content once and compares its bytes with the Git blob or LFS object. `--last <n>` checks only the newest `n`. Exit 1 on any problem. |
+| `verify` | Checks the state and, from a fresh clone of the target, the import: the mapping is a gapless prefix of the pinned history (no missing, repeated or reordered record); the repository id; the branch tip is the last mapped revision; for every mapped revision, its Lore parent is the previous record's revision, its metadata is exactly what the importer writes for the Git commit (every key below), the mapping record's own provenance (parents, tree, author and committer with dates, subject) matches Git, and its file tree matches the commit with the omissions recorded when it was imported (paths, sizes, executable bit, content hashes). `--content` also downloads every distinct content once and compares its bytes with the Git blob or the LFS pointer's SHA-256 (the local LFS store is not needed). `--last <n>` checks only the newest `n` revisions (the continuity check covers all). An import still under way is reported as `INCOMPLETE` (exit 0 when nothing is wrong); any problem exits 1. Verify takes the state's lock. |
 | `map` | Prints the mapping (index, Git SHA, Lore revision, subject, omissions). |
 | `revisions` | Prints the imported Lore revisions, oldest first, one per line, for `lorehub-admin enqueue-revisions`. |
 
@@ -60,9 +63,12 @@ failure.
   end-of-line conversion and no `.gitattributes` processing. The executable bit is kept (Lore mode
   `755`/`644`). Directories are the parents of files, as in Git.
 - **Git LFS:** a pointer file (spec v1) whose object is in the local LFS store is imported as the
-  **object's bytes**, checked against the pointer's SHA-256 and size before upload. A pointer is
-  never imported as if it were the asset. A pointer whose object is missing is a blocker (below).
-  The LFS store is `.git/lfs` or `lfs.storage` from the repository's own config.
+  **object's bytes**, checked against the pointer's size and SHA-256 before and again after the
+  upload (the source must not change during an import). A pointer is never imported as if it were
+  the asset. A pointer whose object is missing is a blocker (below). A pointer of 0 bytes must name
+  the empty object's SHA-256 (no file needed); any other is invalid. Pointers with extensions
+  (`ext-…` lines: content transformed by other programs) are not supported. The LFS store is
+  `.git/lfs` or `lfs.storage` from the repository's own config.
 - **Metadata on each revision:** Lore's own `message` (the full message), `timestamp` (the Git
   **author** time, as `git log` shows it), `created-by` (author name) and `committed-by`
   (committer name), and:
@@ -89,12 +95,18 @@ The inventory lists them, and `import` refuses to start while any remains:
 |---|---|
 | A shallow clone | Unshallow a copy (`git fetch --unshallow`). |
 | Git LFS objects missing locally | `git lfs fetch --all`, or `--omit-missing-lfs`. |
-| Symlinks, submodules, paths that are not valid UTF-8 | `--omit-unsupported`. |
+| Symlinks, submodules, paths that are not valid UTF-8, LFS pointers with extensions, invalid 0-byte LFS pointers | `--omit-unsupported`. |
 
 With `--omit-missing-lfs` / `--omit-unsupported` those files are **left out of the revision** and
 **recorded**: in `lorehub.omitted` on the revision, in the mapping, and in the `import` output.
 Never as a placeholder or a pointer. The options are fixed when an import starts; a continued run
 must give the same ones.
+
+**Omissions are fixed per revision.** Whether an LFS object is present is looked at only when its
+commit is imported. If you fetch a missing object between runs, revisions already imported keep
+their omission (resume and verify plan them from the record, not from the LFS store), and the
+commits imported after the fetch include the file. Removing an object after its revision was
+imported changes nothing either: verify compares Lore's bytes with the pointer.
 
 ## Safety
 
@@ -110,6 +122,15 @@ must give the same ones.
   against its SHA-256, before upload.
 - **One target, empty.** The import writes only to the named repository, which must be empty at
   the start and is then advanced one revision at a time by fast-forward pushes (no force).
+- **Checked before publication.** Each revision's committed tree is read back and compared with
+  the Git commit (paths, sizes, executable bit, content hashes) before the branch push. Lore has
+  then stored the revision, but no branch names it; on a mismatch the import stops there and
+  nothing is published.
+- **The state is kept apart from the source.** Before anything is written, the state directory is
+  compared, as a canonical path (links resolved, also for a path that does not exist yet), with
+  the path given, the working tree, the git and common git directories and the LFS store: neither
+  may lie inside the other. Only `lore/` and `verify/` inside an owned state directory are ever
+  deleted, and never through a link.
 
 ## State and interruption
 
@@ -121,17 +142,35 @@ The state directory (`--state`):
 | `commits.txt` | the pinned chain (written once) |
 | `mapping.jsonl` | one line per imported commit: Git SHA, Lore revision, its Lore parent, Git parents and tree, author and committer (name, **email**, time), subject, omissions |
 | `contents.jsonl` | content key (`git:<blob id>` / `lfs:<sha256>`) → Lore content hash and size, so a content is uploaded once |
-| `lock` | the running importer's process id |
+| `lock` | the process using the state (import or verify): its id, host and start time |
 | `lore/` | the importer's own Lore instance; recreated each run |
+| `verify/` | verify's own Lore instance; removed after each check |
+
+A new import refuses a directory that is not empty; `import.json` then marks it as the import's.
+Keep one state directory per import, and do not put other files in it.
+
+**One process at a time.** `import` and `verify` take the lock; a second one is refused. A lock is
+never taken over automatically, even when its process no longer runs (the message says whether it
+does). After a crash: make sure no importer or verify is running on that state, delete the `lock`
+file, and run the command again. `map` and `revisions` read without the lock and change nothing.
+
+**Records.** A line of `mapping.jsonl` or `contents.jsonl` counts only once its newline is written
+(each append is synced). An interrupted append leaves an unterminated last line, even one that is
+complete JSON: readers ignore it (and say so), and the next `import` cuts it off before anything
+else. A complete line that is not valid JSON is damage, not an interruption: every command refuses
+the state; restore the file from a copy, or start again with a new state directory and a new
+target repository.
 
 Each commit is: upload the new contents → commit the revision → push the branch → append the
 mapping line (synced). To continue, **run the same `import` command again**. Ctrl-C stops after
 the commit in hand; a second Ctrl-C, a crash or a power cut can leave a revision pushed whose
-mapping line is missing or torn. The next run drops a torn last line, then compares the server's
-branch tip with the mapping: a revision it does not know is adopted only if it carries this
-import's id and the next commit's `git.commit`, sits on the last mapped revision, and its tree
-matches Git (it is marked `recovered`); anything else is refused. It also checks the last mapped
-revision's tree against Git before going on. If the Git branch has moved since the import
+mapping line is missing or unterminated. The next run cuts an unterminated last line off, checks
+that the mapping is a gapless prefix of the pinned history, then compares the server's branch tip
+with the mapping: a revision it does not know is adopted only if it carries this import's id and
+the next commit's `git.commit`, sits on the last mapped revision, has exactly the metadata the
+commit gives (including the omissions it records) and a tree that matches Git (it is marked
+`recovered`); anything else is refused. It also checks the last mapped revision's tree against Git,
+with its recorded omissions, before going on. If the Git branch has moved since the import
 started, the import continues with the pinned head and says so.
 
 ## Reports on the imported history
@@ -162,7 +201,12 @@ get enqueued depends on how the repository is followed (docs/discovery.md):
 - First-parent history of one branch only; merges flattened (above). Other branches, tags and
   notes are not imported.
 - Into a new, empty repository only; no incremental sync of later Git commits.
-- Symlinks, submodules and non-UTF-8 paths are not representable here: blockers, or omitted.
+- Symlinks, submodules, non-UTF-8 paths and LFS pointers with extensions are not supported here:
+  blockers, or omitted.
+- The source repository and its LFS store must not change during a run; LFS objects are checked
+  before and after their upload, Git objects by their ids.
+- Recovery is manual where the importer cannot prove what happened: a lock left by a crash, a
+  damaged (not just unterminated) state file, or a server branch moved by someone else.
 - Paths that differ only in letter case, or a file and a directory of the same name in one commit,
   have not been tested against Lore.
 - Committed bytes only: content that Git filters other than LFS (e.g. `git-crypt`) would produce at

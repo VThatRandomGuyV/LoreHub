@@ -163,7 +163,15 @@ export class TreeReader {
 }
 
 /** A Git LFS pointer's object id (sha256, hex) and size. */
-export interface LfsPointer { oid: string; size: number }
+export interface LfsPointer {
+  oid: string;
+  size: number;
+  /** `ext-<n>-<name>` lines: the object is stored after other programs transformed it. Not supported. */
+  extensions: string[];
+}
+
+/** The SHA-256 of zero bytes: the only valid oid of an empty LFS object. */
+export const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /** Pointer files are small (the spec keeps them under 1024 bytes). */
 export const MAX_POINTER_BYTES = 1024;
@@ -181,6 +189,7 @@ export function parseLfsPointer(data: Buffer): LfsPointer | null {
   if (!/^version https:\/\/(git-lfs\.github\.com\/spec\/v1|hawser\.github\.com\/spec\/v1)$/.test(lines[0] ?? "")) return null;
   let oid: string | null = null;
   let size: number | null = null;
+  const extensions: string[] = [];
   for (const line of lines.slice(1)) {
     const m = /^([a-z0-9.-]+) (.*)$/.exec(line);
     if (!m) return null;
@@ -191,9 +200,11 @@ export function parseLfsPointer(data: Buffer): LfsPointer | null {
     } else if (m[1] === "size") {
       if (!/^\d{1,15}$/.test(m[2]!)) return null;
       size = Number(m[2]);
+    } else if (m[1]!.startsWith("ext-")) {
+      extensions.push(m[1]!);
     }
   }
-  return oid !== null && size !== null ? { oid, size } : null;
+  return oid !== null && size !== null ? { oid, size, extensions } : null;
 }
 
 /** Where Git LFS keeps an object: `<lfsDir>/objects/ab/cd/abcd…`. */
@@ -203,6 +214,7 @@ export function lfsObjectPath(repo: GitRepository, oid: string): string {
 
 /** True when the local LFS store holds a file of the pointer's size (the content is hashed at import). */
 export function lfsObjectPresent(repo: GitRepository, p: LfsPointer): boolean {
+  if (p.size === 0) return p.oid === EMPTY_SHA256;
   try {
     const st = statSync(lfsObjectPath(repo, p.oid));
     return st.isFile() && st.size === p.size;

@@ -13,7 +13,7 @@ export type { ClassifiedFile, OtherEntry } from "./classify.ts";
 export { LoreSession, LoreCallError, LoreErrorCodes, observeLoreCalls, redactLoreToken, useLoreAccessToken } from "./sdk.ts";
 export type { RepositorySpec } from "./sdk.ts";
 export { checkTokenServers, isLoopbackServerUrl, LoreCredentialError, readLoreAccessTokenFile, redactSecret, REDACTED, SecretRedactor } from "./credentials.ts";
-export type { DiffEntry, Address, LoreCallEvent, ModeTreeNode, BranchData, RevisionWithMetadata } from "./sdk.ts";
+export type { DiffEntry, Address, LoreCallEvent, ModeTreeNode, BranchData, RevisionWithMetadata, MetadataValue } from "./sdk.ts";
 
 export { LoreBrowser, DEFAULT_LIMITS, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, isRevisionHash, validatePath } from "./browse.ts";
 export type {

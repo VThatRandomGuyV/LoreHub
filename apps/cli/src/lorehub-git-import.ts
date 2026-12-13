@@ -16,12 +16,13 @@
  * arguments. Ctrl-C stops after the commit in hand; a second Ctrl-C stops at once, which the next
  * run also recovers from.
  *
- * Exit codes: 0 done (or, with --limit, this run's share done); 1 refused (blockers, a target that
- * is not empty or changed, verification problems); 2 usage; 3 a Git or Lore failure.
+ * Exit codes: 0 done (or, with --limit, this run's share done; verify: no problem, complete or
+ * not); 1 refused (blockers, a target that is not empty or changed, a state directory that is in
+ * use, not empty or overlaps the repository, verification problems); 2 usage; 3 a Git or Lore failure.
  */
 import { pathToFileURL } from "node:url";
 import { checkTokenServers, LoreCallError, parseRepositoryUrl, readLoreAccessTokenFile, redactLoreToken, useLoreAccessToken } from "@lorehub/lore-client";
-import { GitError, ImportRefused, ImportState, inventory, runImport, verifyImport, type Inventory } from "@lorehub/git-import";
+import { GitError, ImportRefused, ImportState, inventory, mappingProblems, runImport, StateError, verifyImport, type Inventory, type MappingRecord } from "@lorehub/git-import";
 
 export const EXIT = { ok: 0, refused: 1, usage: 2, failed: 3 } as const;
 
@@ -98,6 +99,20 @@ function useToken(flags: Map<string, string>, serverUrl: string): void {
   useLoreAccessToken(readLoreAccessTokenFile(file));
 }
 
+/**
+ * The mapping, read without changing the state and without its lock (an import may be appending):
+ * only complete records, which must form a gapless prefix of the pinned history.
+ */
+function readMapping(dir: string, io: Io): MappingRecord[] {
+  const state = new ImportState(dir);
+  if (!state.exists()) throw new StateError(`${state.dir} holds no import (no import.json)`);
+  for (const [file, bytes] of Object.entries(state.tornTails())) io.err(`note: ${file} ends in an unterminated record (${bytes} bytes) from an interrupted or running import; it is not listed`);
+  const mapping = state.mapping();
+  const problems = mappingProblems(state.manifest(), state.chain(), mapping);
+  if (problems.length) throw new ImportRefused(problems);
+  return mapping;
+}
+
 export async function main(argv: string[], io: Io = defaultIo, signals: NodeJS.Process | null = process): Promise<number> {
   let parsed: ReturnType<typeof parse>;
   try {
@@ -145,21 +160,21 @@ export async function main(argv: string[], io: Io = defaultIo, signals: NodeJS.P
         const state = new ImportState(need(flags, "--state"));
         useToken(flags, state.manifest().target.serverUrl);
         const r = await verifyImport({ stateDir: state.dir, repoPath: need(flags, "--repo"), content: flags.has("--content"), last: count(flags, "--last"), log: l => io.out(l) });
+        for (const n of r.notes) io.err(`note: ${n}`);
         for (const p of r.problems) io.err(`problem: ${p}`);
-        io.out(`${r.checked} revision(s) checked (${r.mapped} of ${r.total} imported)${flags.has("--content") ? `, ${r.contentsChecked} content(s) compared byte for byte` : ""}: ${r.problems.length ? `${r.problems.length} problem(s)` : "all match Git"}`);
+        io.out(`${r.checked} revision(s) checked (${r.mapped} of ${r.total} imported${r.complete ? "" : ": INCOMPLETE"})${flags.has("--content") ? `, ${r.contentsChecked} content(s) compared byte for byte` : ""}: ${r.problems.length ? `${r.problems.length} problem(s)` : "all match Git"}`);
         return r.problems.length ? EXIT.refused : EXIT.ok;
       }
       case "map": {
         allowOnly(flags, ["--state", "--json"]);
-        const state = new ImportState(need(flags, "--state"));
-        const mapping = state.mapping();
+        const mapping = readMapping(need(flags, "--state"), io);
         if (flags.has("--json")) io.out(JSON.stringify(mapping.map(r => ({ index: r.index, git: r.git, lore: r.lore, date: r.author.seconds, author: r.author.name, subject: r.subject, omitted: r.omitted.length })), null, 2));
         else for (const r of mapping) io.out(`${r.index}\t${r.git}\t${r.lore}\t${new Date(r.author.seconds * 1000).toISOString()}\t${r.author.name}\t${r.subject}${r.omitted.length ? `\t(${r.omitted.length} omitted)` : ""}`);
         return EXIT.ok;
       }
       case "revisions": {
         allowOnly(flags, ["--state"]);
-        for (const r of new ImportState(need(flags, "--state")).mapping()) io.out(r.lore);
+        for (const r of readMapping(need(flags, "--state"), io)) io.out(r.lore);
         return EXIT.ok;
       }
       default:
@@ -172,6 +187,10 @@ export async function main(argv: string[], io: Io = defaultIo, signals: NodeJS.P
     }
     if (e instanceof ImportRefused) {
       io.err(`refused:\n${e.reasons.map(r => `  - ${r}`).join("\n")}`);
+      return EXIT.refused;
+    }
+    if (e instanceof StateError) {
+      io.err(`refused: ${e.message}`);
       return EXIT.refused;
     }
     const message = e instanceof LoreCallError || e instanceof GitError ? e.message : (e as Error).stack ?? String(e);

@@ -52,7 +52,7 @@ export async function inventoryAt(repo: GitRepository, branch: string, head: str
       commits: chain.length, merges: 0, emptyCommits: 0, firstCommit: null, lastCommit: null,
       files: { atHead: 0, maxInOneCommit: 0, distinctContents: 0, distinctBytes: 0 },
       lfs: { distinctObjects: 0, presentBytes: 0, missing: [] },
-      unsupported: { symlink: [], submodule: [], undecodable_path: [], lfs_missing: [] },
+      unsupported: { symlink: [], submodule: [], undecodable_path: [], lfs_extension: [], lfs_invalid: [], lfs_missing: [] },
       messages: { notUtf8OrLossy: 0, declaredEncodings: [] },
       signaturesUnparsed: 0, droppedHeaders: {}, blockers: [],
     };
@@ -112,7 +112,7 @@ export async function inventoryAt(repo: GitRepository, branch: string, head: str
     if (!policy.missingLfs && inv.lfs.missing.length) {
       inv.blockers.push(`${inv.lfs.missing.length} Git LFS object(s) are not in the local LFS store (fetch them with \`git lfs fetch --all\` in the repository, or pass --omit-missing-lfs to import without those files, recorded as omitted)`);
     }
-    const kinds = (["symlink", "submodule", "undecodable_path"] as const).filter(r => inv.unsupported[r].length);
+    const kinds = (["symlink", "submodule", "undecodable_path", "lfs_extension", "lfs_invalid"] as const).filter(r => inv.unsupported[r].length);
     if (!policy.unsupported && kinds.length) {
       inv.blockers.push(`the history has entries Lore import does not support (${kinds.map(k => `${inv.unsupported[k].length} ${k}`).join(", ")}); pass --omit-unsupported to import without them, recorded as omitted`);
     }

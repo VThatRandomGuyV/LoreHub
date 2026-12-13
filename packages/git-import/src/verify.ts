@@ -1,74 +1,126 @@
 /**
  * Checks an import against Git through a fresh instance, as any reader of the repository sees it:
- * each mapped revision's parent, its Git provenance metadata and its tree (paths, sizes, the
- * executable bit, content hashes); with `content`, every distinct file's bytes, downloaded from
- * Lore once each, against its Git blob id or LFS SHA-256.
+ *
+ * - the state: the mapping is a gapless prefix of the pinned chain (an import still under way is
+ *   reported as incomplete, not as a problem);
+ * - each checked revision: its parent is the previous record's revision; its metadata is exactly
+ *   what the importer writes for the Git commit (message, times, names, parents, import id and
+ *   index, recorded omissions); the mapping record's provenance matches Git; its tree matches the
+ *   commit's files with the omissions recorded when it was imported (paths, sizes, executable bit,
+ *   content hashes);
+ * - the branch tip is the last mapped revision;
+ * - with `content`, every distinct file's bytes, downloaded from Lore once each, against its Git
+ *   blob id or LFS SHA-256 (from the pointer: the local LFS store is not needed).
+ *
+ * It takes the state's lock (it writes `verify/`), so it never runs beside an import.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { GitObjects, openRepository } from "./git.ts";
-import { gitBlobId, readCommit, TreeReader } from "./history.ts";
-import { freshInstance, METADATA, remoteTip } from "./importer.ts";
+import { gitBlobId, readCommit, TreeReader, type Commit } from "./history.ts";
+import { freshInstance, ImportRefused, mappingProblems, metadata, metadataProblems, remoteTip } from "./importer.ts";
 import { compareTree, walkTree, ZERO_HASH } from "./lore-tree.ts";
+import { overlapProblems } from "./paths.ts";
 import { ContentResolver, planCommit, type Content } from "./plan.ts";
-import { ImportState } from "./state.ts";
+import { ImportState, type MappingRecord, type PersonRecord } from "./state.ts";
 
 export interface VerifyOptions {
   stateDir: string;
   repoPath: string;
   /** Download and check every distinct file content. */
   content?: boolean;
-  /** Check only the newest `last` mapped revisions. */
+  /** Check only the newest `last` mapped revisions (the mapping's continuity is always checked). */
   last?: number;
   log?: (line: string) => void;
 }
 
-export interface VerifyResult { mapped: number; total: number; checked: number; contentsChecked: number; problems: string[] }
+export interface VerifyResult {
+  mapped: number;
+  total: number;
+  /** Every commit of the pinned chain is mapped. */
+  complete: boolean;
+  checked: number;
+  contentsChecked: number;
+  problems: string[];
+  /** Not problems: an incomplete import, an unterminated record an import run will remove. */
+  notes: string[];
+}
+
+const samePerson = (r: PersonRecord, s: Commit["author"]) =>
+  r.name === s.name && r.email === s.email && r.seconds === s.seconds && r.offset === s.offset && (s.parsed ? r.raw === undefined : r.raw === s.raw);
+
+/** Where a mapping record's own provenance differs from the Git commit it names. */
+function recordProblems(r: MappingRecord, c: Commit): string[] {
+  const p: string[] = [];
+  if (r.gitTree !== c.tree) p.push(`the mapping records tree ${r.gitTree}, Git has ${c.tree}`);
+  if (r.gitParents.join(" ") !== c.parents.join(" ")) p.push("the mapping records other Git parents");
+  if (!samePerson(r.author, c.author)) p.push("the mapping records another author or author date");
+  if (!samePerson(r.committer, c.committer)) p.push("the mapping records another committer or committer date");
+  if (r.subject !== (c.message.split("\n", 1)[0] ?? "")) p.push("the mapping records another subject");
+  return p;
+}
 
 export async function verifyImport(o: VerifyOptions): Promise<VerifyResult> {
   const log = o.log ?? (() => {});
-  const state = new ImportState(o.stateDir);
-  const manifest = state.manifest();
-  const chain = state.chain();
-  const mapping = state.mapping();
-  const contents = state.contents();
   const repo = await openRepository(o.repoPath);
-  const objects = new GitObjects(repo.path, repo.gitDir);
-  const dir = join(state.dir, "verify");
-  const session = await freshInstance(state, `${manifest.target.serverUrl}/${manifest.target.repository}`, join(dir, "lore"));
-  const store = await session.storageOpen(manifest.target.serverUrl);
-  const problems: string[] = [];
-  const toCheck = new Map<string, { content: Content; hash: string; context: string }>();
-  let checked = 0;
+  const state = new ImportState(o.stateDir);
+  const overlap = overlapProblems(state.dir, repo);
+  if (overlap.length) throw new ImportRefused(overlap);
+  const unlock = state.acquire(false);
+  let objects: GitObjects | null = null;
+  let session: Awaited<ReturnType<typeof freshInstance>> | null = null;
+  let store: number | null = null;
   try {
+    const manifest = state.manifest();
+    const chain = state.chain();
+    const mapping = state.mapping();
+    const contents = state.contents();
+    const problems: string[] = [];
+    const notes: string[] = [];
+    for (const [file, bytes] of Object.entries(state.tornTails())) notes.push(`${file} ends in an unterminated record (${bytes} bytes) from an interrupted run; the next import run removes it and recovers`);
+    const complete = mapping.length === chain.length;
+    if (!complete) notes.push(`incomplete: ${mapping.length} of ${chain.length} commits imported`);
+    const result = (checked: number, contentsChecked: number): VerifyResult => ({ mapped: mapping.length, total: chain.length, complete, checked, contentsChecked, problems, notes });
+    const continuity = mappingProblems(manifest, chain, mapping);
+    if (continuity.length) {
+      problems.push(...continuity);
+      return result(0, 0);
+    }
+
+    objects = new GitObjects(repo.path, repo.gitDir);
+    session = await freshInstance(state, `${manifest.target.serverUrl}/${manifest.target.repository}`, "verify");
+    store = await session.storageOpen(manifest.target.serverUrl);
     const info = await session.repository();
     if (info.id !== manifest.target.repositoryId) {
       problems.push(`the target is now another repository (${info.id})`);
-      return { mapped: mapping.length, total: chain.length, checked, contentsChecked: 0, problems };
+      return result(0, 0);
     }
     const tip = await remoteTip(session, store, info.id, manifest.target.branchName);
-    if (tip !== (mapping.at(-1)?.lore ?? null)) problems.push(`the server's ${manifest.target.branchName} is at ${tip}, the mapping's last revision is ${mapping.at(-1)?.lore ?? "none"}`);
+    if (tip !== (mapping.at(-1)?.lore ?? null)) problems.push(`the server's ${manifest.target.branchName} is at ${tip ?? "no revision"}, the mapping's last revision is ${mapping.at(-1)?.lore ?? "none"}`);
     const trees = new TreeReader(objects, repo.objectFormat);
     const resolver = new ContentResolver(repo, objects);
     const policy = { unsupported: manifest.policy.omitUnsupported, missingLfs: manifest.policy.omitMissingLfs };
+    const toCheck = new Map<string, { content: Content; hash: string; context: string }>();
+    let checked = 0;
     const from = o.last ? Math.max(0, mapping.length - o.last) : 0;
-    for (const r of mapping.slice(from)) {
+    for (let i = from; i < mapping.length; i++) {
+      const r = mapping[i]!;
       const where = `#${r.index} ${r.git.slice(0, 12)} → ${r.lore.slice(0, 12)}`;
-      if (chain[r.index - 1] !== r.git) problems.push(`${where}: not the pinned chain's commit ${r.index}`);
+      const add = (list: string[]) => { for (const p of list) problems.push(`${where}: ${p}`); };
       const rev = await session.revisionWithMetadata(r.lore);
-      if (rev.parents[0] !== (r.loreParent ?? ZERO_HASH)) problems.push(`${where}: Lore parent ${rev.parents[0]}, expected ${r.loreParent ?? "none"}`);
-      if (rev.metadata[METADATA.gitCommit] !== r.git) problems.push(`${where}: records Git commit ${String(rev.metadata[METADATA.gitCommit])}`);
-      if (rev.metadata[METADATA.importId] !== manifest.importId) problems.push(`${where}: not made by this import`);
+      const parent = i === 0 ? ZERO_HASH : mapping[i - 1]!.lore;
+      if (rev.parents[0] !== parent) add([`Lore parent ${rev.parents[0]}, expected the previous record's ${parent}`]);
+      if (rev.parents[1] && rev.parents[1] !== ZERO_HASH) add([`has a second Lore parent ${rev.parents[1]}`]);
       const commit = await readCommit(objects, r.git);
-      if (rev.metadata.message !== commit.message) problems.push(`${where}: message differs from Git's`);
-      if (rev.metadata.timestamp !== (commit.author.parsed ? commit.author.seconds : commit.committer.seconds) * 1000) problems.push(`${where}: timestamp differs from the Git author time`);
-      if (rev.metadata["created-by"] !== commit.author.name) problems.push(`${where}: created-by differs from the Git author`);
-      const planned = await planCommit(commit, trees, resolver, policy);
+      add(recordProblems(r, commit));
+      const planned = await planCommit(commit, trees, resolver, policy, r.omitted);
+      add(planned.problems);
+      add(metadataProblems(rev.metadata, metadata(commit, manifest, r.index, planned)));
       const tree = await session.treeLoad(store, info.id, r.lore);
       try {
         const maps = await walkTree(session, tree);
-        for (const p of compareTree(maps, planned, contents)) problems.push(`${where}: ${p}`);
+        add(compareTree(maps, planned, contents));
         if (o.content) {
           for (const [path, f] of planned.files) {
             const node = maps.files.get(path);
@@ -83,24 +135,26 @@ export async function verifyImport(o: VerifyOptions): Promise<VerifyResult> {
     }
     let contentsChecked = 0;
     if (o.content) {
-      mkdirSync(join(dir, "content"), { recursive: true });
+      const dir = join(state.verifyPath, "content");
+      mkdirSync(dir, { recursive: true });
       for (const { content, hash, context } of toCheck.values()) {
-        const out = join(dir, "content", `${hash}`);
+        const out = join(dir, hash);
         await session.writeContent(`${hash}-${context}`, out);
         const bytes = readFileSync(out);
         rmSync(out, { force: true });
-        const ok = content.kind === "blob"
+        const ok = bytes.length === content.size && (content.kind === "blob"
           ? gitBlobId(bytes, repo.objectFormat) === content.oid
-          : createHash("sha256").update(bytes).digest("hex") === content.oid;
+          : createHash("sha256").update(bytes).digest("hex") === content.oid);
         if (!ok) problems.push(`content ${content.key}: the bytes Lore returns do not match`);
         contentsChecked++;
       }
       log(`checked the bytes of ${contentsChecked} distinct content(s)`);
     }
-    return { mapped: mapping.length, total: chain.length, checked, contentsChecked, problems };
+    return result(checked, contentsChecked);
   } finally {
-    await session.storageClose(store).catch(() => {});
-    await objects.close();
-    rmSync(dir, { recursive: true, force: true });
+    if (session && store !== null) await session.storageClose(store).catch(() => {});
+    await objects?.close().catch(() => {});
+    try { state.removeOwnedDir(state.verifyPath); } catch { /* left for the next run to replace */ }
+    unlock();
   }
 }

@@ -159,6 +159,8 @@ export interface GitRepository {
   gitDir: string;
   /** The common git directory (differs from gitDir in a linked worktree), absolute. */
   commonDir: string;
+  /** The working tree's root, absolute; null for a bare repository. */
+  worktree: string | null;
   shallow: boolean;
   objectFormat: "sha1" | "sha256";
   /** Where Git LFS keeps its objects (`lfs.storage`, else `<commonDir>/lfs`), absolute. */
@@ -167,9 +169,9 @@ export interface GitRepository {
 
 export async function openRepository(path: string): Promise<GitRepository> {
   const dir = resolve(path);
-  const lines = (await runGit(dir, ["rev-parse", "--absolute-git-dir", "--git-common-dir", "--is-shallow-repository", "--show-object-format"]))
+  const lines = (await runGit(dir, ["rev-parse", "--absolute-git-dir", "--git-common-dir", "--is-shallow-repository", "--show-object-format", "--is-bare-repository"]))
     .toString("utf8").split(/\r?\n/).filter(Boolean);
-  if (lines.length < 4) throw new GitError("git rev-parse gave an unexpected answer");
+  if (lines.length < 5) throw new GitError("git rev-parse gave an unexpected answer");
   const gitDir = lines[0]!;
   const commonDir = isAbsolute(lines[1]!) ? lines[1]! : resolve(dir, lines[1]!);
   const objectFormat = lines[3] === "sha256" ? "sha256" : "sha1";
@@ -178,7 +180,8 @@ export async function openRepository(path: string): Promise<GitRepository> {
     lfsStorage = (await runGit(dir, ["config", "--get", "lfs.storage"], gitDir)).toString("utf8").trim();
   } catch { /* not set: exit 1 */ }
   const lfsDir = lfsStorage ? (isAbsolute(lfsStorage) ? lfsStorage : resolve(commonDir, lfsStorage)) : resolve(commonDir, "lfs");
-  return { path: dir, gitDir, commonDir, shallow: lines[2] === "true", objectFormat, lfsDir };
+  const worktree = lines[4] === "true" ? null : (await runGit(dir, ["rev-parse", "--show-toplevel"])).toString("utf8").trim() || null;
+  return { path: dir, gitDir, commonDir, worktree: worktree && resolve(worktree), shallow: lines[2] === "true", objectFormat, lfsDir };
 }
 
 /** The commit a branch names now (`refs/heads/<branch>`), refusing anything else. */

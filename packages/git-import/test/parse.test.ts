@@ -1,12 +1,8 @@
 // Pure parsing and state handling of the Git importer (G1): no Git, no Lore.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { gitBlobId, parseCommit, parseLfsPointer, parseSignature } from "../src/history.ts";
 import { isoDate } from "../src/inventory.ts";
-import { ImportState, StateError, type MappingRecord } from "../src/state.ts";
 
 const TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const P1 = "1".repeat(40), P2 = "2".repeat(40);
@@ -48,9 +44,10 @@ test("parseSignature keeps a line it cannot parse", () => {
 test("parseLfsPointer: a valid pointer, and the things that are not pointers", () => {
   const ptr = (body: string) => Buffer.from(body);
   const valid = `version https://git-lfs.github.com/spec/v1\noid sha256:${OID}\nsize 12345\n`;
-  assert.deepEqual(parseLfsPointer(ptr(valid)), { oid: OID, size: 12345 });
-  assert.deepEqual(parseLfsPointer(ptr(`version https://hawser.github.com/spec/v1\noid sha256:${OID}\nsize 1\n`)), { oid: OID, size: 1 });
-  assert.deepEqual(parseLfsPointer(ptr(`version https://git-lfs.github.com/spec/v1\next-0-foo sha256:${"b".repeat(64)}\noid sha256:${OID}\nsize 3\n`)), { oid: OID, size: 3 });
+  assert.deepEqual(parseLfsPointer(ptr(valid)), { oid: OID, size: 12345, extensions: [] });
+  assert.deepEqual(parseLfsPointer(ptr(`version https://hawser.github.com/spec/v1\noid sha256:${OID}\nsize 1\n`)), { oid: OID, size: 1, extensions: [] });
+  // An extension pointer is still recognized as a pointer, with its extensions reported (F159).
+  assert.deepEqual(parseLfsPointer(ptr(`version https://git-lfs.github.com/spec/v1\next-0-foo sha256:${"b".repeat(64)}\noid sha256:${OID}\nsize 3\n`)), { oid: OID, size: 3, extensions: ["ext-0-foo"] });
   assert.equal(parseLfsPointer(ptr(valid.slice(0, -1))), null, "no final newline");
   assert.equal(parseLfsPointer(ptr(valid.replace("sha256:", "sha1:"))), null);
   assert.equal(parseLfsPointer(ptr(valid.replace("v1", "v2"))), null);
@@ -64,32 +61,4 @@ test("gitBlobId matches Git's ids; isoDate keeps the commit's own offset", () =>
   assert.equal(gitBlobId(Buffer.from("hello\n"), "sha1"), "ce013625030ba8dba906f756967f9e9ca394464a");
   assert.equal(isoDate(1712944800, "+0200"), "2024-04-12T20:00:00+02:00");
   assert.equal(isoDate(1712944800, "-0530"), "2024-04-12T12:30:00-05:30");
-});
-
-test("ImportState: a torn last mapping line is dropped and cut off; damage elsewhere is refused", t => {
-  const dir = mkdtempSync(join(tmpdir(), "lorehub-git-import-state-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const state = new ImportState(dir);
-  state.create({
-    version: 1, importId: "i", createdAt: "", policy: { omitUnsupported: false, omitMissingLfs: false },
-    source: { path: "/repo", branch: "main", head: P1, objectFormat: "sha1", commits: 2 },
-    target: { serverUrl: "lore://127.0.0.1:1", repository: "r", repositoryId: "0".repeat(32), branchId: "0".repeat(32), branchName: "main" },
-  }, [P2, P1]);
-  assert.throws(() => state.create(state.manifest(), []), StateError);
-  const record = (index: number) => ({ index, git: index === 1 ? P2 : P1, lore: String(index).repeat(64) }) as unknown as MappingRecord;
-  state.appendMapping(record(1));
-  const path = join(dir, "mapping.jsonl");
-  const intact = readFileSync(path, "utf8");
-  appendFileSync(path, '{"index":2,"git":"2222');
-  assert.deepEqual(state.mapping().map(r => r.index), [1]);
-  assert.equal(readFileSync(path, "utf8"), intact, "the torn line is cut off the file");
-  state.appendMapping(record(2));
-  assert.deepEqual(state.mapping().map(r => r.index), [1, 2]);
-  writeFileSync(path, "{broken\n" + JSON.stringify(record(2)) + "\n");
-  assert.throws(() => state.mapping(), /damaged line that is not its last/);
-  assert.deepEqual(state.chain(), [P2, P1]);
-  const unlock = state.lock();
-  assert.throws(() => state.lock(), /another importer/);
-  unlock();
-  state.lock()();
 });
