@@ -1,5 +1,16 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-13 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: narrow changes requested.
+Last reviewed: 2026-12-13 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: technical review passed; owner merge pending.
+
+## PR #51 — C3 third review (2026-12-13 local)
+
+Main `1e1cb4a638c7194c82844622614199f8bae8df38` unchanged; sole open #51 head `544139515f37dd9c13e69507e2b0d0eebb2c9d4b`, 3 ahead/0 behind, mergeable on recheck, 10 files +1866/-60 overall. Revision from e5b8b43: 4 files +63/-41. Planning before review `cee3d2db093a6885be1e6c47e21e78511298e385`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/51#issuecomment-7668040227.
+
+Technical review passes for narrowed C3. F149 residual resolved: rollback_mode (lorehub:2307–2318) preserves recorded restore mode before any store replacement, never reclassifies it as image-only on retry, and checks restore leftovers at 2280 before repeating the restore. F153 resolved: removed unsafe manual upgrade fallback and failed-restore abandonment shortcut, including helper continuation text and design/operations docs; any begun restore must reach reconciliation before activation. F148–F153 resolved at source/reported test level pending merge. No new findings or requested changes.
+
+Recommend owner merge exact reviewed head, accepting disclosed deviations and narrower C3 scope (no drain, restore abandonment, manual upgrade bypass, or processor-version changes). No formal GitHub review or merge performed. After observed exact-tree merge and separate owner authorization, C4 limited to §14/§18 migration rehearsal on a copy, F142 before migration/real data, no source mutation or actual cutover without explicit approval. Prioritize real usage/demo/release; freeze speculative infrastructure. No additional C3 work or broad test campaign.
+
+F142 and validation limitations remain as recorded in reviews.md.
+
 
 ## PR #51 — C3 re-review and narrowed scope (2026-12-13 local)
 
