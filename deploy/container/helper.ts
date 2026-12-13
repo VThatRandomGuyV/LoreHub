@@ -29,6 +29,16 @@
  *   helper.ts store-token <file> < token
  *       Stores a runner token (64 hex) in <file>, which must not exist: a private temporary file
  *       (O_EXCL, 0600), fsynced, then linked to <file> (which fails if <file> appeared meanwhile).
+ *   helper.ts strip-config < API configuration
+ *       Prints the configuration without `discovery` and `provisioning` (JSON), for the API's
+ *       reconciliation window after a restore or a restore rollback (design §13.2 step 6).
+ *   helper.ts summary <source dir> <scratch dir>
+ *       Copies the job store from the source directory (as check-job-store does) and prints, from
+ *       the copy only, one line per table: its row count and a SHA-256 of its rows (sorted), then
+ *       the jobs per state. Two stores with equal summaries hold the same rows. For the restore drill.
+ *   helper.ts lore-summary <lore url> <token file>
+ *       One line per repository the server lists (name and id), and per branch its head revision.
+ *       Reads only. For the restore drill.
  *
  * Nothing here prints a token anywhere but register-runner's stdout, and nothing takes one as an
  * argument or from the environment.
@@ -206,12 +216,11 @@ export function storeToken(file: string, input: string): void {
 export const JOB_STORE_FILES = ["jobs.db", "jobs.db-wal"] as const;
 
 /**
- * Copies the job store from `source` (never opened as a database, never written) into `scratch`
- * and checks the copy with the backup check. Each source file is read twice; a difference means
- * a writer is active and is refused, as is a rollback journal (`jobs.db-journal`: not the WAL
- * mode LoreHub uses, so its state is not what this check knows).
+ * Copies jobs.db and jobs.db-wal from `source` (never opened as a database, never written) into
+ * `scratch`. Each source file is read twice; a difference means a writer is active and is
+ * refused, as is a rollback journal. Returns the WAL's size.
  */
-export async function checkJobStoreCopy(source: string, scratch: string): Promise<string> {
+export function copyJobStore(source: string, scratch: string): number {
   const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex");
   if (existsSync(join(source, "jobs.db-journal"))) throw new HelperError(`refused: ${join(source, "jobs.db-journal")} exists (a rollback journal): not an ordinary stopped job store`);
   let wal = 0;
@@ -227,6 +236,73 @@ export async function checkJobStoreCopy(source: string, scratch: string): Promis
     if (digest(readFileSync(from)) !== digest(first)) throw new HelperError(`refused: ${from} changed while it was copied: something writes the job store`);
     if (name === "jobs.db-wal") wal = first.length;
   }
+  return wal;
+}
+
+/** The API configuration without `discovery` and `provisioning` (the reconciliation window, design §13.2). */
+export function stripConfig(text: string): Record<string, unknown> {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new HelperError("the API configuration is not JSON");
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new HelperError("the API configuration is not an object");
+  const out = { ...(v as Record<string, unknown>) };
+  delete out.discovery;
+  delete out.provisioning;
+  return out;
+}
+
+/**
+ * A summary of a job store copy: per table (sorted by name) its row count and a SHA-256 of its
+ * rows' JSON, sorted, so the rows' order on disk doesn't matter; then the jobs per state. Opens
+ * the copy only.
+ */
+export async function summarizeJobStore(file: string): Promise<string[]> {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(file);
+  try {
+    const tables = (db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>).map(t => t.name);
+    const lines: string[] = [];
+    for (const t of tables) {
+      const rows = (db.prepare(`SELECT * FROM "${t.replace(/"/g, '""')}"`).all() as unknown[]).map(r => JSON.stringify(r, (_k, x: unknown) => (typeof x === "bigint" ? x.toString() : x))).sort();
+      lines.push(`table ${t} rows=${rows.length} sha256=${createHash("sha256").update(rows.join("\n")).digest("hex")}`);
+    }
+    if (tables.includes("jobs")) {
+      for (const r of db.prepare("SELECT state, count(*) AS n FROM jobs GROUP BY state ORDER BY state").all() as Array<{ state: string; n: number }>) lines.push(`jobs ${r.state}=${r.n}`);
+    }
+    return lines;
+  } finally {
+    db.close();
+  }
+}
+
+/** Repositories and branch heads a Lore server lists, one line each (sorted). Reads only. */
+export async function loreSummary(url: string, tokenFile: string, work: string): Promise<string[]> {
+  const { LoreBrowser, readLoreAccessTokenFile, useLoreAccessToken } = await import("../../packages/lore-client/src/index.ts");
+  useLoreAccessToken(readLoreAccessTokenFile(tokenFile));
+  const browser = LoreBrowser.open({ dataDir: work, servers: [{ id: "s", url }] });
+  try {
+    const lines: string[] = [];
+    for (const repo of await browser.repositories("s")) {
+      lines.push(`repository ${repo.name} id=${repo.id}`);
+      for (const b of (await browser.branches("s", repo.name)).branches) lines.push(`branch ${repo.name}@${b.name} head=${b.latestRevision}`);
+    }
+    return lines.sort();
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * Copies the job store from `source` (never opened as a database, never written) into `scratch`
+ * and checks the copy with the backup check. Each source file is read twice; a difference means
+ * a writer is active and is refused, as is a rollback journal (`jobs.db-journal`: not the WAL
+ * mode LoreHub uses, so its state is not what this check knows).
+ */
+export async function checkJobStoreCopy(source: string, scratch: string): Promise<string> {
+  const wal = copyJobStore(source, scratch);
   const { backupJobStore } = await import("../../packages/jobs-sqlite/src/index.ts");
   try {
     const r = backupJobStore(join(scratch, "jobs.db"), join(scratch, "check.db"));
@@ -348,8 +424,28 @@ export async function main(argv: string[]): Promise<number> {
       console.error(`helper: stored ${file}`);
       return 0;
     }
+    case "strip-config": {
+      if (rest.length !== 0) throw new HelperError("usage: strip-config < configuration", 2);
+      process.stdout.write(`${JSON.stringify(stripConfig(await readStdin(1 << 20)), null, 2)}\n`);
+      return 0;
+    }
+    case "summary": {
+      const [source, scratch] = rest;
+      if (!source || !scratch || rest.length !== 2) throw new HelperError("usage: summary <source dir> <scratch dir>", 2);
+      copyJobStore(source, scratch);
+      console.log((await summarizeJobStore(join(scratch, "jobs.db"))).join("\n"));
+      return 0;
+    }
+    case "lore-summary": {
+      const [url, tokenFile] = rest;
+      if (!url || !tokenFile || rest.length !== 2) throw new HelperError("usage: lore-summary <lore url> <token file>", 2);
+      const { mkdtempSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      console.log((await loreSummary(url, tokenFile, mkdtempSync(join(tmpdir(), "lore-summary-")))).join("\n"));
+      return 0;
+    }
     default:
-      throw new HelperError("usage: helper.ts provisioning|render-api|check-config|paths|lock-record|runner-state|register-runner|check-job-store|store-token ...", 2);
+      throw new HelperError("usage: helper.ts provisioning|render-api|check-config|paths|lock-record|runner-state|register-runner|check-job-store|store-token|strip-config|summary|lore-summary ...", 2);
   }
 }
 

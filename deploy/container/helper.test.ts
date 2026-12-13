@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../apps/api/src/config.ts";
 import {
-  HelperError, PROVISIONER_TOKEN_FILE, checkJobStoreCopy, parseLockRecord, provisioningDecision, renderApiConfig, runnerState, runnerToken, storeToken,
+  HelperError, PROVISIONER_TOKEN_FILE, checkJobStoreCopy, copyJobStore, parseLockRecord, provisioningDecision, renderApiConfig, runnerState, runnerToken, storeToken,
+  stripConfig, summarizeJobStore,
   type AuthSettings,
 } from "./helper.ts";
 
@@ -164,6 +165,44 @@ test("check-job-store: an uncheckpointed WAL left by a killed writer is checked 
     await assert.rejects(checkJobStoreCopy(source, scratch));
     writeFileSync(join(source, "jobs.db-journal"), "");
     await assert.rejects(checkJobStoreCopy(source, join(dir, "unused")), /rollback journal/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("strip-config: the reconciliation configuration has no discovery or provisioning, and nothing else changes", () => {
+  const config = { listen: { port: 4300 }, dataDir: "/var/lib/lorehub/data", discovery: { servers: {} }, provisioning: { servers: {} }, auth: { mode: "development" } };
+  assert.deepEqual(stripConfig(JSON.stringify(config)), { listen: { port: 4300 }, dataDir: "/var/lib/lorehub/data", auth: { mode: "development" } });
+  assert.throws(() => stripConfig("[]"), /not an object/);
+  assert.throws(() => stripConfig("{"), /not JSON/);
+});
+
+test("summary: equal rows give equal summaries, whatever the file; one more row differs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-helper-summary-"));
+  try {
+    const source = join(dir, "data");
+    mkdirSync(source);
+    const { SqliteJobStore, backupJobStore } = await import("../../packages/jobs-sqlite/src/index.ts");
+    const enqueue = (s: InstanceType<typeof SqliteJobStore>, i: number) => s.enqueue({ server: "0123456789abcdef", repositoryId: "a".repeat(32), revision: String(i).padStart(64, "0"), baseline: "root", processorVersion: "1" });
+    const store = new SqliteJobStore({ path: join(source, "jobs.db"), clock: { now: () => Date.UTC(2026, 0, 1) } });
+    enqueue(store, 1); enqueue(store, 2);
+    store.close();
+    const backup = join(dir, "backup");
+    mkdirSync(backup);
+    backupJobStore(join(source, "jobs.db"), join(backup, "jobs.db"));
+    const summary = async (from: string) => {
+      const scratch = mkdtempSync(join(dir, "scratch-"));
+      copyJobStore(from, scratch);
+      return summarizeJobStore(join(scratch, "jobs.db"));
+    };
+    const a = await summary(source), b = await summary(backup);
+    assert.deepEqual(a, b, "a VACUUM INTO copy holds the same rows");
+    assert.ok(a.some(l => /^table jobs rows=2 sha256=[0-9a-f]{64}$/.test(l)), a.join("\n"));
+    assert.ok(a.includes("jobs queued=2"));
+    const again = new SqliteJobStore({ path: join(source, "jobs.db"), clock: { now: () => Date.UTC(2026, 0, 1) } });
+    enqueue(again, 3);
+    again.close();
+    assert.notDeepEqual(await summary(source), b);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
