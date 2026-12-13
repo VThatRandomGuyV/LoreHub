@@ -1,5 +1,12 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-13 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: technical review passed; owner merge pending.
+Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). No open PRs; C4 handoff.
+
+## PR #51 merged — C3 closure and narrow C4 handoff (2026-12-13 local)
+
+Observed PR #51 squash-merged into main `a2c5fe821ba81e8ef1d9f1ee6469302f50e3221d`; approved head `544139515f37dd9c13e69507e2b0d0eebb2c9d4b`. Compared against common baseline `1e1cb4a`: same ten changed paths and all ten blob SHAs match. No open PRs. C3 closed; F148–F153 resolved. Planning before reconciliation `9991d0bf542c87d3e957ce7d957d767d1c89eeb2`.
+
+Next assignment C4, subject to owner issuing prompt: §14/§18 migration rehearsal only on a disposable synthetic systemd installation and a separate copy. Prefer a documented operator procedure and reuse C1–C3 tools; recommend deferring a dedicated migrate helper/guard implementation if an explicit manual maintenance fence is sufficient (report design deviation for owner review, no weakened safety). Preserve server key, repository IDs, grants, jobs, reports, enrollments/checkpoints, runner and existing team credentials; verify unchanged Cloudflare origin/Host configuration without real tunnel credentials; test pre-cutover rollback and source data checksums, record simulated cutover time. No real server access, pilot data, production tunnel, deployment or real cutover authorized. F142 native Ubuntu LTS cgroup v2 actual reboot mandatory before migration/real data; report blocker if suitable disposable host unavailable, do not claim certification from WSL. No broad tests or speculative infrastructure; after C4 prioritize actual usage/demo/release.
+
 
 ## PR #51 — C3 third review (2026-12-13 local)
 
