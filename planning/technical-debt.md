@@ -1,5 +1,12 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). Open #52; ready for owner merge.
+Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). C4 closed; G1 Git history import next (owner-directed).
+
+## PR #52 merged — C4 closure and G1 Git history replay (2026-12-13 local)
+
+Observed #52 squash-merged at main bdb9ad4fd81dcdd71583e88f1ee4390c6866e1a7; reviewed head 703f5df55e4a160379554552847cd555751f2c17; identical full tree f5f1f3d7ed1f41426387a962bfea1df0c6d5327a. No open PRs. F142 and F154–F156 closed within reviewed scope; C4 and C1–C4 distribution track complete on main, not a deployment or real migration claim. Prior plan 7700b4e5f96acdbb7bf258d3ef3bc9a2476974d0. Owner explicitly requested adding Git history import for replay/testing past game jams and an implementation prompt on 2026-12-13. This supersedes generic usage/demo assignment with G1, not a renewed infrastructure track.
+
+Open G1 feasibility/risks (not yet implementation findings): pinned Lore SDK support for native revision construction, author/date metadata and empty revisions unknown; verify before committing to approach. First-parent merge flattening and native Git SHA differences must be explicit; full branches/DAG deferred. Historical LFS availability, symlinks/modes/submodules and old engine formats may block fidelity; stop/report rather than silently degrade. Verify restart and tree equality; avoid full-history unbounded enqueue; existing discovery no general historical backfill (new-repo first-sight exception bounded and restart-sensitive). Real game asset licensing/provenance, secrets in old commits, scoped credentials, repo read access, off-host backup and recovery gates remain. Existing F142 evidence is scoped, not full host certification; real C4 migration/ingress unverified. No new infra tasks.
+
 
 ## PR #52 — C4 final re-review (2026-12-13 local)
 

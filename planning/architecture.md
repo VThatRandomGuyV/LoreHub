@@ -1,5 +1,14 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-13 local · Merged baseline: `a2c5fe8` (#51, reviewed). Open #52; ready for owner merge.
+Last reviewed: 2026-12-13 local · Merged baseline: `bdb9ad4` (#52, reviewed). C4 closed; G1 Git history import next (owner-directed).
+
+## PR #52 merged — C4 closure and G1 Git history replay (2026-12-13 local)
+
+Observed #52 squash-merged at main bdb9ad4fd81dcdd71583e88f1ee4390c6866e1a7; reviewed head 703f5df55e4a160379554552847cd555751f2c17; identical full tree f5f1f3d7ed1f41426387a962bfea1df0c6d5327a. No open PRs. F142 and F154–F156 closed within reviewed scope; C4 and C1–C4 distribution track complete on main, not a deployment or real migration claim. Prior plan 7700b4e5f96acdbb7bf258d3ef3bc9a2476974d0. Owner explicitly requested adding Git history import for replay/testing past game jams and an implementation prompt on 2026-12-13. This supersedes generic usage/demo assignment with G1, not a renewed infrastructure track.
+
+Git local immutable object reader → verified import manifest/pinned head and bounded native Lore revision writer → fresh authorized Lore repository → existing discovery/explicit bounded enqueue → existing SQLite job keys/runner/semantic handlers/publisher → existing browser. Keep Git-specific logic out of differ packages and normal Lore browse/report path; no Git backend or engine execution. Prefer supported official API and reuse-first probe, no raw Lore storage manipulation. Maintain immutable original SHA → Lore revision mapping and provenance independently of native metadata limitations, protected with repository-equivalent access and without exposing private author emails or paths beyond authorized scope. Use exact IDs, scoped existing credentials, TLS, no shell interpolation of untrusted repo/path/ref data; treat Git content as untrusted data, disable hooks/filter execution, avoid unsafe working-tree extraction, avoid executing repo scripts; no arbitrary URL fetch. Backfill reuses existing idempotent key and limits; explicitly report counts.
+
+Owner accepted direction and requested planning + prompt; first-parent local import, native Lore rather than Git backend, bounded historical backfill and no remote integration are reviewer-proposed initial design constraints, presented to owner in handoff (not evidence of implementation). No assumed support in pinned SDK. Preserve original SHA/metadata and precise snapshots, explicitly label losses, never silently skip LFS or unsupported types. Owner retains actual game repository selection, authorization to read assets, target/migration, merge and deployment. No new public endpoints, Git auth integration, continuous sync, full DAG import, AI summaries, SDK upgrade, processor change, GHCR/signing, dedicated services or additional orchestration without separate decision.
+
 
 ## PR #52 — C4 final re-review (2026-12-13 local)
 
