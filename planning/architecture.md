@@ -1,6 +1,10 @@
 # LoreHub — Working architecture
 Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
 
+## PR #50 — Compose C2 third review (2026-12-12 local)
+
+Main `6ad9e9a` unchanged; sole open #50 revised head `125861e90e586f32029937db77807eb218fed2e3`, one correction commit (3 files +120/-49), REST mergeable clean on recheck. Planning before review `5ceea68`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7664063556. F146 correction preserves guard and hold/start fence, records begun steps, reports observed state and unconfirmed cleanup, and documents activation/early verification exception. No wrapper, topology or contract changes. Recommend accepting bounded post-confirmation activation deviation; owner disposition pending. F148 low diagnostic issue, no architectural impact.
+
 ## PR #50 — Compose C2 second review (2026-12-12 local)
 
 Main `6ad9e9a` unchanged; sole open #50 revised head `4903278badc18b31b614b4aebe7def4c375b362a`, one correction commit (5 files +410/-70), REST mergeable clean on recheck. Planning before review `6b3a267`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7662544132. Preserve existing topology and contracts. Accept host-wide and per-root flock, local daemon record and Compose dry-run identity, read-only DB/WAL copy. F146: guard step is an intent checkpoint, not proof that following action completed. Correct recovery wording/cleanup reporting and distinguish current running/held status from last observed health; no new wrapper or runtime dependency needed. Bounded post-deletion activation deviation remains owner decision.

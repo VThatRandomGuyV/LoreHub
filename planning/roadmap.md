@@ -1,6 +1,10 @@
 # LoreHub — Living roadmap
 Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
 
+## PR #50 — Compose C2 third review (2026-12-12 local)
+
+Main `6ad9e9a` unchanged; sole open #50 revised head `125861e90e586f32029937db77807eb218fed2e3`, one correction commit (3 files +120/-49), REST mergeable clean on recheck. Planning before review `5ceea68`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7664063556. C2 technical review passes, conditional on owner accepting disclosed deviations (especially F146 bounded activation); recommend merging exact reviewed head. F148 low diagnostic follow-up not a gate. C3/C4 separately authorized only after observed C2 merge and owner direction; F142 unchanged.
+
 ## PR #50 — Compose C2 second review (2026-12-12 local)
 
 Main `6ad9e9a` unchanged; sole open #50 revised head `4903278badc18b31b614b4aebe7def4c375b362a`, one correction commit (5 files +410/-70), REST mergeable clean on recheck. Planning before review `6b3a267`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7662544132. F143/F144/F145/F147 resolved sufficiently; F146 narrow interruption/recovery truthfulness correction remains blocking, plus owner disposition of activation deviation. No wrapper redesign or broad retest. C3/C4 not authorized; F142 unchanged.

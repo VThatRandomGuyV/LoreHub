@@ -1,6 +1,10 @@
 # LoreHub — Decision log
 Last reviewed: 2026-12-12 local · Merged baseline: `6ad9e9a` (#49, reviewed). Sole open PR #50.
 
+## PR #50 — Compose C2 third review (2026-12-12 local)
+
+Main `6ad9e9a` unchanged; sole open #50 revised head `125861e90e586f32029937db77807eb218fed2e3`, one correction commit (3 files +120/-49), REST mergeable clean on recheck. Planning before review `5ceea68`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7664063556. Recommend accepting all disclosed C2 choices, especially bounded F146 post-confirmed-deletion activation/early verification exception (service may run unverified; guard stays, hold is start fence not suspension), restricted runner recovery, strict no-recreate identity, daemon record and Compose dry-run requirement. Technical approval is not owner approval; merge exact head only after owner acceptance. F142 mandatory deferral and D028/D029/D030 retained.
+
 ## PR #50 — Compose C2 second review (2026-12-12 local)
 
 Main `6ad9e9a` unchanged; sole open #50 revised head `4903278badc18b31b614b4aebe7def4c375b362a`, one correction commit (5 files +410/-70), REST mergeable clean on recheck. Planning before review `6b3a267`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/50#issuecomment-7662544132. Recommend accepting revised F143 recovery exception (only runner list/revoke during failed/interrupted setup step 10, operator chooses intended runner), strict no-recreate refusal, daemon record, Compose v2 dry-run requirement and prior C2 choices. Recommend owner accept bounded F146 deviation only after truthful interruption/cleanup correction: guard remains, a service may already be running after confirmed lock deletion; hold flag is a start fence, not running-process suspension. No implied approval; owner must accept before merge. Preserve D028/D029/D030 and F142 deferral.
