@@ -1,5 +1,16 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-13 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: narrow changes requested.
+Last reviewed: 2026-12-13 local · Merged baseline: `1e1cb4a` (#50, reviewed). Open PR #51: technical review passed; owner merge pending.
+
+## PR #51 — C3 third review (2026-12-13 local)
+
+Main `1e1cb4a638c7194c82844622614199f8bae8df38` unchanged; sole open #51 head `544139515f37dd9c13e69507e2b0d0eebb2c9d4b`, 3 ahead/0 behind, mergeable on recheck, 10 files +1866/-60 overall. Revision from e5b8b43: 4 files +63/-41. Planning before review `cee3d2db093a6885be1e6c47e21e78511298e385`. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/51#issuecomment-7668040227.
+
+Technical review passes for narrowed C3. F149 residual resolved: rollback_mode (lorehub:2307–2318) preserves recorded restore mode before any store replacement, never reclassifies it as image-only on retry, and checks restore leftovers at 2280 before repeating the restore. F153 resolved: removed unsafe manual upgrade fallback and failed-restore abandonment shortcut, including helper continuation text and design/operations docs; any begun restore must reach reconciliation before activation. F148–F153 resolved at source/reported test level pending merge. No new findings or requested changes.
+
+Author reports 26/26 focused tests, typecheck, dash syntax, synthetic migration-8 rollback regression on disposable WSL2 cgroup v1: killed at step 7 and manually removed restored=1 to simulate earlier interruption, old-schema store accepted by old image, retry kept restore mode, repeated typed confirmation/restore, reached reconciliation, resumed and served previous report. Initial retry correctly refused while child held host lock. Simulation is not a literal kill in the narrow gap. No independent Docker execution, no head Actions runs, no full-suite repeat required. Cloudflare lifecycle, in-place Lore restore and physically different host not exercised. F142 remains mandatory native Ubuntu LTS/cgroup v2/actual reboot before migration or real data.
+
+No new debt gate for C3 merge; F142 is separate and remains mandatory.
+
 
 ## PR #51 — C3 re-review and narrowed scope (2026-12-13 local)
 
