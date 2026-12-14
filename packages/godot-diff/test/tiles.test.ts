@@ -192,3 +192,20 @@ test("F168: tile failure reasons are bounded, with one more reason counting the 
   const few = diffBytes(layers(3, 1, 0), layers(3, 1, 1));
   assert.deepEqual(few.partialReasons, [0, 1, 2].map(i => `tile data not decoded: L${i} (format 1)`));
 });
+
+test("F168: layers whose display labels are cut to the same text are still told apart", () => {
+  // Two layers under one parent whose name is longer than a label: both paths are cut to the same
+  // label, but they are different layers, so each gets its reason.
+  const long = "P".repeat(300);
+  const twoLayers = (format: number, y: number) => new TextEncoder().encode(`[gd_scene format=4 uid="uid://abc"]\n\n[node name="Root" type="Node2D"]\n\n[node name="${long}" type="Node2D" parent="."]\n` +
+    ["A", "B"].map(n => `\n[node name="${n}" type="TileMapLayer" parent="${long}"]\ntile_map_data = ${pba([[0, y, 0, 0, 0, 0]], format)}\n`).join(""));
+  const r = diffBytes(twoLayers(1, 0), twoLayers(1, 1));
+  assert.equal(r.status, "partial");
+  assert.equal(r.changes.length, 2);
+  assert.equal(r.changes[0].target, r.changes[1].target, "the two layers' labels are cut to the same text");
+  const reasons = r.partialReasons ?? [];
+  assert.equal(reasons.length, 2);
+  assert.equal(reasons[0], reasons[1]);
+  assert.match(reasons[0], /^tile data not decoded: .*… \(format 1\)$/);
+  assert.equal(r.warnings.filter(w => w === reasons[0]).length, 2);
+});

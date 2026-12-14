@@ -264,8 +264,9 @@ per field, then one line gives the number listed and the total:
 `PolygonCollider2D: m_Points.m_Paths: 10 more element changes not listed (50 of 60 listed)`. The
 comparison is still complete, so that alone does not make the file partial. Near the per-file
 limit of 1,000 changes, fewer rows are listed (one place is kept for the count line); the rows
-the field would have listed but the limit leaves out are counted in `omittedChanges`, as every
-change past the limit is, and the file is partial (F166).
+the field would have listed but the limit leaves out, and the count line when no place is left,
+are counted in `omittedChanges`, as every change past the limit is, and the file is partial
+(F166).
 
 The comparison is left out, for that field only and on both sides, when both values were read
 completely but cannot be compared safely: one side has more than 10,000 leaf elements, or the two

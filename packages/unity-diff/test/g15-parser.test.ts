@@ -176,12 +176,13 @@ test("F166: under the per-file change limit, the rows listed, the count line and
   // Exactly enough room: every row, no count line, nothing omitted.
   const exact = diffBytes(collider(many(5, 0)), collider(many(5, 1)), { maxChanges: 5 });
   assert.deepEqual([exact.status, exact.changes.length, exact.omittedChanges ?? 0], ["ok", 5, 0]);
-  // No room left: an earlier change takes the only place, so the field's rows are all omitted and
-  // no count line is added.
+  // No room left: an earlier change takes the only place, so the field's 50 rows and its count
+  // line (51 lines, as with no limit) are all omitted.
   const full = diffBytes(collider(many(60, 0)), collider(many(60, 1), "  m_IsTrigger: 1\n"), { maxChanges: 1 });
   assert.equal(full.changes.length, 1);
   assert.equal(full.changes[0].field, "m_IsTrigger");
-  assert.equal(full.omittedChanges, 50);
+  assert.equal(full.omittedChanges, 51);
+  assert.deepEqual(full.partialReasons, ["51 more changes were found than are kept (limit 1)"]);
 });
 
 test("F167: nested sequences version 5 could read (flow, indented) are compared whole, exactly as version 5 did", () => {

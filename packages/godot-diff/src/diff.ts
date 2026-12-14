@@ -112,8 +112,8 @@ class Comparer {
   private readonly warnings: string[] = [];
   private readonly partial: string[] = [];
   /** `tile data not decoded: …` reasons, each once. */
-  private readonly tileReasons = new Set<string>(); // listed, at most MAX_TILE_REASONS
-  private tileReasonsMore = 0; // further layer and cause pairs, counted in one more reason
+  private tileReasons = 0; // `tile data not decoded` reasons listed, at most MAX_TILE_REASONS
+  private tileReasonsMore = 0; // further failed layers, counted in one more reason
   private readonly cov: Coverage;
 
   // Matching state.
@@ -594,14 +594,14 @@ class Comparer {
     const fail = (d: TileDecode | undefined) => (d && !d.ok ? d : undefined);
     const fa = fail(da), fb = fail(db);
     if (fa || fb) {
-      // One reason per layer and cause (both sides with the same cause give one). Past
-      // MAX_TILE_REASONS, a layer is counted once in one more reason (F168).
+      // One reason per cause of this layer (both sides with the same cause give one). This runs
+      // once per matched layer, so layers are never merged by their (cut) display label (F168).
+      // Past MAX_TILE_REASONS, the layer is counted once in one more reason.
       let overflow = false;
-      for (const reason of new Set([fa, fb].flatMap(f => (f ? [`tile data not decoded: ${label} (${f.cause})`] : [])))) {
-        if (this.tileReasons.has(reason)) continue;
-        if (this.tileReasons.size < MAX_TILE_REASONS) {
-          this.tileReasons.add(reason);
-          this.leaveOut(reason);
+      for (const cause of new Set([fa, fb].flatMap(f => (f ? [f.cause] : [])))) {
+        if (this.tileReasons < MAX_TILE_REASONS) {
+          this.tileReasons++;
+          this.leaveOut(`tile data not decoded: ${label} (${cause})`);
         } else overflow = true;
       }
       if (overflow) this.tileReasonsMore++;
