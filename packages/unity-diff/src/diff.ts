@@ -528,9 +528,10 @@ class Comparer {
     const shown = rows.length <= room && rows.length === total ? rows.length : Math.min(rows.length, Math.max(0, room - 1));
     for (const r of rows.slice(0, shown)) this.add(r);
     this.omitted += rows.length - shown; // listed under the local cap, left out by the per-file limit
-    // The count line is a change line like the rows: with no room left, add() counts it as
-    // omitted, so a field that would give 51 lines gives 51 omitted (F166).
-    if (total > shown) this.add({ op: "changed", kind: "list", target, field: path, text: `${target}: ${path}: ${plural(total - shown, "more element change", "more element changes")} not listed (${shown} of ${total} listed)` });
+    // The count line, when it is written: in the place kept for it (room left), or, with no room
+    // left, only where the field has one without the limit (more rows than the local cap), so
+    // add() then counts it as omitted: a field gives as many omitted as lines it has (F166).
+    if (total > shown && (room > 0 || total > rows.length)) this.add({ op: "changed", kind: "list", target, field: path, text: `${target}: ${path}: ${plural(total - shown, "more element change", "more element changes")} not listed (${shown} of ${total} listed)` });
   }
 
   /** Transform m_LocalRotation: a plain -0 equals 0 in its x, y, z and w (9.4.2), counted. */

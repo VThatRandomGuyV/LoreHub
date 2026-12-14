@@ -183,6 +183,14 @@ test("F166: under the per-file change limit, the rows listed, the count line and
   assert.equal(full.changes[0].field, "m_IsTrigger");
   assert.equal(full.omittedChanges, 51);
   assert.deepEqual(full.partialReasons, ["51 more changes were found than are kept (limit 1)"]);
+  // With no room left, a field is omitted with as many lines as it has without the limit: one
+  // per changed point, plus the count line only past the field's own cap of 50.
+  for (const [n, omitted] of [[1, 1], [5, 5], [50, 50], [51, 51], [60, 51]]) {
+    const r = diffBytes(collider(many(n, 0)), collider(many(n, 1), "  m_IsTrigger: 1\n"), { maxChanges: 1 });
+    assert.deepEqual([r.changes.length, r.changes[0].field, r.omittedChanges], [1, "m_IsTrigger", omitted], `${n} changed points`);
+    const unlimited = diffBytes(collider(many(n, 0)), collider(many(n, 1)));
+    assert.equal(unlimited.changes.length, omitted, `${n} changed points, no limit`);
+  }
 });
 
 test("F167: nested sequences version 5 could read (flow, indented) are compared whole, exactly as version 5 did", () => {
