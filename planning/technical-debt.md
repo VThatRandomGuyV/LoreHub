@@ -1,5 +1,11 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 second review: F162/F165 resolved; F163/F164 narrow residuals.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 final design review pass; owner merge pending.
+
+## PR #54 — G1.5 final design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open #54 at d954891fee423b090ef7ebfa4ea2757190ee5ed2, three ahead/zero behind, mergeable, one docs-only file +817. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/54#issuecomment-7685599835. Prior planning 6f8958b7403161d5b8323a26f5e312fa5808cafa. Review pass: F162–F165 resolved at design level. Recommend owner merge exact reviewed head; no further design correction/test cycle under D028/D030. No implementation, formal GitHub approval or merge performed.
+
+F162–F165 design gates resolved, close on observed merge, not implementation. Retain one repo per engine, no LFS evidence, scratch D1 recovery not tested, engine-saved tile fixtures and editor-only source evidence pending, authored names unverified/no private metadata audit, v5/v6 flat conservative, possible earlier response cut under saturation. Actual type/value/identity correctness, resource limits and envelope accounting remain implementation gates. Git coverage check not value oracle; 90 tile decodes agreement not proof; five manual samples and synthetic expected outputs scoped. Verify cell field values not only coordinates/counts on fixtures; no silent handler-local row omissions. Existing F142/operational gates retained; no independent replay, test suite, fixture execution or deployment. Clarification of prior review evidence: no independent PyYAML check is substantiated by the review record; treat libyaml comparison as proposed PR1 evidence only.
 
 ## PR #54 — G1.5 second design review (2026-12-13 local)
 

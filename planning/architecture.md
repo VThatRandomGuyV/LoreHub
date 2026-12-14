@@ -1,5 +1,11 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 second review: F162/F165 resolved; F163/F164 narrow residuals.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 final design review pass; owner merge pending.
+
+## PR #54 — G1.5 final design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open #54 at d954891fee423b090ef7ebfa4ea2757190ee5ed2, three ahead/zero behind, mergeable, one docs-only file +817. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/54#issuecomment-7685599835. Prior planning 6f8958b7403161d5b8323a26f5e312fa5808cafa. Review pass: F162–F165 resolved at design level. Recommend owner merge exact reviewed head; no further design correction/test cycle under D028/D030. No implementation, formal GitHub approval or merge performed.
+
+F163 resolved: optional records after existing E0+limitations/E1 graph views, whole-file sections with bounded E2 and base fallback; no new transport or service. Identity-phase atomic limitations and records state/count, old projection precedence (not identical bytes under saturation), prefix annotation of sent rows only, distinct stored/response omissions. Scoped full segment identities, exact/cut values, bounded fields/record/file/report. Implementation gates: account for punctuation and actual configured max, sanitize/forbidden checks at widest envelope and worker limits, preserve graph/legacy semantics; field paths and exact values must be lossless in semantic context (especially references), no folding by type alone or missing/ambiguous data; use full typed value equality and original-row fallback. F164 resolved: v6 fixed reasons, v7 emission-site codes, no parser resume on malformed/global cap, positional nested diff only after parsed boundary. No new architecture beyond additive data contract.
 
 ## PR #54 — G1.5 second design review (2026-12-13 local)
 

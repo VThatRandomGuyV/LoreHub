@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 second review: F162/F165 resolved; F163/F164 narrow residuals.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 final design review pass; owner merge pending.
+
+## PR #54 — G1.5 final design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open #54 at d954891fee423b090ef7ebfa4ea2757190ee5ed2, three ahead/zero behind, mergeable, one docs-only file +817. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/54#issuecomment-7685599835. Prior planning 6f8958b7403161d5b8323a26f5e312fa5808cafa. Review pass: F162–F165 resolved at design level. Recommend owner merge exact reviewed head; no further design correction/test cycle under D028/D030. No implementation, formal GitHub approval or merge performed.
+
+Design §2/§11 records owner decisions as reported by implementer after supplied prompts: four-stage order, D2 full support, broader evidence-led parser coverage, PR4 planned, conservative coverage and cited editor-only collapsed presentation, GUID follow-up, frozen infrastructure; v7 contract subject to corrections (now design-pass), one coordinated regeneration after PR2, author names with privacy policy and Git commit id deferred, no credential sharing, local synthetic engine fixtures and bounded authorized scratch replays publishing aggregates, roadmap order and retaining disposable stack. Accept as recorded design choices; do not infer new private access, production regeneration, deployment, migration or implementation assignment from the review. Owner merge and separate next assignment.
 
 ## PR #54 — G1.5 second design review (2026-12-13 local)
 

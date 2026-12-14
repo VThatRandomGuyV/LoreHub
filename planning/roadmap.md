@@ -1,5 +1,11 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 second review: F162/F165 resolved; F163/F164 narrow residuals.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 final design review pass; owner merge pending.
+
+## PR #54 — G1.5 final design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open #54 at d954891fee423b090ef7ebfa4ea2757190ee5ed2, three ahead/zero behind, mergeable, one docs-only file +817. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/54#issuecomment-7685599835. Prior planning 6f8958b7403161d5b8323a26f5e312fa5808cafa. Review pass: F162–F165 resolved at design level. Recommend owner merge exact reviewed head; no further design correction/test cycle under D028/D030. No implementation, formal GitHub approval or merge performed.
+
+G1.4 findings recorded in design, author-reported only; G1.5 design gate satisfied pending observed merge. After merge and explicit owner assignment, PR1 parser correctness (D1 Unity closing quotes, D2 bounded nested ordered sequences, Godot TileMapLayer, v6 fixed reasons, synthetic/engine-saved oracle and bounded local replay acceptance §8). PR2 v7 structured records/limitations and authors, coordinated regeneration after PR2 under owner control; PR3 web overhaul; PR4a project.godot, 4b Unreal config ini, 4c Unity anim/controller. Then §10 GUID resolution, Unreal verified classes and semantic improvements, prefab overrides, Godot animations/inheritance, evidence-led further coverage. No infrastructure expansion. Each PR separate fresh session; no next implementation or operational authorization inferred from review.
 
 ## PR #54 — G1.5 second design review (2026-12-13 local)
 
