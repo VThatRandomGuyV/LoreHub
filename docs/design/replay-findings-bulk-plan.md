@@ -1,10 +1,10 @@
 # G1.4 replay findings and the G1.5 plan
 
-Status: **design for review, revision 2** (2026-12-13). Nothing here is implemented.
+Status: **design for review, revision 3** (2026-12-13). Nothing here is implemented.
 
-It records what three real game-jam replays (G1.4) showed, and plans G1.5 as four PRs. Revision 2
-answers review findings F162–F165 (planning `a5ed8b5`) and folds in the owner's decisions of
-2026-12-13 (section 2). The revision log is in section 13.
+It records what three real game-jam replays (G1.4) showed, and plans G1.5 as four PRs. Revisions 2–3
+answer review findings F162–F165 (planning `a5ed8b5`, `6f8958b`) and fold in the owner's decisions of
+2026-12-13 (sections 2 and 11). The revision log is in section 13.
 
 The replays used private sources. This document holds no repository names, commit messages, author
 names or asset names from them: only aggregate figures, the shape of each problem, and synthetic
@@ -233,12 +233,22 @@ The rules:
    counted on a separate line: "N files compared generically".
 4. Warnings are never dropped. They collapse into one "N notes" section per file, which is always
    expandable and counted in the file header.
-5. Handlers emit the codes by construction:
-   - Every partial reason maps to one code from a closed list per handler.
-   - A partial result without codes is a validation error for v7 reports.
+5. Handlers emit the codes by construction, from PR 2 (processor v7):
+   - Each code is set where its partial reason is emitted, from a closed list per handler. Codes
+     are never derived by parsing reason text.
+   - The list is validated as a whole (all or none):
+     - for `partial` it is non-empty;
+     - for `ok` it is absent or empty;
+     - every code is known;
+     - each code appears at most once.
+   - A list that fails validation is dropped whole. The file then reads as incomplete under rule 2,
+     and everything else in the file is kept.
+   - Tests assert that every place a reason is emitted sets its code.
    - Initial codes: `unverified_class`, `undecoded_properties`, `failed_objects`,
      `changes_truncated`, `field_not_compared`, `opaque_data_changed`, `unclaimed_bytes`,
      `class_changed`, `duplicate_identity`, `placeholder_unrecognized`, `tile_data_not_decoded`.
+   - PR 1 (v6) adds no codes. Its new reasons are the fixed texts in section 8, and PR 2 maps them
+     one to one (section 8, "Reason staging").
 
 **Editor-only changes** (collapsed, never hidden):
 - The handler sets `editorOnly: true` on a record only when the property is on a closed list.
@@ -255,88 +265,196 @@ The rules:
 
 ## 7. Records, grouping and the projection budget (F163)
 
-### 7.1 Stored change records (PR 2, additive, processor version 7)
+### 7.1 Stored sections (PR 2, processor version 7)
 
-Each semantic result may carry `records`. When present, it has exactly one record per entry in
-`changes`, in the same order:
+PR 2 adds two per-file sections to a semantic file's stored handler output. Nothing existing
+changes meaning.
+
+**`limitations`**
+- **Shape:** `[{ code, count }]`. Codes come from the closed list in section 6, at most one entry
+  per code, `count` from 1 to 1,000,000.
+- **Bounds:** at most 16 entries, so under 1 KiB a file. Field names stay in the existing warning
+  text, not here.
+- **Where it is stored:** in the base semantic output (E0, below), because section 6 depends on
+  it.
+- **Validation:** all or none, under rule 5 of section 6.
+
+**`records`**
+- **Where it is stored:** optional, attached after the base output the way graph views are.
+- **Shape:** one record per element of `changes`, in the same order. Record i describes change i.
+  It adds no row of its own.
 
 ```ts
 interface ChangeRecord {
-  op: string; kind: string;           // as in changes[i]
-  summaryIndex: number;               // i: the summary line that is this change's original text
-  section: Segment[];                 // where it belongs: Unity GameObject → component; Godot node path;
+  op: string; kind: string;           // equal to changes[i].op and changes[i].kind, exactly
+  section: Segment[];                 // outermost first: Unity GameObject → component; Godot node path;
                                       // Unreal actor → component; Blueprint graph
-  field?: string[];                   // property path segments, exact
-  before?: Value; after?: Value;      // absent = not saved on that side (no sentinel string)
+  field?: string[];                   // property path segments
+  before?: Value; after?: Value;      // absent = not saved on that side
+  textCut?: true;                     // the handler cut change i's text
   editorOnly?: true;                  // only from the cited list (section 6)
 }
 interface Segment { id?: string; label: string; cut?: true }
-// id: exact identity the handler matched on (Unity fileID, Godot node path or scoped id, Unreal export path)
 interface Value { type: "bool" | "int" | "float" | "string" | "vector" | "color" | "ref" | "list" | "map" | "bytes" | "other";
-                  text: string; cut?: true }
+                  text: string; exact?: true; cut?: true }
 ```
 
-- **Bounds:**
-  - `id` up to 1,024 characters. Beyond that, `id` is omitted and `cut: true` is set.
-  - `label` and `Value.text` up to 200 characters, with `cut` set when cut.
-  - At most 8 segments.
-  - Records count against the handler's existing change limit (`MAX_CHANGES` and its equivalents).
-- **Types:** a value is typed only when the handler knows the type:
-  - Godot Variant constructors;
-  - Unity flow maps whose keys are exactly `{x,y}`, `{x,y,z}`, `{x,y,z,w}` or `{r,g,b,a}`;
-  - Unreal decoded property types.
-  Everything else is `other`, with text.
-- **Ambiguity:** when the handler's matching marks an identity as ambiguous (a duplicate GUID, path
-  or name), the record has no `id`. It is then never grouped.
-- **Validation** is fail-closed for this optional section:
-  - It checks the record count against `changes`, `summaryIndex` order, the bounds, the closed
-    `type` set, and that `limitations` agrees with the status.
-  - If any check fails, the records and limitations are **dropped**, the file keeps its v1 data,
-    and it is marked `structured: "invalid"`.
-  - The rest of the report is not affected (the same isolation as the graph-view section).
-- **Sanitizing:** `sanitize.ts` rebuilds both sections field by field from the allow-list, and
-  unknown keys never reach storage.
+- **Rows.** The row a record belongs to is change i's original text.
+  - unity-diff and godot-diff: `summary[i]`. It equals `changes[i].text` (`formatText`), and v7
+    validation checks this.
+  - uasset-diff: `changes[i].text`, which is sent as event i.
+  - The position is the link, so revision 2's `summaryIndex` is removed.
+- **Identity.** `id` is the exact identity the handler matched on, scoped to its parent segment
+  within the file:
+  - Unity: the `fileID` (a decimal integer);
+  - Godot: the node path relative to the scene root, or a sub-resource id;
+  - Unreal: the export object path.
+
+  Rules for `id`:
+  - Each handler has a validated grammar for it.
+  - It is at most 1,024 characters, with no control characters.
+  - Two records share a group at depth n only when segments 0..n all have an `id` and each pair
+    is equal. That is the whole chain, not the last id alone.
+  - The handler leaves `id` out (and sets `cut`) when it would be cut. It also leaves it out when
+    its own matching marked the identity ambiguous, for example a duplicate GUID, path or name.
+  - A segment without an `id` is never grouped.
+- **Values.**
+  - `exact` means `text` is the complete, uncut representation of the value as the source wrote
+    it, or a canonical rendering that the handler documents for that type. So two `exact` values
+    of the same `type` with equal text are equal values.
+  - `exact` and `cut` never appear together.
+  - Unequal texts prove nothing, and nothing uses them to infer a difference the handler did not
+    report.
+  - A value without `exact` is display text only.
+
+**Bounds** (validated):
+
+| Item | Limit |
+|---|---|
+| `section` | at most 8 segments; `id` at most 1,024 characters, `label` at most 200 |
+| `field` | at most 16 segments, each at most 200 characters, at most 1,024 in all |
+| `Value.text` | at most 200 characters |
+| One record, serialized | at most 4 KiB |
+| Record count | equal to `changes.length`, so within the handler's change cap (1,000) |
+| One file's `records`, serialized | at most 1 MiB |
+| All records in a report | at most 4 MiB, and within the stored budget below |
+
+**Validation** is per file and all or none. It checks:
+- the record count;
+- that `op` and `kind` equal those of change i;
+- that each row's text matches change i;
+- the `id` grammars and the bounds;
+- the closed `type` set;
+- that `exact` and `cut` never appear together.
+
+A file whose records fail has none (projected state `invalid`). Its base output and the rest of the
+report are unaffected.
+
+**Producer and publisher.** Records follow the graph-view pattern in
+`apps/cli/src/report/graph-section.ts`:
+1. The base envelope E0, now carrying `limitations`, must pass every check exactly as before.
+   Graph views are then attached as they are today (E1). Neither step changes.
+2. Records are attached last (E2), in report order, as each file's whole section or nothing. The
+   budget is B = max(0, min(4 MiB, M − size(E1 at its widest) − 64 KiB)), where M is
+   `maxStoredBytes` (16 MiB).
+
+   The first file that doesn't fit gets no records, and neither does any later file.
+3. E2 is rebuilt by the sanitize allow-list, validated, checked for forbidden strings and measured
+   against M. If any check fails, E1 is published.
+4. An optional section never fails a job and never displaces E0 or the views. The reason it was
+   left out (budget, or a failed check) goes to the operator log, as for graph views. No marker is
+   stored.
+5. The worker's report text, passed to the producer, drops records before it would exceed its limit,
+   the same way it trims views (`worker-views.ts`).
 
 ### 7.2 Projection (PR 2)
 
-1. **Pass 1 is unchanged.** The identity part, then every file's v1 data (status, coverage,
-   summary, events, warnings and counts) is projected exactly as today, with today's cut rules and
-   `eventsShown`/`eventsNotStored` meanings. Old clients see the same response.
-2. **Pass 2 adds structure.** In file order, each file's `records` and `limitations` are added
-   with the budget left over. A file's records come as a prefix or not at all. Every byte is
-   charged, including JSON punctuation, and there is a reserve like F064's processing reserve.
-   Each file says `recordsShown` and `recordsNotSent`.
-3. **No duplication or starvation.** A record points to its text through `summaryIndex`, and that
-   text is not copied. Records use only what pass 1 left, so they can never push out summary lines,
-   warnings or counts. A file whose records did not fit says `structured: "budget"`, and the UI
-   shows it flat.
-4. **Old reports** (no records) say `structured: "legacy"`. Invalid ones say `structured:
-   "invalid"`. Neither changes anything in pass 1.
+The order and caps of `apps/api/src/report-projection.ts` stay. The identity part grows a little,
+and one pass is added at the end.
+
+1. **Identity part (never cut).** Each semantic file entry gains two fields:
+   - `limitations`: the validated list, or null when it is absent (all reports before v7) or
+     invalid;
+   - `records: { state, shown }`.
+     - `state` comes from the stored data alone:
+       - `legacy`: processor before 7;
+       - `stored`: valid records;
+       - `invalid`: the records failed validation;
+       - `unavailable`: v7, but no records were stored.
+     - `shown` is the number of records sent. Like `eventsShown` today, it is charged at its
+       largest possible value, so its digits are already paid for.
+
+   The two fields add under 1 KiB a file. Today's rule still applies: if the identity part takes
+   more than half of `maxResponseBytes`, the answer is `too_large_to_show`.
+
+   Section 6 uses only these fields, so the completeness and confidence signals never depend on
+   how much text fits.
+2. **Existing content, as today.** The Filler adds display text in today's precedence, from what
+   the identity part leaves:
+   - first the report's warnings;
+   - then, per file in path order, the class, the summary lines, the warnings and the events.
+
+   `eventsShown`, `eventsNotStored` and `limited` keep their meanings. When everything fits, these
+   fields have the same values as today. When the budget runs out, the same precedence decides what
+   is cut. The cut can come slightly earlier than today, because the identity part is larger. No
+   claim is made that the bytes are identical.
+3. **Records last.** As today, the Filler adds no more text once one piece fails to fit. So records
+   are added only if step 2 did not run out, in file order, for files in state `stored`:
+   - Record i is sent only if row i was sent in step 2: summary line i, or event i for
+     uasset-diff. A file's records are therefore a prefix of its rows that were shown.
+   - Record text is cut to `maxDisplayChars` like any display text. `cut` is set on what is cut,
+     and `exact` is removed from anything cut.
+   - `rowCut: true` marks a record whose row the projection cut. A stored `textCut` is passed on.
+   - The first record that doesn't fit ends this step for its file and every later file, and sets
+     `limited`.
+4. **Accounting.** Rows are counted only by the existing fields. A record is an annotation, so
+   nothing is duplicated or lost:
+   - a row with a record sent is placed by that record;
+   - every other row is shown flat, in order, under "Other changes". That covers rows after the
+     records prefix and every row of a file not in state `stored`.
+
+   Omissions stay apart, and none is counted twice:
+
+   | Kind | Shown by |
+   |---|---|
+   | Handler omissions | `eventsNotStored` (unchanged) |
+   | Rows not sent | `eventCount − eventsShown` (unchanged) |
+   | Stored records not available | `state` is `legacy`, `invalid` or `unavailable` |
+   | Rows sent without their record | `eventsShown − shown`, when `state` is `stored` |
+
+5. **Refusal stays safe.** A body over `maxResponseBytes` is still a programming error, caught by
+   the final measurement as today. A report whose identity part is too large still answers
+   `too_large_to_show`.
 
 ### 7.3 Display rules (PR 3)
 
-- **Grouping** uses exact segment `id`s only. A record with any cut or missing `id` goes to a
-  flat "Other changes" section of its file. A legacy or invalid file is shown flat, in the new
-  layout.
-- **Folding:** records fold into one row only when all of these are equal and not cut:
-  - `op`, `kind`, `field`, `before` and `after`, exactly;
-  - and their target ids are distinct.
+- **Grouping** uses only full chains of segment `id`s (7.1). These rows are shown flat under
+  "Other changes", in their original order:
+  - a row whose record has a cut or missing `id`;
+  - a row with no record sent;
+  - every row of a legacy, invalid or unavailable file, in the new layout.
+- **Folding:** rows fold into one only when all of these hold:
+  - `op`, `kind` and `field` are equal and not cut;
+  - `before` and `after` are equal in `type`, and both are `exact`;
+  - the targets are distinct full `id` chains.
 
-  The row shows the count and expands to every original row. Additions and removals never fold
-  together. Two sets that differ only in a generated name are shown as "19 removed" and "19
+  The folded row shows the count and expands to every original row. Additions and removals never
+  fold together. Two sets that differ only in a generated name are shown as "19 removed" and "19
   added", with no claim that they are equivalent.
 - **Plain language:** a row is reworded only by a template for its `(handler, kind)` whose
-  required fields are all present and not cut. Otherwise the row shows its original summary line.
-  Every reworded row has "show original text".
-- Counts in headers come from `eventCount` and the records, never from what is displayed.
+  required fields are all present and not cut. Otherwise the row shows its original text. Every
+  reworded row has "show original text".
+- **Cut text** (`textCut` or `rowCut`) is shown as it is and labelled as cut.
+- **Counts in headers** come from `eventCount`, `eventsNotStored` and `shown`, never from what is
+  displayed.
 
 ## 8. The plan: four PRs
 
 Every PR:
 - uses focused tests (D028/D030) and the existing report limits, and adds no infrastructure;
 - states its reuse-first research;
-- re-runs the three local replays before review, reporting counts only. That re-run needs the
-  owner's go (section 11).
+- re-runs the three local replays before review, bounded and on the local disposable stack only,
+  publishing aggregate counts only (approved, section 11).
 
 ### PR 1: Parser correctness (processor version 5 → 6)
 
@@ -376,10 +494,24 @@ The comparison treats each level as an ordered list:
 - `m_Paths`: path count, then for each path index, point count and changed points, up to a fixed
   number of rows with an omitted count.
 
-Fallback, for content beyond depth or budget, or an element shape that is not supported:
-- That field is left out on **both sides**. It is not treated as absent, removed or empty.
-- The file is `partial` with code `field_not_compared`, naming the field.
-- Malformed YAML still fails the file.
+Parsing is never relaxed:
+- The reader parses and validates the whole nested value. Every node counts against the existing
+  global budgets.
+- Nesting deeper than `MAX_SEQUENCE_DEPTH`, malformed YAML, or any global budget running out ends
+  the file exactly as today (error or limited). Nothing is skipped and parsing does not resume.
+
+The fallback applies only to a value that parsed completely and validly on **both** sides, but
+whose comparison is not supported. There are two cases:
+- more than `MAX_NESTED_ELEMENTS` (10,000) leaf elements to compare positionally;
+- different nesting depths on the two sides.
+
+The boundary is then the field's own node, which the parser has already delimited, so nothing
+outside that node is affected. What happens:
+- That field is withheld from the comparison on both sides. It is not treated as absent, removed or
+  empty.
+- The file is `partial`. Its v6 reason has the fixed text `field not compared: <class>.<field path>
+  (<cause>)`, where the cause is `over 10000 elements` or `nesting differs`.
+- The same text goes into the file's warnings.
 
 **Godot `TileMapLayer.tile_map_data`**
 
@@ -423,45 +555,104 @@ The decoder:
    - up to 50 cell rows, sorted by y then x, with the number omitted.
 
    If the bytes differ but the cells are equal, it says "re-serialized, no cell changes".
-4. **On failure:** an unknown format, bad length, duplicates or the cap give `partial` with
-   `tile_data_not_decoded` and the byte-length change. No cell deltas are invented.
+4. **On failure:** the file is `partial` with the byte-length change, and no cell deltas are
+   invented. The failures are an unknown format, a bad length, duplicates, the cap, or a value that
+   is not a PackedByteArray.
+
+   The v6 reason has the fixed text `tile data not decoded: <node path> (<cause>)`. The cause is
+   one of `format <n>`, `bad length <n>`, `duplicate cell`, `over 1048576 cells` or `not a byte
+   array`. The same text goes into the file's warnings.
+
+**Reason staging (v6 → v7).** PR 1 adds no typed codes. Its partial results use the existing
+`partialReasons` and warning mechanism, with the fixed texts above. PR 2 sets codes where reasons
+are emitted, and does not parse text:
+
+| v6 reason (PR 1) | v7 code (PR 2) |
+|---|---|
+| `field not compared: …` | `field_not_compared` |
+| `tile data not decoded: …` | `tile_data_not_decoded` |
+| every reason that exists today, per handler | its code from the section 6 list, one per emitting place |
+
+Reports from v6 have no codes, so they read as incomplete (section 6, rule 2) until they are
+regenerated.
 
 Fixtures:
 - synthetic encodings: empty, negative coordinates, extremes (−32768, 65535), bad lengths, format
   1, duplicates;
 - a scene saved by Godot 4.4 and by 4.6 from a known script that places cells. This uses the Track G
-  fixture-generator pattern and needs the owner's go (section 11);
+  fixture-generator pattern (approved, section 11);
 - the replay: every one of the 90 distinct values in the Godot history decodes. Measured today: all
   are format 0, all lengths are valid, there are 0 duplicates and none are sorted.
 
 **PR 1 acceptance**
-1. Unity replay: all 41 previously failed comparisons return a result, with **zero whole-file
-   failures**. Each one's status and limitation codes are tabulated, against the D1/D2 split in 4.2.
-2. **A semantic oracle for those 41.** Unity YAML is text, so an independent line-level diff of
-   the two sides (Git's) is mapped to pairs of (document anchor, top-level field). The check is:
-   - every changed pair is matched by a reported change, a `field_not_compared` code, or a
-     documented category that is not compared;
-   - every reported change maps to a changed pair (no phantom changes).
 
-   Five comparisons are also checked by hand. The local script reports counts only.
-3. Godot replay: all 90 tile values decode. Every report that showed base64 shows cell counts
-   instead. Rows are spot-checked against cells decoded independently in the script.
-4. No other comparison changes status in any of the three replays, except where the reason is
-   stated.
-5. The suites of the three handlers pass, plus the new focused tests.
+The replays are re-run into the local disposable stack only (owner-approved). There is no
+production regeneration in PR 1.
+
+1. **No whole-file failures.** All 41 previously failed Unity comparisons return a result. Each
+   one's status and v6 reasons are tabulated against the D1/D2 split in 4.2.
+2. **Value-level tests against independent expected data.** The expected data is written by hand,
+   or produced by a tool other than the decoder.
+   - **D1:** the exact decoded strings, checked against libyaml (PyYAML) on the same synthetic
+     inputs.
+   - **D2:** exact old and new point and path values for these cases:
+     - one point moved;
+     - a point added to, or removed from, a path;
+     - a path added or removed;
+     - paths reordered, with the positional output stated exactly;
+     - identical paths, which must give no change;
+     - both fallback causes, with their reason text.
+   - **Tiles:**
+     - synthetic arrays with hand-written expected cell lists, including added, removed, changed,
+       re-serialized-only and every failure cause;
+     - engine-saved fixtures whose generating script records the cells it placed, read back by
+       the engine. That record is the expected data, independent of the decoder.
+3. **A coverage check, which is not a correctness oracle,** on the 41 comparisons. Git's
+   line-level diff of the two sides is mapped to pairs of (document anchor, top-level field).
+   Every changed pair must be explained by one of these:
+   - a reported change in that field;
+   - a `field not compared` reason;
+   - a documented exception, counted by category:
+     - serialization-only differences that carry no semantic change (already reported as "No
+       semantic changes" with their causes);
+     - fields documented as not compared;
+     - changes reported under another field (such as re-keyed prefab overrides).
+
+   Every reported change must map to a changed pair, so there are no phantom changes.
+
+   **Not claimed:** a matched pair does not show that every change inside that field was reported,
+   or that the values are right. That evidence comes from step 2 and step 4.
+4. **Five comparisons checked by hand:** the reported old and new values against the two YAML
+   sides.
+5. **Godot replay.** All 90 tile values decode. For each value, the cell count and the set of
+   coordinates match a separate decoder in the local script. That shows the two decoders agree,
+   not that the decoder is correct; correctness evidence is step 2. Every report that showed
+   base64 shows cell changes instead.
+6. **No other changes of status** in any of the three replays, unless the reason is stated.
+7. **Tests:** the suites of the three handlers pass, plus the new focused tests. The scripts report
+   counts only.
 
 ### PR 2: Stored records, typed limitations, authors (processor version 6 → 7)
 
-- **Records and limitations:** sections 6 and 7 for all three handlers, with validation, sanitizing
-  and the projection rules in 7.2.
+- **Records and limitations:** sections 6 and 7 for all three handlers, with validation, sanitizing,
+  the producer's stored budget (7.1) and the projection rules (7.2).
+- **Reason codes:** set at every place a reason is emitted, including the v6 reasons from PR 1
+  ("Reason staging").
 - **Unreal sections:** built from the exact export path, Level → actor → component, which the
   handler already decodes. Blueprint graph events keep their graph identity.
 - **Authors and times:** section 9.
 - **Tests:**
-  - validation, accepting and rejecting each rule in 7.1;
-  - projection: budget prefix and the not-sent counts, `legacy`, `invalid` and `budget`, and pass 1
-    unchanged byte for byte against a v6 report;
-  - limitation codes for each partial reason of each handler;
+  - validation, accepting and rejecting each rule in 7.1, with limitations all or none;
+  - the producer: records left out by the stored budget or a failed check, with E1 published, the
+    job succeeding and E0 unchanged;
+  - projection:
+    - when nothing is limited, the existing fields equal a v6 projection of the same report;
+    - under saturation, the same precedence;
+    - the identity part's two new fields under a saturated budget;
+    - the `legacy`, `stored`, `invalid` and `unavailable` states;
+    - records sent only for rows that were sent, with `rowCut`;
+    - the accounting table in 7.2 (no duplicated or lost rows);
+  - a code for each partial reason of each handler;
   - metadata reading.
 - **Regeneration:** one coordinated regeneration of stored reports after PR 2 merges covers v6 and
   v7 (`lorehub-admin enqueue`). Owner-controlled.
@@ -483,8 +674,9 @@ Built from Primer components, following GitHub's file-diff layout (the owner's r
   default.
 - **Sidecars** are grouped under their asset and still listed and counted.
 - **Authors and times** per section 9.
-- **Legacy and invalid reports:** shown flat in the new layout, with "Older report: regenerate for
-  the sectioned view".
+- **Files without records** (`legacy`, `invalid`, `unavailable`, or rows after the records
+  prefix): shown flat in the new layout under "Other changes". A legacy file also says "Older
+  report: regenerate for the sectioned view".
 - **Tests:** pure tests for grouping, folding, template choice and signal derivation, run against
   the 7.3 rules. Component tests stay off under D030.
 - **Acceptance:** on the three replays, every engine-format file renders sectioned or explicitly
@@ -543,40 +735,50 @@ each is a separate PR with its own short design and the reuse-first gate:
    whole arrays. Inherited scenes (already deferred research).
 6. Further formats proposed only with replay or user evidence.
 
-## 11. Decisions for the owner
+## 11. Owner decisions on this design
 
-1. **The PR 2 contract:** stored `records` and `limitations` (section 7.1), processor version 7,
-   and one coordinated regeneration after PR 2 merges.
-2. **Authors (section 9):** show the recorded names, and suppress email-shaped values. Should
-   imported revisions also show their **Git commit id** as provenance? The recommendation is yes,
-   short form.
-3. **The editor-only list:** an entry needs a source citation; the initial candidates are in
-   section 6. Reading Unreal source needs the owner's Epic-linked access, or a citation the owner
-   supplies.
-4. **Engine-saved fixtures:** may Godot 4.4 and 4.6, Unity 2022.3 and Unreal 5.6 run locally to
-   save small synthetic fixtures? Only synthetic content would be committed.
-5. **Replay acceptance:** may the three replays re-run locally against the private sources for
-   each PR's acceptance? Only counts and synthetic reproductions would be published.
-6. **The order** of the PR 4 slices (4a, 4b, 4c proposed) and of the roadmap in section 10.
-7. **The disposable replay stack:** keep it until G1.5 acceptance ends (about 2.3 GiB of local
-   scratch storage)?
+These were approved by the owner on 2026-12-13, after the re-review at planning `6f8958b`:
+1. **The PR 2 contract:** stored `records` and typed `limitations` (section 7.1), with processor
+   version 7. This is subject to the contract corrections in revision 3.
+2. **Regeneration:** one coordinated report regeneration after PR 2 merges. During PR 1, only local
+   scratch validation on the disposable stack.
+3. **Authors:** the recorded author names are displayed under the privacy policy in section 9.
+   Showing the original Git commit id is **deferred**. If it is wanted later, it needs its own
+   narrowly validated field.
+4. **Editor-only properties:** the source-citation policy in section 6. No credentials are shared:
+   citations come from source references the owner provides, or from authorized local editor
+   evidence.
+5. **Fixtures:** small synthetic fixtures saved by Godot 4.4 and 4.6, Unity 2022.3 and Unreal 5.6,
+   run locally. Only synthetic content is committed.
+6. **Replays:** bounded local replays of the three previously authorized game-jam repositories.
+   Only aggregate results are published.
+7. **Order:** the PR 4 order (4a, 4b, 4c) and the roadmap in section 10.
+8. **The disposable local replay stack** is kept until G1.5 acceptance.
+
+No decision is open in this document. Each PR starts in its own implementation session, after the
+owner's go.
 
 ## 12. Limitations of this design
 
 - One repository per engine, with no editor comparison yet. Accuracy was spot-checked against Git,
   not audited.
-- The D1 numbers come from a scratch experiment. The PR 1 oracle (8, acceptance 2) is what will
-  measure correctness.
+- The D1 numbers come from a scratch experiment. PR 1's value-level tests and coverage check
+  (section 8, acceptance) are what will measure it.
+- The Git coverage check is not a correctness oracle. Value correctness rests on synthetic expected
+  data, engine-saved fixtures and five comparisons checked by hand.
 - The tile-map layout is pinned to engine source and to the replay's data shape. Engine-saved
-  fixtures are still to be made (decision 4).
+  fixtures are still to be made.
 - Editor-only entries have no citations yet, so none is applied until each has one.
 - Author names are claims written by whoever pushed. LoreHub cannot verify them.
-- Old reports (v5 and v6) keep the flat view until they are regenerated.
+- Reports before v7 keep the flat view and read as incomplete when partial, until they are
+  regenerated.
+- The larger identity part (7.2) can cut text slightly earlier under a saturated budget than
+  today.
 
 ## 13. Revision log
 
 - **Revision 1** (`5b723e6`): findings and four-PR plan.
-- **Revision 2** (this):
+- **Revision 2** (`8c86c14`):
   - F162: section 6, the outcome, completeness and confidence signals; typed limitation codes; old
     reports conservative; a narrow, cited editor-only list; the no-op claim removed.
   - F163: section 5 facts; section 7 exact records with ids and cut flags; fail-closed isolation;
@@ -587,3 +789,29 @@ each is a separate PR with its own short design and the reuse-first gate:
     a semantic oracle in acceptance.
   - F165: section 9 and the section 3 provenance.
   - Owner decisions: section 2, PR 4 promoted to planned work, section 10 roadmap.
+- **Revision 3** (this): the narrow F163/F164 corrections from planning `6f8958b`. Nothing else in
+  the design was expanded.
+  - **F163, projection (7.2):**
+    - `limitations` and the records state and count move into the identity part, which is never cut.
+    - The promise of byte-identical output is replaced by unchanged precedence and unchanged field
+      meanings.
+    - Records are sent only for rows that were sent, with `rowCut`.
+    - An accounting table keeps the four kinds of omission apart.
+  - **F163, stored records (7.1):**
+    - Rows are linked by position (`summaryIndex` removed), with `op` and `kind` validated against
+      the change.
+    - Identity uses scoped `id` chains with handler grammars.
+    - `exact` values carry equality; display text alone proves nothing.
+    - Bounds on field arrays, per record, per file and per report.
+    - `limitations` are all or none, and non-empty when the file is partial.
+    - Records are attached after graph views within a stored budget, never displacing the base
+      report, with no job failure.
+  - **F164, PR 1:**
+    - v6 reasons are fixed texts, and v7 codes are mapped from them in PR 2.
+    - The D2 fallback applies only to fully parsed, valid values at the field's own boundary, and
+      there is no recovery after malformed YAML or exhausted budgets.
+    - Value-level tests run against independent expected data for D1, D2 and tiles.
+    - The Git line diff is demoted to a coverage check, with its exceptions and what it does not
+      claim.
+    - Tile replay agreement is not treated as proof of correctness.
+  - Section 11 now records the owner's approvals.
