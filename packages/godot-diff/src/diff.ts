@@ -21,6 +21,7 @@
  */
 import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } from "./model.ts";
 import type { Prop, Value } from "./parse.ts";
+import { cellBox, decodeTiles, diffTiles, showBox, showCell, type TileDecode } from "./tiles.ts";
 import { cut, equal, hasReference, identityText, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
@@ -69,6 +70,12 @@ const MAX_ORDER_CELLS = 4_000_000;
 const MAX_CHANGE_TEXT = 1000;
 /** A dictionary key shown in a sub-resource label. */
 const MAX_KEY_TEXT = 40;
+/** The node class whose `tile_map_data` is decoded into cells (G1.5 PR 1; tiles.ts). */
+const TILE_LAYER = "TileMapLayer";
+const TILE_DATA = "tile_map_data";
+
+/** A property compared by its own rules: returns false to fall back to the generic comparison. */
+type Special = (key: string, before: Value | undefined, after: Value | undefined) => boolean;
 
 /** A label for display: node paths, names, resource labels, field names (F127). */
 function shown(s: string): string {
@@ -104,6 +111,8 @@ class Comparer {
   private unresolvedKeys = 0;
   private readonly warnings: string[] = [];
   private readonly partial: string[] = [];
+  /** `tile data not decoded: …` reasons, each once. */
+  private readonly tileReasons = new Set<string>();
   private readonly cov: Coverage;
 
   // Matching state.
@@ -561,7 +570,72 @@ class Comparer {
     }
     this.groups(a, b, target, label);
     this.attrs(a.attrs, b.attrs, "node", target);
-    this.props(a.props, b.props, "node", target);
+    // Only a node both versions declare as a TileMapLayer: an instanced or overridden node has no
+    // declared class here, so its tile_map_data stays a whole value.
+    const tiles: Special | undefined = a.type === TILE_LAYER && b.type === TILE_LAYER
+      ? (key, before, after) => key === TILE_DATA && this.tiles(target, label, before, after)
+      : undefined;
+    this.props(a.props, b.props, "node", target, tiles);
+  }
+
+  // ---- Tile map layers (tiles.ts) ---------------------------------------------------------
+
+  /**
+   * A TileMapLayer's `tile_map_data` that differs: cells compared by coordinate. One summary
+   * line with the counts and the box of changed cells, then up to MAX_TILE_ROWS cell lines by y
+   * then x. A side that does not decode makes the file partial with `tile data not decoded:
+   * <node path> (<cause>)` and one byte-length line: no cell is invented. A property one side
+   * does not store is not taken to be empty: only the stored side's cell count is shown.
+   */
+  private tiles(target: string, label: string, before: Value | undefined, after: Value | undefined): boolean {
+    const da = before && decodeTiles(before), db = after && decodeTiles(after);
+    const fail = (d: TileDecode | undefined) => (d && !d.ok ? d : undefined);
+    const fa = fail(da), fb = fail(db);
+    if (fa || fb) {
+      for (const f of [fa, fb]) {
+        if (!f) continue;
+        const reason = `tile data not decoded: ${label} (${f.cause})`;
+        if (!this.tileReasons.has(reason)) {
+          this.tileReasons.add(reason);
+          this.leaveOut(reason);
+        }
+      }
+      const size = (d: TileDecode | undefined) => (d === undefined ? undefined : d.ok ? `${d.cells.length} bytes` : d.length !== undefined ? `${d.length} bytes` : "a value that is not a byte array");
+      const b = size(da) ?? NOT_STORED, c = size(db) ?? NOT_STORED;
+      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: b, after: c, text: `${target}: ${TILE_DATA} ${b} → ${c} (not decoded)` });
+      return true;
+    }
+    const cells = (n: number) => `${n} cell${n === 1 ? "" : "s"}`;
+    if (!da?.ok || !db?.ok) {
+      // One side not stored (the other decoded).
+      const d = (da ?? db) as Extract<TileDecode, { ok: true }>;
+      const box = cellBox(d.cells);
+      const shownCells = `${cells(d.cells.count)}${box ? ` in ${showBox(box)}` : ""}`;
+      const b = da ? shownCells : NOT_STORED, c = db ? shownCells : NOT_STORED;
+      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: b, after: c, text: `${target}: ${TILE_DATA} ${b} → ${c}` });
+      return true;
+    }
+    const diff = diffTiles(da.cells, db.cells);
+    const total = diff.added + diff.removed + diff.changed;
+    const counts = `${cells(da.cells.count)} → ${cells(db.cells.count)}`;
+    if (!total) {
+      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: cells(da.cells.count), after: cells(db.cells.count), text: `${target}: ${TILE_DATA} re-serialized, no cell changes (${cells(db.cells.count)})` });
+      return true;
+    }
+    const parts = [diff.added && `${diff.added} added`, diff.removed && `${diff.removed} removed`, diff.changed && `${diff.changed} changed`].filter(Boolean).join(", ");
+    const listed = total > diff.rows.length ? `; ${diff.rows.length} of ${total} listed` : "";
+    this.add({
+      op: "changed", kind: "node", target, field: TILE_DATA, before: cells(da.cells.count), after: cells(db.cells.count),
+      text: `${target}: ${TILE_DATA} cells ${parts} (${counts}; changed area ${showBox(diff.box!)}${listed})`,
+    });
+    for (const r of diff.rows) {
+      const at = r.op === "removed" ? r.before : r.after;
+      const field = `${TILE_DATA} (${at.x}, ${at.y})`;
+      if (r.op === "added") this.add({ op: "added", kind: "node", target, field, after: showCell(r.after), text: `${target}: cell (${at.x}, ${at.y}) added: ${showCell(r.after)}` });
+      else if (r.op === "removed") this.add({ op: "removed", kind: "node", target, field, before: showCell(r.before), text: `${target}: cell (${at.x}, ${at.y}) removed (was ${showCell(r.before)})` });
+      else this.add({ op: "changed", kind: "node", target, field, before: showCell(r.before), after: showCell(r.after), text: `${target}: cell (${at.x}, ${at.y}) ${showCell(r.before)} → ${showCell(r.after)}` });
+    }
+    return true;
   }
 
   private groups(a: SceneNode, b: SceneNode, target: string, label: string): void {
@@ -572,25 +646,27 @@ class Comparer {
     for (const g of ga) if (!gb.includes(g)) this.add({ op: "removed", kind: "group", target: label, field: "groups", before: show(g), text: `${target}: removed from group ${show(g)}` });
   }
 
-  private attrs(a: Map<string, Value>, b: Map<string, Value>, kind: ChangeKind, target: string): void {
+  private attrs(a: Map<string, Value>, b: Map<string, Value>, kind: ChangeKind, target: string, special?: Special): void {
     for (const [k, v] of b) {
       const w = a.get(k);
       if (w && equal(w, v, this.resolver)) continue;
+      if (special?.(k, w, v)) continue;
       if (this.full) this.omitted++; // counted without rendering
       else this.field(kind, target, k, w && render(w, this.sides[0]), render(v, this.sides[1]));
     }
     for (const [k, w] of a) {
       if (b.has(k)) continue;
+      if (special?.(k, w, undefined)) continue;
       if (this.full) this.omitted++;
       else this.field(kind, target, k, render(w, this.sides[0]), undefined);
     }
   }
 
   /** Properties by name. A property Godot did not store has its default value, which this file does not say. */
-  private props(a: Prop[], b: Prop[], kind: ChangeKind, target: string): void {
+  private props(a: Prop[], b: Prop[], kind: ChangeKind, target: string, special?: Special): void {
     const ma = new Map(a.map(p => [p.key, p.value]));
     const mb = new Map(b.map(p => [p.key, p.value]));
-    this.attrs(ma, mb, kind, target);
+    this.attrs(ma, mb, kind, target, special);
   }
 
   // ---- Sub-resources ----------------------------------------------------------------------

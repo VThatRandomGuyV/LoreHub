@@ -13,12 +13,13 @@
  * ones are counted, and the result is partial (F124).
  */
 import {
-  MAX_CHANGE_TEXT, MAX_CHANGES, MAX_EXAMPLE_TEXT, MAX_EXAMPLES, MAX_FIELD_TEXT, MAX_KEY_TEXT, MAX_NAMED_MEMBERS, MAX_ORDER_CELLS, MAX_ORDER_MEMBERS, MAX_VALUE_TEXT,
+  MAX_CHANGE_TEXT, MAX_CHANGES, MAX_EXAMPLE_TEXT, MAX_EXAMPLES, MAX_FIELD_REASONS, MAX_FIELD_TEXT, MAX_KEY_TEXT, MAX_NAMED_MEMBERS, MAX_NESTED_ELEMENTS,
+  MAX_NESTED_ROWS, MAX_ORDER_CELLS, MAX_ORDER_MEMBERS, MAX_VALUE_TEXT,
 } from "./limits.ts";
 import {
   GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
 } from "./model.ts";
-import type { Doc, Mapping, Node, Ref, Scalar } from "./read.ts";
+import type { Doc, Mapping, Node, Ref, Scalar, Sequence } from "./read.ts";
 import {
   compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showScalar, tupleKey,
 } from "./values.ts";
@@ -148,6 +149,11 @@ class Comparer {
   private readonly notes: string[] = [];
   private unnamedOrders = 0;
   private zeroHits = 0;
+  /** The type line of the object being compared (for `field not compared` reasons). */
+  private cls = "";
+  /** `field not compared: …` reasons (D2 fallback), each text once, in the order found. */
+  private readonly notCompared = new Set<string>();
+  private notComparedMore = 0;
   private orderMembers = 0;
   private readonly cov: Coverage;
 
@@ -328,7 +334,8 @@ class Comparer {
   }
 
   private result(): Comparison {
-    const partialReasons = [...this.problems];
+    const partialReasons = [...this.problems, ...this.notCompared];
+    if (this.notComparedMore) partialReasons.push(`field not compared: ${plural(this.notComparedMore, "more field", "more fields")} (not listed)`);
     for (const cause of PARTIAL_ORDER) {
       const t = this.partial.get(cause);
       if (t) partialReasons.push(PARTIAL_TEXT[cause](t.n, t.examples.length ? ` (for example ${t.examples.join("; ")})` : ""));
@@ -375,6 +382,7 @@ class Comparer {
       return;
     }
     this.cov.documents.matched++;
+    this.cls = b.type;
     const target = new Lazy(() => this.B.label(b));
     if (a.stripped !== b.stripped) {
       this.add({ op: "changed", kind: "placeholder", target, text: `${target}: ${b.stripped ? "became a placeholder" : "no longer a placeholder"}` });
@@ -431,7 +439,10 @@ class Comparer {
     for (const [k, va] of ea) if (!eb.has(k)) visit(k, va, undefined);
   }
 
-  /** One property: block mappings by key, anything else whole (9.4.3: arrays and blobs are not diffed by element). */
+  /**
+   * One property: block mappings by key, nested sequences by position (D2), anything else whole
+   * (9.4.3: arrays and blobs are not diffed by element).
+   */
   private value(target: Target, path: string, va: Node | undefined, vb: Node | undefined): void {
     if (va !== undefined && vb !== undefined) {
       if (va.k === "m" && vb.k === "m" && !va.flow && !vb.flow) {
@@ -439,8 +450,73 @@ class Comparer {
         return;
       }
       if (equal(va, vb)) return;
+      if (isNested(va) || isNested(vb)) {
+        this.nested(target, path, va, vb);
+        return;
+      }
     }
     this.nodeField(target, path, va, vb);
+  }
+
+  // ---- Nested sequences (G1.5 D2) -------------------------------------------------------------
+
+  /**
+   * A property whose value is a sequence of sequences on at least one side, both sides present
+   * and different. Each level is an ordered list compared by position (no matching by content):
+   * a count line where a level's length differs, then one line per changed, added or removed
+   * element, depth first in index order. At most MAX_NESTED_ROWS lines are listed; the rest are
+   * counted in one more line. Both values were read completely and validly (the reader fails
+   * the file otherwise), so the fallback below is bounded by the field's own node.
+   *
+   * Fallback (approved design, section 8): when the two sides nest differently at some position
+   * (a sequence against anything else), or either side holds more than MAX_NESTED_ELEMENTS
+   * leaf elements, the field is withheld on both sides (never taken as absent, removed or
+   * empty) and the file is partial with `field not compared: <class>.<field path> (<cause>)`.
+   */
+  private nested(target: Target, path: string, va: Node, vb: Node): void {
+    const cause = nestingDiffers(va, vb) ? "nesting differs"
+      : leafCount(va) > MAX_NESTED_ELEMENTS || leafCount(vb) > MAX_NESTED_ELEMENTS ? `over ${MAX_NESTED_ELEMENTS} elements` : undefined;
+    if (cause !== undefined) {
+      const reason = `field not compared: ${this.cls}.${path} (${cause})`;
+      if (this.notCompared.has(reason)) return;
+      if (this.notCompared.size < MAX_FIELD_REASONS) this.notCompared.add(reason);
+      else this.notComparedMore++;
+      return;
+    }
+    let listed = 0, more = 0;
+    const line = (c: Line) => {
+      if (listed < MAX_NESTED_ROWS) {
+        listed++;
+        this.add(c);
+      } else more++;
+    };
+    const show = (v: Node, m: SideModel) => (v.k === "q" ? `${plural(v.items.length, "entry", "entries")} ${render(v, m)}` : render(v, m));
+    // Depth first, index order; both sides are sequences here (nestingDiffers is false).
+    const walk = (a: Sequence, b: Sequence, at: string) => {
+      if (a.items.length !== b.items.length) {
+        const before = plural(a.items.length, "entry", "entries"), after = plural(b.items.length, "entry", "entries");
+        line({ op: "changed", kind: "list", target, field: at, before, after, text: `${target}: ${at} ${before} → ${after}` });
+      }
+      const n = Math.max(a.items.length, b.items.length);
+      for (let i = 0; i < n; i++) {
+        const x = a.items[i], y = b.items[i], field = `${at}[${i}]`;
+        if (x !== undefined && y !== undefined) {
+          if (x.k === "q" && y.k === "q") walk(x, y, field);
+          else if (!equal(x, y)) {
+            const before = render(x, this.A), after = render(y, this.B);
+            line({ op: "changed", kind: "property", target, field, before, after, text: `${target}: ${field} ${before} → ${after}` });
+          }
+        } else if (y !== undefined) {
+          const after = show(y, this.B);
+          line({ op: "added", kind: "property", target, field, after, text: `${target}: ${field} added ${after}` });
+        } else {
+          const before = show(x, this.A);
+          line({ op: "removed", kind: "property", target, field, before, text: `${target}: ${field} removed (was ${before})` });
+        }
+      }
+    };
+    walk(va as Sequence, vb as Sequence, path);
+    if (more) this.add({ op: "changed", kind: "list", target, field: path, text: `${target}: ${path}: ${plural(more, "more element change", "more element changes")} not listed (${MAX_NESTED_ROWS} listed)` });
   }
 
   /** Transform m_LocalRotation: a plain -0 equals 0 in its x, y, z and w (9.4.2), counted. */
@@ -670,6 +746,38 @@ function members(v: Node, entry: (item: Node) => Ref | undefined): Ref[] | undef
 }
 
 const refEntry = (item: Node): Ref | undefined => (item.k === "r" ? item : undefined);
+
+/** A sequence with a sequence among its items (D2). */
+const isNested = (v: Node): boolean => v.k === "q" && v.items.some(i => i.k === "q");
+
+/**
+ * Whether two values nest differently: at some position present on both sides, one is a
+ * sequence and the other is not. Positions present on one side only are additions or removals.
+ * Iterative; the values were read within the reader's depth and node limits.
+ */
+function nestingDiffers(a: Node, b: Node): boolean {
+  const stack: [Node, Node][] = [[a, b]];
+  while (stack.length) {
+    const [x, y] = stack.pop()!;
+    if ((x.k === "q") !== (y.k === "q")) return true;
+    if (x.k !== "q" || y.k !== "q") continue;
+    const n = Math.min(x.items.length, y.items.length);
+    for (let i = 0; i < n; i++) stack.push([x.items[i], y.items[i]]);
+  }
+  return false;
+}
+
+/** Elements of a nested sequence that are not sequences themselves, at every level. */
+function leafCount(v: Node): number {
+  let n = 0;
+  const stack: Node[] = [v];
+  while (stack.length) {
+    const x = stack.pop()!;
+    if (x.k !== "q") n++;
+    else for (const i of x.items) stack.push(i);
+  }
+  return n;
+}
 
 /** `- component: {fileID: …}` */
 function componentEntry(item: Node): Ref | undefined {

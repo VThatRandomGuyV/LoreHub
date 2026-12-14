@@ -1,0 +1,9 @@
+[gd_scene format=4 uid="uid://b6mxy2wyda7if"]
+
+[node name="Level" type="Node2D" unique_id=767262723]
+
+[node name="Ground" type="TileMapLayer" parent="." unique_id=333936374]
+tile_map_data = PackedByteArray("AAAAAAAAAAACAAIAAAD//wIAAgAAAAAAAQAAgP9/AAADAAQAAAD/fwCAAgAAAAUAAQAEAP3/QJwHAAAAAAACAAAAAAADAAEAAAD7//v/AwABAAAAAAA=")
+
+[node name="Deco" type="TileMapLayer" parent="." unique_id=727152925]
+tile_map_data = PackedByteArray("AAACAAIA//////////8=")

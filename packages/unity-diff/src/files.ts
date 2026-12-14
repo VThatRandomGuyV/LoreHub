@@ -136,7 +136,11 @@ export function formatText(r: UnityDiffResult): string[] {
   if (r.status === "error") return [`Error: ${r.reason ?? "could not compare"}`];
   if (r.status === "unsupported") return [`Unsupported (${r.reason ?? "unknown"}): ${r.identical ? "files are identical" : "files differ, no readable diff"}`];
   const lines = r.changes.map(c => c.text);
-  if (!lines.length) lines.push(r.identical ? "No changes" : "No semantic changes (the bytes differ only in what LoreHub does not compare, such as key order, quoting or the sign of zero in Transform rotations)");
+  if (!lines.length) {
+    // A partial file did not compare everything: never claim the difference is only formatting.
+    lines.push(r.identical ? "No changes" : r.status === "partial" ? "No semantic changes in what was compared (the comparison is partial)"
+      : "No semantic changes (the bytes differ only in what LoreHub does not compare, such as key order, quoting or the sign of zero in Transform rotations)");
+  }
   if (r.status === "partial") lines.push(`Partial comparison: ${(r.partialReasons ?? []).join("; ")} (see warnings)`);
   return lines;
 }

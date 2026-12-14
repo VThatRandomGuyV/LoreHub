@@ -21,6 +21,12 @@ export interface Limits {
   maxNodesTotal: number;
   /** Collection nesting, block and flow alike. */
   maxDepth: number;
+  /**
+   * Block sequences directly inside block sequences (`- - …`), counting the outer one: Unity's
+   * PolygonCollider2D `m_Paths` is 2 (G1.5 D2). Deeper is an error, as every other hard limit.
+   * Flow sequences (`[[…]]`) are bounded by `maxDepth`, as before.
+   */
+  maxSequenceDepth: number;
   /** Characters per source line. */
   maxLineLength: number;
   /** Characters per decoded scalar, checked before each piece is appended. */
@@ -39,6 +45,7 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   maxNodes: 2_097_152,
   maxNodesTotal: 2_097_152 * 2,
   maxDepth: 64,
+  maxSequenceDepth: 8,
   maxLineLength: 16 * 1024 * 1024,
   maxScalarLength: 16 * 1024 * 1024,
   maxKeyLength: 1024,
@@ -76,3 +83,16 @@ export const MAX_CHANGE_TEXT = 1000;
 export const MAX_NAMED_MEMBERS = 10;
 /** Example labels kept per partial reason or warning. */
 export const MAX_EXAMPLES = 3;
+
+// ---- Nested sequences (G1.5 D2) --------------------------------------------------------------
+
+/**
+ * Leaf elements (values that are not sequences) of one side's nested-sequence value compared
+ * position by position. Above it, the field is not compared on either side and the file is
+ * partial (`field not compared: …`).
+ */
+export const MAX_NESTED_ELEMENTS = 10_000;
+/** Rows listed for one nested-sequence field; the rest are counted in its summary line. */
+export const MAX_NESTED_ROWS = 50;
+/** Distinct `field not compared` reasons listed per file; the rest are counted in one more. */
+export const MAX_FIELD_REASONS = 10;

@@ -1,6 +1,6 @@
 // unity-diff through the report pipeline: the registered handler builds a commit report from
 // editor-saved fixtures (Unity 6000.3.19f1), the report is stored as the generator stores it, and
-// the API projects it. Also the processor version 5 rule for older reports (docs/operations.md).
+// the API projects it. Also the processor version 6 rule for older reports (docs/operations.md).
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -148,14 +148,14 @@ describe("unity-diff in commit reports", () => {
   });
 });
 
-describe("processor version 5: older reports", () => {
-  test("versions 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
-    assert.equal(PROCESSOR_VERSION, "5");
-    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["4", "3", "2"]);
+describe("processor version 6: older reports", () => {
+  test("versions 5, 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
+    assert.equal(PROCESSOR_VERSION, "6");
+    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["5", "4", "3", "2"]);
     const sorted = (files: ReturnType<typeof outcome>[]) => files.sort((a, b) => (a.path < b.path ? -1 : 1)); // stored reports list files in path order
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
 
-    for (const version of ["4", "3", "2"]) {
+    for (const version of ["5", "4", "3", "2"]) {
       const { lookup, publish } = setup(t);
       const key = { ...KEY, processorVersion: version };
       await publish(envelope(unreal, { key }), key);
@@ -164,7 +164,7 @@ describe("processor version 5: older reports", () => {
       await publish(envelope(sorted([...unreal, outcome("Assets/Main.unity", "no_handler")]), { key, generation: "2".repeat(32) }), key);
       assert.deepEqual(await lookup(), { state: "missing", repositoryId: ID, revision: REV, otherProcessorVersions: [version] }, `version ${version}: a Unity file it did not compare`);
 
-      // A Unity file that no version compared (added) leaves the report what version 5 says.
+      // A Unity file that no version compared (added) leaves the report what version 6 says.
       await publish(envelope(sorted([...unreal, outcome("Assets/Red.mat", "added"), outcome("Assets/Main.unity.meta", "no_handler")]), { key, generation: "3".repeat(32) }), key);
       assert.equal(available(await lookup()).files.length, 4, `version ${version}: added Unity files and .meta files`);
     }
@@ -177,5 +177,19 @@ describe("processor version 5: older reports", () => {
       assert.equal(servableAsCurrent({ files: [godotFile, { path, processing: { code: "no_handler" } }] }), false, path);
     }
     assert.equal(servableAsCurrent({ files: [{ path: "a.prefab.meta", processing: { code: "no_handler" } }] }), true);
+  });
+
+  test("a version-5 report is not served where version 6 compares differently (G1.5 PR 1), from stored fields only", () => {
+    const out = (status: string, changes: object[]) => ({ status, summary: [], warnings: [], result: { identical: false, changes } });
+    const unityError = { path: "a.unity", processing: { code: "handler_error", handler: "unity-diff" } };
+    const unityPartialNone = { path: "a.prefab", processing: { handler: "unity-diff", output: out("partial", []) } };
+    const unityPartial = { path: "a.prefab", processing: { handler: "unity-diff", output: out("partial", [{ text: "x" }]) } };
+    const unityOk = { path: "a.unity", processing: { handler: "unity-diff", output: out("ok", []) } };
+    const tiles = { path: "l.tscn", processing: { handler: "godot-diff", output: out("ok", [{ field: "position", text: "x" }, { field: "tile_map_data", text: "y" }]) } };
+    const godotOk = { path: "l.tscn", processing: { handler: "godot-diff", output: out("ok", [{ field: "position", text: "x" }]) } };
+    const godotOmitted = { path: "l.tscn", processing: { handler: "godot-diff", output: { ...out("partial", [{ field: "position", text: "x" }]), result: { identical: false, changes: [{ field: "position", text: "x" }], omittedChanges: 3 } } } };
+    const uasset = { path: "a.uasset", processing: { code: "handler_error", handler: "uasset-diff" } };
+    for (const f of [unityError, unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }), false, f.path);
+    for (const f of [unityPartial, unityOk, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }), true, f.path);
   });
 });

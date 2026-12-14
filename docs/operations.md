@@ -158,6 +158,18 @@ Nothing regenerates them automatically.
   you choose (`lorehub-admin enqueue` / `replace`); discovery checkpoints are not reset, and
   nothing is regenerated or deleted automatically. The job and runner steps below apply: stop
   every version-4 runner and drain or cancel version-4 jobs first.
+- **Version 6 (parser correctness, G1.5 PR 1).** Version 6 fixes parsers
+  ([unity-diff.md](unity-diff.md), [godot-diff.md](godot-diff.md#tile-maps-tilemaplayertile_map_data)):
+  `unity-diff` reads quoted values whose closing quote is at column 0 and nested sequences,
+  which failed whole files before; a partial Unity file with no listed change is worded
+  differently; `godot-diff` decodes a `TileMapLayer`'s `tile_map_data` into cells. Nothing else
+  changes, Unreal included. Versions 5, 4, 3 and 2 stay compatible, except a report with a file
+  that version 6 would show differently, read from stored fields only: a `unity-diff`
+  `handler_error`, a `unity-diff` partial result with no change, or a `godot-diff` result with a
+  `tile_map_data` change or with changes it did not keep (`omittedChanges`); the version 4 and 5
+  `no_handler` rules still apply. Such reports are not served and the page shows that a report
+  of another version exists. Regenerate only the revisions you choose; the job and runner steps
+  below apply: stop every version-5 runner and drain or cancel version-5 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

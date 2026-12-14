@@ -180,6 +180,55 @@ instance roots and overrides, the order is not reconstructed: the `index` attrib
 compared as written. The order of connections and of resource sections is not reported.
 `groups` is a set. Arrays and constructor arguments are ordered; dictionaries are keyed.
 
+## Tile maps (`TileMapLayer.tile_map_data`)
+
+From processor version 6 (G1.5 PR 1), the `tile_map_data` property of a node declared
+`type="TileMapLayer"` on both sides is decoded into cells and compared cell by cell, instead of
+as one base64 value. On any other node the property is compared whole, as before.
+
+**Format**, from the engine source, identical at three tags (`scene/2d/tile_map_layer.cpp`
+`set_tile_map_data_from_array` / `get_tile_map_data_as_array`; the serializer bodies match at
+4.3-stable `77dcf97`, 4.4-stable `4c311cb` lines 2800/2844 and 4.6-stable `89cea14` lines
+3215/3259; `core/variant/variant_parser.cpp` `_parse_byte_array` for the text forms):
+
+- the value is `PackedByteArray("<base64>")` (format 4 files), the older list of numbers
+  `PackedByteArray(0, 0, …)`, or `PackedByteArray()`;
+- an empty array is an empty layer; otherwise a little-endian 2-byte format (only 0 exists)
+  followed by 12-byte cells: x, y, source id, atlas x, atlas y, alternative, each 2 bytes;
+- all six fields are read as signed 16-bit values. The engine writes them with `encode_uint16`
+  but holds them in `TileMapCell`'s `int16_t` fields (`scene/resources/2d/tile_set.h`), so a
+  source id of 40000 reads back as −25536. The editor fixtures confirm this;
+- a cell with source −1 (`TileSet::INVALID_SOURCE`) is an erased cell: Godot 4.6.3 writes one
+  when a cell is erased, and `get_used_cells` does not list it. It is not counted as a cell;
+- cells are written in hash-map order, so order is not compared; cells are keyed by (x, y).
+
+**Output:**
+
+```
+node Ground: tile_map_data cells 2 added, 1 removed, 2 changed (6 cells → 7 cells; changed area (-5, -5)–(2, 2))
+node Ground: cell (-5, -5) added: source 3, atlas (1, 0), alternative 0
+node Ground: cell (0, 0) source 0, atlas (1, 1), alternative 0 → source 0, atlas (2, 2), alternative 0
+node Ground: cell (1, 0) removed (was source 0, atlas (2, 1), alternative 0)
+node Ground: tile_map_data re-serialized, no cell changes (7 cells)
+node Deco: tile_map_data 1 cell in (2, 2)–(2, 2) → (not stored)
+```
+
+One summary line per layer, then at most 50 cell rows sorted by y then x; the summary says
+"50 of N listed" when there are more (the comparison is still complete, so the result is not
+partial for that). Bytes that differ with equal cells read "re-serialized, no cell changes". A
+side that does not store the property is shown as "(not stored)" with that side's cell count and
+area; it is not taken to be an empty layer, because Godot also omits the property after the last
+cell is erased.
+
+**Failures.** A value that cannot be decoded is not compared cell by cell and no cells are
+invented: the line shows the byte sizes, `node Ground: tile_map_data 26 bytes → 26 bytes (not
+decoded)`, and the file is `partial` with the fixed reason `tile data not decoded: <node path>
+(<cause>)`, also in `warnings`. The causes are `format <n>` (format 1 or above, which Godot
+refuses), `bad length <n>` (not 0, and not 2 plus a multiple of 12), `duplicate cell` (the
+engine would keep the last; LoreHub refuses), `over 1048576 cells` (`MAX_TILE_CELLS`, checked
+from the base64 length before decoding) and `not a byte array` (another type, invalid or
+non-canonical base64, or a number outside 0–255). Each reason is given once per file.
+
 ## Result shape
 
 `GodotDiffResult` (`src/files.ts`) follows the shared engine-handler contract
@@ -219,9 +268,24 @@ Not verified:
   with them.
 - Inherited scenes (a root with `instance=`), `instance_placeholder`, and editor actions
   other than the scripted ones, such as cut and paste, Duplicate, or Make Local.
-- Format 4 files (base64 `PackedByteArray`).
+- Format 4 files (base64 `PackedByteArray`) other than the tile-map fixtures below.
 - Large real projects. Scenes with a very large number of children per parent: order
   comparison stops above 4 million sibling pairs, and the result is then partial.
+
+### Tile-map fixtures (G1.5 PR 1)
+
+Made with the official 4.4-stable and 4.6.3-stable builds by the generator's `tiles` plan: a
+`TileMapLayer` with cells at both int16 extremes, negative coordinates and a source id above
+32767, then paint, clear and fill edits. After each save the plugin reloads the scene from disk
+and records the engine's own `get_used_cells` with each cell's source, atlas coordinates and
+alternative (`<step>-level.cells.json`). The tests check that the decoder gives exactly these
+cells, and compare each pair's output with hand-written expected lines.
+
+| Observed | 4.4-stable | 4.6.3-stable |
+|---|---|---|
+| Erasing the last cell of a layer | property no longer saved | an all −1 record is saved, the property is dropped at a later save |
+| Erasing a cell in one layer | other layers unchanged | another layer's bytes re-serialized in a different order |
+| Source id 40000 | read back as −25536 | read back as −25536 |
 
 ## Limitations
 
@@ -229,7 +293,12 @@ Not verified:
   base and script defaults are not computed; only this file's own entries are compared.
 - A renamed or moved instance root (and its overrides) reads as removed plus added.
 - A changed value is reported whole. Arrays and dictionaries are not diffed element by
-  element, and long values are cut at 200 characters.
+  element, and long values are cut at 200 characters. `tile_map_data` on a `TileMapLayer` is the
+  exception (see "Tile maps").
+- Tile data is decoded only on nodes declared `TileMapLayer` in this file on both sides. An
+  override on a node inside an instanced scene, a node whose type changed, a `TileMap` (the
+  pre-4.3 node) and `TileSet` resources keep the whole-value comparison. Tile set sources are
+  not resolved: a cell shows source and atlas numbers, not the tile's name or texture.
 - A dictionary key that refers to an unresolvable resource makes its whole dictionary read
   as changed (and the result partial), even if nothing else in it changed.
 - A sub-resource referenced only from a connection, or from a left-out entry, can only be

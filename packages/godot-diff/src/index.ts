@@ -7,3 +7,5 @@ export type { GodotDocument, SceneNode, NodeKind, ExtResource, SubResource, Conn
 export { parseDocument, ParseError, MAX_DEPTH } from "./parse.ts";
 export type { Value, Prop, Section } from "./parse.ts";
 export { godotHandler } from "./handler.ts";
+export { decodeTiles, diffTiles, MAX_TILE_CELLS, MAX_TILE_ROWS } from "./tiles.ts";
+export type { Cell, CellChange, TileCells, TileDecode, TileDiff } from "./tiles.ts";

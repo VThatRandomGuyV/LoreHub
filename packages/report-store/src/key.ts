@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "5";
+export const PROCESSOR_VERSION = "6";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -33,8 +33,14 @@ export const PROCESSOR_VERSION = "5";
  * - Version 5 registers unity-diff (docs/unity-diff.md; Y-D10). It changes exactly one
  *   outcome: a changed `.unity` / `.prefab` / `.asset` / `.mat` file, `no_handler` before, is
  *   now compared. Everything else, Unreal and Godot included, is unchanged.
+ * - Version 6 (G1.5 PR 1, docs/design/replay-findings-bulk-plan.md, section 8) fixes parsers.
+ *   unity-diff reads a closing quote at column 0 and nested sequences, which failed the whole
+ *   file before (`handler_error`), and a partial file with no listed change no longer says the
+ *   bytes differ only in formatting. godot-diff decodes a TileMapLayer's `tile_map_data` into
+ *   cells. Everything else, Unreal included, is unchanged; `servableAsCurrent` leaves out the
+ *   reports with a file those changes concern.
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -45,15 +51,43 @@ export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["4", "3", "2"];
  */
 export const HANDLED_SINCE_COMPATIBLE = /\.(tscn|tres|unity|prefab|asset|mat)$/i;
 
-/**
- * Whether a report of a compatible older version says what PROCESSOR_VERSION would: it has no
- * file that it left `no_handler` and that a newer handler now takes. Otherwise the report is
- * not served in place of the current version's, and the page shows that a report of another
- * version exists (regeneration needed, ES-6); nothing is regenerated automatically.
- */
-export function servableAsCurrent(report: { files: { path: string; processing: { code?: string } }[] }): boolean {
-  return !report.files.some(f => f.processing.code === "no_handler" && HANDLED_SINCE_COMPATIBLE.test(f.path));
+/** A stored file, as far as `servableAsCurrent` reads it. */
+export interface CompatibleFile {
+  path: string;
+  processing: { code?: string; handler?: string; output?: unknown };
 }
+
+/**
+ * Whether a report of a compatible older version says what PROCESSOR_VERSION would. It does not
+ * when it has a file that:
+ * - it left `no_handler`, and a newer handler now takes (versions 4 and 5);
+ * - unity-diff failed (`handler_error`): version 6 reads quoted values closed at column 0 and
+ *   nested sequences, which failed whole files before;
+ * - unity-diff compared as partial with no change: version 6 words that line differently;
+ * - godot-diff reported a change to `tile_map_data`, or did not keep every change it found
+ *   (`omittedChanges`), so one may be among those not kept: version 6 decodes it into cells.
+ * These are read from stored fields (handler, code, status, change fields), never from text.
+ * Otherwise the report is not served in place of the current version's, and the page shows
+ * that a report of another version exists (regeneration needed, ES-6); nothing is regenerated
+ * automatically.
+ */
+export function servableAsCurrent(report: { files: CompatibleFile[] }): boolean {
+  return !report.files.some(f => {
+    const p = f.processing;
+    if (p.code === "no_handler") return HANDLED_SINCE_COMPATIBLE.test(f.path);
+    const output = isRecord(p.output) ? p.output : undefined;
+    const result = output && isRecord(output.result) ? output.result : undefined;
+    const changes = result && Array.isArray(result.changes) ? (result.changes as unknown[]) : undefined;
+    if (p.handler === "unity-diff") return p.code === "handler_error" || (output?.status === "partial" && changes?.length === 0);
+    if (p.handler === "godot-diff") {
+      if (typeof result?.omittedChanges === "number" && result.omittedChanges > 0) return true;
+      return changes?.some(c => isRecord(c) && c.field === "tile_map_data") ?? false;
+    }
+    return false;
+  });
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export const STORED_REPORT_SCHEMA = "lorehub.stored-report/v1";
 
