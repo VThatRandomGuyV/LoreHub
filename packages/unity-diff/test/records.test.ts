@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { ChangeRecord, HandlerOutput } from "@lorehub/core";
 import { diffBytes, unityHandler } from "../src/index.ts";
+import type { Ref } from "../src/read.ts";
 import { PARTIAL_CAUSES, PARTIAL_CODE } from "../src/diff.ts";
 
 const fx = (step: string, file: string) => readFileSync(fileURLToPath(new URL(`./fixtures/unity-6000.3.19f1/${step}/${file}`, import.meta.url)));
@@ -154,4 +155,57 @@ test("F171: an added or removed override keeps its objectReference in its record
   assert.equal(long.records[0]!.after!.cut, true);
   assert.equal(long.records[0]!.after!.exact, undefined);
   assert.ok(long.records[0]!.after!.text.length <= 200);
+});
+
+test("F171: a large reference-valued override needing escapes is cut from bounded rendering, never escaped whole", async () => {
+  const G = "0123456789abcdef0123456789abcdef", M = "fedcba9876543210fedcba9876543210";
+  const ref = `{fileID: 2100000, guid: ${M}, type: 2}`;
+  const N = 1_000_000;
+  // A double-quoted value: a leading tab, then a million control characters (each \u0001 in JSON).
+  const big = `    - target: {fileID: 7, guid: ${G}, type: 3}\n      propertyPath: m_Text\n      value: "\\t${"\\x01".repeat(N)}"\n      objectReference: ${ref}\n`;
+  const name = `    - target: {fileID: 7, guid: ${G}, type: 3}\n      propertyPath: m_Name\n      value: Crate\n      objectReference: {fileID: 0}\n`;
+  const inst = (...mods: string[]) => text(`%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1001 &5\nPrefabInstance:\n  m_ObjectHideFlags: 0\n  m_Modification:\n    serializedVersion: 3\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n${mods.join("")}    m_RemovedComponents: []\n    m_RemovedGameObjects: []\n    m_AddedGameObjects: []\n    m_AddedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: ${G}, type: 3}\n`);
+
+  // Every string escaped while diffing is bounded by the display limit (200), plus the cut mark.
+  const stringify = JSON.stringify;
+  let longest = 0;
+  JSON.stringify = ((v: unknown, ...rest: unknown[]) => {
+    if (typeof v === "string") longest = Math.max(longest, v.length);
+    return (stringify as (...a: unknown[]) => string)(v, ...rest);
+  }) as typeof JSON.stringify;
+  let added: Awaited<ReturnType<typeof run>>, removed: Awaited<ReturnType<typeof run>>;
+  try {
+    added = await run(inst(name), inst(name, big), "S.unity");
+    removed = await run(inst(name, big), inst(name), "S.unity");
+  } finally {
+    JSON.stringify = stringify;
+  }
+  assert.ok(longest <= 201, `a string of ${longest} characters was escaped`);
+
+  for (const [o, side] of [[added, "after"], [removed, "before"]] as const) {
+    assert.equal(o.records.length, o.summary.length, "one record per row");
+    assert.equal(o.summary.length, 1, o.summary.join("\n"));
+    const v = o.records[0]![side]!;
+    assert.equal(v.type, "other");
+    assert.equal(v.cut, true, "the value was cut");
+    assert.equal(v.exact, undefined, "never exact");
+    assert.ok(v.text.length <= 200 && v.text.startsWith(`"\\t\\u0001\\u0001`), v.text.slice(0, 40));
+    assert.ok(v.text.includes(`(objectReference ${ref})`), "the reference is still shown");
+  }
+  assert.match(added.summary[0]!, /override added: m_Text on .* = "\\t\\u0001.*… \(objectReference \{fileID: 2100000, guid: fedcba9876543210fedcba9876543210, type: 2\}\)$/);
+  assert.match(removed.summary[0]!, /override removed: m_Text on .* \(was "\\t\\u0001.*… \(objectReference \{fileID: 2100000, guid: fedcba9876543210fedcba9876543210, type: 2\}\)\)$/);
+});
+
+test("F171: bounded showRef and showScalar give the same text as cutting the whole rendering", async () => {
+  const { cut, showRefBounded, showScalarBounded } = await import("../src/values.ts");
+  const long = "7".repeat(500), pair = "a".repeat(198) + "😀" + "b".repeat(10);
+  for (const r of [{ k: "r" as const, fileID: long }, { k: "r" as const, fileID: "5", guid: long, type: "3" }, { k: "r" as const, fileID: long, guid: "g", type: "2" }, { k: "r" as const, fileID: "1", guid: pair, type: "2" }, { k: "r" as const, fileID: "5", guid: "abc", type: "3" }] as Ref[]) {
+    const whole = r.guid === undefined ? `{fileID: ${r.fileID}}` : `{fileID: ${r.fileID}, guid: ${r.guid}, type: ${r.type}}`;
+    assert.deepEqual(showRefBounded(r, null), { text: cut(whole, 200), cut: whole.length > 200 }, whole.slice(0, 30));
+  }
+  for (const t of ["plain", "x".repeat(200), "x".repeat(201), "", " lead", "\t".repeat(40), "\t".repeat(30), "\u0001".repeat(250)]) {
+    const whole = t === "" || /^\s|\s$|[\x00-\x1f]/.test(t) ? JSON.stringify(t) : t;
+    const before = whole === t ? cut(t, 200) : cut(JSON.stringify(cut(t, 200)), 200); // showScalar before F171
+    assert.deepEqual(showScalarBounded(t), { text: before, cut: whole.length > 200 }, JSON.stringify(t).slice(0, 20));
+  }
 });

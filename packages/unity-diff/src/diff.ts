@@ -21,9 +21,9 @@ import {
 } from "./model.ts";
 import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Doc, Mapping, Node, Ref, Scalar, Sequence } from "./read.ts";
-import { canonicalRef, docSection, fieldOf, labelSection, nodeValue, refValue, scalarValue, shownValue } from "./records.ts";
+import { canonicalRef, docSection, RECORD_TEXT, fieldOf, labelSection, nodeValue, refValue, scalarValue, shownValue } from "./records.ts";
 import {
-  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showScalar, tupleKey,
+  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey,
 } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "membership" | "reordered";
@@ -759,12 +759,17 @@ class Comparer {
     // An added or removed override's line shows its objectReference after the value (F171). Its record
     // value then shows both, as that line does: never exact (so never folded), and cut whenever any
     // part of the text was cut (so never reworded from partial text). Without a reference, unchanged.
+    // Whether a part was cut comes from the bounded renderers, never from a whole rendering.
     const value = (e: Override, m: SideModel): RecordValue => {
-      const ref = extra(e.objectReference, m);
-      if (ref === "") return scalarValue(e.value.text);
-      const v = shownValue(`${showScalar(e.value.text)}${ref}`);
-      const partCut = showScalar(e.value.text) !== showScalar(e.value.text, Infinity) || showRef(e.objectReference, m) !== showRef(e.objectReference, m, Infinity);
-      return partCut ? { type: v.type, text: v.text, cut: true } : v;
+      if (e.objectReference.fileID === "0" && e.objectReference.guid === undefined) return scalarValue(e.value.text); // as extra()
+      const ref = showRefBounded(e.objectReference, m);
+      const suffix = ` (objectReference ${ref.text})`;
+      // The scalar gets the room the reference leaves (its cut mark included), so a long value is
+      // cut before the reference is; a reference too long for that is cut by shownValue instead.
+      const room = RECORD_TEXT - suffix.length - 1;
+      const scalar = showScalarBounded(e.value.text, room >= 1 ? Math.min(room, MAX_VALUE_TEXT) : MAX_VALUE_TEXT);
+      const v = shownValue(`${scalar.text}${suffix}`);
+      return scalar.cut || ref.cut ? { type: v.type, text: v.text, cut: true } : v;
     };
     for (const [k, e] of mb) {
       const o = ma.get(k);
