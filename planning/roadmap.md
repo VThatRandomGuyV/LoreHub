@@ -1,5 +1,11 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 second review: F171 residual.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 review pass at 78c29ee; owner merge pending.
+
+## PR #56 — Final G1.5 PR 2 re-review (2026-12-14 local)
+
+Main 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 unchanged; sole open #56 head 78c29eea57a97527c88a4d61e3d148682e313dba, three ahead/zero behind, mergeable on recheck (initial false); incremental 3 files +100/-12, overall 46 files +2733/-244. F169–F173 resolved at reviewed source and reported regression level; recommend owner merge exact reviewed head. No new blocking finding or architecture/scope deviation. No deployment, regeneration, merge, formal GitHub approval or next assignment performed.
+
+Next gate: owner merge decision; coordinated regeneration separately owner-controlled under design §11. PR3 web-only and PR4 coverage remain separate; no new implementation authorization inferred. No full-suite repeat under D028/D030.
 
 ## PR #56 — Second G1.5 PR 2 review (2026-12-14 local)
 
