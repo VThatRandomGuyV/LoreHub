@@ -111,3 +111,31 @@ test("tiles: a cell change is a record on the layer's tile_map_data, by cell; da
   const failed = diffBytes(scene(bytes(cells)), scene(bytes(cells, 1)));
   assert.deepEqual([failed.status, failed.limitations], ["partial", [{ code: "tile_data_not_decoded", count: 1 }]]);
 });
+
+test("F169: cut is tracked, never inferred from length: distinct values with one cut text are never exact", async () => {
+  const resource = (s: string) => text(`[gd_resource type="Resource" format=3]\n\n[resource]\nv = "${s}"\n`);
+  const recordOf = async (a: string, b: string) => {
+    const o = await run(resource(a), resource(b));
+    assert.equal(o.records.length, 1);
+    return o.records[0]!;
+  };
+  // Rendered: the quote, then the string. A surrogate pair straddling the cut point makes the cut
+  // back up one character, so the cut text is one character shorter than an ordinary cut.
+  for (const head of [197, 198, 199]) {
+    const r = await recordOf(`${"a".repeat(head)}😀x`, `${"a".repeat(head)}😀y`);
+    assert.equal(r.before!.text, r.after!.text, `${head}: both sides cut to the same text`);
+    assert.deepEqual([r.before!.cut, r.before!.exact, r.after!.cut, r.after!.exact], [true, undefined, true, undefined], `${head}`);
+    assert.ok(r.before!.text.length <= 200 && r.before!.text.endsWith("…"), `${head}`);
+  }
+  // Plain characters: two values equal for their first 300 characters.
+  const plain = await recordOf(`${"b".repeat(300)}1`, `${"b".repeat(300)}2`);
+  assert.deepEqual([plain.before!.cut, plain.before!.exact, plain.before!.text.length], [true, undefined, 200]);
+  // The longest value kept whole (quotes included: 199 characters) is exact; one more is cut.
+  const whole = await recordOf("c".repeat(197), "d".repeat(197));
+  assert.deepEqual([whole.before!.exact, whole.before!.cut, whole.before!.text.length], [true, undefined, 199]);
+  const over = await recordOf("c".repeat(198), "d".repeat(198));
+  assert.deepEqual([over.before!.exact, over.before!.cut], [undefined, true]);
+  // A whole value that ends with a surrogate pair stays exact.
+  const pair = await recordOf(`${"e".repeat(195)}😀`, `${"f".repeat(195)}😀`);
+  assert.deepEqual([pair.before!.exact, pair.before!.text], [true, `"${"e".repeat(195)}😀"`]);
+});

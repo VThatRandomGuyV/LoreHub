@@ -247,13 +247,24 @@ export function recordedName(value: unknown): string | null {
   return name;
 }
 
-/** `<seconds> <±hhmm>`, as the importer writes a parsed Git time; null otherwise. */
+/** The largest |milliseconds| a JavaScript Date can hold (ECMAScript time value range). */
+const MAX_DATE_MS = 8.64e15;
+const representable = (ms: number) => Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS && !Number.isNaN(new Date(ms).getTime());
+
+/**
+ * `<seconds> <±hhmm>`, as the importer writes a parsed Git time; null otherwise. The time is
+ * kept only when it is a date that can be shown (F172): both the instant itself and its local
+ * time at the recorded offset are within the range of a JavaScript Date.
+ */
 export function gitDate(value: unknown): GitDate | null {
   if (typeof value !== "string") return null;
   const m = /^(-?[0-9]{1,15}) ([+-])([0-9]{2})([0-9]{2})$/.exec(value);
   if (!m || Number(m[3]) > 23 || Number(m[4]) > 59) return null;
   const seconds = Number(m[1]);
-  return Number.isSafeInteger(seconds) ? { seconds, offset: `${m[2]}${m[3]}${m[4]}` } : null;
+  if (!Number.isSafeInteger(seconds)) return null;
+  const offsetSeconds = (m[2] === "-" ? -1 : 1) * (Number(m[3]) * 3600 + Number(m[4]) * 60);
+  if (!representable(seconds * 1000) || !representable((seconds + offsetSeconds) * 1000)) return null;
+  return { seconds, offset: `${m[2]}${m[3]}${m[4]}` };
 }
 
 export function toRevisionSummary(r: RevisionWithMetadata): RevisionSummary {

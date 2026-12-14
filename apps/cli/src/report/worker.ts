@@ -24,14 +24,18 @@ import { reportHandlers } from "./handlers.ts";
 import { ProgressWriter } from "./progress.ts";
 import { REPORT_FILE, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
 import { runWorker, WorkerFailure } from "./worker-runtime.ts";
-import { boundedViewHandlers, workerReportText } from "./worker-views.ts";
+import { boundedViewHandlers, noRecordOmissions, recordOmissionsLine, type RecordOmissions, workerReportText } from "./worker-views.ts";
 
 /** Codes whose `reason` carries operational text worth showing the operator. */
 const DIAGNOSED = new Set(["read_failed", "size_unknown", "handler_threw", "no_content"]);
 
-/** Builds the job's report. Exported so tests can run it in-process (observeLoreCalls). */
+/**
+ * Builds the job's report. Exported so tests can run it in-process (observeLoreCalls). Files whose
+ * change records are left out while comparing are counted in `omitted` (worker-views.ts).
+ */
 export async function buildJobReport(
   job: WorkerJob, log: (line: string) => void = line => console.error(line), progress: ProgressWriter = new ProgressWriter(job.workDir),
+  omitted: RecordOmissions = noRecordOmissions(),
 ): Promise<CommitReport> {
   log("worker: cloning the repository and checking its identity");
   progress.cloning(); // progress.json in the work directory, for a runner's heartbeats (stage 5)
@@ -40,7 +44,7 @@ export async function buildJobReport(
   try {
     log(`worker: ${open.changes.length} changed files listed; comparing`);
     // Candidate graph views are bounded as they come (worker-views.ts), or dropped when the job says so.
-    const report = await buildCommitReport(open, boundedViewHandlers(reportHandlers(job.graphViews !== false), job.graphViews !== false), {
+    const report = await buildCommitReport(open, boundedViewHandlers(reportHandlers(job.graphViews !== false), job.graphViews !== false, undefined, undefined, omitted), {
       maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes,
       ...(job.maxDownloadBytes !== undefined && { maxDownloadBytes: job.maxDownloadBytes }),
       onProgress: p => progress.comparing(p.filesDone, p.filesTotal),
@@ -65,9 +69,14 @@ export function classifyFailure(e: unknown): WorkerFailureCode {
 }
 
 async function run(job: WorkerJob): Promise<void> {
-  const report = await buildJobReport(job);
+  const log = (line: string) => console.error(line);
+  const omitted = noRecordOmissions();
+  const report = await buildJobReport(job, log, undefined, omitted);
   // Optional graph views are trimmed to fit, or left out; only the report without them can be too large.
-  const text = workerReportText(report, job.maxStoredBytes);
+  const text = workerReportText(report, job.maxStoredBytes, omitted);
+  // Records left out by the worker, as one aggregate line in the operator log (F173); nothing is stored.
+  const leftOut = recordOmissionsLine(omitted);
+  if (leftOut) log(leftOut);
   if (text === null) {
     const bytes = Buffer.byteLength(JSON.stringify(report), "utf8");
     throw new WorkerFailure("report_too_large", `the report is ${bytes} bytes, more than ${job.maxStoredBytes}`);

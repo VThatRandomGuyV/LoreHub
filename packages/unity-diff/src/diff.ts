@@ -756,11 +756,21 @@ class Comparer {
     const extra = (r: Ref, m: SideModel) => (r.fileID === "0" && r.guid === undefined ? "" : ` (objectReference ${showRef(r, m)})`);
     // An override is keyed by (target, propertyPath): both are exact segments of its record field.
     const at = (e: Override, ...rest: string[]) => [...segs, canonicalRef(e.target), e.path, ...rest];
+    // An added or removed override's line shows its objectReference after the value (F171). Its record
+    // value then shows both, as that line does: never exact (so never folded), and cut whenever any
+    // part of the text was cut (so never reworded from partial text). Without a reference, unchanged.
+    const value = (e: Override, m: SideModel): RecordValue => {
+      const ref = extra(e.objectReference, m);
+      if (ref === "") return scalarValue(e.value.text);
+      const v = shownValue(`${showScalar(e.value.text)}${ref}`);
+      const partCut = showScalar(e.value.text) !== showScalar(e.value.text, Infinity) || showRef(e.objectReference, m) !== showRef(e.objectReference, m, Infinity);
+      return partCut ? { type: v.type, text: v.text, cut: true } : v;
+    };
     for (const [k, e] of mb) {
       const o = ma.get(k);
       if (!o) {
         if (this.full) this.omitted++;
-        else this.add({ op: "added", kind: "override", target, field: cut(e.path, MAX_VALUE_TEXT), after: showScalar(e.value.text), text: `${target}: override added: ${where(e)} = ${showScalar(e.value.text)}${extra(e.objectReference, this.B)}`, rec: { field: at(e), values: { after: scalarValue(e.value.text) } } });
+        else this.add({ op: "added", kind: "override", target, field: cut(e.path, MAX_VALUE_TEXT), after: showScalar(e.value.text), text: `${target}: override added: ${where(e)} = ${showScalar(e.value.text)}${extra(e.objectReference, this.B)}`, rec: { field: at(e), values: { after: value(e, this.B) } } });
         continue;
       }
       if (o.value.text !== e.value.text) {
@@ -773,7 +783,7 @@ class Comparer {
     for (const [k, o] of ma) {
       if (mb.has(k)) continue;
       if (this.full) this.omitted++;
-      else this.add({ op: "removed", kind: "override", target, field: cut(o.path, MAX_VALUE_TEXT), before: showScalar(o.value.text), text: `${target}: override removed: ${where(o)} (was ${showScalar(o.value.text)}${extra(o.objectReference, this.A)})`, rec: { field: at(o), values: { before: scalarValue(o.value.text) } } });
+      else this.add({ op: "removed", kind: "override", target, field: cut(o.path, MAX_VALUE_TEXT), before: showScalar(o.value.text), text: `${target}: override removed: ${where(o)} (was ${showScalar(o.value.text)}${extra(o.objectReference, this.A)})`, rec: { field: at(o), values: { before: value(o, this.A) } } });
     }
   }
 

@@ -95,3 +95,63 @@ test("limitations: changes beyond the cap are changes_truncated, counted", () =>
   assert.equal(r.status, "partial");
   assert.deepEqual(r.limitations, [{ code: "changes_truncated", count: r.omittedChanges }]);
 });
+
+test("F170: a component's GameObject is an id only when it is one valid GameObject on both sides", async () => {
+  const head = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+  const player = "--- !u!1 &10\nGameObject:\n  m_Component:\n  - component: {fileID: 11}\n  m_Name: Player\n";
+  const transform = (x: number) => `--- !u!4 &11\nTransform:\n  m_GameObject: {fileID: 10}\n  m_LocalPosition: {x: ${x}, y: 0, z: 0}\n  m_Children: []\n  m_Father: {fileID: 0}\n`;
+  const duplicate = "--- !u!1 &10\nGameObject:\n  m_Component: []\n  m_Name: Other\n";
+  const scene = (x: number, ...docs: string[]) => text(head + docs.join("") + transform(x));
+  const sectionOf = async (a: Uint8Array, b: Uint8Array) => {
+    const o = await run(a, b, "S.unity");
+    const r = o.records.find(r => r.kind === "property" && r.field?.[0] === "m_LocalPosition");
+    assert.ok(r, o.summary.join("\n"));
+    return r.section;
+  };
+  assert.deepEqual(await sectionOf(scene(0, player), scene(1, player)), [{ label: "Player", id: "10" }, { label: "Transform", id: "11" }], "unique on both sides: an id");
+  for (const [name, a, b] of [
+    ["duplicated in the earlier version", scene(0, player, duplicate), scene(1, player)],
+    ["duplicated in the current version", scene(0, player), scene(1, player, duplicate)],
+    ["missing in the earlier version", scene(0), scene(1, player)],
+    ["missing in the current version", scene(0, player), scene(1)],
+  ] as const) {
+    const section = await sectionOf(a, b);
+    assert.equal(section[0]!.id, undefined, `${name}: the GameObject segment has no id`);
+    assert.equal(section[1]!.id, "11", `${name}: the component itself is still matched by its fileID`);
+  }
+});
+
+test("F171: an added or removed override keeps its objectReference in its record, never exact", async () => {
+  const G = "0123456789abcdef0123456789abcdef", M = "fedcba9876543210fedcba9876543210";
+  const entry = (path: string, value: string, ref: string) => `    - target: {fileID: 7, guid: ${G}, type: 3}\n      propertyPath: ${path}\n      value: ${value}\n      objectReference: ${ref}\n`;
+  const name = entry("m_Name", "Crate", "{fileID: 0}");
+  const inst = (...mods: string[]) => text(`%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1001 &5\nPrefabInstance:\n  m_ObjectHideFlags: 0\n  m_Modification:\n    serializedVersion: 3\n    m_TransformParent: {fileID: 0}\n    m_Modifications:\n${mods.join("")}    m_RemovedComponents: []\n    m_RemovedGameObjects: []\n    m_AddedGameObjects: []\n    m_AddedComponents: []\n  m_SourcePrefab: {fileID: 100100000, guid: ${G}, type: 3}\n`);
+  const ref = `{fileID: 2100000, guid: ${M}, type: 2}`;
+  const material = entry("m_Materials.Array.data[0]", "", ref);
+  const plain = entry("m_LocalPosition.x", "5", "{fileID: 0}");
+
+  const added = await run(inst(name), inst(name, material, plain), "S.unity");
+  assert.equal(added.records.length, added.summary.length, "one record per row");
+  assert.equal(added.summary.length, 2, added.summary.join("\n"));
+  assert.match(added.summary[0]!, new RegExp(`override added: m_Materials\\.Array\\.data\\[0\\] on .* = "" \\(objectReference \\{fileID: 2100000, guid: ${M}, type: 2\\}\\)$`));
+  assert.deepEqual(added.records[0]!.after, { type: "other", text: `"" (objectReference ${ref})` }, "value and reference, as the row shows them; not exact");
+  assert.deepEqual(added.records[1]!.after, { type: "int", text: "5", exact: true }, "without a reference: unchanged");
+
+  const removed = await run(inst(name, material, plain), inst(name), "S.unity");
+  assert.equal(removed.records.length, removed.summary.length);
+  assert.match(removed.summary[0]!, new RegExp(`override removed: m_Materials\\.Array\\.data\\[0\\] on .* \\(was "" \\(objectReference \\{fileID: 2100000, guid: ${M}, type: 2\\}\\)\\)$`));
+  assert.deepEqual(removed.records[0]!.before, { type: "other", text: `"" (objectReference ${ref})` });
+  assert.deepEqual(removed.records[1]!.before, { type: "int", text: "5", exact: true });
+
+  // Two additions with one value and different references: distinct record texts, neither exact (never folded).
+  const other = entry("m_Materials.Array.data[0]", "", `{fileID: 2100000, guid: ${G}, type: 2}`);
+  const [a1, a2] = [await run(inst(name), inst(name, material), "S.unity"), await run(inst(name), inst(name, other), "S.unity")];
+  assert.notEqual(a1.records[0]!.after!.text, a2.records[0]!.after!.text);
+  assert.ok(!a1.records[0]!.after!.exact && !a2.records[0]!.after!.exact);
+
+  // A long value: cut, never shown as complete.
+  const long = await run(inst(name), inst(name, entry("m_Text", "x".repeat(300), ref)), "S.unity");
+  assert.equal(long.records[0]!.after!.cut, true);
+  assert.equal(long.records[0]!.after!.exact, undefined);
+  assert.ok(long.records[0]!.after!.text.length <= 200);
+});

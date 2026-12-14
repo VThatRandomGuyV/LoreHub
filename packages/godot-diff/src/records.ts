@@ -17,7 +17,7 @@
  */
 import type { ChangeRecord, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Value } from "./parse.ts";
-import { hasReference, refId, render, type Side } from "./values.ts";
+import { hasReference, refId, renderBounded, type Side } from "./values.ts";
 
 const RECORD_TEXT = 200;
 const MAX_ID = 1024;
@@ -81,9 +81,11 @@ function typeOf(v: Value): RecordValue["type"] {
 /** A value as the change shows it (render with the side's labels), typed; exact as documented above. */
 export function godotValue(v: Value, side: Side): RecordValue {
   const type = typeOf(v);
-  // render cuts to limit + 1 characters (the "…" added): longer means cut.
-  const text = render(v, side, RECORD_TEXT);
-  if (text.length > RECORD_TEXT) return { type, text: `${text.slice(0, RECORD_TEXT - 1)}…`, cut: true };
+  // Cut (F169) is what render reports, never inferred from the length: render may back up over a
+  // surrogate pair, so a cut text can be shorter than the limit. A limit of RECORD_TEXT − 1 keeps
+  // the text with its "…" within RECORD_TEXT.
+  const { text, cut } = renderBounded(v, side, RECORD_TEXT - 1);
+  if (cut) return { type, text, cut: true };
   return hasReference(v) ? { type, text } : { type, text, exact: true };
 }
 

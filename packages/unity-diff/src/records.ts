@@ -49,8 +49,12 @@ export function docSection(a: { m: SideModel; d: Doc } | undefined, b: { m: Side
   const goB = b && gameObjectOf(b.d), goA = a && gameObjectOf(a.d);
   const go = b ? goB : goA;
   if (go === undefined) return [segment(main.d.fileId, main.m.label(main.d))];
-  // The GameObject segment is an identity only when both sides (where present) name the same one, used once.
-  const same = (!a || !b || goA === goB) && main.m.byId.get(go)?.classId === GAME_OBJECT;
+  // The GameObject segment is an identity only when every side that has the document names the
+  // same GameObject, and on each of those sides that fileID is one valid GameObject document: not
+  // a duplicated fileID (SideModel.byId leaves those out), not missing, not another class (F170).
+  // Otherwise the segment has no id (never grouped).
+  const parentOk = (s: { m: SideModel; d: Doc }) => !s.m.dupIds.has(go) && s.m.byId.get(go)?.classId === GAME_OBJECT;
+  const same = (!a || !b || goA === goB) && (!a || parentOk(a)) && (!b || parentOk(b));
   const goLabel = main.m.objectLabel(go) ?? `{fileID: ${go}}`;
   return [segment(same ? go : undefined, goLabel), segment(main.d.fileId, main.m.typeName(main.d))];
 }

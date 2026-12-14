@@ -18,6 +18,9 @@
  * RECORD_LIMITS.fileBytes, which the producer would refuse anyway, are dropped without ending the
  * prefix); at the end, a prefix within max(0, min(reportBytes, M − S_v − reserve)), S_v being the
  * report's size with its views. Records are dropped before views.
+ *
+ * Files whose records are left out are counted by reason (RecordOmissions) for the worker's
+ * operator log (F173); nothing about them is stored, and no job fails for them.
  */
 import type { CommitReport, FileHandler, HandlerOutput } from "@lorehub/core";
 import { GRAPH_VIEW_LIMITS, RECORD_LIMITS } from "@lorehub/report-store";
@@ -26,6 +29,34 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const bytesOf = (v: unknown) => Buffer.byteLength(JSON.stringify(v), "utf8");
 const MEMBER_BYTES = Buffer.byteLength(',"graphViews":', "utf8");
 const RECORDS_MEMBER_BYTES = Buffer.byteLength(',"records":', "utf8");
+
+/** Files whose change records the worker left out, by reason (each file counted once). */
+export interface RecordOmissions {
+  /** The handler's records were not a list (the producer would refuse them anyway). */
+  notAList: number;
+  /** One file's records over RECORD_LIMITS.fileBytes. */
+  fileLimit: number;
+  /** Past the one prefix kept while comparing (RECORD_LIMITS.reportBytes). */
+  compareBudget: number;
+  /** Past the prefix that fits the stored report with its views. */
+  storedBudget: number;
+  /** Kept by that prefix, then left out with every other because the text was still too large. */
+  stillTooLarge: number;
+}
+
+export const noRecordOmissions = (): RecordOmissions => ({ notAList: 0, fileLimit: 0, compareBudget: 0, storedBudget: 0, stillTooLarge: 0 });
+
+/** The operator log line for `o`, or null when no file's records were left out. */
+export function recordOmissionsLine(o: RecordOmissions): string | null {
+  const parts = [
+    o.notAList && `${o.notAList} not a list`,
+    o.fileLimit && `${o.fileLimit} over the per-file limit`,
+    o.compareBudget && `${o.compareBudget} past the records budget while comparing`,
+    o.storedBudget && `${o.storedBudget} past the room left in the stored report`,
+    o.stillTooLarge && `${o.stillTooLarge} because the report was still too large`,
+  ].filter(Boolean);
+  return parts.length ? `worker: change records left out for ${parts.join(", ")} file(s)` : null;
+}
 
 /** The section with its views from `keep` on counted as `report_budget`. */
 function trimmed(section: Record<string, unknown>, keep: number): Record<string, unknown> {
@@ -46,10 +77,12 @@ const sectionOf = (output: HandlerOutput | undefined) =>
  * `graphViews: false`): every candidate is dropped (the worker also uses handlers that build none).
  * The bound is one prefix of the whole report (F115): core calls handlers one file at a time in
  * report order, and once a view doesn't fit, it and every later view, in this file or a later
- * one, are left out (`report_budget`), even a smaller one that would still fit.
+ * one, are left out (`report_budget`), even a smaller one that would still fit. Files whose
+ * records are left out are counted in `omitted`.
  */
 export function boundedViewHandlers(
   handlers: FileHandler[], enabled: boolean, viewBudget: number = GRAPH_VIEW_LIMITS.viewBudget, recordsBudget: number = RECORD_LIMITS.reportBytes,
+  omitted: RecordOmissions = noRecordOmissions(),
 ): FileHandler[] {
   let held = 0;
   let stopped = false;
@@ -58,12 +91,19 @@ export function boundedViewHandlers(
   /** The output with its records kept whole, or without them (see the file comment). */
   const boundRecords = (output: HandlerOutput): HandlerOutput => {
     if (output.records === undefined) return output;
-    const size = !recordsStopped && Array.isArray(output.records) ? bytesOf(output.records) : Infinity;
+    const list = Array.isArray(output.records);
+    const size = !recordsStopped && list ? bytesOf(output.records) : Infinity;
     if (size <= RECORD_LIMITS.fileBytes && recordsHeld + size <= recordsBudget) {
       recordsHeld += size;
       return output;
     }
-    if (size !== Infinity && size <= RECORD_LIMITS.fileBytes) recordsStopped = true;
+    if (!list) omitted.notAList++;
+    else if (recordsStopped) omitted.compareBudget++;
+    else if (size > RECORD_LIMITS.fileBytes) omitted.fileLimit++;
+    else {
+      recordsStopped = true;
+      omitted.compareBudget++;
+    }
     const { records: _dropped, ...rest } = output;
     return rest;
   };
@@ -95,8 +135,9 @@ export function boundedViewHandlers(
 /**
  * The report's text within `maxStoredBytes`: views trimmed to the worker's budget, or left out
  * when the text would still be too large. null when the report is too large even without views.
+ * Files whose records are left out here are counted in `omitted`.
  */
-export function workerReportText(report: CommitReport, maxStoredBytes: number): string | null {
+export function workerReportText(report: CommitReport, maxStoredBytes: number, omitted: RecordOmissions = noRecordOmissions()): string | null {
   const outputs = report.files.map(f => f.processing.output);
   const records = outputs.map(o => (o && o.records !== undefined ? o.records : null));
   for (const o of outputs) if (o && o.records !== undefined) delete o.records;
@@ -104,16 +145,23 @@ export function workerReportText(report: CommitReport, maxStoredBytes: number): 
   if (base === null || records.every(r => r === null)) return base;
 
   let left = Math.max(0, Math.min(RECORD_LIMITS.reportBytes, maxStoredBytes - Buffer.byteLength(base, "utf8") - GRAPH_VIEW_LIMITS.reserve));
+  let fits = true, kept = 0;
   for (let i = 0; i < records.length; i++) {
     if (records[i] === null) continue;
-    const cost = RECORDS_MEMBER_BYTES + bytesOf(records[i]);
-    if (cost > left) break;
+    const cost = fits ? RECORDS_MEMBER_BYTES + bytesOf(records[i]) : Infinity;
+    if (cost > left) {
+      fits = false; // one prefix: every later file's records are left out too
+      omitted.storedBudget++;
+      continue;
+    }
     left -= cost;
     outputs[i]!.records = records[i];
+    kept++;
   }
   const text = JSON.stringify(report);
   if (Buffer.byteLength(text, "utf8") <= maxStoredBytes) return text;
   for (const o of outputs) if (o && o.records !== undefined) delete o.records;
+  omitted.stillTooLarge += kept;
   return base;
 }
 

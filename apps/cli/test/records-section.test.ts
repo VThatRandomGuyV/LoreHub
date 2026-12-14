@@ -11,11 +11,11 @@ import { fileURLToPath } from "node:url";
 import { buildCommitReport, type CommitReport, type FileChange, type FileHandler, type HandlerOutput } from "@lorehub/core";
 import { godotHandler } from "@lorehub/godot-diff";
 import { unityHandler } from "@lorehub/unity-diff";
-import { PROCESSOR_VERSION, STORED_REPORT_SCHEMA, validateRecords, validateStoredReport, type ReportKey, type StoredReport } from "@lorehub/report-store";
+import { PROCESSOR_VERSION, RECORD_LIMITS, STORED_REPORT_SCHEMA, validateRecords, validateStoredReport, type ReportKey, type StoredReport } from "@lorehub/report-store";
 import { serverKey } from "@lorehub/lore-client/server-url";
 import { attachRecords, recordsBudget } from "../src/report/records-section.ts";
 import { storedCommitReport } from "../src/report/sanitize.ts";
-import { boundedViewHandlers, workerReportText } from "../src/report/worker-views.ts";
+import { boundedViewHandlers, noRecordOmissions, recordOmissionsLine, workerReportText } from "../src/report/worker-views.ts";
 
 const KEY: ReportKey = { server: serverKey("lore://127.0.0.1:41337"), repositoryId: "a".repeat(32), revision: "b".repeat(64), processorVersion: PROCESSOR_VERSION };
 const BASE = "c".repeat(64);
@@ -160,4 +160,51 @@ test("the worker: records are bounded as one prefix while comparing, and dropped
   const tight = workerReportText(structuredClone(full), Buffer.byteLength(semanticOnly) + 100)!;
   assert.equal(tight, semanticOnly, "no room for records: the text without them");
   assert.equal(workerReportText(structuredClone(full), Buffer.byteLength(semanticOnly) - 1), null, "too large even without records");
+});
+
+test("F173: the worker counts files whose records it leaves out, by reason, in one operator log line", async () => {
+  // While comparing: a budget of exactly the first file's records leaves the other two out.
+  const full = await workerReport(ENTRIES, boundedViewHandlers([godotHandler, unityHandler], true));
+  const first = Buffer.byteLength(JSON.stringify(full.files[0]!.processing.output!.records));
+  const compare = noRecordOmissions();
+  await workerReport(ENTRIES, boundedViewHandlers([godotHandler, unityHandler], true, undefined, first, compare));
+  assert.deepEqual(compare, { ...noRecordOmissions(), compareBudget: 2 });
+
+  // A file over the per-file limit and a handler's non-list records: counted apart; neither ends the prefix.
+  const huge = [{ op: "changed", kind: "property", section: [{ label: "x".repeat(RECORD_LIMITS.fileBytes) }] }];
+  // Report order is Assets/Main.unity, levels/dup.tscn, levels/main.tscn.
+  const odd = (h: FileHandler): FileHandler => ({
+    id: h.id, accepts: p => h.accepts(p),
+    async diff(a, b, path) {
+      const out = await h.diff(a, b, path);
+      if (path === "Assets/Main.unity") return { ...out, records: huge as unknown as HandlerOutput["records"] };
+      if (path === "levels/dup.tscn") return { ...out, records: "nope" as unknown as HandlerOutput["records"] };
+      return out;
+    },
+  });
+  const mixed = noRecordOmissions();
+  const r = await workerReport(ENTRIES, boundedViewHandlers([odd(godotHandler), odd(unityHandler)], true, undefined, undefined, mixed));
+  assert.deepEqual(mixed, { ...noRecordOmissions(), fileLimit: 1, notAList: 1 });
+  assert.deepEqual(r.files.map(f => [f.path, Array.isArray(f.processing.output?.records)]), [
+    ["Assets/Main.unity", false], ["levels/dup.tscn", false], ["levels/main.tscn", true],
+  ], "the later file keeps its records");
+
+  // At the end: no room for records in the stored report leaves every file's out.
+  const semanticOnly = JSON.stringify((() => {
+    const c = structuredClone(full);
+    for (const f of c.files) delete f.processing.output!.records;
+    return c;
+  })());
+  const stored = noRecordOmissions();
+  workerReportText(structuredClone(full), Buffer.byteLength(semanticOnly) + 100, stored);
+  assert.deepEqual(stored, { ...noRecordOmissions(), storedBudget: 3 });
+  const roomy = noRecordOmissions();
+  workerReportText(structuredClone(full), M, roomy);
+  assert.deepEqual(roomy, noRecordOmissions(), "nothing left out, nothing counted");
+
+  assert.equal(recordOmissionsLine(noRecordOmissions()), null, "nothing to log");
+  assert.equal(
+    recordOmissionsLine({ notAList: 1, fileLimit: 2, compareBudget: 3, storedBudget: 4, stillTooLarge: 5 }),
+    "worker: change records left out for 1 not a list, 2 over the per-file limit, 3 past the records budget while comparing, 4 past the room left in the stored report, 5 because the report was still too large file(s)",
+  );
 });
