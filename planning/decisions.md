@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 G1.4 replay findings / G1.5 design changes requested (F162–F165).
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 second review: F162/F165 resolved; F163/F164 narrow residuals.
+
+## PR #54 — G1.5 second design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open PR #54 at 8c86c14e7ea58ca201b1f9de1a221777e605cf87, two ahead/zero behind, mergeable, one docs-only file +589. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/54#issuecomment-7685417334. Prior planning a5ed8b555a51eba5a394369b82bdceac390daa45. Architecture and revised scope pass; F162/F165 resolved at design level, F163/F164 substantially corrected but narrow residual contract/acceptance changes required before owner merge. No implementation or formal GitHub approval.
+
+Recommend §11 decisions: accept additive v7 contract after F163/F164 correction; one coordinated regeneration after PR2, no production regenerate now; display recorded names under current ACL with stated privacy policy, defer optional short Git commit ID unless explicitly desired (would need narrowly validated dedicated field); cited editor-only policy, no credential sharing and owner-provided source references or authorized local editor evidence; allow small synthetic fixtures and bounded local replay only with explicit owner go, retain disposable loopback stack subject to owner decision; accept proposed PR4 and subsequent roadmap order. Owner decisions in §2 recorded by author after supplied prompt; remaining §11 recommendations not approvals. No private source or credentials access inferred.
 
 ## PR #54 — G1.4 replay findings / G1.5 design review (2026-12-13 local)
 

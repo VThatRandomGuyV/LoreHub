@@ -1,5 +1,11 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 G1.4 replay findings / G1.5 design changes requested (F162–F165).
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 second review: F162/F165 resolved; F163/F164 narrow residuals.
+
+## PR #54 — G1.5 second design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open PR #54 at 8c86c14e7ea58ca201b1f9de1a221777e605cf87, two ahead/zero behind, mergeable, one docs-only file +589. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/54#issuecomment-7685417334. Prior planning a5ed8b555a51eba5a394369b82bdceac390daa45. Architecture and revised scope pass; F162/F165 resolved at design level, F163/F164 substantially corrected but narrow residual contract/acceptance changes required before owner merge. No implementation or formal GitHub approval.
+
+Residual F163: existing Filler can exhaust all bytes in pass 1; mandatory metadata/records text pairing and omission handling not yet fully specified; producer optional-section envelope capacity, exact typed comparisons and field bounds need explicit contract. F164: Git changed-field oracle alone cannot prove value correctness, must account for serialization-only changes and cross-field semantic events, compare expected old/new values and positional changes for D1/D2 and tile synthetic cases; v6/v7 code timing mismatch; bounded recovery only when structural boundary verified and global budgets intact. D1 minimal block example parsed using local PyYAML CSafeLoader (not product test); no independent private replays, full suite, official engine fixture/oracle, deployment or host certification. Existing F142 and operational gates retained.
 
 ## PR #54 — G1.4 replay findings / G1.5 design review (2026-12-13 local)
 
