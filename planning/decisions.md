@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 second review: F171 residual.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 review pass at 78c29ee; owner merge pending.
+
+## PR #56 — Final G1.5 PR 2 re-review (2026-12-14 local)
+
+Main 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 unchanged; sole open #56 head 78c29eea57a97527c88a4d61e3d148682e313dba, three ahead/zero behind, mergeable on recheck (initial false); incremental 3 files +100/-12, overall 46 files +2733/-244. F169–F173 resolved at reviewed source and reported regression level; recommend owner merge exact reviewed head. No new blocking finding or architecture/scope deviation. No deployment, regeneration, merge, formal GitHub approval or next assignment performed.
+
+Recommend accepting the nine originally disclosed PR2 decisions, including choice 8 only for genuinely absent saved values (never missing reference/undecoded data); owner approval remains separate. No new decision required for bounded correction. Existing §11/regeneration gates unchanged.
 
 ## PR #56 — Second G1.5 PR 2 review (2026-12-14 local)
 
