@@ -44,6 +44,12 @@ export interface Sequence {
   readonly k: "q";
   readonly items: Node[];
   readonly flow: boolean;
+  /**
+   * Written in the compact nested form, as the item of a block sequence whose first item starts
+   * on the owning item's line (`- - …`, G1.5 D2). Processor version 5 refused that form, and only
+   * values containing it are compared by position (F167).
+   */
+  compact?: true;
 }
 
 /**
@@ -374,8 +380,9 @@ class Parser {
   }
 
   /**
-   * `chain`: a block sequence's place in a run of block sequences directly inside block
-   * sequences (1 = outermost); 0 for a flow sequence, which is bounded by `maxDepth` alone.
+   * `chain`: a block sequence's place in a run of compact nested sequences (`- - …`, 1 = the
+   * outermost); 0 for a flow sequence. Flow sequences and the indented nested form, which
+   * processor version 5 already read, are bounded by `maxDepth` alone, as they were (F167).
    */
   private newSequence(flow: boolean, depth: number, chain: number): Sequence {
     this.depth(depth);
@@ -449,15 +456,15 @@ class Parser {
 
   /**
    * A value starting at `p` on the current line (after `key:` or `-`); `n` is the owner's
-   * indentation. `chain`: the owning sequence's `chain` for a sequence item, else 0.
+   * indentation.
    */
-  private value(p: number, n: number, depth: number, inSequence: boolean, chain = 0): Node {
+  private value(p: number, n: number, depth: number, inSequence: boolean): Node {
     const src = this.src;
     while (p < this.le && src.charCodeAt(p) === SP) p++;
     if (p >= this.le) {
       this.advance();
       this.skipBlank();
-      if (!this.eof && this.ind > n) return this.isItem(this.ls + this.ind) ? this.blockSequence(this.ind, depth + 1, chain + 1) : this.blockMapping(this.ind, depth + 1, -1);
+      if (!this.eof && this.ind > n) return this.isItem(this.ls + this.ind) ? this.blockSequence(this.ind, depth + 1, 1) : this.blockMapping(this.ind, depth + 1, -1);
       // Unity writes a mapping's sequence at the key's own indentation. In a sequence item, a
       // `- ` at the same indentation is the next item (an empty string is written `- `).
       if (!inSequence && !this.eof && this.ind === n && this.isItem(this.ls + n)) return this.blockSequence(n, depth + 1, 1);
@@ -488,6 +495,7 @@ class Parser {
    */
   private blockSequence(n: number, depth: number, chain: number, inline = false): Sequence {
     const seq = this.newSequence(false, depth, chain);
+    if (inline) seq.compact = true;
     const src = this.src;
     for (let first = inline; ; first = false) {
       if (!first) {
@@ -505,7 +513,7 @@ class Parser {
       }
       const c = it < this.le ? src.charCodeAt(it) : SP;
       if (c === SP) {
-        seq.items.push(this.value(t + 1, n, depth, true, chain));
+        seq.items.push(this.value(t + 1, n, depth, true));
         continue;
       }
       // `- - …`: the item is a sequence whose first item is on this line, at column n + 2.
@@ -514,11 +522,11 @@ class Parser {
         continue;
       }
       if (c === SQ || c === DQ || c === 123 || c === 91) {
-        seq.items.push(this.value(it, n, depth, true, chain));
+        seq.items.push(this.value(it, n, depth, true));
         continue;
       }
       const k = this.keyEnd(it);
-      seq.items.push(k >= 0 ? this.blockMapping(n + 2, depth + 1, k) : this.value(it, n, depth, true, chain));
+      seq.items.push(k >= 0 ? this.blockMapping(n + 2, depth + 1, k) : this.value(it, n, depth, true));
     }
     return exactSeq(seq);
   }

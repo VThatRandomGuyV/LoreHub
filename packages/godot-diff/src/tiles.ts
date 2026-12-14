@@ -32,6 +32,8 @@ import type { Value } from "./parse.ts";
 export const MAX_TILE_CELLS = 1_048_576;
 /** Cell rows listed per layer; the rest are counted in the summary line. */
 export const MAX_TILE_ROWS = 50;
+/** `tile data not decoded` reasons listed per file; one more reason counts the rest (F168). */
+export const MAX_TILE_REASONS = 10;
 
 const CELL_BYTES = 12;
 

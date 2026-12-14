@@ -215,7 +215,10 @@ node Deco: tile_map_data 1 cell in (2, 2)–(2, 2) → (not stored)
 
 One summary line per layer, then at most 50 cell rows sorted by y then x; the summary says
 "50 of N listed" when there are more (the comparison is still complete, so the result is not
-partial for that). Bytes that differ with equal cells read "re-serialized, no cell changes". A
+partial for that). Near the per-file limit of 1,000 changes, fewer rows fit after the summary
+line, and the summary gives the number actually listed ("9 of 60 listed"); the rows the layer
+would have listed but the limit leaves out are counted in `omittedChanges`, and the file is
+partial (F166). Bytes that differ with equal cells read "re-serialized, no cell changes". A
 side that does not store the property is shown as "(not stored)" with that side's cell count and
 area; it is not taken to be an empty layer, because Godot also omits the property after the last
 cell is erased.
@@ -227,7 +230,10 @@ decoded)`, and the file is `partial` with the fixed reason `tile data not decode
 refuses), `bad length <n>` (not 0, and not 2 plus a multiple of 12), `duplicate cell` (the
 engine would keep the last; LoreHub refuses), `over 1048576 cells` (`MAX_TILE_CELLS`, checked
 from the base64 length before decoding) and `not a byte array` (another type, invalid or
-non-canonical base64, or a number outside 0–255). Each reason is given once per file.
+non-canonical base64, or a number outside 0–255). Each reason is given once per file, and at
+most 10 are listed (`MAX_TILE_REASONS`); one more reason, `tile data not decoded: N more layers
+(not listed)`, counts the other layers that failed (F168). Every failed layer still has its
+"not decoded" line.
 
 ## Result shape
 

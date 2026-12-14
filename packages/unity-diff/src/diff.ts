@@ -440,8 +440,12 @@ class Comparer {
   }
 
   /**
-   * One property: block mappings by key, nested sequences by position (D2), anything else whole
-   * (9.4.3: arrays and blobs are not diffed by element).
+   * One property: block mappings by key, nested sequences that contain the compact form by
+   * position (D2), anything else whole (9.4.3: arrays and blobs are not diffed by element).
+   * A nested sequence without the compact form (flow `[[…]]`, or the indented form) is compared
+   * whole, exactly as processor version 5 compared it, so version-5 reports of files version 5
+   * could read stay true under version 6 (F167). Version 5 failed every file with the compact
+   * form, and those reports are not served as current (`servableAsCurrent`).
    */
   private value(target: Target, path: string, va: Node | undefined, vb: Node | undefined): void {
     if (va !== undefined && vb !== undefined) {
@@ -450,7 +454,7 @@ class Comparer {
         return;
       }
       if (equal(va, vb)) return;
-      if (isNested(va) || isNested(vb)) {
+      if ((isNested(va) || isNested(vb)) && (hasCompact(va) || hasCompact(vb))) {
         this.nested(target, path, va, vb);
         return;
       }
@@ -464,8 +468,11 @@ class Comparer {
    * A property whose value is a sequence of sequences on at least one side, both sides present
    * and different. Each level is an ordered list compared by position (no matching by content):
    * a count line where a level's length differs, then one line per changed, added or removed
-   * element, depth first in index order. At most MAX_NESTED_ROWS lines are listed; the rest are
-   * counted in one more line. Both values were read completely and validly (the reader fails
+   * element, depth first in index order. At most MAX_NESTED_ROWS lines are listed, fewer when
+   * the per-file change limit leaves less room; one more line then says how many of the total
+   * are listed (F166). Rows the local cap leaves out are not changes kept or omitted; rows the
+   * per-file limit leaves out (within the first MAX_NESTED_ROWS) are counted in `omitted`, as
+   * every change past that limit is, so the file is partial. Both values were read completely and validly (the reader fails
    * the file otherwise), so the fallback below is bounded by the field's own node.
    *
    * Fallback (approved design, section 8): when the two sides nest differently at some position
@@ -483,12 +490,11 @@ class Comparer {
       else this.notComparedMore++;
       return;
     }
-    let listed = 0, more = 0;
+    const rows: Line[] = [];
+    let total = 0;
     const line = (c: Line) => {
-      if (listed < MAX_NESTED_ROWS) {
-        listed++;
-        this.add(c);
-      } else more++;
+      total++;
+      if (rows.length < MAX_NESTED_ROWS) rows.push(c);
     };
     const show = (v: Node, m: SideModel) => (v.k === "q" ? `${plural(v.items.length, "entry", "entries")} ${render(v, m)}` : render(v, m));
     // Depth first, index order; both sides are sequences here (nestingDiffers is false).
@@ -516,7 +522,15 @@ class Comparer {
       }
     };
     walk(va as Sequence, vb as Sequence, path);
-    if (more) this.add({ op: "changed", kind: "list", target, field: path, text: `${target}: ${path}: ${plural(more, "more element change", "more element changes")} not listed (${MAX_NESTED_ROWS} listed)` });
+    // Room left under the per-file limit; one line is kept back for the count line when not every
+    // row can be listed.
+    const room = this.max - this.changes.length;
+    const shown = rows.length <= room && rows.length === total ? rows.length : Math.min(rows.length, Math.max(0, room - 1));
+    for (const r of rows.slice(0, shown)) this.add(r);
+    this.omitted += rows.length - shown; // listed under the local cap, left out by the per-file limit
+    if (total > shown && !this.full) {
+      this.add({ op: "changed", kind: "list", target, field: path, text: `${target}: ${path}: ${plural(total - shown, "more element change", "more element changes")} not listed (${shown} of ${total} listed)` });
+    }
   }
 
   /** Transform m_LocalRotation: a plain -0 equals 0 in its x, y, z and w (9.4.2), counted. */
@@ -749,6 +763,19 @@ const refEntry = (item: Node): Ref | undefined => (item.k === "r" ? item : undef
 
 /** A sequence with a sequence among its items (D2). */
 const isNested = (v: Node): boolean => v.k === "q" && v.items.some(i => i.k === "q");
+
+/** Whether a value contains a sequence written in the compact nested form (`- - …`). */
+function hasCompact(v: Node): boolean {
+  const stack: Node[] = [v];
+  while (stack.length) {
+    const x = stack.pop()!;
+    if (x.k === "q") {
+      if (x.compact) return true;
+      for (const i of x.items) stack.push(i); // a loop: a spread fails on very long sequences
+    } else if (x.k === "m") for (const i of x.values) stack.push(i);
+  }
+  return false;
+}
 
 /**
  * Whether two values nest differently: at some position present on both sides, one is a

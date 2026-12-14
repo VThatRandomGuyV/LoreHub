@@ -190,6 +190,10 @@ describe("processor version 6: older reports", () => {
     const godotOmitted = { path: "l.tscn", processing: { handler: "godot-diff", output: { ...out("partial", [{ field: "position", text: "x" }]), result: { identical: false, changes: [{ field: "position", text: "x" }], omittedChanges: 3 } } } };
     const uasset = { path: "a.uasset", processing: { code: "handler_error", handler: "uasset-diff" } };
     for (const f of [unityError, unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }), false, f.path);
-    for (const f of [unityPartial, unityOk, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }), true, f.path);
+    // F167: a version-5 file with a flow or indented nested sequence compared whole is still what
+    // version 6 gives (packages/unity-diff/test/g15-parser.test.ts, "F167"), so it stays servable;
+    // a file with the compact form failed in version 5 and is excluded above as handler_error.
+    const unityNestedWhole = { path: "a.asset", processing: { handler: "unity-diff", output: out("ok", [{ op: "changed", kind: "property", field: "v", text: "x" }]) } };
+    for (const f of [unityPartial, unityOk, unityNestedWhole, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }), true, f.path);
   });
 });

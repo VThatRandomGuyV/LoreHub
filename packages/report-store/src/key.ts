@@ -67,6 +67,10 @@ export interface CompatibleFile {
  * - godot-diff reported a change to `tile_map_data`, or did not keep every change it found
  *   (`omittedChanges`), so one may be among those not kept: version 6 decodes it into cells.
  * These are read from stored fields (handler, code, status, change fields), never from text.
+ * A unity-diff result that version 5 did produce is otherwise what version 6 produces: version 6
+ * compares by position only nested sequences in the compact form, which failed whole files in
+ * version 5 (`handler_error` above); flow and indented nested sequences are compared whole, as
+ * in version 5 (F167).
  * Otherwise the report is not served in place of the current version's, and the page shows
  * that a report of another version exists (regeneration needed, ES-6); nothing is regenerated
  * automatically.

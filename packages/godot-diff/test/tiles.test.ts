@@ -149,3 +149,46 @@ test("in a scene: re-serialized only, one side not stored, a failure, and nodes 
   assert.equal(other.length, 1);
   assert.match(other[0], /^node Ground: tile_map_data PackedByteArray\("/);
 });
+
+test("F166: under the per-file change limit, the summary says how many cell rows are listed, and the rest are omitted", () => {
+  // 60 added cells: the layer would list 50. Room for 10 changes: the summary and 9 rows; the
+  // other 41 rows are counted as omitted (the 10 past the layer's own cap are not).
+  const fill: Row[] = Array.from({ length: 60 }, (_, i) => [i % 10, Math.floor(i / 10), 0, 1, 0, 0]);
+  const r = diffBytes(scene(pba([])), scene(pba(fill)), 10);
+  assert.equal(r.status, "partial");
+  assert.equal(r.changes.length, 10);
+  assert.equal(r.changes[0].text, "node Ground: tile_map_data cells 60 added (0 cells → 60 cells; changed area (0, 0)–(9, 5); 9 of 60 listed)");
+  assert.deepEqual(r.changes.slice(1).map(c => c.text), Array.from({ length: 9 }, (_, i) => `node Ground: cell (${i}, 0) added: source 0, atlas (1, 0), alternative 0`));
+  assert.equal(r.omittedChanges, 41);
+  assert.deepEqual(r.partialReasons, ["41 more changes were found than are kept (limit 10)"]);
+  // Room for the summary only: no row listed, all 50 omitted.
+  const one = diffBytes(scene(pba([])), scene(pba(fill)), 1);
+  assert.deepEqual(one.changes.map(c => c.text), ["node Ground: tile_map_data cells 60 added (0 cells → 60 cells; changed area (0, 0)–(9, 5); 0 of 60 listed)"]);
+  assert.equal(one.omittedChanges, 50);
+  // Exactly enough room: no "listed" note and nothing omitted.
+  const exact = diffBytes(scene(pba([])), scene(pba(fill.slice(0, 4))), 5);
+  assert.deepEqual([exact.status, exact.changes.length, exact.omittedChanges ?? 0], ["ok", 5, 0]);
+  assert.equal(exact.changes[0].text, "node Ground: tile_map_data cells 4 added (0 cells → 4 cells; changed area (0, 0)–(3, 0))");
+});
+
+test("F168: tile failure reasons are bounded, with one more reason counting the other layers", () => {
+  const layers = (n: number, format: number, y: number) => new TextEncoder().encode(`[gd_scene format=4 uid="uid://abc"]\n\n[node name="Root" type="Node2D"]\n` +
+    Array.from({ length: n }, (_, i) => `\n[node name="L${i}" type="TileMapLayer" parent="."]\ntile_map_data = ${pba([[i, y, 0, 0, 0, 0]], format)}\n`).join(""));
+  // 15 layers failing with the same cause on both sides: one reason per layer, 10 listed.
+  const r = diffBytes(layers(15, 1, 0), layers(15, 1, 1));
+  assert.equal(r.status, "partial");
+  const expected = [...Array.from({ length: 10 }, (_, i) => `tile data not decoded: L${i} (format 1)`), "tile data not decoded: 5 more layers (not listed)"];
+  assert.deepEqual(r.partialReasons, expected);
+  for (const reason of expected) assert.ok(r.warnings.includes(reason), reason);
+  assert.equal(r.changes.length, 15); // one "not decoded" line per layer, as before
+  assert.ok(r.changes.every(c => c.text.endsWith("tile_map_data 14 bytes → 14 bytes (not decoded)")), r.changes[0].text);
+  // Different causes on the two sides: a reason for each; a layer past the bound is counted once.
+  const two = diffBytes(layers(7, 1, 0), layers(7, 2, 0));
+  assert.deepEqual(two.partialReasons, [
+    ...Array.from({ length: 5 }, (_, i) => [`tile data not decoded: L${i} (format 1)`, `tile data not decoded: L${i} (format 2)`]).flat(),
+    "tile data not decoded: 2 more layers (not listed)",
+  ]);
+  // Under the bound, every layer is listed and there is no count.
+  const few = diffBytes(layers(3, 1, 0), layers(3, 1, 1));
+  assert.deepEqual(few.partialReasons, [0, 1, 2].map(i => `tile data not decoded: L${i} (format 1)`));
+});

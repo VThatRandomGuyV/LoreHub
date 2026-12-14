@@ -92,11 +92,12 @@ It refuses what Unity never writes instead of skipping it.
   line is read normally. Any other under-indented line, an escaped `''` at column 0 included, is
   still "unterminated quoted value". The decoded strings of the tests were checked against libyaml
   (PyYAML's C loader) with `scripts/g15/d1-libyaml-oracle.py` and recorded as expected values.
-- **Nested sequences (G1.5 D2):** a block-sequence item may itself be a block sequence, in the
-  compact `- - …` form Unity writes (PolygonCollider2D `m_Points.m_Paths`) and in the indented
-  form, up to 8 block-sequence levels (`maxSequenceDepth`; Unity writes 2). Deeper is "sequences
-  nested too deeply". Every element counts against the value budget. Flow sequences inside flow
-  sequences were already read and are bounded by the nesting depth (64).
+- **Nested sequences (G1.5 D2):** a block-sequence item may be a block sequence written in the
+  compact `- - …` form Unity writes (PolygonCollider2D `m_Points.m_Paths`), up to 8 compact
+  levels (`maxSequenceDepth`; Unity writes 2). Deeper is "sequences nested too deeply". Every
+  element counts against the value budget. The indented form (`-` alone, then a deeper `- …`)
+  and flow sequences inside flow sequences were already read by processor version 5, and are
+  still bounded by the nesting depth (64) alone.
 - **Lines inside quoted values:** every physical line of a multi-line quoted value is held to
   the line-length limit, blank continuation lines and the closing line (with its trailing
   spaces) included.
@@ -244,8 +245,11 @@ source-prefab edit) are byte-identical: "No changes".
 
 ## Nested sequences
 
-A nested sequence is compared by position at each level, so order matters, and values are
-compared as exact text. Each difference is a line under the field (from the tests, for a
+A nested sequence that contains the compact form on either side is compared by position at each
+level, so order matters, and values are compared as exact text. Any other nested sequence (flow
+`[[…]]`, or the indented form) is compared whole, in one line, exactly as processor version 5
+compared it (F167); version 5 failed every file with the compact form, so a version-5 result
+that is not a failure is still the version-6 result. Each difference is a line under the field (from the tests, for a
 collider with no GameObject):
 
 ```
@@ -256,7 +260,12 @@ PolygonCollider2D: m_Points.m_Paths[1] removed (was 3 entries [{x: 5, y: 5}, {x:
 ```
 
 A count change is listed before the element changes of that level. At most 50 rows are shown
-per field, then one line gives the number not listed (the comparison is still complete).
+per field, then one line gives the number listed and the total:
+`PolygonCollider2D: m_Points.m_Paths: 10 more element changes not listed (50 of 60 listed)`. The
+comparison is still complete, so that alone does not make the file partial. Near the per-file
+limit of 1,000 changes, fewer rows are listed (one place is kept for the count line); the rows
+the field would have listed but the limit leaves out are counted in `omittedChanges`, as every
+change past the limit is, and the file is partial (F166).
 
 The comparison is left out, for that field only and on both sides, when both values were read
 completely but cannot be compared safely: one side has more than 10,000 leaf elements, or the two
@@ -293,7 +302,7 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 | Values (mappings, sequences, scalars) per file | 2,097,152 |
 | Values for both versions together | 4,194,304 |
 | Nesting depth | 64 |
-| Block sequences nested in block sequences (`maxSequenceDepth`) | 8 |
+| Compact nested sequences (`- - …`, `maxSequenceDepth`) | 8 |
 | Line length, decoded scalar | 16 MiB each, checked while accumulating |
 | Mapping key | 1,024 characters |
 | Flow collection | 64 KiB of source, 1,024 entries |
@@ -303,7 +312,7 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 | Changes kept | 1,000 | The rest counted in `omittedChanges` (`eventsNotStored` in reports), `partial` |
 | Order comparison | 4M cells per list, 4M members per file | "order changed" without names, counted warning |
 | Hierarchy walk | 1,024 levels | Label falls back to `&<fileID>`, counted warning |
-| Nested-sequence rows | 50 per field | One line counts the rest; not partial |
+| Nested-sequence rows | 50 per field, fewer near the change limit | One line counts the rest; not partial (rows the change limit leaves out are `omittedChanges`) |
 | Nested-sequence comparison | 10,000 leaf elements per side | Field not compared, `partial` |
 | `field not compared` reasons | 10 per file | One more reason counts the rest |
 | Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe) |

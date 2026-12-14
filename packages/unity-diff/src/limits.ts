@@ -22,9 +22,10 @@ export interface Limits {
   /** Collection nesting, block and flow alike. */
   maxDepth: number;
   /**
-   * Block sequences directly inside block sequences (`- - …`), counting the outer one: Unity's
+   * Sequences in a run of the compact nested form (`- - …`), counting the outer one: Unity's
    * PolygonCollider2D `m_Paths` is 2 (G1.5 D2). Deeper is an error, as every other hard limit.
-   * Flow sequences (`[[…]]`) are bounded by `maxDepth`, as before.
+   * Flow sequences (`[[…]]`) and the indented nested form, which processor version 5 already
+   * read, are bounded by `maxDepth`, as before (F167).
    */
   maxSequenceDepth: number;
   /** Characters per source line. */

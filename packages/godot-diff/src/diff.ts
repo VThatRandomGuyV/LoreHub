@@ -21,7 +21,7 @@
  */
 import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } from "./model.ts";
 import type { Prop, Value } from "./parse.ts";
-import { cellBox, decodeTiles, diffTiles, showBox, showCell, type TileDecode } from "./tiles.ts";
+import { cellBox, decodeTiles, diffTiles, MAX_TILE_REASONS, showBox, showCell, type TileDecode } from "./tiles.ts";
 import { cut, equal, hasReference, identityText, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
@@ -112,7 +112,8 @@ class Comparer {
   private readonly warnings: string[] = [];
   private readonly partial: string[] = [];
   /** `tile data not decoded: …` reasons, each once. */
-  private readonly tileReasons = new Set<string>();
+  private readonly tileReasons = new Set<string>(); // listed, at most MAX_TILE_REASONS
+  private tileReasonsMore = 0; // further layer and cause pairs, counted in one more reason
   private readonly cov: Coverage;
 
   // Matching state.
@@ -230,6 +231,7 @@ class Comparer {
   }
 
   private result(): Comparison {
+    if (this.tileReasonsMore) this.leaveOut(`tile data not decoded: ${this.tileReasonsMore} more layer${this.tileReasonsMore === 1 ? "" : "s"} (not listed)`);
     if (this.omitted) this.leaveOut(`${this.omitted} more changes were found than are kept (limit ${this.max})`);
     return { changes: this.changes, omitted: this.omitted, warnings: this.warnings, partialReasons: this.partial, coverage: this.cov };
   }
@@ -592,14 +594,17 @@ class Comparer {
     const fail = (d: TileDecode | undefined) => (d && !d.ok ? d : undefined);
     const fa = fail(da), fb = fail(db);
     if (fa || fb) {
-      for (const f of [fa, fb]) {
-        if (!f) continue;
-        const reason = `tile data not decoded: ${label} (${f.cause})`;
-        if (!this.tileReasons.has(reason)) {
+      // One reason per layer and cause (both sides with the same cause give one). Past
+      // MAX_TILE_REASONS, a layer is counted once in one more reason (F168).
+      let overflow = false;
+      for (const reason of new Set([fa, fb].flatMap(f => (f ? [`tile data not decoded: ${label} (${f.cause})`] : [])))) {
+        if (this.tileReasons.has(reason)) continue;
+        if (this.tileReasons.size < MAX_TILE_REASONS) {
           this.tileReasons.add(reason);
           this.leaveOut(reason);
-        }
+        } else overflow = true;
       }
+      if (overflow) this.tileReasonsMore++;
       const size = (d: TileDecode | undefined) => (d === undefined ? undefined : d.ok ? `${d.cells.length} bytes` : d.length !== undefined ? `${d.length} bytes` : "a value that is not a byte array");
       const b = size(da) ?? NOT_STORED, c = size(db) ?? NOT_STORED;
       this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: b, after: c, text: `${target}: ${TILE_DATA} ${b} → ${c} (not decoded)` });
@@ -623,7 +628,11 @@ class Comparer {
       return true;
     }
     const parts = [diff.added && `${diff.added} added`, diff.removed && `${diff.removed} removed`, diff.changed && `${diff.changed} changed`].filter(Boolean).join(", ");
-    const listed = total > diff.rows.length ? `; ${diff.rows.length} of ${total} listed` : "";
+    // Rows that fit under the per-file limit after the summary line (F166). The summary says how
+    // many are listed; rows within the local cap that the limit leaves out are counted in
+    // `omitted` by add(), as every change past the limit is, and the file is partial.
+    const shownRows = Math.min(diff.rows.length, Math.max(0, this.max - this.changes.length - 1));
+    const listed = total > shownRows ? `; ${shownRows} of ${total} listed` : "";
     this.add({
       op: "changed", kind: "node", target, field: TILE_DATA, before: cells(da.cells.count), after: cells(db.cells.count),
       text: `${target}: ${TILE_DATA} cells ${parts} (${counts}; changed area ${showBox(diff.box!)}${listed})`,

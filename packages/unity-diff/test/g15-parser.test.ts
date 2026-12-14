@@ -155,7 +155,54 @@ test("D2: rows past 50 are counted in one line", () => {
   assert.equal(r.status, "ok");
   assert.equal(r.changes.length, 51);
   assert.equal(lines(r)[49], "PolygonCollider2D: m_Points.m_Paths[0][49] {x: 49, y: 0} → {x: 50, y: 0}");
-  assert.equal(lines(r)[50], "PolygonCollider2D: m_Points.m_Paths: 10 more element changes not listed (50 listed)");
+  assert.equal(lines(r)[50], "PolygonCollider2D: m_Points.m_Paths: 10 more element changes not listed (50 of 60 listed)");
+});
+
+test("F166: under the per-file change limit, the rows listed, the count line and omittedChanges agree", () => {
+  const many = (n: number, dx: number) => [Array.from({ length: n }, (_, i) => [i + dx, 0] as [number, number])];
+  const at = (i: number) => `PolygonCollider2D: m_Points.m_Paths[0][${i}] {x: ${i}, y: 0} → {x: ${i + 1}, y: 0}`;
+  // 60 changed points, room for 10 changes: 9 rows and the count line; the other 41 of the 50
+  // rows the field would list are counted as omitted (the 10 past the field's own cap are not).
+  const r = diffBytes(collider(many(60, 0)), collider(many(60, 1)), { maxChanges: 10 });
+  assert.equal(r.status, "partial");
+  assert.deepEqual(lines(r).slice(0, 10), [...Array.from({ length: 9 }, (_, i) => at(i)), "PolygonCollider2D: m_Points.m_Paths: 51 more element changes not listed (9 of 60 listed)"]);
+  assert.equal(r.changes.length, 10);
+  assert.equal(r.omittedChanges, 41);
+  assert.deepEqual(r.partialReasons, ["41 more changes were found than are kept (limit 10)"]);
+  // Under the field's cap but over the room left: 5 changed points, room for 3.
+  const few = diffBytes(collider(many(5, 0)), collider(many(5, 1)), { maxChanges: 3 });
+  assert.deepEqual(lines(few).slice(0, 3), [at(0), at(1), "PolygonCollider2D: m_Points.m_Paths: 3 more element changes not listed (2 of 5 listed)"]);
+  assert.equal(few.omittedChanges, 3);
+  // Exactly enough room: every row, no count line, nothing omitted.
+  const exact = diffBytes(collider(many(5, 0)), collider(many(5, 1)), { maxChanges: 5 });
+  assert.deepEqual([exact.status, exact.changes.length, exact.omittedChanges ?? 0], ["ok", 5, 0]);
+  // No room left: an earlier change takes the only place, so the field's rows are all omitted and
+  // no count line is added.
+  const full = diffBytes(collider(many(60, 0)), collider(many(60, 1), "  m_IsTrigger: 1\n"), { maxChanges: 1 });
+  assert.equal(full.changes.length, 1);
+  assert.equal(full.changes[0].field, "m_IsTrigger");
+  assert.equal(full.omittedChanges, 50);
+});
+
+test("F167: nested sequences version 5 could read (flow, indented) are compared whole, exactly as version 5 did", () => {
+  // Expected lines: the output of processor version 5 (main 567f36e) for the same inputs.
+  const probe = (body: string) => enc(`${HEAD}--- !u!114 &1\nMonoBehaviour:\n  m_Name: Probe\n${body}`);
+  const deep = (v: number) => `  v:\n${Array.from({ length: 10 }, (_, i) => `${"  ".repeat(i + 1)}-\n`).join("")}${"  ".repeat(11)}- ${v}\n`;
+  const cases: [string, string, string][] = [
+    ["  v: [[1, 2], [3]]\n", "  v: [[1, 2], [4], [5]]\n", "MonoBehaviour Probe: v [[1, 2], [3]] → [[1, 2], [4], [5]]"],
+    ["  v: [[1, 2], [3]]\n", "  v: [1, [3]]\n", "MonoBehaviour Probe: v [[1, 2], [3]] → [1, [3]]"],
+    ["  v:\n  -\n    - 1\n    - 2\n  -\n    - 3\n", "  v:\n  -\n    - 1\n    - 9\n", "MonoBehaviour Probe: v [[1, 2], [3]] → [[1, 9]]"],
+    ["  v:\n  - [1, 2]\n  - [3]\n", "  v:\n  - [1, 2]\n  - [4]\n", "MonoBehaviour Probe: v [[1, 2], [3]] → [[1, 2], [4]]"],
+    [deep(1), deep(2), "MonoBehaviour Probe: v [[[[[[[[[[[1]]]]]]]]]]] → [[[[[[[[[[[2]]]]]]]]]]]"],
+  ];
+  for (const [a, b, expected] of cases) {
+    const r = diffBytes(probe(a), probe(b));
+    assert.deepEqual([r.status, lines(r)], ["ok", [expected]], expected);
+  }
+  // The compact form, which version 5 refused (the whole file failed), is compared by position,
+  // also when the other side is written another way.
+  const mixed = diffBytes(probe("  v:\n  -\n    - 1\n    - 2\n"), probe("  v:\n  - - 1\n    - 3\n"));
+  assert.deepEqual(lines(mixed), ["MonoBehaviour Probe: v[0][1] 2 → 3"]);
 });
 
 test("D2 fallback: nesting that differs, or over 10,000 elements, is withheld on both sides with its fixed reason", () => {
@@ -176,7 +223,7 @@ test("D2 fallback: nesting that differs, or over 10,000 elements, is withheld on
   assert.deepEqual(lines(diffBytes(limit(0), limit(1))), ["PolygonCollider2D: m_Points.m_Paths[0][0] {x: 0, y: 0} → {x: 0, y: 1}"]);
 });
 
-test("D2: deeper than 8 block sequences, or malformed nesting, fails the file as before", () => {
+test("D2: deeper than 8 compact nested sequences, or malformed nesting, fails the file as before", () => {
   const deep = (levels: number) => enc(`${HEAD}--- !u!114 &1\nMonoBehaviour:\n  v:\n  ${"- ".repeat(levels)}1\n`);
   assert.deepEqual(plain(readUnityText(new TextDecoder().decode(deep(8))).docs[0].body), { v: [[[[[[[["1"]]]]]]]] });
   const r = diffBytes(enc(HEAD + doc("  v: 0\n")), deep(9));
