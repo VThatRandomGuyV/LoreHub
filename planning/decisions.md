@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 changes requested F169–F173.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 second review: F171 residual.
+
+## PR #56 — Second G1.5 PR 2 review (2026-12-14 local)
+
+Main 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 unchanged; sole open #56 head bf280e34977caccfebe4bb21429b7fca53c4465b, two ahead/zero behind, mergeable on recheck (initial metadata false); incremental 11 files +264/-26, overall 45 files +2639/-238. F169/F170/F172/F173 resolved at source and reported regression level. F171 semantic omission corrected but residual bounded-rendering issue blocks merge. No architecture/scope change, deployment, regeneration, merge or next assignment.
+
+Previous recommendations for original nine disclosed decisions remain; owner approval not inferred. No new owner choice needed for narrow F171 correction. Existing §11 and operational gates unchanged.
 
 ## PR #56 — G1.5 PR 2 independent review (2026-12-14 local)
 
