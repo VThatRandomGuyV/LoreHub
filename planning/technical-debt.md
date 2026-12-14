@@ -1,5 +1,13 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 changes requested F169–F173.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 second review: F171 residual.
+
+## PR #56 — Second G1.5 PR 2 review (2026-12-14 local)
+
+Main 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 unchanged; sole open #56 head bf280e34977caccfebe4bb21429b7fca53c4465b, two ahead/zero behind, mergeable on recheck (initial metadata false); incremental 11 files +264/-26, overall 45 files +2639/-238. F169/F170/F172/F173 resolved at source and reported regression level. F171 semantic omission corrected but residual bounded-rendering issue blocks merge. No architecture/scope change, deployment, regeneration, merge or next assignment.
+
+F171 residual: packages/unity-diff/src/diff.ts override value helper compares showScalar/showRef at default limit against calls with Infinity. showScalar can JSON.stringify an entire scalar if it begins/ends with whitespace or includes control characters; default parser maxScalarLength is 16 Mi UTF-16 code units, and escaping can substantially expand temporary allocations. This breaks the bounded display rendering discipline just to decide cut. Track truncation explicitly or conservatively flag oversized values without full rendering; preserve combined display-only scalar/reference, original row/count and focused escaped-large-value regression. No new finding ID or full-suite repeat under D028/D030.
+
+F173 aggregate counters reach operator where existing bounded worker-output policy forwards them; can be dropped for pipes/backpressure/32 KiB cap, with existing dropped-byte notice. stillTooLarge safety net not triggered in tests. F171 reference data display-only, PR3 must preserve original text, no folding. No independent suite/CI or v7 real replay; Unity heap measurement not repeated. Retain earlier operational and coverage debt.
 
 ## PR #56 — G1.5 PR 2 independent review (2026-12-14 local)
 
