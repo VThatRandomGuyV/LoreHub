@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). G1.1–G1.3 complete on main; G1.4 readiness/owner authorization next.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 G1.4 replay findings / G1.5 design changes requested (F162–F165).
+
+## PR #54 — G1.4 replay findings / G1.5 design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open #54 at 5b723e6ec0c3cdc93081b1c78ebc9848af597bc4, one ahead/zero behind, mergeable, one docs-only file +211. Prior planning 2473d5deb5bd75b8c97c6e91408cac51049c3b14. Owner says more open to increased parser coverage because it is LoreHub's strength. Architecture/direction pass; request focused design revision F162–F165 before owner merge. This is not implementation authorization or formal GitHub approval.
+
+Recommend owner accept four-stage split (PR4 now planned, not speculative optional by default); prioritize D2(b) bounded nested sequences over permanently skipping collider paths, with D2(a) explicit partial fallback only if unsupported. Collapse truly editor-only rows without hiding them; uncertain fields stay visible; no downgrading true incompleteness. Verification-only footnote acceptable only if separable from unknown data. Recommend GUID resolution as separately designed follow-up, not mandatory in this batch; prioritize as readability improvement. Owner direction permits revising scope recommendations, not blanket approval for dependencies, implementations, raw metadata exposure or operational actions. Preserve reuse-first and D028/D029/D030, no new infra. F162–F165 corrections before design merge.
 
 ## PR #53 merged — G1.4 handoff (2026-12-13 local)
 

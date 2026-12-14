@@ -1,5 +1,11 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). G1.1–G1.3 complete on main; G1.4 readiness/owner authorization next.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 G1.4 replay findings / G1.5 design changes requested (F162–F165).
+
+## PR #54 — G1.4 replay findings / G1.5 design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open #54 at 5b723e6ec0c3cdc93081b1c78ebc9848af597bc4, one ahead/zero behind, mergeable, one docs-only file +211. Prior planning 2473d5deb5bd75b8c97c6e91408cac51049c3b14. Owner says more open to increased parser coverage because it is LoreHub's strength. Architecture/direction pass; request focused design revision F162–F165 before owner merge. This is not implementation authorization or formal GitHub approval.
+
+G1.4 author-reported evidence: three local private/collaborator jam replays (Unity 2022.3, Godot 4.4, Unreal 5.6), 181/181 jobs, exact first-parent baselines, clean content verification, 41/79 Unity modified comparisons failed (38 returned results), Godot 165/165 and Unreal 297/297 returned results, including partial. Distinguish replay completion from semantic correctness and deployment. Recommend G1.5: PR1 bounded handler correctness (D1, D2 full nested sequence support where feasible with safe partial fallback; Godot tile decoding); PR2 additive structured projection and authors; PR3 sectioned truthful UI; PR4 coverage as planned work, with focused per-format slices if needed (Unity anim/controller, project.godot, Unreal ini). Optional separate Unity GUID resolution design, high product priority; do not block PR1–3 or claim historical/current mappings interchangeable. Scope based on real use, reuse-first, deterministic, bounded; no new infrastructure. F162–F165 in reviews. Each implementation assignment and any regeneration/real replay access remains owner-controlled. D028/D029/D030 retained; no repetitive broad test campaigns.
 
 ## PR #53 merged — G1.4 handoff (2026-12-13 local)
 

@@ -1,5 +1,11 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). G1.1–G1.3 complete on main; G1.4 readiness/owner authorization next.
+Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 G1.4 replay findings / G1.5 design changes requested (F162–F165).
+
+## PR #54 — G1.4 replay findings / G1.5 design review (2026-12-13 local)
+
+Main 5b712e79f7b79497d6a381bd163e749f1e75936a unchanged; sole open #54 at 5b723e6ec0c3cdc93081b1c78ebc9848af597bc4, one ahead/zero behind, mergeable, one docs-only file +211. Prior planning 2473d5deb5bd75b8c97c6e91408cac51049c3b14. Owner says more open to increased parser coverage because it is LoreHub's strength. Architecture/direction pass; request focused design revision F162–F165 before owner merge. This is not implementation authorization or formal GitHub approval.
+
+Keep offline parsers, producer/publisher, bounded report store and existing API/UI; no new infrastructure or runtime editor. F162: retain real incomplete, omitted and error indicators; distinguish unverified class from true omissions only with reliable typed evidence, old reports default conservative. F163: stored Unity/Godot fields are display strings and often truncated, not exact group keys, values or event-specific payload; use lossless presentational grouping only, preserve raw summary, count and expand; no inferred matches. If exact identity/typed data or status provenance is required, separately scope additive report contract, validation, generation/version and old-report fallback. Projection charge all fields, preserve exact file/graph identities, legacy summary/event counts and fail-closed validation; no silent double-budget starvation. GUID naming later must use correct repository and revision per side, bounded and authorization-scoped. Parser improvements stay in handlers with existing report limits; no arbitrary parsing on API.
 
 ## PR #53 merged — G1.4 handoff (2026-12-13 local)
 
