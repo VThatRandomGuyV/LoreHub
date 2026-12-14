@@ -60,11 +60,16 @@ Every outcome is worded from its code, never from stored text
 
 The headline, "N changes in M files", counts only the changes of entries matched
 to this revision's changed paths, and only files that have any; unmatched and
-disagreeing entries never count (`usedChanges`). With none it reads "No changes
-listed". The coverage line under it still counts every entry of the report.
+disagreeing entries never count (`usedChanges`). With none it reads "No semantic
+changes listed". The coverage line under it still counts every entry of the report.
+A compared file's own label is its count ("3 changes"); a partial comparison with
+no change reads "0 changes listed", never "No changes". Completeness is a
+separate signal (see [The change view](#the-change-view-g15)).
 
-The first three changes and warnings are on the page right away. "Show details"
-adds the rest, 200 events at first. Changes are grouped for reading:
+Unity, Godot and Unreal files are shown by the change view below. For other
+handlers, the first three changes and warnings are on the page right away. "Show
+details" adds the rest, 200 events at first. Blueprint and Blackboard changes are
+grouped for reading (also inside the change view):
 
 | File | Groups |
 |---|---|
@@ -77,6 +82,115 @@ their titles get a short id. Every change has a text marker (`+` `−` `→` `~`
 and a word for screen readers.
 
 If the API left events out, the page says how many it got and how many exist.
+
+## The change view (G1.5)
+
+The approved design is sections 6 to 9 and 11 of
+[design/replay-findings-bulk-plan.md](design/replay-findings-bulk-plan.md). The
+change view (`src/components/ChangeView.tsx` over the pure `src/lib/changeview.ts`)
+answers "what changed in this asset?" from the processor version 7 change records
+(`semantic.records`) beside each file's rows. It never reads a label to decide
+anything: labels are only shown.
+
+![Unity scene: repeated changes, sections, values and a sidecar](images/change-view-unity.png)
+
+**Sections.** A row is placed by its record's section chain, and only when every
+segment of the chain has a valid id for its handler (decimal fileID for Unity;
+`node:`, `sub:`, `ext:`, `conn:` … for Godot; `object:` paths for Unreal).
+
+| Handler | Layout |
+|---|---|
+| Unity | GameObject → component → property, in one tree |
+| Godot | "Nodes", "Resources", "Connections" (and "File"), each a tree |
+| Unreal | "Objects" (actor → component → property, by outer chain); Blueprint and Blackboard rows keep their existing groups |
+
+A section with one row and nothing under it is drawn inline: the row carries its
+section's label (`Player › Transform`). Sections keep the order in which their
+first row appears. Anything that can't be placed (no record, a chain with a
+missing or invalid id, which includes every Godot removal by the handler's design)
+goes under **Other changes**, in its original order.
+
+**Readable values.** A row whose record is complete gets Before and After columns
+(`src/lib/valueformat.ts`): vectors as `(1, 2, 3)`, colours with a swatch (an SVG
+`fill`, which the `style-src 'self'` policy allows), large integers with
+separators, Unreal object paths by their last name, `None`. Plain-language
+titles come only from typed records: the field (`m_SavedProperties.m_Colors._Color`),
+"Renamed", "Added to group" / "Removed from group" (Godot groups). Every reworded
+row has an "Original" toggle with the stored text. A row keeps its original text,
+spanning the table, when its record is missing or cut, has no field, has a value
+that is cut or display-only (Unity override additions and removals with an object
+reference, F171), or has a kind whose wording is the meaning (Unity `override`,
+`list`, `placeholder`; Godot `editable`; Unreal `link`, `graph`, `node`, `pin`).
+
+**Folding** (§7.3). "Repeated changes" holds rows that are the same change on
+different objects: same op, kind and field, uncut, with exact uncut values of the
+same type and text (or none), on at least `FOLD_MIN` = 3 distinct valid chains.
+Additions and removals fold only with their own op, so they are never shown as
+equivalent. Object additions or removals (rows with no field or values) fold
+only among siblings of one parent section, from `ENTITY_FOLD_MIN` = 10, and are
+drawn inside that parent. Every fold opens to its original rows, each with its
+breadcrumb.
+
+**Accounting.** Every row the API sent is either placed, folded, in "Other
+changes" or in the editor-only list, exactly once (`accountsForEveryRow`, checked
+by the tests and by the replay checker). The first 25 lines are shown, then "Show
+all N changes"; events the API left out are counted as before.
+
+**Flat files.** A file is drawn flat, with the reason above its rows, when:
+
+| Reason | Wording |
+|---|---|
+| Older report (processor < 7) | "Older report: regenerate it for the sectioned view…" |
+| Records failed validation | "The stored change records for this file failed validation…" |
+| No records stored for this file | "No change records were stored for this file (a report leaves them out when it runs out of record space or a file's records fail its checks)…" |
+| No records in the response | "The server sent no change records…" |
+| No row has a complete identity | "None of these changes has a complete identity to group by…" |
+
+The client checks records again (`recordsOf`): one record per row it annotates, and
+for Unreal the record's op and kind must equal the event's. A failed check makes
+the file "invalid" and flat; nothing is dropped.
+
+**Completeness and confidence** (`fileSignals`, `commitSignals` in
+`src/lib/report.ts`) are derived from typed evidence only, separately from the
+outcome:
+
+| Signal | From | Shown |
+|---|---|---|
+| Complete | status ok and no events left unstored | nothing extra |
+| Generic | partial, nothing unstored, and every limitation `unverified_class` | "Generic comparison" label; the panel counts such files and says nothing is known to be missing |
+| Incomplete | any other partial (typed codes, or none: legacy reports) | "Incomplete" label with the reasons as a tooltip; the panel's banner |
+
+A legacy partial report has no codes, so it reads Incomplete. Warnings stay in a
+collapsed "notes" block. Rows flagged editor-only by the handler (`editorOnly`)
+go into a collapsed block that keeps them in the counts; nothing is inferred from
+property names. No handler flags any yet.
+
+**Files beside each other.** `.meta`, `.import` and `.uid` files are drawn inside
+the box of the asset they belong to when that asset changed in the same revision
+(`src/lib/sidecars.ts`), with their own outcome and text diff; the file tree and
+counts still list them. A text file with no semantic details shows its diff
+headline ("text diff +2 −1"); diffs of up to 50 changed lines are open at first.
+Only the first 20 such files load on their own; the rest keep "Show text diff".
+
+**Authors and times** (§9, `src/lib/authors.ts`, `src/components/Byline.tsx`).
+"Authored by X", with "committed by Y" when different, or "Author unknown". A
+name is a recorded claim, never a verified account: the hover note says so, and a
+name with control or bidi characters, or shaped like an email address, is not
+shown. Git author and committer times are shown when both are valid, with their
+original offset and the local time; otherwise the Lore timestamp. No email,
+revision metadata or Git commit id is shown.
+
+![Byline, panel signals and the first files](images/change-view-revision.png)
+
+![Unreal level compared generically](images/change-view-unreal.png)
+![Godot scene: Nodes, Resources and Connections](images/change-view-godot.png)
+
+**Screenshots and checks.** `scripts/g15/change-view-serve.ts` serves a synthetic
+processor-7 report (committed fixtures and synthetic edits, real handlers, real
+API and CSP) for screenshots. `scripts/g15/change-view-check.ts` reads a running
+API's reports for a list of revisions and prints aggregate counts only: files by
+mode and reason, rows placed against `eventCount`, folds, reworded rows, signals,
+sidecars.
 
 ## When a report is looked up
 
@@ -172,7 +286,9 @@ are separate. The panel shows the report as before, and the job beside it
 ## Text diffs
 
 "Show text diff" is offered for modified files, and for moved or copied files
-whose content changed. Opening one reads that file's two versions, and nothing
+whose content changed. For the first 20 text files without semantic details, the
+diff loads with the page and its headline gives the line counts; diffs of up to 50
+changed lines are open (see the change view above). Opening one reads that file's two versions, and nothing
 else. A moved file's old version is read at its previous path. Text diffs work
 without a report. A file box with neither semantic details nor a text diff
 to offer has nothing to expand.
@@ -278,12 +394,18 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `src/components/ReportPanel.tsx` | The panel, and the job beside it (stage 5) |
 | `src/lib/processing.ts` | Stage 5: the polling policy, the words for states, codes and progress |
 | `src/components/SemanticDetails.tsx` | One file's outcome, changes and warnings |
+| `src/lib/changeview.ts`, `src/components/ChangeView.tsx` | G1.5: sections, folding, wording, flat reasons, accounting |
+| `src/lib/valueformat.ts` | G1.5: vectors, colours, numbers and references for the value columns |
+| `src/lib/sidecars.ts` | G1.5: sidecar owners, text diff headlines, which diffs open |
+| `src/lib/authors.ts`, `src/components/Byline.tsx` | G1.5: recorded names and Git or Lore times |
 | `src/components/TextDiff.tsx` | Reading the two versions, showing the diff |
 | `src/pages/Revision.tsx` | The page |
 
 | Test | Covers |
 |---|---|
 | `test/report.test.ts` | Response checks, matching, wording, groups, cache, late answers |
+| `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records |
+| `test/signals.test.ts` | G1.5: completeness and confidence, commit signals, recorded names, Git and Lore times, sidecars, text headlines |
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
 | `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |
 | `test/ui/text-diff.test.tsx` | Criterion 26, in the rendered app |
@@ -309,3 +431,9 @@ Almost all of a lookup is the repository list that every lookup asks for.
   no graph id with such an event.
 - **Windows only.** Chrome was used on Windows. See the PR for what ran on
   Linux.
+- **Change view (G1.5):**
+  - Godot removals carry no id by the handler's design, so they are under "Other changes";
+  - Unity override, list and placeholder rows, and display-only values, keep their original text;
+  - floats are shown as the handler wrote them, and Unreal references by their last name only;
+  - no handler flags editor-only changes yet, so that block never appears;
+  - only the first 20 text diffs load with the page.

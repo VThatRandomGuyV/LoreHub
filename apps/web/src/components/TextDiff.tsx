@@ -9,6 +9,7 @@ import { Link } from "react-router";
 import type { ChangedPath } from "@lorehub/api-types";
 import { formatSize } from "../lib/format.ts";
 import { plural, textDiffSides } from "../lib/report.ts";
+import { opensByDefault, textHeadline } from "../lib/sidecars.ts";
 import { routes } from "../lib/routes.ts";
 import { hasBidiControls, visibleMessage } from "../lib/text.ts";
 import { diffText, TEXT_DIFF_LIMITS, type DiffRow, type Hunk, type TextDiff } from "../lib/textdiff.ts";
@@ -33,6 +34,50 @@ export function TextDiffToggle({ change, base, revision, ...context }: Context &
         {open ? "Hide text diff" : "Show text diff"}{" "}<span className="sr-only">of {context.label}</span>
       </button>
       <div id={panel}>{open && <FileTextDiff {...sides} {...context} />}</div>
+    </div>
+  );
+}
+
+/**
+ * A text diff loaded with the page (G1.5 PR 3): a headline "text diff +5 −1", open at first when
+ * it is small (lib/sidecars.ts SMALL_TEXT_DIFF changed lines), closed with its headline otherwise.
+ * Only for the first few text files of a revision; the rest keep "Show text diff".
+ */
+export function AutoTextDiff({ change, base, revision, ...context }: Context & { change: ChangedPath; base: string | null; revision: string }) {
+  const sides = textDiffSides(change, base, revision);
+  if (!sides) return null;
+  return <LoadedTextDiff {...sides} {...context} />;
+}
+
+function LoadedTextDiff({ server, repo, branch, repositoryId, label, before, after }: Context & { before: Side; after: Side }) {
+  const oldBlob = useBlob(server, repo, before.rev, before.path);
+  const newBlob = useBlob(server, repo, after.rev, after.path);
+  const oldConflict = useIdentityAgreement(server, repo, repositoryId, oldBlob.data?.repositoryId);
+  const newConflict = useIdentityAgreement(server, repo, repositoryId, newBlob.data?.repositoryId);
+  const diff = useMemo(() => (oldBlob.data && newBlob.data ? diffText(oldBlob.data.bytes, newBlob.data.bytes, { hasBidi: hasBidiControls }) : null), [oldBlob.data, newBlob.data]);
+  const [open, setOpen] = useState<boolean | null>(null);
+  const panel = useId();
+  const conflict = oldConflict ?? newConflict;
+  if (conflict) return <ErrorView error={conflict} />;
+  const failed = oldBlob.isError ? oldBlob : newBlob.isError ? newBlob : null;
+  if (failed) return <div className="mt-1"><ErrorView error={failed.error} onRetry={() => void failed.refetch()} /></div>;
+  if (!diff) return <p className="mt-1 text-xs text-muted">Loading the text diff…</p>;
+  if (diff.kind !== "diff") return <div className="mt-1 font-sans text-sm"><DiffOfBytes before={oldBlob.data!.bytes} after={newBlob.data!.bytes} label={label} /></div>;
+  const shown = open ?? opensByDefault(diff.addedLines, diff.removedLines);
+  const link = (side: Side, text: string) => <Link to={routes.blob(server, repo, side.rev, side.path, branch)} className="text-link hover:underline">{text}</Link>;
+  return (
+    <div className="mt-1 font-sans text-sm">
+      <button type="button" aria-expanded={shown} aria-controls={panel} onClick={() => setOpen(!shown)} className="rounded text-xs text-link hover:underline">
+        {textHeadline(diff.addedLines, diff.removedLines)}{!diff.textChanged && " (line endings or final newline only)"}{" "}<span className="sr-only">of {label}</span>
+      </button>
+      <div id={panel}>
+        {shown && (
+          <div className="mt-2">
+            <ShownDiff diff={diff} label={label} />
+            <p className="mt-1 text-xs">Open {link(before, "the version before")} or {link(after, "the version after")}.</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

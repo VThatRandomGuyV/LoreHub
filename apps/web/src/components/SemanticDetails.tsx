@@ -5,7 +5,7 @@
  */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import type { ReportFile, SemanticEvent } from "@lorehub/api-types";
-import { eventCountsNotice, graphsNotSent, groupEvents, groupWarnings, INITIAL_EVENTS, opMarker, plural, PREVIEW_EVENTS, type Outcome, type Tone } from "../lib/report.ts";
+import { eventCountsNotice, fileSignals, graphsNotSent, groupEvents, groupWarnings, INITIAL_EVENTS, opMarker, plural, PREVIEW_EVENTS, type Outcome, type Tone } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 
 const linkButton = "rounded text-link hover:underline";
@@ -44,14 +44,14 @@ export function OutcomeLabel({ value }: { value: Outcome }) {
 }
 
 /** Row and gutter colours per marker, like a diff; the marker and a screen-reader word carry the meaning. */
-const ROWS: Record<string, { row: string; gutter: string }> = {
+export const ROWS: Record<string, { row: string; gutter: string }> = {
   "+": { row: "bg-add-soft", gutter: "bg-add-bg text-add" },
   "−": { row: "bg-del-soft", gutter: "bg-del-bg text-del" },
   "~": { row: "bg-canvas", gutter: "bg-chg-soft text-chg" },
   "→": { row: "bg-canvas", gutter: "bg-mov-soft text-mov" },
 };
 
-function EventRow({ event }: { event: SemanticEvent }) {
+export function EventRow({ event }: { event: SemanticEvent }) {
   const { marker, word } = opMarker(event.op);
   const tone = ROWS[marker] ?? { row: "bg-canvas", gutter: "bg-subtle text-muted" };
   return (
@@ -118,20 +118,32 @@ export function FileChanges({ file, label }: { file: ReportFile; label: string }
   );
 }
 
-/** What could not be read, and which reader read the file: one quiet line, details on request. */
-function Notes({ file }: { file: ReportFile }) {
+/**
+ * What could not be read, and which reader read the file: one quiet line, details on request.
+ * `extra`: the handler's summary lines after its change lines (why it is partial), kept with the notes.
+ */
+export function Notes({ file, extra = [] }: { file: ReportFile; extra?: string[] }) {
   const s = file.semantic!;
   const grouped = useMemo(() => groupWarnings(s.warnings), [s.warnings]);
   const reader = <>{s.assetClass !== null && <>{visibleName(s.assetClass)}</>}{s.assetClass !== null && file.handler !== null && " · "}{file.handler !== null && <>read by {visibleName(file.handler)}</>}</>;
-  if (s.warnings.length === 0) return <p className="border-t border-line px-4 py-1.5 text-xs text-muted">{reader}</p>;
+  if (s.warnings.length === 0 && extra.length === 0) return <p className="border-t border-line px-4 py-1.5 text-xs text-muted">{reader}</p>;
+  if (s.warnings.length === 0) {
+    return (
+      <details className="border-t border-line px-4 py-1.5 text-xs text-muted">
+        <summary className="cursor-pointer select-none">The reader left a note about this file <span className="text-muted/70">({reader})</span></summary>
+        <ul className="mt-2 space-y-0.5 pl-4">{extra.map((line, i) => <li key={i} className="break-words text-fg">{visibleMessage(line)}</li>)}</ul>
+      </details>
+    );
+  }
   return (
     <details className="border-t border-line px-4 py-1.5 text-xs text-muted">
       <summary className="cursor-pointer select-none">
         <span aria-hidden="true" className="mr-1.5 inline-block h-2 w-2 rounded-full bg-chg/60" />
-        {s.status === "partial" ? "Parts of this asset could not be read, so changes there may be missing" : "The reader left notes about this file"}
-        {" "}<span className="text-muted/70">({plural(s.warnings.length, "note")} · {reader})</span>
+        {fileSignals(file).completeness?.state === "incomplete" ? "Parts of this asset could not be read, so changes there may be missing" : "The reader left notes about this file"}
+        {" "}<span className="text-muted/70">({plural(s.warnings.length + extra.length, "note")} · {reader})</span>
       </summary>
       <ul className="mt-2 space-y-0.5 pl-4">
+        {extra.map((line, i) => <li key={`x${i}`} className="break-words text-fg">{visibleMessage(line)}</li>)}
         {grouped.map((g, i) => (
           <li key={i} className="break-words text-fg">
             {visibleMessage(g.message)}

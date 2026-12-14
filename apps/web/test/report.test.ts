@@ -231,10 +231,10 @@ test("every outcome is worded by its code", () => {
   assert.equal(text(diffed("a")), "No semantic changes (bytes differ in data LoreHub does not compare)");
   assert.equal(text(diffed("a", { identical: true })), "No changes");
   assert.equal(text(diffed("a", { identical: null })), "Compared; no change events were recorded");
-  assert.equal(text(diffed("a", { status: "partial" })), "0 changes · incomplete");
-  assert.equal(text(diffed("a", { status: "partial", events: one, identical: true })), "1 change · incomplete");
+  assert.equal(text(diffed("a", { status: "partial" })), "0 changes listed");
+  assert.equal(text(diffed("a", { status: "partial", events: one, identical: true })), "1 change");
   // F092: changes the differ found but did not store count too.
-  assert.equal(text(diffed("a", { status: "partial", events: one, eventCount: 1000, eventsNotStored: 10_669 })), "11,669 changes · incomplete");
+  assert.equal(text(diffed("a", { status: "partial", events: one, eventCount: 1000, eventsNotStored: 10_669 })), "11,669 changes");
   const expected: Record<ProcessingCode, string> = {
     added: "Added",
     removed: "Removed",
@@ -391,7 +391,7 @@ test("engine-neutral handlers: a godot-diff or unity-diff entry without events i
       { tone: "changes", text: "2 changes" },
       { tone: "none", text: "No changes" },
       { tone: "none", text: "No semantic changes (bytes differ in data LoreHub does not compare)" },
-      { tone: "partial", text: "1 change · incomplete" },
+      { tone: "changes", text: "1 change" },
     ], handler);
     // The "With semantic changes" filter and the headline take the same count.
     const files = [changed, same, differ, partial];

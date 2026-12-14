@@ -17,5 +17,3 @@ export function formatTime(ms: number | null): string {
   const d = new Date(ms);
   return Number.isNaN(d.getTime()) ? "Invalid time" : d.toLocaleString();
 }
-
-export const AUTHOR_NOT_RECORDED = "Author not recorded by Lore";

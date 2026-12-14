@@ -21,7 +21,9 @@ import { PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { RefBar } from "../components/RefBar.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { isRevisionHash } from "../lib/api.ts";
-import { AUTHOR_NOT_RECORDED, formatTime, shortHash } from "../lib/format.ts";
+import { shortHash } from "../lib/format.ts";
+import { timesOf } from "../lib/authors.ts";
+import { Byline } from "../components/Byline.tsx";
 import { historyPager } from "../lib/refstate.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage } from "../lib/text.ts";
@@ -33,7 +35,9 @@ const day = (ms: number | null) => ms === null ? "an unknown date" : new Date(ms
 function byDay(revisions: RevisionSummary[]): Array<{ day: string; revisions: RevisionSummary[] }> {
   const groups: Array<{ day: string; revisions: RevisionSummary[] }> = [];
   for (const r of revisions) {
-    const d = day(r.timestamp);
+    // The time the page shows for the revision: Git's authored time when valid, else Lore's.
+    const t = timesOf(r);
+    const d = day(t.kind === "git" ? t.authored.ms : t.dated);
     const last = groups.at(-1);
     if (last && last.day === d) last.revisions.push(r);
     else groups.push({ day: d, revisions: [r] });
@@ -95,7 +99,7 @@ function HistoryView({ server, repo, rev, cursor, branch, following = false }: {
                   {r.message === null ? <span className="font-normal text-muted italic">No message</span> : visibleMessage(firstLine(r.message)) || <span className="font-normal text-muted italic">Empty message</span>}
                 </Link>
                 <p className="mt-1 text-xs text-muted">
-                  {AUTHOR_NOT_RECORDED} · committed {formatTime(r.timestamp)} · #{r.number}{r.parents.length > 1 ? " · merge" : ""}
+                  <Byline revision={r} /> · #{r.number}{r.parents.length > 1 ? " · merge" : ""}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
