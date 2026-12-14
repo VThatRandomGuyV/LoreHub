@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 final design review pass; owner merge pending.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 changes requested F169–F173.
+
+## PR #56 — G1.5 PR 2 independent review (2026-12-14 local)
+
+Observed #54 merged as 567f36e1c746156238d1b9d2109d6505a9068d57 (reviewed head d954891); #55 merged as 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 (head f181271; F166–F168 correction responses reported; identical tree reported by author, not independently verified). #56 sole open PR, base/current main 0a86ba7, head 9cd4851bde4fc7ee0077b2a77b2698577257e347, mergeable, 43 files +2381/-230. Architecture/scope pass, changes requested F169–F173. No deployment, regeneration, merge or next assignment authorized.
+
+F169: Godot records.ts godotValue infers truncation from length >200, but values.ts cut backs up at surrogate boundary and returns length 200, falsely exact; explicit truncation evidence and equal-prefix Unicode regression (reviewer reproduced isolated predicate). F170: Unity records.ts docSection only checks selected side for GameObject parent validity, despite duplicate on other side; omit ambiguous parent ID and test both directions. F171: Unity diff.ts added/removed override record contains scalar only, omits objectReference in original row; preserve meaning or force original-text fallback, no row count changes. F172: lore-client browse.ts gitDate accepts safe-integer seconds outside JS Date range (isolated invalid-Date example); validate renderable UTC/offset range and fallback. F173: worker-views.ts drops records in boundedViewHandlers/workerReportText without operator diagnostics, before producer can see them; aggregate existing log, no new protocol. Focused regressions and typecheck under D028/D030; no full-suite repeat or web scope.
+
+Author reports full gate Node 22.23.5: 1499 pass, 46 skips, zero failures; focused suites/typecheck and heap measurements reported. No head Actions runs or combined statuses returned; no independent full suite or replay execution. Static targeted review, not exhaustive. Prior planning aae6868 omitted #54/#55 observed merges; correction responses on #55 inspected. No formal GitHub review submitted.
 
 ## PR #54 — G1.5 final design review (2026-12-13 local)
 
