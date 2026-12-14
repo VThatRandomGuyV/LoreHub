@@ -1,5 +1,19 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 review pass at 78c29ee; owner merge pending.
+Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 changes requested at c975e2a.
+
+## PR #57 — G1.5 PR 3 independent review (2026-12-14 local)
+
+Observed #56 merged into main as 4464a5f370f417468a2760d01b3526796d4efbd8. Sole open PR #57, G1.5 PR 3 web-only, head c975e2accd07a837a579c9b622fe890f0956e0a1, 1 ahead/0 behind, mergeable, 26 files +2112/-61. Architecture and scope pass; request changes F174–F177 before owner merge. No deployment, production regeneration, merge, formal GitHub approval or next assignment.
+
+F174: changeview.ts wording admits non-exact typed values (references, lists, maps, strings) and ChangeRow rewords rows lacking full grouping identity, dropping object context. Preserve original text for unplaceable rows and require handler/kind-specific templates that preserve meaning; display-only fallback unless demonstrably safe. Regress ambiguous Unity parent and non-exact Godot reference.
+
+F175: changeview.ts routes every non-object-chain Unreal event to Blueprint groups, including unplaceable generic objects and absent/invalid/legacy or unsent records; reconcile with §7.2/7.3 and §8 flat fallback without breaking existing genuine Blueprint/Blackboard grouping. Mixed view's Other changes notice must match actual placement. Cut rows can fold without cut markers in expansion, and EventRow/Blueprint shortcut bypasses cut/editor-only treatment; use a rendering plan that preserves every row and explicit cut flags, collapse flagged rows only, count underlying changes (not fold display lines) in Show all and distinguish any omitted rows. No handler emits editorOnly yet. Add focused pure regressions of view/render plan, no component framework.
+
+F176: authors.ts validGitDate checks seconds but not offset-shifted bounds (F172 server fix already protects normal responses). seconds=8640000000000, offset=+0100 passes predicate and Intl.DateTimeFormat throws RangeError; reviewer reproduced isolated Node calculation. Validate both dates and use Lore timestamp on invalid metadata, both boundaries.
+
+F177: api.ts limitation parser allows duplicate codes, zero/oversized counts and overlong lists; fileSignals can mark malformed verification-only partial generic. Validate whole list with same status/unique/positive bound/length rules as server, fail to null/Incomplete. Test client parsing and signal derivation.
+
+Known reported limitations remain: Godot removals without identity, Unreal real omissions, two Unity files over records budget, no handler editor-only flags, text diff eligibility and auto-load cap. F059 runner timing failure at full gate passed alone; not independently diagnosed.
 
 ## PR #56 — Final G1.5 PR 2 re-review (2026-12-14 local)
 

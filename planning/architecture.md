@@ -1,5 +1,11 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 review pass at 78c29ee; owner merge pending.
+Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 changes requested at c975e2a.
+
+## PR #57 — G1.5 PR 3 independent review (2026-12-14 local)
+
+Observed #56 merged into main as 4464a5f370f417468a2760d01b3526796d4efbd8. Sole open PR #57, G1.5 PR 3 web-only, head c975e2accd07a837a579c9b622fe890f0956e0a1, 1 ahead/0 behind, mergeable, 26 files +2112/-61. Architecture and scope pass; request changes F174–F177 before owner merge. No deployment, production regeneration, merge, formal GitHub approval or next assignment.
+
+Web-only presentation consumes v7 API records; no processor/API/handler or infrastructure changes. Preserve existing authorization, bounded projection, conservative fallback and original text contract. F174–F177 are local web corrections, not architecture changes.
 
 ## PR #56 — Final G1.5 PR 2 re-review (2026-12-14 local)
 

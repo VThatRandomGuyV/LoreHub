@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 review pass at 78c29ee; owner merge pending.
+Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 changes requested at c975e2a.
+
+## PR #57 — G1.5 PR 3 independent review (2026-12-14 local)
+
+Observed #56 merged into main as 4464a5f370f417468a2760d01b3526796d4efbd8. Sole open PR #57, G1.5 PR 3 web-only, head c975e2accd07a837a579c9b622fe890f0956e0a1, 1 ahead/0 behind, mergeable, 26 files +2112/-61. Architecture and scope pass; request changes F174–F177 before owner merge. No deployment, production regeneration, merge, formal GitHub approval or next assignment.
+
+Recommend accepting disclosed choices 1–5 (3 property rows/10 sibling entity rows; inline single-row sections; separate outcome/completeness; no-handler files not inherently incomplete; 25 rendered preview lines with honest underlying counts), 6 only with F175–F177 conservative parsing/fallback fixes, 7 first 20 eligible existing text diffs and ≤50 changed lines auto-open, 8 exact-path changed asset sidecar grouping, 9 reconciled observed merge. Owner approval remains separate. Existing added/removed text diff restrictions remain; no implied expansion of coverage or deployment. Do not hide omissions or treat unverified generic comparisons as verified.
 
 ## PR #56 — Final G1.5 PR 2 re-review (2026-12-14 local)
 
