@@ -1,5 +1,13 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 second review: F171 residual.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 review pass at 78c29ee; owner merge pending.
+
+## PR #56 — Final G1.5 PR 2 re-review (2026-12-14 local)
+
+Main 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 unchanged; sole open #56 head 78c29eea57a97527c88a4d61e3d148682e313dba, three ahead/zero behind, mergeable on recheck (initial false); incremental 3 files +100/-12, overall 46 files +2733/-244. F169–F173 resolved at reviewed source and reported regression level; recommend owner merge exact reviewed head. No new blocking finding or architecture/scope deviation. No deployment, regeneration, merge, formal GitHub approval or next assignment performed.
+
+F171 residual closed: showScalarBounded/showRefBounded return explicit text/cut; no Infinity rendering in override helper; scalar escaping bounded by display limit plus cut mark, reference parts sliced before joining, original row display functions delegate to same bounded output. Combined display-only value prioritizes reference within 200-character record; retains cut when any part shortened and never exact. Original semantic rows/counts unchanged. Existing linear quoting scan acceptable; no new full scalar escaped allocation. New regression spies JSON.stringify on million-control-character override in both directions and checks row/record/reference and negative control (reported); equivalence cases cover boundaries and surrogate pair.
+
+No real v7 replay, independent suite execution, CI evidence or renewed Unity heap measurement; verify replay fallback rates and row accounting at PR3 acceptance. F173 operator log retains F039 forwarding restrictions and stillTooLarge safety net unexercised. Reference-valued override additions/removals display-only, not foldable. Existing refValue trailing-ellipsis inference conservative for ellipsis labels; author notes it is unchanged. Retain prior operational/coverage debt.
 
 ## PR #56 — Second G1.5 PR 2 review (2026-12-14 local)
 
