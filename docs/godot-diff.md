@@ -252,6 +252,22 @@ most 10 are listed (`MAX_TILE_REASONS`); one more reason, `tile data not decoded
 - `warnings`, `partialReasons`, `omittedChanges`;
 - `coverage`: node, resource and connection counts, including how each was matched.
 
+**Processor version 7** ([report-api.md](report-api.md#limitations-and-records)). The handler
+passes two more things beside the result, not in it:
+- `limitations` (partial only), set where each reason is emitted: shared ids, uids, paths,
+  sub-resources or connections → `duplicate_identity`; nodes, connections or references whose
+  identity could not be established, and unmatched entries not claimed added or removed →
+  `identity_unresolved`; unresolved dictionary keys compared as different →
+  `compared_as_whole`; sections, attributes or child order not compared → `field_not_compared`;
+  a node type or kind change → `class_changed`; tile data not decoded → `tile_data_not_decoded`;
+  changes past the cap → `changes_truncated`.
+- `records`: one per change. Section ids: `node:<path>` (the node path relative to the scene
+  root, as matched), `sub:<id>`, `ext:uid:<uid>` or `ext:path:<path>`, `conn:<JSON of from,
+  signal, to, method>`, `resource` and `file`; an entity only on the earlier side, or one whose
+  id would be cut, has none. Attributes are fields starting with `@` (`@name`, `@parent`,
+  `@groups`, `@binds`, …); a tile cell is `tile_map_data`, `(x, y)`. A value is exact unless it
+  holds a resource reference (whose id is file-local) or is cut.
+
 ## Format verification (Track G, item 1)
 
 Done with the official Godot 4.6.3-stable and 4.5.2-stable win64 builds, checked against

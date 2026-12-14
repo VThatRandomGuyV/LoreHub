@@ -44,8 +44,17 @@ Timings come from these tiny repositories and say nothing about large ones.
 | Per-path history | `fileHistory({ path, length })` | Works on files **and** directories. Each entry has revision, number, action, path, `fromPath`, size and address, followed by the same metadata. Follows moves: a moved file's history shows the move (action 3, with `fromPath`), then the older revision under its old path. Asking for the old path returns the same history. | 8–37 ms per path |
 
 The author field is empty on a server without login. Whether a server that
-requires login fills it in is untested, so the browser should show the author
-as unavailable.
+requires login fills it in is untested, so the browser does not use it.
+
+Revision metadata can still carry names: whoever pushes a revision may write `created-by`
+(author) and `committed-by` (committer), and LoreHub's Git importer writes the Git author and
+committer names there (never email addresses), with `git.author-date` and
+`git.committer-date` as `<seconds> <±hhmm>`. From G1.5 PR 2 the browser API sends exactly
+these: `author` and `committer` (trimmed, 1 to 256 characters, no control characters or bidi
+overrides, not shaped like an email address; otherwise null) and `gitDates` (both times, when
+both are valid; otherwise null), under the same authorization as the revision's message. They
+are recorded claims, not verified identities (docs/design/replay-findings-bulk-plan.md,
+section 9). No other metadata key is sent.
 
 ## History paging, branches and revision numbers
 

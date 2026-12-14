@@ -3,6 +3,7 @@
  * Never throws for bad input: malformed text is status "error", binary or Godot 3 files are
  * "unsupported".
  */
+import type { ChangeRecord, Limitation } from "@lorehub/core";
 import { readFileSync } from "node:fs";
 import { compareDocuments, MAX_CHANGES, type Coverage, type GodotChange } from "./diff.ts";
 import { ModelError, readDocument, type GodotDocument } from "./model.ts";
@@ -31,6 +32,13 @@ export interface GodotDiffResult {
   warnings: string[];
   /** For partial: why. */
   partialReasons?: string[];
+  /** For partial: the reasons as typed codes (processor version 7), at most one per code. */
+  limitations?: Limitation[];
+  /**
+   * One record per change, in order (processor version 7). Display data for the stored report:
+   * the handler passes it on as candidate records, never inside the stored result.
+   */
+  records?: ChangeRecord[];
   /** For unsupported and error: why (side and reason). */
   reason?: string;
   coverage?: Coverage;
@@ -92,6 +100,7 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, maxChanges = MA
   // Byte-identical input has no changes (the comparison is deterministic, so this only guards the contract).
   // The limit is applied while the changes are collected (F124): no more than it are ever held.
   const changes = identical ? [] : comparison.changes;
+  const records = identical ? [] : comparison.records;
   const omitted = identical ? 0 : comparison.omitted;
   return {
     status: partialReasons.length ? "partial" : "ok",
@@ -101,8 +110,9 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, maxChanges = MA
     changes,
     ...(omitted > 0 && { omittedChanges: omitted }),
     warnings,
-    ...(partialReasons.length > 0 && { partialReasons }),
+    ...(partialReasons.length > 0 && { partialReasons, limitations: comparison.limitations }),
     coverage: comparison.coverage,
+    records,
   };
 }
 

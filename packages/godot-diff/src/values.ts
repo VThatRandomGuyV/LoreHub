@@ -147,6 +147,14 @@ export function cut(s: string, limit: number): string {
  * `SubResource("RectangleShape2D_7mycd")`.
  */
 export function render(v: Value, side: Side | null, limit = MAX_VALUE_TEXT): string {
+  return renderBounded(v, side, limit).text;
+}
+
+/**
+ * render, saying whether the text was cut. `cut` is the evidence, not the length: `cut` may back
+ * up over a surrogate pair, so a cut text can have any length up to `limit` + 1.
+ */
+export function renderBounded(v: Value, side: Side | null, limit: number): { text: string; cut: boolean } {
   const out: string[] = [];
   let length = 0;
   let full = false;
@@ -182,7 +190,8 @@ export function render(v: Value, side: Side | null, limit = MAX_VALUE_TEXT): str
   };
   const list = (items: Value[]) => items.forEach((x, i) => { if (i) put(", "); walk(x); });
   walk(v);
-  return cut(out.join(""), limit);
+  const whole = out.join("");
+  return { text: cut(whole, limit), cut: whole.length > limit };
 }
 
 /** A string in Godot's quoted form. */

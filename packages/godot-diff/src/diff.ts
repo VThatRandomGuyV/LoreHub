@@ -19,8 +19,10 @@
  *   is claimed, and the comparison is partial (F128).
  * Local resource ids are never compared: references compare by what they resolve to.
  */
+import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } from "./model.ts";
 import type { Prop, Value } from "./parse.ts";
+import { fieldOf, godotValue, labelSection, segment, shownValue, textValue } from "./records.ts";
 import { cellBox, decodeTiles, diffTiles, MAX_TILE_REASONS, showBox, showCell, type TileDecode } from "./tiles.ts";
 import { cut, equal, hasReference, identityText, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
@@ -58,8 +60,30 @@ export interface Comparison {
   warnings: string[];
   /** Why the comparison is partial; empty when complete. */
   partialReasons: string[];
+  /** The partial reasons as typed codes (processor version 7): non-empty exactly when partialReasons is. */
+  limitations: Limitation[];
+  /** One record per kept change, in order (processor version 7; records.ts). */
+  records: ChangeRecord[];
   coverage: Coverage;
 }
+
+/**
+ * What a change's record carries besides its op and kind. `section`: default, one segment of the
+ * change's target without an id. `field`: exact segments (null: none); default, the change's
+ * field as one display segment marked cut. `values`: given, as they are (an absent side was not
+ * saved); default, the change's display texts, display only.
+ */
+interface RecordInfo {
+  section?: RecordSegment[];
+  field?: readonly string[] | null;
+  values?: { before?: RecordValue; after?: RecordValue };
+}
+
+/** Record data for a field line: values given only for the sides that saved one. */
+interface FieldInfo { section?: RecordSegment[]; segs?: readonly string[]; before?: RecordValue; after?: RecordValue }
+
+const FILE_SECTION: RecordSegment[] = [{ id: "file", label: "file" }];
+const RESOURCE_SECTION: RecordSegment[] = [{ id: "resource", label: "resource" }];
 
 const NOT_STORED = "(not stored)";
 /** The most changes kept for one file. */
@@ -106,6 +130,9 @@ interface Site {
 class Comparer {
   private readonly docs: [GodotDocument, GodotDocument];
   private readonly changes: GodotChange[] = [];
+  private readonly records: ChangeRecord[] = [];
+  /** Typed codes of the partial reasons, with counts; set wherever a reason is emitted. */
+  private readonly codes = new Map<LimitationCode, number>();
   private readonly max: number;
   private omitted = 0;
   private unresolvedKeys = 0;
@@ -189,28 +216,47 @@ class Comparer {
     return this.changes.length >= this.max;
   }
 
-  private add(change: GodotChange): void {
+  private add(change: GodotChange, info: RecordInfo = {}): void {
     if (this.full) {
       this.omitted++;
       return;
     }
+    const text = change.text;
     change.target = shown(change.target);
     change.text = cut(change.text, MAX_CHANGE_TEXT);
     this.changes.push(change);
+    const r: ChangeRecord = { op: change.op, kind: change.kind, section: info.section ?? labelSection(change.target) };
+    if (info.field !== undefined) {
+      if (info.field !== null) Object.assign(r, fieldOf(info.field));
+    } else if (change.field !== undefined) {
+      // Only display text is known: one segment, marked cut so that it is never used as a key.
+      Object.assign(r, { field: [cut(change.field, MAX_LABEL_TEXT)], fieldCut: true });
+    }
+    const values = info.values ?? {
+      ...(change.before !== undefined && { before: shownValue(change.before) }),
+      ...(change.after !== undefined && { after: shownValue(change.after) }),
+    };
+    if (values.before) r.before = values.before;
+    if (values.after) r.after = values.after;
+    if (change.text !== text) r.textCut = true;
+    this.records.push(r);
   }
 
-  private leaveOut(reason: string): void {
+  /** A partial reason with its typed code (every reason goes through here). */
+  private leaveOut(code: LimitationCode, reason: string, n = 1): void {
     this.partial.push(reason);
     this.warnings.push(reason);
+    this.codes.set(code, (this.codes.get(code) ?? 0) + Math.max(1, n));
   }
 
   run(): Comparison {
     const [a, b] = this.docs;
-    a.problems.forEach(p => this.leaveOut(`previous version: ${p}`));
-    b.problems.forEach(p => this.leaveOut(`current version: ${p}`));
+    a.problems.forEach(p => this.leaveOut(p.code, `previous version: ${p.text}`));
+    b.problems.forEach(p => this.leaveOut(p.code, `current version: ${p.text}`));
     if (a.kind !== b.kind) {
-      this.add({ op: "changed", kind: "file", target: "file", field: "kind", before: a.kind, after: b.kind, text: `file: changed from a ${a.kind} to a ${b.kind}` });
-      this.leaveOut("the file changed between a scene and a resource, so its contents were not compared");
+      this.add({ op: "changed", kind: "file", target: "file", field: "kind", before: a.kind, after: b.kind, text: `file: changed from a ${a.kind} to a ${b.kind}` },
+        { section: FILE_SECTION, field: ["(kind)"], values: { before: textValue(a.kind), after: textValue(b.kind) } });
+      this.leaveOut("class_changed", "the file changed between a scene and a resource, so its contents were not compared");
       return this.result();
     }
     this.header();
@@ -220,27 +266,36 @@ class Comparer {
     this.matchSubs();
     this.order();
     this.extChanges();
-    if (a.kind === "resource") this.props(a.resource ?? [], b.resource ?? [], "resource", "resource");
+    if (a.kind === "resource") this.props(a.resource ?? [], b.resource ?? [], "resource", "resource", undefined, RESOURCE_SECTION);
     this.nodeChanges();
     this.subChanges();
     this.connections();
     this.editables();
-    if (this.idPathChanges) this.leaveOut(`${this.idPathChanges} parent or owner paths changed on nodes that also store a uid path into an instanced scene (parent_id_path, owner_uid_path); LoreHub does not resolve those, so the parent or owner may be the same node, renamed inside that scene`);
-    if (this.unresolvedKeys) this.leaveOut(`${this.unresolvedKeys} dictionary keys refer to resources that could not be resolved; their dictionaries were compared as different`);
+    if (this.idPathChanges) this.leaveOut("identity_unresolved", `${this.idPathChanges} parent or owner paths changed on nodes that also store a uid path into an instanced scene (parent_id_path, owner_uid_path); LoreHub does not resolve those, so the parent or owner may be the same node, renamed inside that scene`, this.idPathChanges);
+    if (this.unresolvedKeys) this.leaveOut("compared_as_whole", `${this.unresolvedKeys} dictionary keys refer to resources that could not be resolved; their dictionaries were compared as different`, this.unresolvedKeys);
     return this.result();
   }
 
   private result(): Comparison {
-    if (this.tileReasonsMore) this.leaveOut(`tile data not decoded: ${this.tileReasonsMore} more layer${this.tileReasonsMore === 1 ? "" : "s"} (not listed)`);
-    if (this.omitted) this.leaveOut(`${this.omitted} more changes were found than are kept (limit ${this.max})`);
-    return { changes: this.changes, omitted: this.omitted, warnings: this.warnings, partialReasons: this.partial, coverage: this.cov };
+    if (this.tileReasonsMore) this.leaveOut("tile_data_not_decoded", `tile data not decoded: ${this.tileReasonsMore} more layer${this.tileReasonsMore === 1 ? "" : "s"} (not listed)`, this.tileReasonsMore);
+    if (this.omitted) this.leaveOut("changes_truncated", `${this.omitted} more changes were found than are kept (limit ${this.max})`, this.omitted);
+    const limitations = [...this.codes].sort(([x], [y]) => (x < y ? -1 : 1)).map(([code, count]) => ({ code, count: Math.min(count, 1_000_000) }));
+    return { changes: this.changes, omitted: this.omitted, warnings: this.warnings, partialReasons: this.partial, limitations, records: this.records, coverage: this.cov };
   }
 
-  private field(kind: ChangeKind, target: string, field: string, before: string | undefined, after: string | undefined): void {
+  private field(kind: ChangeKind, target: string, field: string, before: string | undefined, after: string | undefined, info: FieldInfo = {}): void {
     const b = before === undefined ? NOT_STORED : cut(before, MAX_VALUE_TEXT);
     const c = after === undefined ? NOT_STORED : cut(after, MAX_VALUE_TEXT);
     const f = shown(field);
-    this.add({ op: "changed", kind, target, field: f, before: b, after: c, text: `${target}: ${f} ${b} → ${c}` });
+    // A side that did not store the value has no record value (not the "(not stored)" text).
+    this.add({ op: "changed", kind, target, field: f, before: b, after: c, text: `${target}: ${f} ${b} → ${c}` }, {
+      ...(info.section && { section: info.section }),
+      ...(info.segs && { field: info.segs }),
+      values: {
+        ...(before !== undefined && { before: info.before ?? shownValue(before) }),
+        ...(after !== undefined && { after: info.after ?? shownValue(after) }),
+      },
+    });
   }
 
   // ---- File header ------------------------------------------------------------------------
@@ -248,10 +303,13 @@ class Comparer {
   private header(): void {
     const [a, b] = this.docs;
     // load_steps and format are loader hints (4.6 drops load_steps; 4 marks base64 byte arrays): not compared.
-    if (a.uid !== b.uid) this.field("file", "file", "uid", a.uid, b.uid);
+    const head = (key: string, x: string | undefined, y: string | undefined): FieldInfo => ({
+      section: FILE_SECTION, segs: [`@${key}`], ...(x !== undefined && { before: textValue(x) }), ...(y !== undefined && { after: textValue(y) }),
+    });
+    if (a.uid !== b.uid) this.field("file", "file", "uid", a.uid, b.uid, head("uid", a.uid, b.uid));
     if (a.kind === "resource") {
-      if (a.type !== b.type) this.field("file", "file", "type", a.type, b.type);
-      if (a.scriptClass !== b.scriptClass) this.field("file", "file", "script_class", a.scriptClass, b.scriptClass);
+      if (a.type !== b.type) this.field("file", "file", "type", a.type, b.type, head("type", a.type, b.type));
+      if (a.scriptClass !== b.scriptClass) this.field("file", "file", "script_class", a.scriptClass, b.scriptClass, head("script_class", a.scriptClass, b.scriptClass));
     }
   }
 
@@ -271,8 +329,8 @@ class Comparer {
         usable[side].push(e);
       }
       const name = side === 0 ? "previous version" : "current version";
-      if (dupIds) this.leaveOut(`${name}: ${dupIds} external resources share an id and were left out`);
-      if (dupUids) this.leaveOut(`${name}: ${dupUids} external resources share a uid and were left out`);
+      if (dupIds) this.leaveOut("duplicate_identity", `${name}: ${dupIds} external resources share an id and were left out`, dupIds);
+      if (dupUids) this.leaveOut("duplicate_identity", `${name}: ${dupUids} external resources share a uid and were left out`, dupUids);
       this.cov.extResources.leftOut += dupIds + dupUids;
     }
     const pair = (x: ExtResource, y: ExtResource) => {
@@ -303,12 +361,15 @@ class Comparer {
       if (!this.extById[1].has(e.id)) continue;
       const old = this.extPair[1].get(e);
       if (!old) {
-        if (!this.leftOutExt(1, e)) this.add({ op: "added", kind: "ext_resource", target: label(e), text: `${desc(e)}: added` });
+        if (!this.leftOutExt(1, e)) this.add({ op: "added", kind: "ext_resource", target: label(e), text: `${desc(e)}: added` }, { section: [extSegment(e, e, label(e))] });
         continue;
       }
       const target = `external resource ${e.uid !== undefined ? shown(e.uid) : label(e)}`;
-      if (old.path !== e.path) this.field("ext_resource", target, "path", old.path, e.path);
-      if (old.type !== e.type) this.field("ext_resource", target, "type", old.type, e.type);
+      const at = (key: string, x: string | undefined, y: string | undefined): FieldInfo => ({
+        section: [extSegment(old, e, target)], segs: [`@${key}`], ...(x !== undefined && { before: textValue(x) }), ...(y !== undefined && { after: textValue(y) }),
+      });
+      if (old.path !== e.path) this.field("ext_resource", target, "path", old.path, e.path, at("path", old.path, e.path));
+      if (old.type !== e.type) this.field("ext_resource", target, "type", old.type, e.type, at("type", old.type, e.type));
     }
     for (const e of this.docs[0].ext) {
       if (this.extById[0].has(e.id) && !this.extPair[0].has(e) && !this.leftOutExt(0, e)) {
@@ -351,17 +412,17 @@ class Comparer {
       for (const list of this.byPath[side].values()) {
         if (list.length > 1) for (const n of list) { this.nodeLeftOut[side].add(n); dupPaths++; }
       }
-      if (dupPaths) this.leaveOut(`${name}: ${dupPaths} nodes share a path and were left out`);
+      if (dupPaths) this.leaveOut("duplicate_identity", `${name}: ${dupPaths} nodes share a path and were left out`, dupPaths);
       // Ids are checked over every owned node, also those left out for their path: a conflict
       // with a left-out node must not make the other node's id look unique.
       const owned = doc.nodes.filter(n => n.kind === "owned");
       const malformed = owned.filter(n => n.uniqueId === "malformed");
       malformed.forEach(n => this.nodeLeftOut[side].add(n));
-      if (malformed.length) this.leaveOut(`${name}: ${malformed.length} nodes have a malformed unique_id and were left out`);
+      if (malformed.length) this.leaveOut("identity_unresolved", `${name}: ${malformed.length} nodes have a malformed unique_id and were left out`, malformed.length);
       const ids = counts(owned.filter(n => typeof n.uniqueId === "number"), n => String(n.uniqueId));
       const dup = owned.filter(n => typeof n.uniqueId === "number" && ids.get(String(n.uniqueId))! > 1);
       dup.forEach(n => this.nodeLeftOut[side].add(n));
-      if (dup.length) this.leaveOut(`${name}: ${dup.length} nodes share a unique_id and were left out`);
+      if (dup.length) this.leaveOut("duplicate_identity", `${name}: ${dup.length} nodes share a unique_id and were left out`, dup.length);
       this.cov.nodes.leftOut += this.nodeLeftOut[side].size;
     }
 
@@ -464,6 +525,11 @@ class Comparer {
     return `${parent}\0${n.name}`;
   }
 
+  /** A node's record segment: its path in the current version (the matched node's, or an added one's). */
+  private nodeSegment(n: SceneNode): RecordSegment {
+    return segment(`node:${n.path}`, this.label(1, n));
+  }
+
   private label(side: 0 | 1, n: SceneNode): string {
     return shown(n.parent === undefined ? n.name : n.path);
   }
@@ -497,7 +563,7 @@ class Comparer {
       const seqB = kidsB.filter(n => inA.has(n));
       if (seqA.length < 2) continue;
       if (seqA.length * seqB.length > MAX_ORDER_CELLS) {
-        this.leaveOut(`the child order of ${this.label(1, pb)} (${seqB.length} children) was not compared`);
+        this.leaveOut("field_not_compared", `the child order of ${this.label(1, pb)} (${seqB.length} children) was not compared`);
         continue;
       }
       const kept = lcs(seqA, seqB);
@@ -521,7 +587,7 @@ class Comparer {
       }
       if (!old) {
         const what = n.kind === "instance" ? `instance of ${this.instanceText(1, n)}` : n.kind === "owned" ? shown(n.type!) : "overrides on an instanced node";
-        this.add({ op: "added", kind: "node", target: label, text: `node ${label}: added (${what})` });
+        this.add({ op: "added", kind: "node", target: label, text: `node ${label}: added (${what})` }, { section: [this.nodeSegment(n)] });
         continue;
       }
       this.compareNode(old, n, label);
@@ -537,8 +603,8 @@ class Comparer {
       const what = n.kind === "instance" ? `instance of ${this.instanceText(0, n)}` : n.kind === "owned" ? shown(n.type!) : "overrides on an instanced node";
       this.add({ op: "removed", kind: "node", target: label, text: `node ${label}: removed (${what})` });
     }
-    if (unclaimed) this.leaveOut(`${unclaimed} unmatched node${unclaimed === 1 ? " was" : "s were"} not reported added or removed, because they may be nodes that were left out`);
-    if (unclaimedIdPath) this.leaveOut(`${unclaimedIdPath} unmatched node${unclaimedIdPath === 1 ? " was" : "s were"} not reported added or removed, because a parent stored with parent_id_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same node`);
+    if (unclaimed) this.leaveOut("identity_unresolved", `${unclaimed} unmatched node${unclaimed === 1 ? " was" : "s were"} not reported added or removed, because they may be nodes that were left out`, unclaimed);
+    if (unclaimedIdPath) this.leaveOut("identity_unresolved", `${unclaimedIdPath} unmatched node${unclaimedIdPath === 1 ? " was" : "s were"} not reported added or removed, because a parent stored with parent_id_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same node`, unclaimedIdPath);
   }
 
   private instanceText(side: 0 | 1, n: SceneNode): string {
@@ -553,31 +619,39 @@ class Comparer {
 
   private compareNode(a: SceneNode, b: SceneNode, label: string): void {
     const target = `node ${label}`;
-    if (a.name !== b.name) this.add({ op: "renamed", kind: "node", target: label, before: shown(a.name), after: shown(b.name), text: `${target}: renamed from ${shown(a.name)}` });
+    const section = [this.nodeSegment(b)];
+    if (a.name !== b.name) this.add({ op: "renamed", kind: "node", target: label, before: shown(a.name), after: shown(b.name), text: `${target}: renamed from ${shown(a.name)}` },
+      { section, field: ["@name"], values: { before: textValue(a.name), after: textValue(b.name) } });
     const pa = this.parentOf(0, a), pb = this.parentOf(1, b);
     const moved = pa && pb ? this.nodePair[0].get(pa) !== pb : a.parent !== b.parent;
     if (moved) {
       const from = this.pathLabel(0, a.parent ?? "."), to = this.pathLabel(1, b.parent ?? ".");
-      this.add({ op: "moved", kind: "node", target: label, before: from, after: to, text: `${target}: moved from ${from} to ${to}` });
+      this.add({ op: "moved", kind: "node", target: label, before: from, after: to, text: `${target}: moved from ${from} to ${to}` },
+        { section, field: ["@parent"], values: { before: shownValue(from), after: shownValue(to) } });
     }
     // F128: a changed parent or owner path beside a uid path may be a rename inside an instanced scene.
     if (moved && (a.attrs.has("parent_id_path") || b.attrs.has("parent_id_path"))) this.idPathChanges++;
     const oa = a.attrs.get("owner"), ob = b.attrs.get("owner");
     if ((oa || ob) && !(oa && ob && equal(oa, ob, this.resolver)) && (a.attrs.has("owner_uid_path") || b.attrs.has("owner_uid_path"))) this.idPathChanges++;
     const order = this.reordered.get(b);
-    if (order) this.add({ op: "reordered", kind: "node", target: label, text: `${target}: ${order}` });
-    if (a.type !== b.type) this.field("node", target, "type", a.type, b.type);
-    if ((a.instance || b.instance) && !(a.instance && b.instance && equal(a.instance, b.instance, this.resolver))) {
-      this.field("node", target, "instance", a.instance && render(a.instance, this.sides[0]), b.instance && render(b.instance, this.sides[1]));
+    if (order) this.add({ op: "reordered", kind: "node", target: label, text: `${target}: ${order}` }, { section, field: null, values: {} });
+    if (a.type !== b.type) {
+      this.field("node", target, "type", a.type, b.type, { section, segs: ["@type"], ...(a.type !== undefined && { before: textValue(a.type) }), ...(b.type !== undefined && { after: textValue(b.type) }) });
     }
-    this.groups(a, b, target, label);
-    this.attrs(a.attrs, b.attrs, "node", target);
+    if ((a.instance || b.instance) && !(a.instance && b.instance && equal(a.instance, b.instance, this.resolver))) {
+      this.field("node", target, "instance", a.instance && render(a.instance, this.sides[0]), b.instance && render(b.instance, this.sides[1]), {
+        section, segs: ["@instance"],
+        ...(a.instance && { before: godotValue(a.instance, this.sides[0]) }), ...(b.instance && { after: godotValue(b.instance, this.sides[1]) }),
+      });
+    }
+    this.groups(a, b, target, label, section);
+    this.attrs(a.attrs, b.attrs, "node", target, undefined, section, "@");
     // Only a node both versions declare as a TileMapLayer: an instanced or overridden node has no
     // declared class here, so its tile_map_data stays a whole value.
     const tiles: Special | undefined = a.type === TILE_LAYER && b.type === TILE_LAYER
-      ? (key, before, after) => key === TILE_DATA && this.tiles(target, label, before, after)
+      ? (key, before, after) => key === TILE_DATA && this.tiles(target, label, before, after, section)
       : undefined;
-    this.props(a.props, b.props, "node", target, tiles);
+    this.props(a.props, b.props, "node", target, tiles, section);
   }
 
   // ---- Tile map layers (tiles.ts) ---------------------------------------------------------
@@ -589,7 +663,11 @@ class Comparer {
    * <node path> (<cause>)` and one byte-length line: no cell is invented. A property one side
    * does not store is not taken to be empty: only the stored side's cell count is shown.
    */
-  private tiles(target: string, label: string, before: Value | undefined, after: Value | undefined): boolean {
+  private tiles(target: string, label: string, before: Value | undefined, after: Value | undefined, section: RecordSegment[]): boolean {
+    // Record values: what each row shows, display only; absent where the side does not store the property.
+    const rec = (b: string, c: string, field: string[] = [TILE_DATA]): RecordInfo => ({
+      section, field, values: { ...(before !== undefined && { before: shownValue(b) }), ...(after !== undefined && { after: shownValue(c) }) },
+    });
     const da = before && decodeTiles(before), db = after && decodeTiles(after);
     const fail = (d: TileDecode | undefined) => (d && !d.ok ? d : undefined);
     const fa = fail(da), fb = fail(db);
@@ -601,13 +679,13 @@ class Comparer {
       for (const cause of new Set([fa, fb].flatMap(f => (f ? [f.cause] : [])))) {
         if (this.tileReasons < MAX_TILE_REASONS) {
           this.tileReasons++;
-          this.leaveOut(`tile data not decoded: ${label} (${cause})`);
+          this.leaveOut("tile_data_not_decoded", `tile data not decoded: ${label} (${cause})`);
         } else overflow = true;
       }
       if (overflow) this.tileReasonsMore++;
       const size = (d: TileDecode | undefined) => (d === undefined ? undefined : d.ok ? `${d.cells.length} bytes` : d.length !== undefined ? `${d.length} bytes` : "a value that is not a byte array");
       const b = size(da) ?? NOT_STORED, c = size(db) ?? NOT_STORED;
-      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: b, after: c, text: `${target}: ${TILE_DATA} ${b} → ${c} (not decoded)` });
+      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: b, after: c, text: `${target}: ${TILE_DATA} ${b} → ${c} (not decoded)` }, rec(b, c));
       return true;
     }
     const cells = (n: number) => `${n} cell${n === 1 ? "" : "s"}`;
@@ -617,14 +695,15 @@ class Comparer {
       const box = cellBox(d.cells);
       const shownCells = `${cells(d.cells.count)}${box ? ` in ${showBox(box)}` : ""}`;
       const b = da ? shownCells : NOT_STORED, c = db ? shownCells : NOT_STORED;
-      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: b, after: c, text: `${target}: ${TILE_DATA} ${b} → ${c}` });
+      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: b, after: c, text: `${target}: ${TILE_DATA} ${b} → ${c}` }, rec(b, c));
       return true;
     }
     const diff = diffTiles(da.cells, db.cells);
     const total = diff.added + diff.removed + diff.changed;
     const counts = `${cells(da.cells.count)} → ${cells(db.cells.count)}`;
     if (!total) {
-      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: cells(da.cells.count), after: cells(db.cells.count), text: `${target}: ${TILE_DATA} re-serialized, no cell changes (${cells(db.cells.count)})` });
+      this.add({ op: "changed", kind: "node", target, field: TILE_DATA, before: cells(da.cells.count), after: cells(db.cells.count), text: `${target}: ${TILE_DATA} re-serialized, no cell changes (${cells(db.cells.count)})` },
+        rec(cells(da.cells.count), cells(db.cells.count)));
       return true;
     }
     const parts = [diff.added && `${diff.added} added`, diff.removed && `${diff.removed} removed`, diff.changed && `${diff.changed} changed`].filter(Boolean).join(", ");
@@ -636,46 +715,61 @@ class Comparer {
     this.add({
       op: "changed", kind: "node", target, field: TILE_DATA, before: cells(da.cells.count), after: cells(db.cells.count),
       text: `${target}: ${TILE_DATA} cells ${parts} (${counts}; changed area ${showBox(diff.box!)}${listed})`,
-    });
+    }, rec(cells(da.cells.count), cells(db.cells.count)));
     for (const r of diff.rows) {
       const at = r.op === "removed" ? r.before : r.after;
       const field = `${TILE_DATA} (${at.x}, ${at.y})`;
-      if (r.op === "added") this.add({ op: "added", kind: "node", target, field, after: showCell(r.after), text: `${target}: cell (${at.x}, ${at.y}) added: ${showCell(r.after)}` });
-      else if (r.op === "removed") this.add({ op: "removed", kind: "node", target, field, before: showCell(r.before), text: `${target}: cell (${at.x}, ${at.y}) removed (was ${showCell(r.before)})` });
-      else this.add({ op: "changed", kind: "node", target, field, before: showCell(r.before), after: showCell(r.after), text: `${target}: cell (${at.x}, ${at.y}) ${showCell(r.before)} → ${showCell(r.after)}` });
+      // A cell is keyed by its coordinates: an exact segment of the record field.
+      const cell = { section, field: [TILE_DATA, `(${at.x}, ${at.y})`] };
+      if (r.op === "added") this.add({ op: "added", kind: "node", target, field, after: showCell(r.after), text: `${target}: cell (${at.x}, ${at.y}) added: ${showCell(r.after)}` }, { ...cell, values: { after: shownValue(showCell(r.after)) } });
+      else if (r.op === "removed") this.add({ op: "removed", kind: "node", target, field, before: showCell(r.before), text: `${target}: cell (${at.x}, ${at.y}) removed (was ${showCell(r.before)})` }, { ...cell, values: { before: shownValue(showCell(r.before)) } });
+      else this.add({ op: "changed", kind: "node", target, field, before: showCell(r.before), after: showCell(r.after), text: `${target}: cell (${at.x}, ${at.y}) ${showCell(r.before)} → ${showCell(r.after)}` }, { ...cell, values: { before: shownValue(showCell(r.before)), after: shownValue(showCell(r.after)) } });
     }
     return true;
   }
 
-  private groups(a: SceneNode, b: SceneNode, target: string, label: string): void {
+  private groups(a: SceneNode, b: SceneNode, target: string, label: string, section: RecordSegment[]): void {
     const names = (n: SceneNode) => (n.groups ?? []).map(v => (v.t === "str" ? quote(v.v) : render(v, null)));
     const show = (g: string) => cut(g, MAX_VALUE_TEXT);
+    // A group as its value's text: exact for a string group (quote is injective), else display only.
+    const value = (n: SceneNode, g: string): RecordValue => {
+      const v = (n.groups ?? []).find(x => (x.t === "str" ? quote(x.v) : render(x, null)) === g);
+      return v?.t === "str" && g.length <= MAX_VALUE_TEXT ? { type: "string", text: g, exact: true } : shownValue(show(g));
+    };
     const ga = names(a), gb = names(b);
-    for (const g of gb) if (!ga.includes(g)) this.add({ op: "added", kind: "group", target: label, field: "groups", after: show(g), text: `${target}: added to group ${show(g)}` });
-    for (const g of ga) if (!gb.includes(g)) this.add({ op: "removed", kind: "group", target: label, field: "groups", before: show(g), text: `${target}: removed from group ${show(g)}` });
+    for (const g of gb) if (!ga.includes(g)) this.add({ op: "added", kind: "group", target: label, field: "groups", after: show(g), text: `${target}: added to group ${show(g)}` }, { section, field: ["@groups"], values: { after: value(b, g) } });
+    for (const g of ga) if (!gb.includes(g)) this.add({ op: "removed", kind: "group", target: label, field: "groups", before: show(g), text: `${target}: removed from group ${show(g)}` }, { section, field: ["@groups"], values: { before: value(a, g) } });
   }
 
-  private attrs(a: Map<string, Value>, b: Map<string, Value>, kind: ChangeKind, target: string, special?: Special): void {
+  /**
+   * `section`: the owner's record section; `prefix`: `@` for a section header's attributes, so
+   * that they never share a record field with a property of the same name.
+   */
+  private attrs(a: Map<string, Value>, b: Map<string, Value>, kind: ChangeKind, target: string, special?: Special, section?: RecordSegment[], prefix = ""): void {
     for (const [k, v] of b) {
       const w = a.get(k);
       if (w && equal(w, v, this.resolver)) continue;
       if (special?.(k, w, v)) continue;
       if (this.full) this.omitted++; // counted without rendering
-      else this.field(kind, target, k, w && render(w, this.sides[0]), render(v, this.sides[1]));
+      else {
+        this.field(kind, target, k, w && render(w, this.sides[0]), render(v, this.sides[1]), {
+          ...(section && { section }), segs: [prefix + k], ...(w && { before: godotValue(w, this.sides[0]) }), after: godotValue(v, this.sides[1]),
+        });
+      }
     }
     for (const [k, w] of a) {
       if (b.has(k)) continue;
       if (special?.(k, w, undefined)) continue;
       if (this.full) this.omitted++;
-      else this.field(kind, target, k, render(w, this.sides[0]), undefined);
+      else this.field(kind, target, k, render(w, this.sides[0]), undefined, { ...(section && { section }), segs: [prefix + k], before: godotValue(w, this.sides[0]) });
     }
   }
 
   /** Properties by name. A property Godot did not store has its default value, which this file does not say. */
-  private props(a: Prop[], b: Prop[], kind: ChangeKind, target: string, special?: Special): void {
+  private props(a: Prop[], b: Prop[], kind: ChangeKind, target: string, special?: Special, section?: RecordSegment[]): void {
     const ma = new Map(a.map(p => [p.key, p.value]));
     const mb = new Map(b.map(p => [p.key, p.value]));
-    this.attrs(ma, mb, kind, target, special);
+    this.attrs(ma, mb, kind, target, special, section);
   }
 
   // ---- Sub-resources ----------------------------------------------------------------------
@@ -689,7 +783,7 @@ class Comparer {
         if (ids.get(s.id)! > 1) { this.subLeftOut[side].add(s); dup++; }
         else this.subById[side].set(s.id, s);
       }
-      if (dup) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dup} sub-resources share an id and were left out`);
+      if (dup) this.leaveOut("duplicate_identity", `${side === 0 ? "previous" : "current"} version: ${dup} sub-resources share an id and were left out`, dup);
       this.cov.subResources.leftOut += dup;
       this.forEachValue(side, (owner, key, value) => this.walkRefs(value, owner === null ? null : "", "", (id, at, shownAt) => {
         const sub = this.subById[side].get(id);
@@ -699,7 +793,7 @@ class Comparer {
         if (owner !== null && at !== null && !this.firstSite[side].has(sub)) this.firstSite[side].set(sub, site);
       }));
       const dangling = this.dangling(side);
-      if (dangling) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${dangling} references to resources the file does not declare`);
+      if (dangling) this.leaveOut("identity_unresolved", `${side === 0 ? "previous" : "current"} version: ${dangling} references to resources the file does not declare`, dangling);
     }
   }
 
@@ -832,8 +926,10 @@ class Comparer {
       if (this.subLeftOut[1].has(s)) continue;
       const old = this.subPair[1].get(s);
       const label = `sub-resource ${this.subLabel(1, s)}`;
-      if (!old) this.add({ op: "added", kind: "sub_resource", target: label, text: `${label}: added` });
-      else this.props(old.props, s.props, "sub_resource", label);
+      // Its id in the current version: unique there (shared ids are left out).
+      const section = [segment(`sub:${s.id}`, label)];
+      if (!old) this.add({ op: "added", kind: "sub_resource", target: label, text: `${label}: added` }, { section });
+      else this.props(old.props, s.props, "sub_resource", label, undefined, section);
     }
     for (const s of this.docs[0].sub) {
       if (this.subLeftOut[0].has(s) || this.subPair[0].has(s)) continue;
@@ -867,7 +963,7 @@ class Comparer {
         if (repeated.has(k)) left++;
         else keyed[side].set(k, c);
       });
-      if (left) this.leaveOut(`${side === 0 ? "previous" : "current"} version: ${left} connections share a signal, source, target and method with another connection (on either side) and were left out`);
+      if (left) this.leaveOut("duplicate_identity", `${side === 0 ? "previous" : "current"} version: ${left} connections share a signal, source, target and method with another connection (on either side) and were left out`, left);
       this.cov.connections.leftOut += left;
     }
     // F128: an endpoint stored with from_uid_path / to_uid_path reaches into an instanced scene, and
@@ -881,22 +977,24 @@ class Comparer {
     for (const [k, c] of keyed[0]) if (!keyed[1].has(k) && hasUidPath(c)) unsure.add(group(c));
     let unclaimed = 0;
     const label = (side: 0 | 1, c: Connection) => shown(`connection ${this.pathLabel(side, c.from)}.${c.signal} → ${this.pathLabel(side, c.to)}.${c.method}`);
+    // A connection in the current version, by its four parts (unique there: repeated keys are left out).
+    const section = (c: Connection) => [segment(`conn:${JSON.stringify([c.from, c.signal, c.to, c.method])}`, label(1, c))];
     for (const [k, c] of keyed[1]) {
       const old = keyed[0].get(k);
       if (!old) {
         if (unsure.has(group(c))) unclaimed++;
-        else this.add({ op: "added", kind: "connection", target: label(1, c), text: `${label(1, c)}: added` });
+        else this.add({ op: "added", kind: "connection", target: label(1, c), text: `${label(1, c)}: added` }, { section: section(c) });
         continue;
       }
       this.cov.connections.matched++;
-      this.attrs(old.attrs, c.attrs, "connection", label(1, c));
+      this.attrs(old.attrs, c.attrs, "connection", label(1, c), undefined, section(c), "@");
     }
     for (const [k, c] of keyed[0]) {
       if (keyed[1].has(k)) continue;
       if (unsure.has(group(c))) unclaimed++;
       else this.add({ op: "removed", kind: "connection", target: label(0, c), text: `${label(0, c)}: removed` });
     }
-    if (unclaimed) this.leaveOut(`${unclaimed} unmatched connection${unclaimed === 1 ? " was" : "s were"} not reported added or removed, because an endpoint stored with from_uid_path or to_uid_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same connection`);
+    if (unclaimed) this.leaveOut("identity_unresolved", `${unclaimed} unmatched connection${unclaimed === 1 ? " was" : "s were"} not reported added or removed, because an endpoint stored with from_uid_path or to_uid_path (a uid path into an instanced scene, which LoreHub does not resolve) may make them the same connection`, unclaimed);
   }
 
   private editables(): void {
@@ -905,6 +1003,15 @@ class Comparer {
     for (const [t, p] of eb) if (!ea.has(t)) this.add({ op: "added", kind: "editable", target: this.pathLabel(1, p), text: `editable children: ${this.pathLabel(1, p)} enabled` });
     for (const [t, p] of ea) if (!eb.has(t)) this.add({ op: "removed", kind: "editable", target: this.pathLabel(0, p), text: `editable children: ${this.pathLabel(0, p)} disabled` });
   }
+}
+
+/**
+ * An external resource's segment, by what the pair was matched on: the uid when both sides have the
+ * same one, else the current path. Without a uid or path it has no id.
+ */
+function extSegment(old: ExtResource, e: ExtResource, label: string): RecordSegment {
+  const id = old.uid !== undefined && old.uid === e.uid ? `ext:uid:${e.uid}` : e.path !== undefined ? `ext:path:${e.path}` : e.uid !== undefined ? `ext:uid:${e.uid}` : undefined;
+  return segment(id, label);
 }
 
 function counts<T>(items: T[], key: (t: T) => string): Map<string, number> {

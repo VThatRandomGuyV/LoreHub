@@ -259,6 +259,21 @@ not decode, 6 with header changes only) and 3 `unsupported` (UE 5.0 template cop
 largest file (a 19.9 MiB texture) takes 37 ms; the slowest file 126 ms; the most extra heap
 11.9 MiB.
 
+### Limitations and records (processor version 7)
+
+The handler passes typed `limitations` for a partial result
+([report-api.md](report-api.md#limitations-and-records)): generic comparison: a duplicated object
+path → `duplicate_identity`, objects not decoded → `failed_objects`, undecoded values →
+`undecoded_properties`, a large array compared whole → `compared_as_whole`, data LoreHub does
+not decode changed → `opaque_data_changed`, bytes between exports → `unclaimed_bytes` (one per
+side), changes past the cap → `changes_truncated`, a class not verified → `unverified_class`,
+an asset class change → `class_changed`; Blueprint and Blackboard: objects that failed →
+`failed_objects`, duplicate ids → `duplicate_identity`, a collection not fully decoded →
+`undecoded_properties`. It also passes one record per event (`src/records.ts`): an export as its
+outer chain (`object:<path>` per level, Level → actor → component), a Blueprint graph and node
+(`graph:<GUID>`, `node:<GUID>`), a variable, component, key or interface by its id, and the
+decoded values as JSON (exact unless cut or undecoded).
+
 ### Known limitations of the generic comparison
 
 - `float` values are shown widened to double (`0.10000000149011612`), as in the Blueprint path.

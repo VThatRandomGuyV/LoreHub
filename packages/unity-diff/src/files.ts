@@ -7,6 +7,7 @@
  * its own outcome in the gate order of `decodeUnityText`; the file takes the stronger of the two.
  */
 import { readFileSync } from "node:fs";
+import type { ChangeRecord, Limitation } from "@lorehub/core";
 import { compareFiles, type Coverage, type UnityChange } from "./diff.ts";
 import { DEFAULT_LIMITS, MAX_CHANGES, type Limits } from "./limits.ts";
 import { isLegacy, SideModel } from "./model.ts";
@@ -33,6 +34,13 @@ export interface UnityDiffResult {
   warnings: string[];
   /** For partial: why, one reason per cause, with counts. */
   partialReasons?: string[];
+  /** For partial: the reasons as typed codes (processor version 7), at most one per code. */
+  limitations?: Limitation[];
+  /**
+   * One record per change, in order (processor version 7). Display data for the stored report:
+   * the handler passes it on as candidate records, never inside the stored result.
+   */
+  records?: ChangeRecord[];
   /** For unsupported and error: why (side and a fixed reason, never input text). */
   reason?: string;
   coverage?: Coverage;
@@ -102,7 +110,7 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOp
   }
   // Byte-identical inputs never report a change (9.4.2).
   if (identical && comparison.changes.length) return { status: "error", identical, before: info(a, ma), after: info(b, mb), changes: [], warnings: [], reason: "the comparison failed" };
-  const { partialReasons, warnings, changes, omitted } = comparison;
+  const { partialReasons, warnings, changes, omitted, limitations, records } = comparison;
   return {
     status: partialReasons.length ? "partial" : "ok",
     identical,
@@ -111,8 +119,9 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOp
     changes,
     ...(omitted > 0 && { omittedChanges: omitted }),
     warnings,
-    ...(partialReasons.length > 0 && { partialReasons }),
+    ...(partialReasons.length > 0 && { partialReasons, limitations }),
     coverage: comparison.coverage,
+    records,
   };
 }
 

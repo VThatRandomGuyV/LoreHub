@@ -12,11 +12,19 @@
  * is charged what it adds to the serialized UTF-8 JSON, escaping, quotes and commas included,
  * and the finished body is measured again. Once a piece doesn't fit, no later display text
  * is added.
+ *
+ * Limitations and records (processor version 7; docs/design/replay-findings-bulk-plan.md,
+ * section 7.2). The identity part of a semantic entry also carries its validated `limitations`
+ * and `records: { state, shown }`, `shown` charged at its largest value like `eventsShown`.
+ * Records are added last, only if the display text all fitted: record i only when row i was sent,
+ * in file order, stopping (and setting `limited`) at the first that doesn't fit.
  */
-import type { ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionReport, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
-import type { FileReport, HandlerOutput, ProcessingCode as StoredCode } from "@lorehub/core";
+import type {
+  ProcessingCode, ProjectedRecord, RecordSegment, RecordValue, ReportCoverage, ReportFile, ReportLookup, RevisionReport, SemanticDiff, SemanticEvent,
+} from "@lorehub/api-types";
+import type { ChangeRecord, FileReport, HandlerOutput, ProcessingCode as StoredCode } from "@lorehub/core";
 import {
-  handlerErrorSummary, isSemanticHandler, mayCarryGraphViews, validateGraphViewSection,
+  carriesRecords, handlerErrorSummary, isSemanticHandler, mayCarryGraphViews, mayCarryRecords, validateGraphViewSection, validateLimitations, validateRecords,
   type SemanticResult, type StoredGraphViewSection, type StoredReport,
 } from "@lorehub/report-store";
 import type { DiffResult } from "@lorehub/uasset-diff"; // SD-6: type only, the parser is never loaded
@@ -87,8 +95,19 @@ export function graphViewCounts(file: FileReport): NonNullable<SemanticDiff["gra
   };
 }
 
-/** A file entry without display text. `eventsShown` is the most it can become, so its digits are already paid for. */
-function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimits): ReportFile {
+/** The stored records state of a semantic entry (section 7.2, step 1), from the stored data alone. */
+export function recordsState(file: FileReport, processorVersion: string): NonNullable<SemanticDiff["records"]>["state"] {
+  if (!carriesRecords(processorVersion)) return "legacy";
+  const records = (file as FileReport & { records?: unknown }).records;
+  if (records === undefined) return "unavailable";
+  return mayCarryRecords(file.processing) && validateRecords(records, file.processing) ? "stored" : "invalid";
+}
+
+/**
+ * A file entry without display text. `eventsShown` and `records.shown` are the most they can
+ * become, so their digits are already paid for.
+ */
+function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimits, processorVersion: string): ReportFile {
   const p = file.processing;
   const entry: ReportFile = {
     path: file.path,
@@ -119,6 +138,11 @@ function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimi
     };
     const views = graphViewCounts(file);
     if (views) entry.semantic.graphViews = views;
+    if (result) {
+      entry.semantic.limitations = carriesRecords(processorVersion) ? validateLimitations(p.output.limitations, p.output.status) : null;
+      const state = recordsState(file, processorVersion);
+      entry.semantic.records = { state, shown: state === "stored" ? entry.semantic.eventsShown : 0, items: [] };
+    }
   }
   return entry;
 }
@@ -138,7 +162,7 @@ function coverageOf(files: ReportFile[]): ReportCoverage {
 class Filler {
   limited = false;
   private left: number;
-  private full = false;
+  full = false;
   private readonly limits: ProjectionLimits;
 
   constructor(left: number, limits: ProjectionLimits) {
@@ -208,6 +232,60 @@ function fillSemantic(semantic: SemanticDiff, file: FileReport, filler: Filler):
   semantic.eventsShown = uasset ? semantic.events.length : Math.min(semantic.summary.length, semantic.eventCount);
 }
 
+/** `text` cut to the display limit, with `cut` set when it was. */
+function cutText(filler: Filler, text: string): { text: string; cut: boolean } {
+  const shown = filler.cut(text);
+  return { text: shown, cut: shown !== text };
+}
+
+function projectSegment(filler: Filler, s: ChangeRecord["section"][number]): RecordSegment {
+  const label = cutText(filler, s.label);
+  // An id is identity: never cut. One longer than display text may be is left out, marked cut.
+  const idKept = s.id !== undefined && filler.cut(s.id) === s.id;
+  return { ...(idKept && { id: s.id }), label: label.text, ...((s.cut || label.cut || (s.id !== undefined && !idKept)) && { cut: true as const }) };
+}
+
+function projectValue(filler: Filler, v: NonNullable<ChangeRecord["before"]>): RecordValue {
+  const t = cutText(filler, v.text);
+  // exact is removed from anything cut.
+  return { type: v.type, text: t.text, ...(v.exact && !t.cut && { exact: true as const }), ...((v.cut || t.cut) && { cut: true as const }) };
+}
+
+function projectRecord(filler: Filler, r: ChangeRecord, rowCut: boolean): ProjectedRecord {
+  const field = r.field?.map(f => cutText(filler, f));
+  return {
+    op: filler.cut(r.op),
+    kind: filler.cut(r.kind),
+    section: r.section.map(s => projectSegment(filler, s)),
+    ...(field && { field: field.map(f => f.text) }),
+    ...((r.fieldCut || field?.some(f => f.cut)) && { fieldCut: true as const }),
+    ...(r.before && { before: projectValue(filler, r.before) }),
+    ...(r.after && { after: projectValue(filler, r.after) }),
+    ...(r.textCut && { textCut: true as const }),
+    ...(r.editorOnly && { editorOnly: true as const }),
+    ...(rowCut && { rowCut: true as const }),
+  };
+}
+
+/**
+ * Step 3: the stored records of rows that were sent, while they fit. Record i goes with row i
+ * (summary line i, or event i for uasset-diff); `rowCut` when this response cut that row.
+ */
+function fillRecords(semantic: SemanticDiff, file: FileReport, filler: Filler): void {
+  const records = semantic.records!;
+  if (records.state !== "stored") return;
+  const stored = (file as FileReport & { records: ChangeRecord[] }).records;
+  const uasset = uassetResult(file);
+  const changes = (semanticResult(file)?.changes ?? []) as { text: string }[];
+  for (let i = 0; i < semantic.eventsShown && !filler.full; i++) {
+    const rowCut = uasset ? semantic.events[i]!.text !== uasset.changes[i]!.text : semantic.summary[i] !== changes[i]!.text;
+    const item = projectRecord(filler, stored[i]!, rowCut);
+    if (!filler.charge(jsonBytes(item) + (records.items.length ? 1 : 0))) break;
+    records.items.push(item);
+  }
+  records.shown = records.items.length;
+}
+
 /**
  * The response body for a validated report: a serialized `available` ReportLookup of at most
  * `maxResponseBytes`. null when the identity part alone is too large to show. `malformed` is
@@ -218,7 +296,7 @@ export function projectReport(stored: StoredReport, malformed: string[], limits:
   const { key, report } = stored;
   const bad = new Set(malformed);
   // A removed file may share its path with another entry, but it never has handler output.
-  const files = report.files.map(f => identityOf(f, f.processing.output !== undefined && bad.has(f.path), limits));
+  const files = report.files.map(f => identityOf(f, f.processing.output !== undefined && bad.has(f.path), limits, stored.processor.version));
   const projected: RevisionReport = {
     generation: stored.generation,
     base: report.revision.base,
@@ -239,6 +317,14 @@ export function projectReport(stored: StoredReport, malformed: string[], limits:
   report.files.forEach((file, i) => {
     const semantic = files[i]!.semantic;
     if (semantic) fillSemantic(semantic, file, filler);
+  });
+  // Step 3: records last, only if the display text above all fitted.
+  report.files.forEach((file, i) => {
+    const semantic = files[i]!.semantic;
+    if (semantic?.records) {
+      if (!filler.full) fillRecords(semantic, file, filler);
+      else semantic.records.shown = 0;
+    }
   });
   projected.limited = filler.limited;
 

@@ -28,6 +28,7 @@ import type { Package, UObject } from "./uasset/package.ts";
 import { packageLayout, REGION_LABEL, type RegionKind } from "./uasset/layout.ts";
 import type { Props, Value } from "./uasset/props.ts";
 import type { ChangeEvent, Opaque } from "./events.ts";
+import type { Limitation } from "@lorehub/core";
 
 /**
  * Asset classes (full class paths) whose generic result may be `ok`. A class is added only with
@@ -267,6 +268,8 @@ export interface GenericComparison {
   events: ChangeEvent[];
   /** Short reasons the result is partial, for its summary line. Empty: nothing left out or unknown. */
   partial: string[];
+  /** `partial` as typed codes with counts (core LimitationCode), sorted by code; empty when not partial. */
+  limitations: Limitation[];
   /** Per-side detail lines ("before: ..."), for the result's warnings. */
   warnings: string[];
   /** How many events were found; more than `events.length` when MAX_GENERIC_EVENTS cut them. */
@@ -284,13 +287,18 @@ export function compareGeneric(
   const events: ChangeEvent[] = [];
   const warnings: string[] = [];
   const partial: string[] = [];
+  const limitations: Limitation[] = [];
+  const limit = (code: Limitation["code"], count: number) => { limitations.push({ code, count: Math.min(Math.max(count, 1), 1_000_000) }); };
 
   const dupA = duplicatePaths(a.objects), dupB = duplicatePaths(b.objects);
   const dup = new Set([...dupA, ...dupB]);
   for (const [side, d, s] of [["before", dupA, a], ["after", dupB, b]] as const) {
     for (const path of d) warnings.push(`${side}: duplicate object path ${path} (${s.objects.filter(o => o.path === path).length} objects): left out of the diff`);
   }
-  if (dup.size) partial.push(`${dup.size === 1 ? "an object path" : `${dup.size} object paths`} not unique, left out`);
+  if (dup.size) {
+    partial.push(`${dup.size === 1 ? "an object path" : `${dup.size} object paths`} not unique, left out`);
+    limit("duplicate_identity", dup.size);
+  }
 
   const byPath = (s: GenericSnapshot) => new Map(s.objects.filter(o => !dup.has(o.path)).map(o => [o.path, o]));
   const mapA = byPath(a), mapB = byPath(b);
@@ -342,12 +350,13 @@ export function compareGeneric(
   }
   const failed = new Set([...a.objects, ...b.objects].filter(o => o.error && !dup.has(o.path)).map(o => o.path)).size;
   const undecoded = new Set([...a.objects, ...b.objects].filter(o => o.undecoded && !dup.has(o.path)).map(o => o.path)).size;
-  if (failed) partial.push(`${plural(failed, "object")} not decoded, compared as bytes`);
-  if (undecoded) partial.push(`values in ${plural(undecoded, "object")} not decoded, compared as bytes`);
-  if (largeChanged) partial.push(`${plural(largeChanged, "large array")} compared only as a whole changed`);
-  if (opaqueChanged) partial.push(`data LoreHub does not decode changed in ${plural(opaqueChanged, "place")}`);
+  if (failed) { partial.push(`${plural(failed, "object")} not decoded, compared as bytes`); limit("failed_objects", failed); }
+  if (undecoded) { partial.push(`values in ${plural(undecoded, "object")} not decoded, compared as bytes`); limit("undecoded_properties", undecoded); }
+  if (largeChanged) { partial.push(`${plural(largeChanged, "large array")} compared only as a whole changed`); limit("compared_as_whole", largeChanged); }
+  if (opaqueChanged) { partial.push(`data LoreHub does not decode changed in ${plural(opaqueChanged, "place")}`); limit("opaque_data_changed", opaqueChanged); }
   if (a.regions.gap || b.regions.gap) {
     partial.push("bytes outside every export, compared as a hash");
+    limit("unclaimed_bytes", (a.regions.gap ? 1 : 0) + (b.regions.gap ? 1 : 0));
     for (const [side, s] of [["before", a], ["after", b]] as const) if (s.regions.gap) warnings.push(`${side}: ${s.coverage.gaps} bytes between exports belong to no export`);
   }
   let kept = events;
@@ -357,17 +366,20 @@ export function compareGeneric(
     const keep = new Set<ChangeEvent>([...packageData, ...rest]);
     kept = events.filter(e => keep.has(e));
     partial.push(`${events.length} changes found, only the first ${kept.length} listed`);
+    limit("changes_truncated", events.length - kept.length);
   }
   const cls = b.classPath || a.classPath;
   if (!verified.has(a.classPath) || !verified.has(b.classPath)) {
     partial.push(`generic comparison of ${shortName(cls)} is not verified`);
+    limit("unverified_class", 1);
     warnings.push(`${shortName(cls)} is not on the verified list: its comparison is generic, with no edit or resave evidence yet that the decoded properties are all that matters`);
   }
   if (warnings.length > MAX_GENERIC_EVENTS) {
     const more = warnings.length - (MAX_GENERIC_EVENTS - 1);
     warnings.splice(MAX_GENERIC_EVENTS - 1, Infinity, `${more} more warnings not listed`);
   }
-  return { events: kept, partial, warnings, found: events.length };
+  limitations.sort((x, y) => (x.code < y.code ? -1 : x.code > y.code ? 1 : 0));
+  return { events: kept, partial, limitations, warnings, found: events.length };
 }
 
 const plural = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);

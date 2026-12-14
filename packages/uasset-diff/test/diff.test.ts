@@ -11,6 +11,7 @@ import { checkFormat, SUPPORTED_UE5_VERSIONS, type Package, type UObject } from 
 import { readText, textHasDevNotes, type DecodeContext } from "../src/uasset/props.ts";
 import { Cursor } from "../src/uasset/cursor.ts";
 import { uassetHandler } from "../src/handler.ts";
+import { eventRecord } from "../src/records.ts";
 import { buildSnapshot, type Component, type GraphNode, type Snapshot } from "../src/snapshot.ts";
 import type { Change, Kind } from "../src/events.ts";
 import type { Props } from "../src/uasset/props.ts";
@@ -1022,4 +1023,43 @@ test("FText NamedFormat and OrderedFormat histories decode to their pattern and 
   assert.equal(readAll(ordered, false), "{0} items [0=3]");
   assert.throws(() => readAll([...i32(0), 3, ...base("x")], false), /FText history 3 not decoded/);
   assert.throws(() => readAll([...i32(0), 2, ...base("{0}"), ...i32(1), 5, 0], false), /format argument type 5 not decoded/);
+});
+
+// ── Processor version 7: typed limitations and records ────────────────────
+
+test("v7: dedicated comparisons type each left-out entry: failed objects, duplicate ids, incomplete collections", () => {
+  const ok = compareSnapshots(bpWith([fvar("G1", "Health")], []), bpWith([fvar("G1", "HP")], []), false);
+  assert.deepEqual([ok.status, ok.limitations], ["ok", undefined]);
+
+  const incomplete = compareSnapshots(bpWith([fvar("G1", "Health"), fvar("G2", "Ammo")], []), { ...bpWith([fvar("G1", "HitPoints")], []), incomplete: ["variables"] }, false);
+  assert.deepEqual(incomplete.limitations, [{ code: "undecoded_properties", count: 1 }]);
+
+  const dupVars = bpWith([fvar("G1", "A"), fvar("G1", "B")], []);
+  const failed: Snapshot = { ...bpWith([], []), errors: ["/Game/BP_Test.Thing: bad tag"] };
+  const both = compareSnapshots(dupVars, failed, false);
+  assert.deepEqual(both.limitations, [{ code: "duplicate_identity", count: 1 }, { code: "failed_objects", count: 1 }]);
+});
+
+test("v7 records: Blueprint entities by their GUIDs, graphs and nodes with graph identity", () => {
+  const renamed = compareSnapshots(bpWith([fvar("G1", "Health")], []), bpWith([fvar("G1", "HP")], []), false);
+  assert.deepEqual(renamed.changes.map(eventRecord), [{
+    op: "renamed", kind: "variable", section: [{ label: "HP", id: "variable:G1" }], field: ["(name)"],
+    before: { type: "string", text: "Health", exact: true }, after: { type: "string", text: "HP", exact: true },
+  }]);
+  const added = compareSnapshots(bpWith([], [node("N1", "Foo")]), bpWith([], [node("N1", "Foo"), node("N2", "Bar")]), false);
+  assert.deepEqual(added.changes.map(eventRecord), [{ op: "added", kind: "node", section: [{ label: "EventGraph", id: "graph:GG" }, { label: "Bar", id: "node:N2" }] }]);
+});
+
+test("v7: an unreadable file has no records and no limitations", async () => {
+  const out = await uassetHandler.diff(new Uint8Array([1]), new Uint8Array([1]), "x.uasset");
+  assert.equal(out.status, "error");
+  assert.deepEqual([out.records, out.limitations], [undefined, undefined]);
+});
+
+sampleTest("v7: the handler passes one record per event beside the result, which keeps no limitations", BB, async () => {
+  const out = await uassetHandler.diff(readFileSync(sample("BB_AI_Base-Before.uasset")), readFileSync(sample("BB_AI_Base-After.uasset")), "BB.uasset");
+  const changes = (out.result as { changes: Change[] }).changes;
+  assert.ok(changes.length > 0);
+  assert.deepEqual(out.records, changes.map(eventRecord));
+  assert.equal("limitations" in (out.result as object), false);
 });

@@ -19,9 +19,11 @@ import {
 import {
   GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
 } from "./model.ts";
+import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Doc, Mapping, Node, Ref, Scalar, Sequence } from "./read.ts";
+import { canonicalRef, docSection, RECORD_TEXT, fieldOf, labelSection, nodeValue, refValue, scalarValue, shownValue } from "./records.ts";
 import {
-  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showScalar, tupleKey,
+  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey,
 } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "membership" | "reordered";
@@ -53,6 +55,10 @@ export interface Comparison {
   warnings: string[];
   /** Why the comparison is partial; empty when complete. */
   partialReasons: string[];
+  /** The partial reasons as typed codes (processor version 7): non-empty exactly when partialReasons is. */
+  limitations: Limitation[];
+  /** One record per kept change, in order (processor version 7; records.ts). */
+  records: ChangeRecord[];
   coverage: Coverage;
 }
 
@@ -93,7 +99,8 @@ interface InstanceShape {
   added: Map<string, Added[]>;
 }
 
-type Handler = (a: Node, b: Node, path: string) => void;
+/** `segs`: the property path as exact keys (records), beside the display `path`. */
+type Handler = (a: Node, b: Node, path: string, segs: readonly string[]) => void;
 interface PropOptions {
   special?: ReadonlyMap<string, Handler>;
   /** Keys not compared here. */
@@ -111,8 +118,32 @@ class Lazy {
     return (this.value ??= this.make());
   }
 }
+
+/** A matched (or added, or removed) document as a change target: its label, and its record section. */
+class DocTarget extends Lazy {
+  private sec: RecordSegment[] | undefined;
+  private readonly makeSection: () => RecordSegment[];
+  constructor(make: () => string, section: () => RecordSegment[]) {
+    super(make);
+    this.makeSection = section;
+  }
+  section(): RecordSegment[] {
+    return (this.sec ??= this.makeSection());
+  }
+}
 type Target = string | Lazy;
-type Line = Omit<UnityChange, "target"> & { target: Target };
+
+/**
+ * What a change's record carries besides its op, kind and section. `field`: exact path segments
+ * (null: the record has none). `values`: given, they are the record's values as they are (an
+ * absent side was not saved); not given, the change's display texts stand in, display only.
+ * Without `field`, a change field is recorded as one display segment marked cut.
+ */
+interface RecordInfo { field?: readonly string[] | null; values?: { before?: RecordValue; after?: RecordValue } }
+type Line = Omit<UnityChange, "target"> & { target: Target; rec?: RecordInfo };
+
+/** Record values for a field line: absent where the side did not save the value. */
+interface FieldValues { segs?: readonly string[]; before?: () => RecordValue; after?: () => RecordValue }
 
 /** Counted causes with a few examples each: bounded however many objects they concern. */
 class Tally {
@@ -142,6 +173,9 @@ class Comparer {
   private readonly B: SideModel;
   private readonly max: number;
   private readonly changes: UnityChange[] = [];
+  private readonly records: ChangeRecord[] = [];
+  /** Typed codes of the partial reasons, with counts; set wherever a reason is emitted. */
+  private readonly codes = new Map<LimitationCode, number>();
   private omitted = 0;
   /** Problems found while reading, each with its own text. */
   private readonly problems: string[] = [];
@@ -176,6 +210,11 @@ class Comparer {
     return this.changes.length >= this.max;
   }
 
+  /** Counts a partial cause under its code (every place a partial reason is emitted calls this). */
+  private limit(code: LimitationCode, n = 1): void {
+    this.codes.set(code, (this.codes.get(code) ?? 0) + Math.max(1, n));
+  }
+
   private add(c: Line): void {
     if (this.full) {
       this.omitted++;
@@ -187,20 +226,51 @@ class Comparer {
     if (c.before !== undefined) change.before = cut(c.before, MAX_VALUE_TEXT);
     if (c.after !== undefined) change.after = cut(c.after, MAX_VALUE_TEXT);
     this.changes.push(change);
+    this.records.push(this.record(c, change));
+  }
+
+  /** Change i's record, from the exact data its line was made from (records.ts). */
+  private record(c: Line, change: UnityChange): ChangeRecord {
+    const r: ChangeRecord = { op: c.op, kind: c.kind, section: c.target instanceof DocTarget ? c.target.section() : labelSection(String(c.target)) };
+    const field = c.rec?.field;
+    if (field !== undefined) {
+      if (field !== null) Object.assign(r, fieldOf(field));
+    } else if (change.field !== undefined) {
+      // Only display text is known: one segment, marked cut so that it is never used as a key.
+      Object.assign(r, { field: [cut(change.field, 200)], fieldCut: true });
+    }
+    const values = c.rec?.values ?? {
+      ...(c.before !== undefined && { before: shownValue(c.before) }),
+      ...(c.after !== undefined && { after: shownValue(c.after) }),
+    };
+    if (values.before) r.before = values.before;
+    if (values.after) r.after = values.after;
+    if (change.text !== c.text) r.textCut = true;
+    return r;
   }
 
   /** A field line; values are rendered only when the line is kept. */
-  private field(kind: ChangeKind, target: Target, field: string, before: () => string | undefined, after: () => string | undefined): void {
+  private field(kind: ChangeKind, target: Target, field: string, before: () => string | undefined, after: () => string | undefined, values: FieldValues = {}): void {
     if (this.full) {
       this.omitted++;
       return;
     }
-    const b = before() ?? NOT_STORED, c = after() ?? NOT_STORED;
-    this.add({ op: "changed", kind, target, field, before: b, after: c, text: `${target}: ${field}${kind === "override" || kind === "set" ? ":" : ""} ${b} → ${c}` });
+    const b0 = before(), c0 = after();
+    const b = b0 ?? NOT_STORED, c = c0 ?? NOT_STORED;
+    // A side that did not save the value has no record value (not the "(not stored)" text).
+    const rec: RecordInfo = {
+      ...(values.segs && { field: values.segs }),
+      values: {
+        ...(b0 !== undefined && { before: values.before?.() ?? shownValue(b0) }),
+        ...(c0 !== undefined && { after: values.after?.() ?? shownValue(c0) }),
+      },
+    };
+    this.add({ op: "changed", kind, target, field, before: b, after: c, text: `${target}: ${field}${kind === "override" || kind === "set" ? ":" : ""} ${b} → ${c}`, rec });
   }
 
-  private nodeField(target: Target, field: string, a: Node | undefined, b: Node | undefined): void {
-    this.field("property", target, field, () => a && render(a, this.A), () => b && render(b, this.B));
+  private nodeField(target: Target, field: string, a: Node | undefined, b: Node | undefined, segs: readonly string[]): void {
+    this.field("property", target, field, () => a && render(a, this.A), () => b && render(b, this.B),
+      { segs, before: () => nodeValue(a!, this.A), after: () => nodeValue(b!, this.B) });
   }
 
   /**
@@ -214,9 +284,18 @@ class Comparer {
     const sides = same ? ([[A, "both versions"]] as const) : ([[A, "previous version"], [B, "current version"]] as const);
     const leftOut = new Set([...A.dupIds, ...B.dupIds]);
     for (const [m, name] of sides) {
-      if (m.dupIds.size) this.problems.push(`${name}: ${plural(m.dupIds.size, "fileID is", "fileIDs are")} used by more than one document; every document with such a fileID was left out on both sides`);
-      if (m.repeatedKeys) this.problems.push(`${name}: ${plural(m.repeatedKeys, "mapping has", "mappings have")} a repeated key; those keys were not compared`);
-      if (m.malformedRefs) this.problems.push(`${name}: ${plural(m.malformedRefs, "mapping has", "mappings have")} a fileID key but ${m.malformedRefs === 1 ? "is not an exact reference; it was" : "are not exact references; they were"} compared as ordinary data`);
+      if (m.dupIds.size) {
+        this.problems.push(`${name}: ${plural(m.dupIds.size, "fileID is", "fileIDs are")} used by more than one document; every document with such a fileID was left out on both sides`);
+        this.limit("duplicate_identity", m.dupIds.size);
+      }
+      if (m.repeatedKeys) {
+        this.problems.push(`${name}: ${plural(m.repeatedKeys, "mapping has", "mappings have")} a repeated key; those keys were not compared`);
+        this.limit("duplicate_identity", m.repeatedKeys);
+      }
+      if (m.malformedRefs) {
+        this.problems.push(`${name}: ${plural(m.malformedRefs, "mapping has", "mappings have")} a fileID key but ${m.malformedRefs === 1 ? "is not an exact reference; it was" : "are not exact references; they were"} compared as ordinary data`);
+        this.limit("compared_as_whole", m.malformedRefs);
+      }
     }
     for (const m of [A, B]) this.cov.documents.leftOut += m.docs.filter(d => leftOut.has(d.fileId)).length;
     // Structures are checked on each side by themselves, added and removed objects included,
@@ -335,35 +414,46 @@ class Comparer {
 
   private result(): Comparison {
     const partialReasons = [...this.problems, ...this.notCompared];
-    if (this.notComparedMore) partialReasons.push(`field not compared: ${plural(this.notComparedMore, "more field", "more fields")} (not listed)`);
+    if (this.notCompared.size) this.limit("field_not_compared", this.notCompared.size);
+    if (this.notComparedMore) {
+      partialReasons.push(`field not compared: ${plural(this.notComparedMore, "more field", "more fields")} (not listed)`);
+      this.limit("field_not_compared", this.notComparedMore);
+    }
     for (const cause of PARTIAL_ORDER) {
       const t = this.partial.get(cause);
-      if (t) partialReasons.push(PARTIAL_TEXT[cause](t.n, t.examples.length ? ` (for example ${t.examples.join("; ")})` : ""));
+      if (t) {
+        partialReasons.push(PARTIAL_TEXT[cause](t.n, t.examples.length ? ` (for example ${t.examples.join("; ")})` : ""));
+        this.limit(PARTIAL_CODE[cause], t.n);
+      }
     }
-    if (this.omitted) partialReasons.push(`${this.omitted} more changes were found than are kept (limit ${this.max})`);
+    if (this.omitted) {
+      partialReasons.push(`${this.omitted} more changes were found than are kept (limit ${this.max})`);
+      this.limit("changes_truncated", this.omitted);
+    }
     const warnings = [...partialReasons];
     if (this.zeroHits) warnings.push(`${plural(this.zeroHits, "value differs", "values differ")} only in the sign of zero and ${this.zeroHits === 1 ? "is" : "are"} treated as equal (Transform m_LocalRotation)`);
     const fallbacks = this.A.fallbacks + this.B.fallbacks;
     if (fallbacks) warnings.push(`${plural(fallbacks, "label fell", "labels fell")} back to fileIDs (a parent or transform that is missing, repeated or not in this file, a cycle, or more than 1024 levels up)`);
     if (this.unnamedOrders) warnings.push(`${plural(this.unnamedOrders, "order change was", "order changes were")} too large to name the moved members`);
     warnings.push(...this.notes);
-    return { changes: this.changes, omitted: this.omitted, warnings, partialReasons, coverage: this.cov };
+    const limitations = [...this.codes].sort(([x], [y]) => (x < y ? -1 : 1)).map(([code, count]) => ({ code, count: Math.min(count, 1_000_000) }));
+    return { changes: this.changes, omitted: this.omitted, warnings, partialReasons, limitations, records: this.records, coverage: this.cov };
   }
 
   // ---- Objects --------------------------------------------------------------------------------
 
   private added(d: Doc): void {
     this.cov.documents.added++;
-    const label = this.B.label(d);
-    if (d.stripped) this.add({ op: "added", kind: "placeholder", target: label, text: `${label}: added` });
-    else this.add({ op: "added", kind: "object", target: label, text: `${label}: added (${this.describe(this.B, d)})` });
+    const target = new DocTarget(() => this.B.label(d), () => docSection(undefined, { m: this.B, d }));
+    if (d.stripped) this.add({ op: "added", kind: "placeholder", target, text: `${target}: added` });
+    else this.add({ op: "added", kind: "object", target, text: `${target}: added (${this.describe(this.B, d)})` });
   }
 
   private removed(d: Doc): void {
     this.cov.documents.removed++;
-    const label = this.A.label(d);
-    if (d.stripped) this.add({ op: "removed", kind: "placeholder", target: label, text: `${label}: removed` });
-    else this.add({ op: "removed", kind: "object", target: label, text: `${label}: removed (${this.describe(this.A, d)})` });
+    const target = new DocTarget(() => this.A.label(d), () => docSection({ m: this.A, d }, undefined));
+    if (d.stripped) this.add({ op: "removed", kind: "placeholder", target, text: `${target}: removed` });
+    else this.add({ op: "removed", kind: "object", target, text: `${target}: removed (${this.describe(this.A, d)})` });
   }
 
   /** What an added or removed object is: its class, and for a PrefabInstance its source and override count (Y-D5). */
@@ -383,7 +473,7 @@ class Comparer {
     }
     this.cov.documents.matched++;
     this.cls = b.type;
-    const target = new Lazy(() => this.B.label(b));
+    const target = new DocTarget(() => this.B.label(b), () => docSection({ m: this.A, d: a }, { m: this.B, d: b }));
     if (a.stripped !== b.stripped) {
       this.add({ op: "changed", kind: "placeholder", target, text: `${target}: ${b.stripped ? "became a placeholder" : "no longer a placeholder"}` });
       this.partial.add("transition", target);
@@ -394,30 +484,31 @@ class Comparer {
       return;
     }
     const expected = MODELLED_TYPES.get(b.classId);
-    if (a.type !== b.type) this.field("property", target, "type", () => a.type, () => b.type);
+    // The type line is not a property: its field segment is a name Unity does not write as a key.
+    if (a.type !== b.type) this.field("property", target, "type", () => a.type, () => b.type, { segs: ["(type line)"], before: () => scalarValue(a.type), after: () => scalarValue(b.type) });
     if (expected !== undefined && (a.type !== expected || b.type !== expected)) {
       this.props(a.body, b.body, target, "", {}); // counted by validate (typeLine)
       return;
     }
     switch (b.classId) {
       case GAME_OBJECT:
-        this.props(a.body, b.body, target, "", { special: new Map([["m_Component", (x, y, p) => this.order(target, p, x, y, componentEntry)]]) });
+        this.props(a.body, b.body, target, "", { special: new Map([["m_Component", (x, y, p, s) => this.order(target, p, x, y, componentEntry, s)]]) });
         return;
       case TRANSFORM:
       case RECT_TRANSFORM: {
-        const special = new Map<string, Handler>([["m_Children", (x, y, p) => this.order(target, p, x, y, refEntry)]]);
-        if (b.classId === TRANSFORM) special.set("m_LocalRotation", (x, y, p) => this.rotation(target, p, x, y));
+        const special = new Map<string, Handler>([["m_Children", (x, y, p, s) => this.order(target, p, x, y, refEntry, s)]]);
+        if (b.classId === TRANSFORM) special.set("m_LocalRotation", (x, y, p, s) => this.rotation(target, p, x, y, s));
         this.props(a.body, b.body, target, "", { special });
         return;
       }
       case SCENE_ROOTS:
-        this.props(a.body, b.body, target, "", { special: new Map([["m_Roots", (x, y, p) => this.order(target, p, x, y, refEntry)]]) });
+        this.props(a.body, b.body, target, "", { special: new Map([["m_Roots", (x, y, p, s) => this.order(target, p, x, y, refEntry, s)]]) });
         return;
       case PREFAB_INSTANCE:
         this.instance(a, b, target);
         return;
       case MATERIAL:
-        this.props(a.body, b.body, target, "", { special: new Map([["m_SavedProperties", (x, y, p) => this.savedProperties(target, p, x, y)]]) });
+        this.props(a.body, b.body, target, "", { special: new Map([["m_SavedProperties", (x, y, p, s) => this.savedProperties(target, p, x, y, s)]]) });
         return;
       default:
         this.props(a.body, b.body, target, "", {});
@@ -425,15 +516,16 @@ class Comparer {
   }
 
   /** Properties by key: the current version's order, then keys only in the previous version. */
-  private props(ma: Mapping, mb: Mapping, target: Target, prefix: string, o: PropOptions): void {
+  private props(ma: Mapping, mb: Mapping, target: Target, prefix: string, o: PropOptions, segs: readonly string[] = []): void {
     const ea = entries(ma), eb = entries(mb);
     const repeated = (k: string) => ma.dups?.has(k) || mb.dups?.has(k);
     const visit = (k: string, va: Node | undefined, vb: Node | undefined) => {
       if (repeated(k) || o.skip?.has(k)) return;
       const path = cut(prefix + cut(k, MAX_KEY_TEXT), MAX_FIELD_TEXT);
+      const at = [...segs, k];
       const special = o.special?.get(k);
-      if (special && va !== undefined && vb !== undefined) special(va, vb, path);
-      else this.value(target, path, va, vb);
+      if (special && va !== undefined && vb !== undefined) special(va, vb, path, at);
+      else this.value(target, path, va, vb, at);
     };
     for (const [k, vb] of eb) visit(k, ea.get(k), vb);
     for (const [k, va] of ea) if (!eb.has(k)) visit(k, va, undefined);
@@ -447,19 +539,19 @@ class Comparer {
    * could read stay true under version 6 (F167). Version 5 failed every file with the compact
    * form, and those reports are not served as current (`servableAsCurrent`).
    */
-  private value(target: Target, path: string, va: Node | undefined, vb: Node | undefined): void {
+  private value(target: Target, path: string, va: Node | undefined, vb: Node | undefined, segs: readonly string[]): void {
     if (va !== undefined && vb !== undefined) {
       if (va.k === "m" && vb.k === "m" && !va.flow && !vb.flow) {
-        this.props(va, vb, target, `${path}.`, {});
+        this.props(va, vb, target, `${path}.`, {}, segs);
         return;
       }
       if (equal(va, vb)) return;
       if ((isNested(va) || isNested(vb)) && (hasCompact(va) || hasCompact(vb))) {
-        this.nested(target, path, va, vb);
+        this.nested(target, path, va, vb, segs);
         return;
       }
     }
-    this.nodeField(target, path, va, vb);
+    this.nodeField(target, path, va, vb, segs);
   }
 
   // ---- Nested sequences (G1.5 D2) -------------------------------------------------------------
@@ -480,7 +572,7 @@ class Comparer {
    * leaf elements, the field is withheld on both sides (never taken as absent, removed or
    * empty) and the file is partial with `field not compared: <class>.<field path> (<cause>)`.
    */
-  private nested(target: Target, path: string, va: Node, vb: Node): void {
+  private nested(target: Target, path: string, va: Node, vb: Node, segs: readonly string[]): void {
     const cause = nestingDiffers(va, vb) ? "nesting differs"
       : leafCount(va) > MAX_NESTED_ELEMENTS || leafCount(vb) > MAX_NESTED_ELEMENTS ? `over ${MAX_NESTED_ELEMENTS} elements` : undefined;
     if (cause !== undefined) {
@@ -498,30 +590,30 @@ class Comparer {
     };
     const show = (v: Node, m: SideModel) => (v.k === "q" ? `${plural(v.items.length, "entry", "entries")} ${render(v, m)}` : render(v, m));
     // Depth first, index order; both sides are sequences here (nestingDiffers is false).
-    const walk = (a: Sequence, b: Sequence, at: string) => {
+    const walk = (a: Sequence, b: Sequence, at: string, atSegs: readonly string[]) => {
       if (a.items.length !== b.items.length) {
         const before = plural(a.items.length, "entry", "entries"), after = plural(b.items.length, "entry", "entries");
-        line({ op: "changed", kind: "list", target, field: at, before, after, text: `${target}: ${at} ${before} → ${after}` });
+        line({ op: "changed", kind: "list", target, field: at, before, after, text: `${target}: ${at} ${before} → ${after}`, rec: { field: atSegs, values: { before: shownValue(before), after: shownValue(after) } } });
       }
       const n = Math.max(a.items.length, b.items.length);
       for (let i = 0; i < n; i++) {
-        const x = a.items[i], y = b.items[i], field = `${at}[${i}]`;
+        const x = a.items[i], y = b.items[i], field = `${at}[${i}]`, segs = [...atSegs, `[${i}]`];
         if (x !== undefined && y !== undefined) {
-          if (x.k === "q" && y.k === "q") walk(x, y, field);
+          if (x.k === "q" && y.k === "q") walk(x, y, field, segs);
           else if (!equal(x, y)) {
             const before = render(x, this.A), after = render(y, this.B);
-            line({ op: "changed", kind: "property", target, field, before, after, text: `${target}: ${field} ${before} → ${after}` });
+            line({ op: "changed", kind: "property", target, field, before, after, text: `${target}: ${field} ${before} → ${after}`, rec: { field: segs, values: { before: nodeValue(x, this.A), after: nodeValue(y, this.B) } } });
           }
         } else if (y !== undefined) {
           const after = show(y, this.B);
-          line({ op: "added", kind: "property", target, field, after, text: `${target}: ${field} added ${after}` });
+          line({ op: "added", kind: "property", target, field, after, text: `${target}: ${field} added ${after}`, rec: { field: segs, values: { after: nodeValue(y, this.B) } } });
         } else {
           const before = show(x, this.A);
-          line({ op: "removed", kind: "property", target, field, before, text: `${target}: ${field} removed (was ${before})` });
+          line({ op: "removed", kind: "property", target, field, before, text: `${target}: ${field} removed (was ${before})`, rec: { field: segs, values: { before: nodeValue(x, this.A) } } });
         }
       }
     };
-    walk(va as Sequence, vb as Sequence, path);
+    walk(va as Sequence, vb as Sequence, path, segs);
     // Room left under the per-file limit; one line is kept back for the count line when not every
     // row can be listed.
     const room = this.max - this.changes.length;
@@ -531,12 +623,13 @@ class Comparer {
     // The count line, when it is written: in the place kept for it (room left), or, with no room
     // left, only where the field has one without the limit (more rows than the local cap), so
     // add() then counts it as omitted: a field gives as many omitted as lines it has (F166).
-    if (total > shown && (room > 0 || total > rows.length)) this.add({ op: "changed", kind: "list", target, field: path, text: `${target}: ${path}: ${plural(total - shown, "more element change", "more element changes")} not listed (${shown} of ${total} listed)` });
+    // Its record has no field and no values: it is a note about the rows above, not a field change.
+    if (total > shown && (room > 0 || total > rows.length)) this.add({ op: "changed", kind: "list", target, field: path, text: `${target}: ${path}: ${plural(total - shown, "more element change", "more element changes")} not listed (${shown} of ${total} listed)`, rec: { field: null, values: {} } });
   }
 
   /** Transform m_LocalRotation: a plain -0 equals 0 in its x, y, z and w (9.4.2), counted. */
-  private rotation(target: Target, path: string, va: Node, vb: Node): void {
-    if (va.k !== "m" || vb.k !== "m") return this.value(target, path, va, vb);
+  private rotation(target: Target, path: string, va: Node, vb: Node, segs: readonly string[]): void {
+    if (va.k !== "m" || vb.k !== "m") return this.value(target, path, va, vb, segs);
     let hits = 0;
     const same = equalMappings(va, vb, (key, x, y) => {
       if (ZERO_SIGN_FIELDS.has(key) && ((x === "-0" && y === "0") || (x === "0" && y === "-0"))) {
@@ -546,24 +639,25 @@ class Comparer {
       return false;
     });
     if (same) this.zeroHits += hits;
-    else this.nodeField(target, path, va, vb);
+    else this.nodeField(target, path, va, vb, segs);
   }
 
   // ---- Ordered reference lists (9.6) ----------------------------------------------------------
 
-  private order(target: Target, path: string, va: Node, vb: Node, entry: (item: Node) => Ref | undefined): void {
+  private order(target: Target, path: string, va: Node, vb: Node, entry: (item: Node) => Ref | undefined, segs: readonly string[]): void {
     // A malformed list or a repeated member on either side (counted by validate): compared whole.
     const la = members(va, entry), lb = members(vb, entry);
     if (!la || !lb) {
-      if (!equal(va, vb)) this.nodeField(target, path, va, vb);
+      if (!equal(va, vb)) this.nodeField(target, path, va, vb, segs);
       return;
     }
     const ka = la.map(refKey), kb = lb.map(refKey);
     const sa = new Set(ka), sb = new Set(kb);
     if (sa.size !== ka.length || sb.size !== kb.length) {
-      if (!equal(va, vb)) this.nodeField(target, path, va, vb);
+      if (!equal(va, vb)) this.nodeField(target, path, va, vb, segs);
       return;
     }
+    const rec: RecordInfo = { field: segs, values: {} };
     const added = lb.filter((_, i) => !sa.has(kb[i]));
     const removed = la.filter((_, i) => !sb.has(ka[i]));
     if (added.length || removed.length) {
@@ -573,7 +667,7 @@ class Comparer {
         if (added.length) parts.push(`added ${this.names(added, this.B)}`);
         if (removed.length) parts.push(`removed ${this.names(removed, this.A)}`);
         const text = parts.join("; ");
-        this.add({ op: "membership", kind: "list", target, field: path, text: `${target}: ${path} ${text}` });
+        this.add({ op: "membership", kind: "list", target, field: path, text: `${target}: ${path} ${text}`, rec });
       }
     }
     const ca = ka.filter(k => sb.has(k)), cb = kb.filter(k => sa.has(k));
@@ -584,13 +678,13 @@ class Comparer {
     }
     if (ca.length * cb.length > MAX_ORDER_CELLS || this.orderMembers + ca.length > MAX_ORDER_MEMBERS) {
       this.unnamedOrders++;
-      this.add({ op: "reordered", kind: "list", target, field: path, text: `${target}: ${path} order changed` });
+      this.add({ op: "reordered", kind: "list", target, field: path, text: `${target}: ${path} order changed`, rec });
       return;
     }
     this.orderMembers += ca.length;
     const byKey = new Map(lb.map((r, i) => [kb[i], r]));
     const moved = movedMembers(ca, cb).map(k => byKey.get(k)!);
-    this.add({ op: "reordered", kind: "list", target, field: path, text: `${target}: ${path} order changed (moved ${this.names(moved, this.B)})` });
+    this.add({ op: "reordered", kind: "list", target, field: path, text: `${target}: ${path} order changed (moved ${this.names(moved, this.B)})`, rec });
   }
 
   private names(refs: Ref[], m: SideModel): string {
@@ -601,19 +695,19 @@ class Comparer {
 
   // ---- Material (keyed lists, 9.4.4) ----------------------------------------------------------
 
-  private savedProperties(target: Target, path: string, va: Node, vb: Node): void {
-    if (va.k !== "m" || vb.k !== "m" || va.flow || vb.flow) return this.value(target, path, va, vb); // counted by validate
-    const special = new Map<string, Handler>(MATERIAL_LISTS.map(name => [name, (x, y, p) => this.materialList(target, p, x, y)]));
-    this.props(va, vb, target, `${path}.`, { special });
+  private savedProperties(target: Target, path: string, va: Node, vb: Node, segs: readonly string[]): void {
+    if (va.k !== "m" || vb.k !== "m" || va.flow || vb.flow) return this.value(target, path, va, vb, segs); // counted by validate
+    const special = new Map<string, Handler>(MATERIAL_LISTS.map(name => [name, (x, y, p, s) => this.materialList(target, p, x, y, s)]));
+    this.props(va, vb, target, `${path}.`, { special }, segs);
   }
 
   /** A Material property list: entries keyed by their single key; a repeated key is left out on both sides. */
-  private materialList(target: Target, path: string, va: Node, vb: Node): void {
+  private materialList(target: Target, path: string, va: Node, vb: Node, segs: readonly string[]): void {
     // Malformed lists and repeated keys are counted by validate; a key repeated on either side
     // is left out on both.
     const la = singleKeyEntries(va), lb = singleKeyEntries(vb);
     if (!la || !lb) {
-      if (!equal(va, vb)) this.nodeField(target, path, va, vb);
+      if (!equal(va, vb)) this.nodeField(target, path, va, vb, segs);
       return;
     }
     for (const k of [...la.repeated, ...lb.repeated]) {
@@ -622,15 +716,15 @@ class Comparer {
     }
     const ma = la.map, mb = lb.map;
     const at = (k: string) => cut(`${path}.${cut(k, MAX_KEY_TEXT)}`, MAX_FIELD_TEXT);
-    for (const [k, v] of mb) this.value(target, at(k), ma.get(k), v);
-    for (const [k, w] of ma) if (!mb.has(k)) this.value(target, at(k), w, undefined);
+    for (const [k, v] of mb) this.value(target, at(k), ma.get(k), v, [...segs, k]);
+    for (const [k, w] of ma) if (!mb.has(k)) this.value(target, at(k), w, undefined, [...segs, k]);
   }
 
   // ---- Prefab instances (9.5) -----------------------------------------------------------------
 
   private instance(a: Doc, b: Doc, target: Target): void {
     const sa = instanceShape(a.body), sb = instanceShape(b.body);
-    const modification: Handler = (x, y, path) => {
+    const modification: Handler = (x, y, path, segs) => {
       if (!sa.usable || !sb.usable || x.k !== "m" || y.k !== "m") {
         this.cov.prefabInstances.notCompared++; // counted by validate (modification)
         return;
@@ -642,10 +736,10 @@ class Comparer {
           this.partial.add("oneSidedSet", `${target}: ${name}`);
         }
       }
-      const special = new Map<string, Handler>([["m_Modifications", () => this.overrides(target, sa.overrides, sb.overrides)]]);
-      for (const name of REMOVED_SETS) special.set(name, (_x, _y, p) => this.removedSet(target, p, sa.removed.get(name)!, sb.removed.get(name)!));
-      for (const name of ADDED_SETS) special.set(name, (_x, _y, p) => this.addedSet(target, p, sa.added.get(name)!, sb.added.get(name)!));
-      this.props(x, y, target, `${path}.`, { special, skip });
+      const special = new Map<string, Handler>([["m_Modifications", (_x, _y, _p, s) => this.overrides(target, sa.overrides, sb.overrides, s)]]);
+      for (const name of REMOVED_SETS) special.set(name, (_x, _y, p, s) => this.removedSet(target, p, sa.removed.get(name)!, sb.removed.get(name)!, s));
+      for (const name of ADDED_SETS) special.set(name, (_x, _y, p, s) => this.addedSet(target, p, sa.added.get(name)!, sb.added.get(name)!, s));
+      this.props(x, y, target, `${path}.`, { special, skip }, segs);
     };
     const oneSided = get(a.body, "m_Modification") === undefined || get(b.body, "m_Modification") === undefined;
     if (oneSided) this.cov.prefabInstances.notCompared++;
@@ -653,47 +747,64 @@ class Comparer {
     this.props(a.body, b.body, target, "", { special: new Map([["m_Modification", modification]]), skip });
   }
 
-  private overrides(target: Target, ea: Override[], eb: Override[]): void {
+  private overrides(target: Target, ea: Override[], eb: Override[], segs: readonly string[]): void {
     const repeated = repeatedKeys([ea.map(e => e.key), eb.map(e => e.key)]); // counted by validate; left out on both sides
     const ma = new Map(ea.filter(e => !repeated.has(e.key)).map(e => [e.key, e]));
     const mb = new Map(eb.filter(e => !repeated.has(e.key)).map(e => [e.key, e]));
     this.cov.prefabInstances.overridesCompared += mb.size; // left-out entries are not compared
     const where = (e: Override) => `${cut(e.path, MAX_VALUE_TEXT)} on ${showRef(e.target, null)}`;
     const extra = (r: Ref, m: SideModel) => (r.fileID === "0" && r.guid === undefined ? "" : ` (objectReference ${showRef(r, m)})`);
+    // An override is keyed by (target, propertyPath): both are exact segments of its record field.
+    const at = (e: Override, ...rest: string[]) => [...segs, canonicalRef(e.target), e.path, ...rest];
+    // An added or removed override's line shows its objectReference after the value (F171). Its record
+    // value then shows both, as that line does: never exact (so never folded), and cut whenever any
+    // part of the text was cut (so never reworded from partial text). Without a reference, unchanged.
+    // Whether a part was cut comes from the bounded renderers, never from a whole rendering.
+    const value = (e: Override, m: SideModel): RecordValue => {
+      if (e.objectReference.fileID === "0" && e.objectReference.guid === undefined) return scalarValue(e.value.text); // as extra()
+      const ref = showRefBounded(e.objectReference, m);
+      const suffix = ` (objectReference ${ref.text})`;
+      // The scalar gets the room the reference leaves (its cut mark included), so a long value is
+      // cut before the reference is; a reference too long for that is cut by shownValue instead.
+      const room = RECORD_TEXT - suffix.length - 1;
+      const scalar = showScalarBounded(e.value.text, room >= 1 ? Math.min(room, MAX_VALUE_TEXT) : MAX_VALUE_TEXT);
+      const v = shownValue(`${scalar.text}${suffix}`);
+      return scalar.cut || ref.cut ? { type: v.type, text: v.text, cut: true } : v;
+    };
     for (const [k, e] of mb) {
       const o = ma.get(k);
       if (!o) {
         if (this.full) this.omitted++;
-        else this.add({ op: "added", kind: "override", target, field: cut(e.path, MAX_VALUE_TEXT), after: showScalar(e.value.text), text: `${target}: override added: ${where(e)} = ${showScalar(e.value.text)}${extra(e.objectReference, this.B)}` });
+        else this.add({ op: "added", kind: "override", target, field: cut(e.path, MAX_VALUE_TEXT), after: showScalar(e.value.text), text: `${target}: override added: ${where(e)} = ${showScalar(e.value.text)}${extra(e.objectReference, this.B)}`, rec: { field: at(e), values: { after: value(e, this.B) } } });
         continue;
       }
       if (o.value.text !== e.value.text) {
-        this.field("override", target, `override ${where(e)}`, () => showScalar(o.value.text), () => showScalar(e.value.text));
+        this.field("override", target, `override ${where(e)}`, () => showScalar(o.value.text), () => showScalar(e.value.text), { segs: at(e, "value"), before: () => scalarValue(o.value.text), after: () => scalarValue(e.value.text) });
       }
       if (!equal(o.objectReference, e.objectReference)) {
-        this.field("override", target, `override ${where(e)} objectReference`, () => showRef(o.objectReference, this.A), () => showRef(e.objectReference, this.B));
+        this.field("override", target, `override ${where(e)} objectReference`, () => showRef(o.objectReference, this.A), () => showRef(e.objectReference, this.B), { segs: at(e, "objectReference"), before: () => refValue(o.objectReference, this.A), after: () => refValue(e.objectReference, this.B) });
       }
     }
     for (const [k, o] of ma) {
       if (mb.has(k)) continue;
       if (this.full) this.omitted++;
-      else this.add({ op: "removed", kind: "override", target, field: cut(o.path, MAX_VALUE_TEXT), before: showScalar(o.value.text), text: `${target}: override removed: ${where(o)} (was ${showScalar(o.value.text)}${extra(o.objectReference, this.A)})` });
+      else this.add({ op: "removed", kind: "override", target, field: cut(o.path, MAX_VALUE_TEXT), before: showScalar(o.value.text), text: `${target}: override removed: ${where(o)} (was ${showScalar(o.value.text)}${extra(o.objectReference, this.A)})`, rec: { field: at(o), values: { before: value(o, this.A) } } });
     }
   }
 
-  private removedSet(target: Target, path: string, la: Ref[], lb: Ref[]): void {
+  private removedSet(target: Target, path: string, la: Ref[], lb: Ref[], segs: readonly string[]): void {
     const ka = la.map(refKey), kb = lb.map(refKey);
     const repeated = repeatedKeys([ka, kb]); // counted by validate; left out on both sides
     const sa = new Set(ka), sb = new Set(kb);
     lb.forEach((r, i) => {
-      if (!repeated.has(kb[i]) && !sa.has(kb[i])) this.setLine("added", target, path, showRef(r, null));
+      if (!repeated.has(kb[i]) && !sa.has(kb[i])) this.setLine("added", target, path, showRef(r, null), segs, refValue(r, null));
     });
     la.forEach((r, i) => {
-      if (!repeated.has(ka[i]) && !sb.has(ka[i])) this.setLine("removed", target, path, showRef(r, null));
+      if (!repeated.has(ka[i]) && !sb.has(ka[i])) this.setLine("removed", target, path, showRef(r, null), segs, refValue(r, null));
     });
   }
 
-  private addedSet(target: Target, path: string, la: Added[], lb: Added[]): void {
+  private addedSet(target: Target, path: string, la: Added[], lb: Added[], segs: readonly string[]): void {
     const repeated = repeatedKeys([la.map(e => e.key), lb.map(e => e.key)]); // counted by validate; left out on both sides
     const ma = new Map(la.filter(e => !repeated.has(e.key)).map(e => [e.key, e]));
     const mb = new Map(lb.filter(e => !repeated.has(e.key)).map(e => [e.key, e]));
@@ -701,18 +812,22 @@ class Comparer {
     for (const [k, e] of mb) {
       const o = ma.get(k);
       if (!o) {
-        this.setLine("added", target, path, describe(e, this.B));
+        this.setLine("added", target, path, describe(e, this.B), segs);
         continue;
       }
       const entry = `${path} ${showRef(e.addedObject, this.B)}`;
-      if (!equal(o.target, e.target)) this.field("set", target, `${entry} targetCorrespondingSourceObject`, () => showRef(o.target, null), () => showRef(e.target, null));
-      if (o.insertIndex.text !== e.insertIndex.text) this.field("set", target, `${entry} insertIndex`, () => showScalar(o.insertIndex.text), () => showScalar(e.insertIndex.text));
+      // An added object is keyed by its fileID (addedObject): an exact segment of the record field.
+      const key = [...segs, canonicalRef(e.addedObject)];
+      if (!equal(o.target, e.target)) this.field("set", target, `${entry} targetCorrespondingSourceObject`, () => showRef(o.target, null), () => showRef(e.target, null), { segs: [...key, "targetCorrespondingSourceObject"], before: () => refValue(o.target, null), after: () => refValue(e.target, null) });
+      if (o.insertIndex.text !== e.insertIndex.text) this.field("set", target, `${entry} insertIndex`, () => showScalar(o.insertIndex.text), () => showScalar(e.insertIndex.text), { segs: [...key, "insertIndex"], before: () => scalarValue(o.insertIndex.text), after: () => scalarValue(e.insertIndex.text) });
     }
-    for (const [k, o] of ma) if (!mb.has(k)) this.setLine("removed", target, path, describe(o, this.A));
+    for (const [k, o] of ma) if (!mb.has(k)) this.setLine("removed", target, path, describe(o, this.A), segs);
   }
 
-  private setLine(op: "added" | "removed", target: Target, path: string, member: string): void {
-    this.add({ op, kind: "set", target, field: path, [op === "added" ? "after" : "before"]: member, text: `${target}: ${path} ${op} ${member}` });
+  /** `value`: the member as a record value; without it the member text stands in, display only. */
+  private setLine(op: "added" | "removed", target: Target, path: string, member: string, segs: readonly string[], value?: RecordValue): void {
+    const v = value ?? shownValue(member);
+    this.add({ op, kind: "set", target, field: path, [op === "added" ? "after" : "before"]: member, text: `${target}: ${path} ${op} ${member}`, rec: { field: segs, values: op === "added" ? { after: v } : { before: v } } });
   }
 
   // ---- Placeholders ---------------------------------------------------------------------------
@@ -726,7 +841,7 @@ class Comparer {
     for (const k of PLACEHOLDER_KEYS) {
       if (a.body.dups?.has(k) || b.body.dups?.has(k)) continue;
       const x = get(a.body, k)!, y = get(b.body, k)!;
-      if (!equal(x, y)) this.field("placeholder", target, k, () => showRef(x as Ref, this.A), () => showRef(y as Ref, this.B));
+      if (!equal(x, y)) this.field("placeholder", target, k, () => showRef(x as Ref, this.A), () => showRef(y as Ref, this.B), { segs: [k], before: () => refValue(x as Ref, this.A), after: () => refValue(y as Ref, this.B) });
     }
   }
 }
@@ -747,6 +862,23 @@ const PARTIAL_TEXT: Readonly<Record<string, (n: number, ex: string) => string>> 
   list: (n, ex) => `${plural(n, "list has", "lists have")} an unrecognized structure; compared as ${n === 1 ? "a whole value" : "whole values"}${ex}`,
 };
 const PARTIAL_ORDER = Object.keys(PARTIAL_TEXT);
+
+/** The typed code of each partial cause (processor version 7); a test keeps it complete. */
+export const PARTIAL_CODE: Readonly<Record<string, LimitationCode>> = {
+  transition: "class_changed",
+  placeholderMissing: "placeholder_unrecognized",
+  placeholderRepeated: "placeholder_unrecognized",
+  placeholderExtra: "placeholder_unrecognized",
+  missing: "compared_as_whole",
+  typeLine: "compared_as_whole",
+  modification: "field_not_compared",
+  oneSidedSet: "field_not_compared",
+  field: "compared_as_whole",
+  keyed: "duplicate_identity",
+  duplicateMembers: "compared_as_whole",
+  list: "compared_as_whole",
+};
+export const PARTIAL_CAUSES: readonly string[] = PARTIAL_ORDER;
 
 /** Members of an ordered reference list, or undefined when an entry is not of the expected form. */
 function members(v: Node, entry: (item: Node) => Ref | undefined): Ref[] | undefined {

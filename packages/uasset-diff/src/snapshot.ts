@@ -674,11 +674,19 @@ export function duplicateIds(ids: string[]): Set<string> {
  * entities out. Also describes the incomplete collections.
  */
 export function identityIssues(s: Snapshot): string[] {
-  const out: string[] = [];
+  return identityIssueList(s).map(i => i.text);
+}
+
+/**
+ * identityIssues with each issue's limitation code (core LimitationCode): a duplicate id is
+ * duplicate_identity; a collection not fully decoded is undecoded_properties.
+ */
+export function identityIssueList(s: Snapshot): { code: "duplicate_identity" | "undecoded_properties"; text: string }[] {
+  const out: { code: "duplicate_identity" | "undecoded_properties"; text: string }[] = [];
   const check = (what: string, items: { id: string; name: string }[]) => {
     for (const id of duplicateIds(items.map(i => i.id))) {
       const names = items.filter(i => i.id === id).map(i => i.name);
-      out.push(`duplicate ${what} id ${id} (${names.join(", ")}): left out of the diff`);
+      out.push({ code: "duplicate_identity", text: `duplicate ${what} id ${id} (${names.join(", ")}): left out of the diff` });
     }
   };
   if (s.blackboard) check("Blackboard key", s.blackboard.keys.map(k => ({ id: k.id, name: k.keyName })));
@@ -694,7 +702,7 @@ export function identityIssues(s: Snapshot): string[] {
   }
   for (const scope of s.incomplete ?? []) {
     const graph = scope.startsWith("nodes:") ? bp?.graphs.find(g => g.id === scope.slice("nodes:".length)) : undefined;
-    out.push(`${graph ? `nodes of ${graph.name}` : scope}: not fully decoded, so nothing there is reported as added or removed`);
+    out.push({ code: "undecoded_properties", text: `${graph ? `nodes of ${graph.name}` : scope}: not fully decoded, so nothing there is reported as added or removed` });
   }
   return out;
 }

@@ -170,6 +170,15 @@ Nothing regenerates them automatically.
   `no_handler` rules still apply. Such reports are not served and the page shows that a report
   of another version exists. Regenerate only the revisions you choose; the job and runner steps
   below apply: stop every version-5 runner and drain or cancel version-5 jobs first.
+- **Version 7 (limitations and change records, G1.5 PR 2).** Version 7 adds typed
+  `limitations` to a semantic file's stored output and optional change `records` beside it
+  ([report-api.md](report-api.md#limitations-and-records)). Every existing field keeps its value
+  and meaning, so every version-6 report is served as it is: its files read as records state
+  `legacy` and without limitations, which shows every partial file as incomplete. Versions 5, 4,
+  3 and 2 keep the rules above. The design plans one coordinated regeneration after this
+  version is deployed (owner-controlled, `lorehub-admin enqueue`); nothing is regenerated
+  automatically. The job and runner steps below apply: stop every version-6 runner and drain or
+  cancel version-6 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

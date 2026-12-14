@@ -160,6 +160,55 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
 - A result that breaks these rules is malformed output (see above): the file
   becomes `error` / `malformed_output`, and the generator refuses to publish it.
 
+### Limitations and records
+
+From processor version 7 (docs/design/replay-findings-bulk-plan.md, sections 6, 7.1 and 7.2),
+a semantic file entry (`semantic`, for the three ids above) carries two more fields in its
+identity part, which is never cut:
+
+- **`limitations`**: why the comparison is partial, as typed codes with counts
+  (`[{ code, count }]`, `LimitationCode` in `packages/api-types`). `[]` for a file that is not
+  partial; `null` when none is stored (a report before version 7) or the stored list failed
+  validation (all or none: known codes, each at most once, counts 1 to 1,000,000, at most 16,
+  non-empty exactly when partial). A partial file is "compared generically" only when every code
+  is `unverified_class`; any other partial file, `null` included, is incomplete.
+- **`records`**: `{ state, shown, items }`. `state` comes from the stored data alone:
+  `legacy` (a report before version 7), `stored`, `invalid` (the stored records failed
+  validation; nothing else in the file is affected) or `unavailable` (version 7, none stored).
+  `items` are `ProjectedRecord`s: record i annotates change row i (summary line i, or event i
+  for `uasset-diff`), with its section (segments outermost first, each with the exact `id` the
+  handler matched on when there is one), field path and before/after values (absent: not saved
+  on that side; `exact`: complete and canonical). `shown` = `items.length`.
+
+How they are stored and sent:
+
+- **Stored.** `limitations` sits in the file's handler output (the base envelope, validated
+  before it is stored; an invalid list is dropped whole). `records` sits at `files[i].records`,
+  attached last by the generator like graph views: each file's records whole or none, in report
+  order within max(0, min(4 MiB, M − widest envelope − 64 KiB)); the first file that doesn't fit
+  and every later one get none; a file whose records fail validation or hold a forbidden string
+  gets none; if the whole envelope then fails a check, it is published without records. Nothing
+  marks this in the report; the generator logs it.
+- **Validated on read** (`validateRecords`, `packages/report-store/src/records.ts`): one record
+  per change, `op` and `kind` equal to the change's, each row's text the change's (summary line
+  i equals `changes[i].text` for `godot-diff` and `unity-diff`), each handler's `id` grammar
+  (`unity-diff`: a decimal fileID; `godot-diff`: `file`, `resource`, `node:`, `sub:`,
+  `ext:uid:`, `ext:path:`, `conn:`; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
+  `defaults`, `package`, `object:`, `graph:`, `node:`, `variable:`, `component:`, `key:`,
+  `interface:`), the bounds (8 segments, id 1,024 and label 200 characters, 16 field segments of
+  200, 1,024 in all, values 200, 4 KiB a record, 1 MiB a file), the closed value types, and
+  `exact` never with `cut`.
+- **Sent last.** Records are added after all display text, and only if it all fitted: record i
+  only when row i was sent, in file order; the first that doesn't fit ends records for that file
+  and every later one and sets `limited`. Text is cut to `maxDisplayChars` (`cut` set, `exact`
+  removed); an id that would be cut is left out (its segment marked `cut`); `rowCut` marks a
+  record whose row this response cut. Rows are counted only by the existing fields:
+  `eventCount − eventsShown` rows were not sent, and `eventsShown − shown` rows were sent
+  without a record (state `stored`).
+- **Older servers and clients.** The two fields are optional in `packages/api-types`; a client
+  that ignores them sees exactly the fields it saw before, with the same values when nothing is
+  limited.
+
 **Coverage** counts every file exactly once, after the step above:
 
 | Count | Files |
@@ -310,6 +359,7 @@ the server. Browsing works without reports, and lookups say what is wrong.
 | `apps/api/src/report-projection.ts` | Response and byte budget |
 | `apps/api/src/graph-projection.ts` | Graph index and view answers |
 | `packages/report-store/src/graph-views.ts`, `graph-highlights.ts` | Section validation (exact keys), the sanitizer's allow-list, highlight projection |
+| `packages/report-store/src/records.ts` | Limitations and records: validation, the sanitizer's allow-list |
 
 | Test | Covers |
 |---|---|
@@ -320,5 +370,7 @@ the server. Browsing works without reports, and lookups say what is wrong.
 | `packages/report-store/test` | Identity without reading, root check, version listing, the two validation modes; graph section validation and highlights |
 | `apps/api/test/report-graphs.test.ts` | Graph routes: answers, 409, missing reasons, validation of parameters, fresh id, version-2 fallback, worst-case view within the limit, 413, the graph cache's bound |
 | `apps/api/test/access.test.ts` | Graph routes authorized like the report: grants, revocation, community on and off, no token, development mode |
+| `apps/api/test/report-records.test.ts` | Limitations and records: the four states, a version-6 projection's fields when nothing is limited, records only for rows sent (`rowCut`), saturation, the identity part |
+| `packages/report-store/test/records.test.ts` | Each limitations and records validation rule, accepted and rejected |
 
 All but the live test use reports made up in `apps/api/test/report-fixtures.ts`.

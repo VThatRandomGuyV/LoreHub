@@ -72,9 +72,24 @@ export interface RevisionSummary {
   message: string | null;
   /** Metadata "timestamp", ms; null if absent. */
   timestamp: number | null;
-  /** Widened to a type only when Lore provides one. */
-  author: null;
+  /**
+   * The name recorded in the revision's `created-by` metadata by whoever pushed it: a recorded
+   * claim, not a verified identity (processor-independent; docs/design/replay-findings-bulk-plan.md,
+   * section 9). null when absent, invalid or shaped like an email address ("Author unknown").
+   */
+  author: string | null;
+  /** The name recorded in `committed-by`, by the same rules. Optional for older API servers. */
+  committer?: string | null;
+  /**
+   * The Git author and committer times, when both are recorded and valid (an imported revision):
+   * seconds since the epoch and the original offset (`+0100`). null otherwise. Optional for older
+   * API servers.
+   */
+  gitDates?: { authored: GitDate; committed: GitDate } | null;
 }
+
+/** A time as Git recorded it. */
+export interface GitDate { seconds: number; offset: string }
 
 /**
  * A page of history, newest first. `anchor` is the revision the history started from;
@@ -400,6 +415,64 @@ export interface SemanticDiff {
    * is unaffected. Counts are stored views by eligibility, and graphs without a stored view.
    */
   graphViews?: { state: "stored"; semantic: number; layout: number; omitted: number } | { state: "invalid" };
+  /**
+   * Why the comparison is partial, as typed codes (processor version 7; docs/report-api.md,
+   * "Limitations and records"). Never cut. null: none stored (a report before version 7) or the
+   * stored list failed validation; a partial file then reads as incomplete. [] for a file that is
+   * not partial. A partial file is "compared generically" only when every code is
+   * `unverified_class`. Optional for older API servers.
+   */
+  limitations?: Limitation[] | null;
+  /**
+   * Structured change records (processor version 7). `state` and `shown` are never cut:
+   * - legacy: a report before version 7; stored: valid records; invalid: the stored records failed
+   *   validation; unavailable: version 7, but none were stored for this file.
+   * - `items`: record i annotates change row i (summary line i, or event i for uasset-diff). They
+   *   are a prefix of the rows sent, so `shown` ≤ `eventsShown`; a row sent without its record is
+   *   shown flat. Optional for older API servers.
+   */
+  records?: { state: "legacy" | "stored" | "invalid" | "unavailable"; shown: number; items: ProjectedRecord[] };
+}
+
+/** The closed list of limitation codes (docs/design/replay-findings-bulk-plan.md, section 6). */
+export type LimitationCode =
+  | "unverified_class" | "undecoded_properties" | "failed_objects" | "changes_truncated" | "field_not_compared"
+  | "opaque_data_changed" | "unclaimed_bytes" | "class_changed" | "duplicate_identity" | "placeholder_unrecognized"
+  | "tile_data_not_decoded" | "compared_as_whole" | "identity_unresolved";
+
+export interface Limitation { code: LimitationCode; count: number }
+
+/**
+ * One section segment, outermost first. `id` is the exact identity the handler matched on (absent
+ * when it was ambiguous or would be cut); only full chains of ids group rows. `label` is display
+ * text; `cut`: the label was shortened or the id left out.
+ */
+export interface RecordSegment { id?: string; label: string; cut?: true }
+
+/** A value on one side. `exact`: complete and canonical, so equal texts of one type are equal values. */
+export interface RecordValue {
+  type: "bool" | "int" | "float" | "string" | "vector" | "color" | "ref" | "list" | "map" | "bytes" | "other";
+  text: string;
+  exact?: true;
+  cut?: true;
+}
+
+/**
+ * A change record as sent. `before` / `after` absent: not saved on that side. `fieldCut`: a field
+ * segment was shortened. `textCut`: the handler cut the row's text. `rowCut`: this response cut
+ * the row's text. `editorOnly`: editor-only data (none yet).
+ */
+export interface ProjectedRecord {
+  op: string;
+  kind: string;
+  section: RecordSegment[];
+  field?: string[];
+  fieldCut?: true;
+  before?: RecordValue;
+  after?: RecordValue;
+  textCut?: true;
+  editorOnly?: true;
+  rowCut?: true;
 }
 
 // ---------------------------------------------------------------- graph views

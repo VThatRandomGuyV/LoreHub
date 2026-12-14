@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "6";
+export const PROCESSOR_VERSION = "7";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -39,8 +39,11 @@ export const PROCESSOR_VERSION = "6";
  *   bytes differ only in formatting. godot-diff decodes a TileMapLayer's `tile_map_data` into
  *   cells. Everything else, Unreal included, is unchanged; `servableAsCurrent` leaves out the
  *   reports with a file those changes concern.
+ * - Version 7 (G1.5 PR 2, section 7.1) adds typed `limitations` to a semantic file's output and
+ *   optional change `records` beside it. Every existing field keeps its value and meaning, so a
+ *   version-6 report says what version 7 does, without those two (records state `legacy`).
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -58,8 +61,9 @@ export interface CompatibleFile {
 }
 
 /**
- * Whether a report of a compatible older version says what PROCESSOR_VERSION would. It does not
- * when it has a file that:
+ * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. A
+ * version-6 report always does (version 7 only adds limitations and records, which it reads as
+ * absent). An older one does not when it has a file that:
  * - it left `no_handler`, and a newer handler now takes (versions 4 and 5);
  * - unity-diff failed (`handler_error`): version 6 reads quoted values closed at column 0 and
  *   nested sequences, which failed whole files before;
@@ -75,7 +79,8 @@ export interface CompatibleFile {
  * that a report of another version exists (regeneration needed, ES-6); nothing is regenerated
  * automatically.
  */
-export function servableAsCurrent(report: { files: CompatibleFile[] }): boolean {
+export function servableAsCurrent(report: { files: CompatibleFile[] }, version: string): boolean {
+  if (version === "6") return true;
   return !report.files.some(f => {
     const p = f.processing;
     if (p.code === "no_handler") return HANDLED_SINCE_COMPATIBLE.test(f.path);

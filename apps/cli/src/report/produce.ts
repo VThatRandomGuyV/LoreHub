@@ -48,6 +48,7 @@ import { HANDLERS } from "./handlers.ts";
 import { FAILURE_FILE, REPORT_FILE, WORKER_FAILURES, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
 import { findForbidden, forbiddenStrings, storedCommitReport } from "./sanitize.ts";
 import { attachGraphViews } from "./graph-section.ts";
+import { attachRecords, leftOutLine } from "./records-section.ts";
 import { workerEnvironment } from "./worker-environment.ts";
 
 export interface ProduceRequest {
@@ -526,15 +527,24 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
       if (bytes.length > maxStoredBytes) return fail(`the stored report would be ${bytes.length} bytes, more than ${maxStoredBytes}`, "report_too_large");
       // The semantic envelope (E0) has passed every check above, exactly as before graph views.
       // Optional views are added only if the result passes the same checks again; otherwise E0 stands.
+      let e1: { envelope: StoredReport; bytes: Buffer } = { envelope, bytes };
       if (request.graphViews !== false) {
         const withViews = attachGraphViews(envelope, workerReport as CommitReport, maxStoredBytes, forbidden);
         if (withViews.kind === "views") {
           log(`graph views: ${withViews.views} in ${withViews.sections} file(s)`);
-          return { ok: true as const, envelope: withViews.envelope, bytes: withViews.bytes, durationMs };
-        }
-        if (withViews.reason !== "no_views") log(`graph views left out (${withViews.reason}); the semantic report is published without them`);
+          e1 = { envelope: withViews.envelope, bytes: withViews.bytes };
+        } else if (withViews.reason !== "no_views") log(`graph views left out (${withViews.reason}); the semantic report is published without them`);
       }
-      return { ok: true as const, envelope, bytes, durationMs };
+      // Change records last (E2, processor 7): the same way, never displacing E0 or the views.
+      const withRecords = attachRecords(e1.envelope, workerReport as CommitReport, maxStoredBytes, forbidden);
+      const leftOut = leftOutLine(withRecords.leftOut);
+      if (leftOut) log(leftOut);
+      if (withRecords.kind === "records") {
+        log(`change records: ${withRecords.files} file(s)`);
+        return { ok: true as const, envelope: withRecords.envelope, bytes: withRecords.bytes, durationMs };
+      }
+      if (withRecords.reason !== "no_records") log(`change records left out (${withRecords.reason}); the report is published without them`);
+      return { ok: true as const, ...e1, durationMs };
     })();
   } catch (e) {
     result = fail(errorText(e), "internal_error");

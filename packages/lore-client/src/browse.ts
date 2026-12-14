@@ -126,7 +126,18 @@ export interface BranchList { repositoryId: string; branches: Branch[] }
 
 export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
 
-/** One revision with its Lore metadata. `author` is null: Lore provides none (docs/lore-sdk-browsing.md). */
+/**
+ * A time as Git recorded it: seconds since the epoch and the original UTC offset (`+0100`).
+ * Read from the importer's `git.author-date` / `git.committer-date` metadata.
+ */
+export interface GitDate { seconds: number; offset: string }
+
+/**
+ * One revision with its Lore metadata (docs/lore-sdk-browsing.md). `author` and `committer` are
+ * the names recorded in the revision's `created-by` and `committed-by` metadata, by whoever
+ * pushed it: recorded claims, not verified identities (docs/design/replay-findings-bulk-plan.md,
+ * section 9). null when absent or not shown (see `recordedName`).
+ */
 export interface RevisionSummary {
   /** Full hash: the identifier. */
   revision: string;
@@ -136,7 +147,10 @@ export interface RevisionSummary {
   parents: string[];
   message: string | null;
   timestamp: number | null;
-  author: null;
+  author: string | null;
+  committer: string | null;
+  /** Both Git times, when both are recorded and valid; otherwise null (the page shows `timestamp`). */
+  gitDates: { authored: GitDate; committed: GitDate } | null;
 }
 
 /**
@@ -217,16 +231,56 @@ function requireName(value: unknown, what: string): string {
 const nonZero = (hashes: readonly string[]) => hashes.filter(h => !ZERO_HASH.test(h));
 const timeOrNull = (t: number) => (t > 0 ? t : null);
 
+// C0 and C1 controls; bidi embeddings, overrides and isolates.
+const UNSHOWN_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+const EMAIL_SHAPED = /[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+|<[^<>]*@[^<>]*>/;
+
+/**
+ * A recorded name as it may be shown (section 9, "Validation"): a string, trimmed, 1 to 256
+ * characters, without control characters or bidi overrides, and not shaped like an email address.
+ * Anything else is null ("Author unknown").
+ */
+export function recordedName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  if (name.length < 1 || name.length > 256 || UNSHOWN_CHARACTERS.test(name) || EMAIL_SHAPED.test(name)) return null;
+  return name;
+}
+
+/** The largest |milliseconds| a JavaScript Date can hold (ECMAScript time value range). */
+const MAX_DATE_MS = 8.64e15;
+const representable = (ms: number) => Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS && !Number.isNaN(new Date(ms).getTime());
+
+/**
+ * `<seconds> <±hhmm>`, as the importer writes a parsed Git time; null otherwise. The time is
+ * kept only when it is a date that can be shown (F172): both the instant itself and its local
+ * time at the recorded offset are within the range of a JavaScript Date.
+ */
+export function gitDate(value: unknown): GitDate | null {
+  if (typeof value !== "string") return null;
+  const m = /^(-?[0-9]{1,15}) ([+-])([0-9]{2})([0-9]{2})$/.exec(value);
+  if (!m || Number(m[3]) > 23 || Number(m[4]) > 59) return null;
+  const seconds = Number(m[1]);
+  if (!Number.isSafeInteger(seconds)) return null;
+  const offsetSeconds = (m[2] === "-" ? -1 : 1) * (Number(m[3]) * 3600 + Number(m[4]) * 60);
+  if (!representable(seconds * 1000) || !representable((seconds + offsetSeconds) * 1000)) return null;
+  return { seconds, offset: `${m[2]}${m[3]}${m[4]}` };
+}
+
 export function toRevisionSummary(r: RevisionWithMetadata): RevisionSummary {
   const message = r.metadata.message;
   const timestamp = r.metadata.timestamp;
+  const authored = gitDate(r.metadata["git.author-date"]), committed = gitDate(r.metadata["git.committer-date"]);
   return {
     revision: r.revision,
     number: r.revisionNumber,
     parents: nonZero(r.parents),
     message: typeof message === "string" ? message : null,
     timestamp: typeof timestamp === "number" ? timestamp : null,
-    author: null,
+    // Only these two names and the two times are read from the metadata; no other key is exposed.
+    author: recordedName(r.metadata["created-by"]),
+    committer: recordedName(r.metadata["committed-by"]),
+    gitDates: authored && committed ? { authored, committed } : null,
   };
 }
 

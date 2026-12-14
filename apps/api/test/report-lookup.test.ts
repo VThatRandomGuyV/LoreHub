@@ -34,8 +34,9 @@ describe("criterion 14: missing and available", () => {
     // "55.JSON": a mis-cased name, numbered clear of the current and compatible versions (on a
     // case-insensitive file system, "<current>.JSON" would be the current version's report).
     for (const name of ["0.json", "01.json", "1234567.json", "x.json", "3.json.tmp-1", "4", "55.JSON"]) writeFileSync(join(dir, name), "{}");
-    mkdirSync(join(dir, "7.json"));
-    linkDir(join(dir, "7.json"), join(dir, "8.json"));
+    // Directories, numbered clear of the current version.
+    mkdirSync(join(dir, "17.json"));
+    linkDir(join(dir, "17.json"), join(dir, "18.json"));
     assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: ["10", "9", "1"] }, "only regular files named <version>.json, highest first");
   });
 
@@ -61,7 +62,9 @@ describe("criterion 14: missing and available", () => {
     const { lookup, publish } = setup(t);
     await publish(envelope(everyOutcome(), { report: report(everyOutcome(), { warnings: ["a merge revision"] }) }));
     const semantic = (over: object) => ({
-      status: "ok", assetClass: "Blueprint", summary: [], warnings: [], events: [], eventCount: 0, eventsShown: 0, eventsNotStored: 0, graphIds: [], identical: false, ...over,
+      status: "ok", assetClass: "Blueprint", summary: [], warnings: [], events: [], eventCount: 0, eventsShown: 0, eventsNotStored: 0, graphIds: [], identical: false,
+      // A version-7 report without records; limitations [] unless partial (then none stored: null).
+      limitations: [], records: { state: "unavailable", shown: 0, items: [] }, ...over,
     });
     const file = (path: string, processing: string, code: string | null, over: object = {}) =>
       ({ path, kind: "modified", contentChanged: true, processing, code, handler: "uasset-diff", semantic: null, ...over });
@@ -87,7 +90,7 @@ describe("criterion 14: missing and available", () => {
           }),
           file("Content/c.uasset", "diffed", null, {
             semantic: semantic({
-              status: "partial", summary: ["line 0"], eventCount: 1, eventsShown: 1,
+              status: "partial", summary: ["line 0"], eventCount: 1, eventsShown: 1, limitations: null,
               events: [{ op: "added", kind: "node", name: "Node 3", graph: null, text: "Node added: Node 3" }],
             }),
           }),
@@ -141,12 +144,12 @@ describe("criterion 14: missing and available", () => {
       await publish(envelope(files(handler), { processor: { version: KEY.processorVersion, handlers: [handler], client: "@lore-vcs/sdk 0.15.0" } }));
       const found = available(await lookup());
       const semantic = (i: number) => found.files[i]!.semantic!;
-      const empty = { events: [], graphIds: [], eventsNotStored: 0 };
+      const empty = { events: [], graphIds: [], eventsNotStored: 0, records: { state: "unavailable", shown: 0, items: [] } };
       assert.deepEqual(semantic(0), {
-        status: "ok", assetClass: "CharacterBody3D", summary: ["Player: speed changed", "Player: name changed"], warnings: [], eventCount: 2, eventsShown: 2, identical: false, ...empty, eventsNotStored: 5,
+        status: "ok", assetClass: "CharacterBody3D", summary: ["Player: speed changed", "Player: name changed"], warnings: [], eventCount: 2, eventsShown: 2, identical: false, ...empty, eventsNotStored: 5, limitations: [],
       }, `${handler}: changes, the after side's label; omittedChanges is the shared count of changes not stored (F125)`);
       assert.deepEqual(semantic(1), {
-        status: "partial", assetClass: null, summary: ["Enemy added", "Partial comparison: one resource was not read"], warnings: ["a note"], eventCount: 1, eventsShown: 1, identical: false, ...empty,
+        status: "partial", assetClass: null, summary: ["Enemy added", "Partial comparison: one resource was not read"], warnings: ["a note"], eventCount: 1, eventsShown: 1, identical: false, ...empty, limitations: null,
       }, `${handler}: a note line after the change lines is not counted`);
       assert.deepEqual([semantic(2).eventCount, semantic(2).identical, semantic(2).assetClass], [0, true, "PackedScene"], `${handler}: identical bytes`);
       assert.deepEqual([semantic(3).eventCount, semantic(3).identical, semantic(3).summary], [0, false, []], `${handler}: bytes differ, no changes recorded`);

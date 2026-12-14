@@ -61,6 +61,75 @@ export interface FileChange {
 
 export type HandlerStatus = "ok" | "partial" | "unsupported" | "error";
 
+/**
+ * Why a comparison is partial, as a typed code (docs/design/replay-findings-bulk-plan.md, section
+ * 6; processor version 7). A handler sets the code where it emits the matching partial reason,
+ * never by reading the reason's text. Reading reports, only a list whose every code is
+ * `unverified_class` means "compared generically"; anything else partial is incomplete.
+ *
+ * - unverified_class: the class is compared generically and is not yet on the verified list
+ * - undecoded_properties: values the decoder could not read were compared as bytes, or a
+ *   collection it could not fully read had nothing in it claimed added or removed
+ * - failed_objects: objects that failed to decode were compared as bytes or left out
+ * - changes_truncated: more changes were found than the handler keeps
+ * - field_not_compared: a field, section or set was withheld from the comparison
+ * - opaque_data_changed: data LoreHub does not decode changed
+ * - unclaimed_bytes: bytes outside every export were compared as a hash
+ * - class_changed: the asset's class or kind changed, so its contents were not compared
+ * - duplicate_identity: entries sharing an identity were left out on both sides
+ * - placeholder_unrecognized: a prefab placeholder's structure is not the one modelled
+ * - tile_data_not_decoded: a TileMapLayer's cells could not be decoded
+ * - compared_as_whole: a structure LoreHub does not model in detail was compared as a whole value
+ * - identity_unresolved: entries whose identity could not be established were left out or not
+ *   claimed added or removed
+ */
+export type LimitationCode =
+  | "unverified_class" | "undecoded_properties" | "failed_objects" | "changes_truncated" | "field_not_compared"
+  | "opaque_data_changed" | "unclaimed_bytes" | "class_changed" | "duplicate_identity" | "placeholder_unrecognized"
+  | "tile_data_not_decoded" | "compared_as_whole" | "identity_unresolved";
+
+/** One code, at most once per file; `count` is how many things it concerns, as the handler counted them (1 to 1,000,000). */
+export interface Limitation { code: LimitationCode; count: number }
+
+/**
+ * One segment of a record's section, outermost first (docs/design/replay-findings-bulk-plan.md,
+ * section 7.1). `id` is the exact identity the handler matched on, in its handler's grammar; it
+ * is left out when it would be cut or when the handler's matching found it ambiguous, and such a
+ * segment is never grouped. `label` is display text. `cut`: the label was shortened, or the id
+ * was left out because it would have been cut.
+ */
+export interface RecordSegment { id?: string; label: string; cut?: true }
+
+/**
+ * A value on one side. `exact`: `text` is the complete value as the source wrote it, or the
+ * handler's documented canonical rendering for `type`, so two exact values of one type with equal
+ * text are equal. Without `exact` the text is display only. `exact` and `cut` never go together.
+ */
+export interface RecordValue {
+  type: "bool" | "int" | "float" | "string" | "vector" | "color" | "ref" | "list" | "map" | "bytes" | "other";
+  text: string;
+  exact?: true;
+  cut?: true;
+}
+
+/**
+ * Record i describes change i of a semantic handler's result (its row is summary line i, or event
+ * i for uasset-diff); it adds no row. `before` / `after` absent: the value is not saved on that
+ * side. `field` is the property path in segments; `fieldCut`: a segment was shortened.
+ * `textCut`: the handler cut change i's text. `editorOnly`: only from a cited list (none yet).
+ */
+export interface ChangeRecord {
+  op: string;
+  kind: string;
+  section: RecordSegment[];
+  field?: string[];
+  fieldCut?: true;
+  before?: RecordValue;
+  after?: RecordValue;
+  textCut?: true;
+  editorOnly?: true;
+}
+
 export interface HandlerOutput {
   /** ok: diffed; partial: diffed, something left out; unsupported: the handler cannot read this file's content type; error: failed. */
   status: HandlerStatus;
@@ -75,6 +144,17 @@ export interface HandlerOutput {
    * and budgets it separately, and drops it when it does not fit.
    */
   graphViews?: unknown;
+  /**
+   * Semantic handlers (processor version 7): why the comparison is partial, as typed codes. Empty
+   * or absent for ok. Stored with the output after validation; an invalid list is dropped whole.
+   */
+  limitations?: Limitation[];
+  /**
+   * Semantic handlers (processor version 7): one candidate ChangeRecord per element of the
+   * result's `changes`, in order. Optional display data, like `graphViews`: the generator
+   * sanitizes, validates and budgets it separately and leaves it out when it does not fit.
+   */
+  records?: unknown;
 }
 
 export interface FileHandler {

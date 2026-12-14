@@ -32,5 +32,9 @@ export type {
   GraphOmitReason, GraphValidation, StoredGraphView, StoredGraphViewSection, StoredSideView, StoredViewNode, StoredViewPin, StoredCoverage,
   StoredNodeDisplay, StoredMemberReference, StoredPinType,
 } from "./graph-views.ts";
+export {
+  LIMITATION_CODES, LIMITATION_LIMITS, RECORD_LIMITS, VALUE_TYPES, RECORDS_SINCE_VERSION,
+  validateLimitations, validateRecords, rebuildRecords, mayCarryRecords, carriesRecords,
+} from "./records.ts";
 export { graphHighlights, graphEventCounts, eventGraphOf } from "./graph-highlights.ts";
 export type { EventTarget, GraphHighlights, Located, NodeMark, WireMark, SideMarks } from "./graph-highlights.ts";

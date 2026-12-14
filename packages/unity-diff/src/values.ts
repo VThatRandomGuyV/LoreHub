@@ -102,17 +102,46 @@ export interface Labels {
 
 /** A scalar for display: as written, quoted only when it would otherwise mislead (empty, spaces, line breaks). */
 export function showScalar(text: string, limit = MAX_VALUE_TEXT): string {
-  if (text === "" || /^\s|\s$|[\x00-\x1f]/.test(text)) return cut(JSON.stringify(cut(text, limit)), limit);
-  return cut(text, limit);
+  return showScalarBounded(text, limit).text;
+}
+
+/**
+ * showScalar's text, and whether it was cut. Only the first `limit` characters are ever quoted,
+ * so the cost is bounded by `limit` whatever the scalar's length (F171): the whole scalar is
+ * never escaped just to learn whether its display was cut.
+ */
+export function showScalarBounded(text: string, limit = MAX_VALUE_TEXT): { text: string; cut: boolean } {
+  if (text === "" || /^\s|\s$|[\x00-\x1f]/.test(text)) {
+    const quoted = JSON.stringify(cut(text, limit));
+    return { text: cut(quoted, limit), cut: text.length > limit || quoted.length > limit };
+  }
+  return { text: cut(text, limit), cut: text.length > limit };
 }
 
 export function showRef(r: Ref, labels: Labels | null, limit = MAX_VALUE_TEXT): string {
-  if (r.fileID === "0" && r.guid === undefined) return "none";
+  return showRefBounded(r, labels, limit).text;
+}
+
+/** showRef's text, and whether it was cut; parts are cut before joining, so the cost is bounded by `limit`. */
+export function showRefBounded(r: Ref, labels: Labels | null, limit = MAX_VALUE_TEXT): { text: string; cut: boolean } {
+  if (r.fileID === "0" && r.guid === undefined) return { text: "none", cut: false };
   if (r.guid === undefined) {
     const label = labels?.objectLabel(r.fileID);
-    return cut(label ?? `{fileID: ${r.fileID}}`, limit);
+    if (label !== undefined) return { text: cut(label, limit), cut: label.length > limit };
+    return joined(["{fileID: ", r.fileID, "}"], limit);
   }
-  return cut(`{fileID: ${r.fileID}, guid: ${r.guid}, type: ${r.type}}`, limit);
+  return joined(["{fileID: ", r.fileID, ", guid: ", r.guid, ", type: ", String(r.type), "}"], limit);
+}
+
+/**
+ * cut(parts.join(""), limit), without joining whole parts: a part longer than `limit` is sliced
+ * to `limit + 1` characters first, which leaves the first `limit + 1` characters of the
+ * joined text, and whether it is longer than `limit`, unchanged.
+ */
+function joined(parts: string[], limit: number): { text: string; cut: boolean } {
+  let length = 0;
+  for (const p of parts) length += p.length;
+  return { text: cut(parts.map(p => (p.length > limit ? p.slice(0, limit + 1) : p)).join(""), limit), cut: length > limit };
 }
 
 /**

@@ -13,7 +13,11 @@ export const unityHandler: FileHandler = {
   id: "unity-diff",
   accepts: acceptsPath,
   diff(before, after, path): HandlerOutput {
-    const result = diffBytes(before, after, { path });
-    return { status: result.status, summary: formatText(result), warnings: result.warnings, result };
+    const { limitations, records, ...result } = diffBytes(before, after, { path });
+    // Typed codes and candidate records go beside the result (processor version 7), never in it.
+    return {
+      status: result.status, summary: formatText(result), warnings: result.warnings, result,
+      ...(limitations && { limitations }), ...(records && { records }),
+    };
   },
 };
