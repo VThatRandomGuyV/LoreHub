@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-13 local · Merged baseline: `5b712e7` (#53, reviewed). #54 final design review pass; owner merge pending.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 changes requested F169–F173.
+
+## PR #56 — G1.5 PR 2 independent review (2026-12-14 local)
+
+Observed #54 merged as 567f36e1c746156238d1b9d2109d6505a9068d57 (reviewed head d954891); #55 merged as 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 (head f181271; F166–F168 correction responses reported; identical tree reported by author, not independently verified). #56 sole open PR, base/current main 0a86ba7, head 9cd4851bde4fc7ee0077b2a77b2698577257e347, mergeable, 43 files +2381/-230. Architecture/scope pass, changes requested F169–F173. No deployment, regeneration, merge or next assignment authorized.
+
+Recommend accepting #56 choices 1–7 and 9 (two new limitation codes, broaden undecoded_properties, fieldCut, prefixed IDs, records location, v6 legacy servability, optional API types, gap counts); choice 8 absent-value rule only for genuinely absent saved values, not lost override/reference data or undecoded values. Owner approval separate, not inferred. Preserve approved §11 and regeneration gate.
 
 ## PR #54 — G1.5 final design review (2026-12-13 local)
 
