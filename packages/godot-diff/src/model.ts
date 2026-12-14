@@ -6,6 +6,7 @@
  * comparison partial; they never throw. Only a file that is not a Godot text resource at all
  * is refused (ModelError), as unsupported or malformed.
  */
+import type { LimitationCode } from "@lorehub/core";
 import { parseDocument, type Prop, type Section, type Value } from "./parse.ts";
 
 /** Text formats this reader takes: 3 (Godot 4.x) and 4 (4.3+, for base64 PackedByteArray values). */
@@ -85,8 +86,11 @@ export interface GodotDocument {
   editable: string[];
   /** gd_resource: the `[resource]` section's properties. */
   resource?: Prop[];
-  /** Things left out of the comparison, each one sentence: any of them makes the result partial. */
-  problems: string[];
+  /**
+   * Things left out of the comparison, each one sentence with its typed code (processor version 7):
+   * any of them makes the result partial.
+   */
+  problems: { code: LimitationCode; text: string }[];
 }
 
 const str = (v: Value | undefined): string | undefined => (v && v.t === "str" ? v.v : undefined);
@@ -132,20 +136,20 @@ export function buildDocument(sections: Section[]): GodotDocument {
     if (type !== undefined) doc.type = type;
     if (scriptClass !== undefined) doc.scriptClass = scriptClass;
   }
-  if (head.props.length > 0) doc.problems.push("properties under the file header were not compared");
+  if (head.props.length > 0) doc.problems.push({ code: "field_not_compared", text: "properties under the file header were not compared" });
 
   let roots = 0;
   const unknown = new Set<string>();
   for (const sec of sections.slice(1)) {
     const noProps = () => {
-      if (sec.props.length > 0) doc.problems.push(`properties under a [${sec.tag}] section (line ${sec.line}) were not compared`);
+      if (sec.props.length > 0) doc.problems.push({ code: "field_not_compared", text: `properties under a [${sec.tag}] section (line ${sec.line}) were not compared` });
     };
     switch (sec.tag) {
       case "ext_resource": {
         noProps();
         const id = idText(sec.attrs.get("id"));
         if (id === undefined) {
-          doc.problems.push(`an external resource without an id (line ${sec.line}) was left out`);
+          doc.problems.push({ code: "identity_unresolved", text: `an external resource without an id (line ${sec.line}) was left out` });
           break;
         }
         const e: ExtResource = { id };
@@ -160,7 +164,7 @@ export function buildDocument(sections: Section[]): GodotDocument {
         const id = idText(sec.attrs.get("id"));
         const type = str(sec.attrs.get("type"));
         if (id === undefined || type === undefined) {
-          doc.problems.push(`a sub-resource without an id or type (line ${sec.line}) was left out`);
+          doc.problems.push({ code: "identity_unresolved", text: `a sub-resource without an id or type (line ${sec.line}) was left out` });
           break;
         }
         doc.sub.push({ id, type, props: sec.props });
@@ -183,7 +187,7 @@ export function buildDocument(sections: Section[]): GodotDocument {
         };
         const signal = take("signal"), from = take("from"), to = take("to"), method = take("method");
         if (signal === undefined || from === undefined || to === undefined || method === undefined) {
-          doc.problems.push(`an incomplete connection (line ${sec.line}) was left out`);
+          doc.problems.push({ code: "identity_unresolved", text: `an incomplete connection (line ${sec.line}) was left out` });
           break;
         }
         doc.connections.push({ signal, from, to, method, attrs });
@@ -192,20 +196,20 @@ export function buildDocument(sections: Section[]): GodotDocument {
       case "editable": {
         noProps();
         const path = str(sec.attrs.get("path"));
-        if (path === undefined) doc.problems.push(`an [editable] section without a path (line ${sec.line}) was left out`);
+        if (path === undefined) doc.problems.push({ code: "identity_unresolved", text: `an [editable] section without a path (line ${sec.line}) was left out` });
         else doc.editable.push(path);
         break;
       }
       case "resource":
-        if (doc.kind !== "resource" || doc.resource) doc.problems.push(`an unexpected [resource] section (line ${sec.line}) was not compared`);
+        if (doc.kind !== "resource" || doc.resource) doc.problems.push({ code: "field_not_compared", text: `an unexpected [resource] section (line ${sec.line}) was not compared` });
         else doc.resource = sec.props;
         break;
       default:
         unknown.add(sec.tag);
     }
   }
-  for (const tag of [...unknown].sort()) doc.problems.push(`[${tag}] sections are not read`);
-  if (doc.kind === "scene" && doc.nodes.length > 0 && roots !== 1) doc.problems.push(`the scene has ${roots} root nodes`);
+  for (const tag of [...unknown].sort()) doc.problems.push({ code: "field_not_compared", text: `[${tag}] sections are not read` });
+  if (doc.kind === "scene" && doc.nodes.length > 0 && roots !== 1) doc.problems.push({ code: "identity_unresolved", text: `the scene has ${roots} root nodes` });
   return doc;
 }
 
@@ -214,12 +218,12 @@ const NODE_KEYS = new Set(["name", "type", "parent", "instance", "unique_id", "g
 function readNode(sec: Section, doc: GodotDocument): SceneNode | null {
   const name = str(sec.attrs.get("name"));
   if (name === undefined || name === "") {
-    doc.problems.push(`a node without a name (line ${sec.line}) was left out`);
+    doc.problems.push({ code: "identity_unresolved", text: `a node without a name (line ${sec.line}) was left out` });
     return null;
   }
   const parent = str(sec.attrs.get("parent"));
   if (sec.attrs.has("parent") && parent === undefined) {
-    doc.problems.push(`a node with a malformed parent (line ${sec.line}) was left out`);
+    doc.problems.push({ code: "identity_unresolved", text: `a node with a malformed parent (line ${sec.line}) was left out` });
     return null;
   }
   const type = str(sec.attrs.get("type"));

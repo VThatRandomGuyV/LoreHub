@@ -13,7 +13,11 @@ export const godotHandler: FileHandler = {
   id: "godot-diff",
   accepts: acceptsPath,
   diff(before, after): HandlerOutput {
-    const result = diffBytes(before, after);
-    return { status: result.status, summary: formatText(result), warnings: result.warnings, result };
+    const { limitations, records, ...result } = diffBytes(before, after);
+    // Typed codes and candidate records go beside the result (processor version 7), never in it.
+    return {
+      status: result.status, summary: formatText(result), warnings: result.warnings, result,
+      ...(limitations && { limitations }), ...(records && { records }),
+    };
   },
 };

@@ -385,7 +385,7 @@ export class ReportService implements ReportLookups {
     if (!checked.ok) return { kind: "invalid", reason: checked.reason, detail: checked.detail };
     await nextTurn();
     const stored = value as StoredReport;
-    if (key.processorVersion !== PROCESSOR_VERSION && !servableAsCurrent(stored.report)) return { kind: "missing" };
+    if (key.processorVersion !== PROCESSOR_VERSION && !servableAsCurrent(stored.report, key.processorVersion)) return { kind: "missing" };
     const malformed = new Set(checked.malformed);
     const answer = request.graph === null
       ? projectGraphIndex(stored, malformed, request.entry, this.limits)
@@ -458,7 +458,7 @@ export class ReportService implements ReportLookups {
     await nextTurn();
 
     // An older version's report that this version would answer differently (a file a newer handler takes) is not served for it.
-    if (key.processorVersion !== PROCESSOR_VERSION && !servableAsCurrent((value as StoredReport).report)) return { kind: "missing" };
+    if (key.processorVersion !== PROCESSOR_VERSION && !servableAsCurrent((value as StoredReport).report, key.processorVersion)) return { kind: "missing" };
     if (checked.malformed.length > 0) this.options.log?.({ key: keyId, files: checked.malformed.length }, "a stored report has malformed handler output");
     const body = projectReport(value as StoredReport, checked.malformed, this.projection);
     if (!body) return { kind: "invalid", reason: "too_large_to_show", detail: "the file entries alone exceed half of the response budget" };

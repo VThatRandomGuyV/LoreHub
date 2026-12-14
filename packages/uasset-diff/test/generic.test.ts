@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { compareSnapshots, diffBytes, formatText, type DiffOptions } from "../src/files.ts";
 import { buildSnapshot } from "../src/snapshot.ts";
 import { LARGE_ARRAY, MAX_GENERIC_EVENTS } from "../src/generic.ts";
+import { eventRecord } from "../src/records.ts";
 import { packageLayout } from "../src/uasset/layout.ts";
 import { loadPackage, type Package, type UObject } from "../src/uasset/package.ts";
 import { readTaggedProps, type DecodeContext, type Props, type Value } from "../src/uasset/props.ts";
@@ -383,4 +384,50 @@ test("generic (F090): a real package whose property size lies is decoded no furt
     }
     assert.equal(r.coverage!.after.failedObjects, r.coverage!.before.failedObjects + 1);
   }
+});
+
+// ---------------------------------------------------------------- processor version 7
+
+test("v7 limitations: a typed code for each partial reason of the generic comparison, counted as the reason counts", () => {
+  const codes = (r: ReturnType<typeof compare>) => [r.status, r.limitations];
+  const a = pkg([{ path: MI, props: { A: 1 } }]), b = pkg([{ path: MI, props: { A: 2 } }]);
+  assert.deepEqual(codes(compare(a, b, verified)), ["ok", undefined]);
+  assert.deepEqual(codes(compare(a, b)), ["partial", [{ code: "unverified_class", count: 1 }]], "verification only");
+
+  const undecoded = { $unparsed: "StructProperty", bytes: 4, hash: "h1" };
+  assert.deepEqual(codes(compare(pkg([{ path: MI, props: { A: 1, Raw: undecoded } }]), pkg([{ path: MI, props: { A: 2, Raw: undecoded } }]), verified)),
+    ["partial", [{ code: "undecoded_properties", count: 1 }]]);
+
+  const failed = (script: number) => pkg([{ path: MI, props: { A: 1 } }, { path: `${MI}.Sub`, failed: true, script }]);
+  assert.deepEqual(codes(compare(failed(8), failed(9), verified)),
+    ["partial", [{ code: "failed_objects", count: 1 }, { code: "opaque_data_changed", count: 1 }]]);
+
+  const dup = (v: number) => pkg([{ path: MI }, { path: `${MI}.Sub`, props: { X: v } }, { path: `${MI}.Sub`, props: { X: v + 1 } }]);
+  assert.deepEqual(codes(compare(dup(1), dup(5), verified)), ["partial", [{ code: "duplicate_identity", count: 1 }]]);
+
+  assert.deepEqual(codes(compare(pkg([{ path: MI }]), pkg([{ path: MI, className: "Texture2D" }]), verified)), ["partial", [{ code: "class_changed", count: 1 }]]);
+
+  const gap = (v: number) => pkg([{ path: MI }, { path: `${MI}.Sub` }], { gapAfterFirst: [v, v] });
+  assert.deepEqual(codes(compare(gap(1), gap(1), verified))[1], [{ code: "unclaimed_bytes", count: 2 }], "bytes outside every export, on both sides");
+
+  const many = (v: number) => Object.fromEntries(Array.from({ length: MAX_GENERIC_EVENTS + 50 }, (_, i) => [`P${String(i).padStart(4, "0")}`, v]));
+  const cut = compare(pkg([{ path: MI, props: many(1) }], { trailer: [1] }), pkg([{ path: MI, props: many(2) }], { trailer: [2] }), verified);
+  assert.deepEqual(cut.limitations, [{ code: "changes_truncated", count: 51 }, { code: "opaque_data_changed", count: 1 }]);
+
+  const large = (v: number) => pkg([{ path: MI, props: { Big: Array.from({ length: LARGE_ARRAY + 1 }, () => v) } }]);
+  assert.deepEqual(compare(large(1), large(2), verified).limitations, [{ code: "compared_as_whole", count: 1 }]);
+});
+
+test("v7 records: an export's outer chain by object path, its property as the field, exact decoded values", () => {
+  const a = pkg([{ path: MI }, { path: `${MI}.Sub`, props: { Depth: 3, Name: "x" } }]);
+  const b = pkg([{ path: MI }, { path: `${MI}.Sub`, props: { Name: "y" } }]);
+  const r = compare(a, b, verified);
+  const records = r.changes.map(eventRecord);
+  const section = [{ label: "MI_Rock", id: "object:MI_Rock" }, { label: "Sub", id: "object:MI_Rock.Sub" }];
+  assert.deepEqual(records, [
+    { op: "changed", kind: "property", section, field: ["Depth"], before: { type: "int", text: "3", exact: true } },
+    { op: "changed", kind: "property", section, field: ["Name"], before: { type: "string", text: "x", exact: true }, after: { type: "string", text: "y", exact: true } },
+  ], "a value no longer saved has no after value");
+  const added = compare(pkg([{ path: MI }]), pkg([{ path: MI }, { path: `${MI}.New`, className: "Foo" }]), verified);
+  assert.deepEqual(added.changes.map(eventRecord), [{ op: "added", kind: "object", section: [{ label: "MI_Rock", id: "object:MI_Rock" }, { label: "New", id: "object:MI_Rock.New" }] }]);
 });

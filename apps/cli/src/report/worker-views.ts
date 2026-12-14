@@ -11,13 +11,21 @@
  *   report's size without them, in report order and stopping at the first that doesn't fit.
  * - If the report text would still be larger than M, every view is left out; only a report too
  *   large without views fails, exactly as before views existed.
+ *
+ * Change records (docs/design/replay-findings-bulk-plan.md, section 7.1, step 5) are bounded the
+ * same way, after the views: while comparing, one prefix of at most RECORD_LIMITS.reportBytes in
+ * report order, each file's records whole or not at all (a file's records over
+ * RECORD_LIMITS.fileBytes, which the producer would refuse anyway, are dropped without ending the
+ * prefix); at the end, a prefix within max(0, min(reportBytes, M − S_v − reserve)), S_v being the
+ * report's size with its views. Records are dropped before views.
  */
 import type { CommitReport, FileHandler, HandlerOutput } from "@lorehub/core";
-import { GRAPH_VIEW_LIMITS } from "@lorehub/report-store";
+import { GRAPH_VIEW_LIMITS, RECORD_LIMITS } from "@lorehub/report-store";
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const bytesOf = (v: unknown) => Buffer.byteLength(JSON.stringify(v), "utf8");
 const MEMBER_BYTES = Buffer.byteLength(',"graphViews":', "utf8");
+const RECORDS_MEMBER_BYTES = Buffer.byteLength(',"records":', "utf8");
 
 /** The section with its views from `keep` on counted as `report_budget`. */
 function trimmed(section: Record<string, unknown>, keep: number): Record<string, unknown> {
@@ -40,14 +48,30 @@ const sectionOf = (output: HandlerOutput | undefined) =>
  * report order, and once a view doesn't fit, it and every later view, in this file or a later
  * one, are left out (`report_budget`), even a smaller one that would still fit.
  */
-export function boundedViewHandlers(handlers: FileHandler[], enabled: boolean, viewBudget: number = GRAPH_VIEW_LIMITS.viewBudget): FileHandler[] {
+export function boundedViewHandlers(
+  handlers: FileHandler[], enabled: boolean, viewBudget: number = GRAPH_VIEW_LIMITS.viewBudget, recordsBudget: number = RECORD_LIMITS.reportBytes,
+): FileHandler[] {
   let held = 0;
   let stopped = false;
+  let recordsHeld = 0;
+  let recordsStopped = false;
+  /** The output with its records kept whole, or without them (see the file comment). */
+  const boundRecords = (output: HandlerOutput): HandlerOutput => {
+    if (output.records === undefined) return output;
+    const size = !recordsStopped && Array.isArray(output.records) ? bytesOf(output.records) : Infinity;
+    if (size <= RECORD_LIMITS.fileBytes && recordsHeld + size <= recordsBudget) {
+      recordsHeld += size;
+      return output;
+    }
+    if (size !== Infinity && size <= RECORD_LIMITS.fileBytes) recordsStopped = true;
+    const { records: _dropped, ...rest } = output;
+    return rest;
+  };
   return handlers.map(h => ({
     id: h.id,
     accepts: path => h.accepts(path),
     async diff(before, after, path) {
-      const output = await h.diff(before, after, path);
+      const output = boundRecords(await h.diff(before, after, path));
       if (output.graphViews === undefined) return output;
       const section = sectionOf(output);
       if (!enabled || !section) {
@@ -74,6 +98,27 @@ export function boundedViewHandlers(handlers: FileHandler[], enabled: boolean, v
  */
 export function workerReportText(report: CommitReport, maxStoredBytes: number): string | null {
   const outputs = report.files.map(f => f.processing.output);
+  const records = outputs.map(o => (o && o.records !== undefined ? o.records : null));
+  for (const o of outputs) if (o && o.records !== undefined) delete o.records;
+  const base = viewsText(report, outputs, maxStoredBytes);
+  if (base === null || records.every(r => r === null)) return base;
+
+  let left = Math.max(0, Math.min(RECORD_LIMITS.reportBytes, maxStoredBytes - Buffer.byteLength(base, "utf8") - GRAPH_VIEW_LIMITS.reserve));
+  for (let i = 0; i < records.length; i++) {
+    if (records[i] === null) continue;
+    const cost = RECORDS_MEMBER_BYTES + bytesOf(records[i]);
+    if (cost > left) break;
+    left -= cost;
+    outputs[i]!.records = records[i];
+  }
+  const text = JSON.stringify(report);
+  if (Buffer.byteLength(text, "utf8") <= maxStoredBytes) return text;
+  for (const o of outputs) if (o && o.records !== undefined) delete o.records;
+  return base;
+}
+
+/** The report's text without records, with its views bounded as described above; null when too large without views. */
+function viewsText(report: CommitReport, outputs: (HandlerOutput | undefined)[], maxStoredBytes: number): string | null {
   const sections = outputs.map(sectionOf);
   for (const o of outputs) if (o && o.graphViews !== undefined) delete o.graphViews;
   const semantic = JSON.stringify(report);

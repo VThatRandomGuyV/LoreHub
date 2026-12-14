@@ -148,10 +148,10 @@ describe("unity-diff in commit reports", () => {
   });
 });
 
-describe("processor version 6: older reports", () => {
+describe("processor versions 6 and 7: older reports", () => {
   test("versions 5, 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
-    assert.equal(PROCESSOR_VERSION, "6");
-    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["5", "4", "3", "2"]);
+    assert.equal(PROCESSOR_VERSION, "7");
+    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["6", "5", "4", "3", "2"]);
     const sorted = (files: ReturnType<typeof outcome>[]) => files.sort((a, b) => (a.path < b.path ? -1 : 1)); // stored reports list files in path order
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
 
@@ -172,11 +172,11 @@ describe("processor version 6: older reports", () => {
 
   test("a version-4 report with compared Godot files is served; one with an uncompared Unity file is not", () => {
     const godotFile = { path: "levels/main.tscn", processing: {} }; // diffed: no outcome code
-    assert.equal(servableAsCurrent({ files: [godotFile] }), true);
+    assert.equal(servableAsCurrent({ files: [godotFile] }, "4"), true);
     for (const path of ["a.unity", "a.prefab", "a.asset", "a.mat"]) {
-      assert.equal(servableAsCurrent({ files: [godotFile, { path, processing: { code: "no_handler" } }] }), false, path);
+      assert.equal(servableAsCurrent({ files: [godotFile, { path, processing: { code: "no_handler" } }] }, "4"), false, path);
     }
-    assert.equal(servableAsCurrent({ files: [{ path: "a.prefab.meta", processing: { code: "no_handler" } }] }), true);
+    assert.equal(servableAsCurrent({ files: [{ path: "a.prefab.meta", processing: { code: "no_handler" } }] }, "4"), true);
   });
 
   test("a version-5 report is not served where version 6 compares differently (G1.5 PR 1), from stored fields only", () => {
@@ -189,11 +189,14 @@ describe("processor version 6: older reports", () => {
     const godotOk = { path: "l.tscn", processing: { handler: "godot-diff", output: out("ok", [{ field: "position", text: "x" }]) } };
     const godotOmitted = { path: "l.tscn", processing: { handler: "godot-diff", output: { ...out("partial", [{ field: "position", text: "x" }]), result: { identical: false, changes: [{ field: "position", text: "x" }], omittedChanges: 3 } } } };
     const uasset = { path: "a.uasset", processing: { code: "handler_error", handler: "uasset-diff" } };
-    for (const f of [unityError, unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }), false, f.path);
+    for (const f of [unityError, unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "5"), false, f.path);
     // F167: a version-5 file with a flow or indented nested sequence compared whole is still what
     // version 6 gives (packages/unity-diff/test/g15-parser.test.ts, "F167"), so it stays servable;
     // a file with the compact form failed in version 5 and is excluded above as handler_error.
     const unityNestedWhole = { path: "a.asset", processing: { handler: "unity-diff", output: out("ok", [{ op: "changed", kind: "property", field: "v", text: "x" }]) } };
-    for (const f of [unityPartial, unityOk, unityNestedWhole, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }), true, f.path);
+    for (const f of [unityPartial, unityOk, unityNestedWhole, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }, "5"), true, f.path);
+    // Version 7 only adds limitations and records: a version-6 report with those same files is
+    // what version 7 says (its records state is legacy), so it is served.
+    for (const f of [unityError, unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "6"), true, f.path);
   });
 });

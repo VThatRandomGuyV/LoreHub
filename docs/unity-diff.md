@@ -289,6 +289,24 @@ added, removed and left out; placeholders; prefab instances, and the current ver
 actually compared, so entries left out for a repeated key are not counted). Changes are
 in ascending signed fileID order, then by property in the current version's key order.
 
+**Processor version 7** ([report-api.md](report-api.md#limitations-and-records)). The handler
+passes two more things beside the result, not in it:
+- `limitations` (partial only): each partial reason's typed code, set where the reason is
+  emitted (`PARTIAL_CODE` in `src/diff.ts`, kept complete by a test): a fileID shared by
+  documents, a repeated key, keyed entries sharing a key → `duplicate_identity`; a fileID
+  mapping that is not an exact reference, a missing always-written field, a type line that
+  does not match, an unrecognized field, a repeated ordered member, an unrecognized list →
+  `compared_as_whole`; a placeholder lacking, repeating or adding a reference →
+  `placeholder_unrecognized`; a stripped/full transition → `class_changed`; a field withheld,
+  an unrecognized prefab modification, a one-sided set → `field_not_compared`; changes past
+  the cap → `changes_truncated`. Counts are the reasons' own counts.
+- `records`: one per change. The section is the GameObject then the component (each with its
+  fileID as `id`; the GameObject's only when both sides name the same one), or the document
+  alone. The field is the property path, one segment per key (an override:
+  `m_Modification.m_Modifications`, the target reference, the property path, then `value` or
+  `objectReference`). Values are exact for plain scalars, references (`{fileID: …, guid: …,
+  type: …}`) and vectors and colours of plain numbers; a list or other mapping is display text.
+
 ## Limits
 
 Hard limits make the file `error` with a fixed reason; nothing is compared from a file that was

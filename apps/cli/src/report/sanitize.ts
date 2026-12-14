@@ -13,7 +13,10 @@
  * of defence: a hit means nothing is published (fail closed), never a substitution.
  */
 import type { CommitReport, FileReport, HandlerOutput } from "@lorehub/core";
-import { handlerErrorSummary, mayCarryGraphViews, PROCESSING_MESSAGES, rebuildGraphView, rebuildSectionMeta } from "@lorehub/report-store";
+import {
+  handlerErrorSummary, isSemanticHandler, mayCarryGraphViews, mayCarryRecords, PROCESSING_MESSAGES, rebuildGraphView, rebuildRecords, rebuildSectionMeta,
+  validateLimitations,
+} from "@lorehub/report-store";
 
 const pick = <T extends Record<string, unknown>>(value: T, fields: string[]) =>
   Object.fromEntries(fields.filter(f => value[f] !== undefined).map(f => [f, value[f]]));
@@ -28,7 +31,11 @@ function storedOutput(processing: FileReport["processing"]): HandlerOutput | und
     // Free text from decoding bytes is not needed to show the outcome; a fixed summary replaces it.
     return { status: output.status, summary: [handlerErrorSummary(processing.handler)], warnings: [], result };
   }
-  return { status: output.status, summary: output.summary, warnings: output.warnings, result };
+  // Typed limitations (processor 7, docs/design/replay-findings-bulk-plan.md section 6): a
+  // semantic file's validated list, rebuilt as code and count; a list that fails is dropped whole.
+  const limitations = isSemanticHandler(processing.handler) && output.limitations !== undefined
+    ? validateLimitations(output.limitations, output.status) : null;
+  return { status: output.status, summary: output.summary, warnings: output.warnings, result, ...(limitations?.length && { limitations }) };
 }
 
 /**
@@ -77,6 +84,18 @@ export function storedGraphViews(file: FileReport): { meta: NonNullable<ReturnTy
   const meta = rebuildSectionMeta(section);
   if (!meta || !Array.isArray(section!.views)) return null;
   return { meta, views: (section!.views as unknown[]).map(rebuildGraphView) };
+}
+
+/**
+ * A worker file entry's candidate change records as the generator may store them
+ * (docs/design/replay-findings-bulk-plan.md, section 7.1): rebuilt field by field from the
+ * allow-list, not yet validated. null when the entry may not carry records or offers none.
+ * `storedCommitReport` never carries records.
+ */
+export function storedRecords(file: FileReport): unknown {
+  if (!mayCarryRecords(file.processing)) return null;
+  const records = file.processing.output?.records;
+  return records === undefined ? null : rebuildRecords(records);
 }
 
 // The forbidden-string check moved to @lorehub/report-store (shared with the API, stage 4).

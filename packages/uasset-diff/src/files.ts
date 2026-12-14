@@ -4,12 +4,13 @@
  */
 import { readFileSync } from "node:fs";
 import { loadPackage, UnsupportedPackageError } from "./uasset/package.ts";
-import { buildSnapshot, identityIssues, isSupported, type Snapshot } from "./snapshot.ts";
+import { buildSnapshot, identityIssueList, isSupported, type Snapshot } from "./snapshot.ts";
 import { diffProps, diffSnapshots } from "./diff.ts";
 import { describe } from "./format.ts";
 import { compareGeneric, VERIFIED_GENERIC_CLASSES, type SideCoverage } from "./generic.ts";
 import type { Change, ChangeEvent } from "./events.ts";
 import type { Props } from "./uasset/props.ts";
+import type { Limitation } from "@lorehub/core";
 
 export type Status = "ok" | "partial" | "unsupported" | "error";
 
@@ -43,6 +44,11 @@ export interface DiffResult {
   comparison?: "generic";
   /** Generic comparison, status partial: short reasons, for the summary line. Details are in `warnings`. */
   partialReasons?: string[];
+  /**
+   * Status partial: what was left out, as typed codes with counts (core LimitationCode), sorted by
+   * code. The handler passes them beside the result (HandlerOutput.limitations), not in it.
+   */
+  limitations?: Limitation[];
   /** Generic comparison: what each side's bytes are and how they were compared. */
   coverage?: { before: SideCoverage; after: SideCoverage };
   /** Generic comparison: changes found but not listed (MAX_GENERIC_EVENTS). */
@@ -118,8 +124,18 @@ export function diffBytesDetailed(before: Uint8Array, after: Uint8Array, options
 export function compareSnapshots(a: Snapshot, b: Snapshot, identical: boolean, options: DiffOptions = {}): DiffResult {
   if (a.generic || b.generic) return compareGenericSnapshots(a, b, identical, options);
   // Identity is validated here too, so a snapshot not built by buildSnapshot is held to the same rules.
-  const leftOut = (s: Snapshot) => [...new Set([...s.errors, ...identityIssues(s)])];
+  const counts = new Map<Limitation["code"], number>();
+  const leftOut = (s: Snapshot) => {
+    const issues = identityIssueList(s);
+    const issueText = new Set(issues.map(i => i.text));
+    // s.errors holds the failed objects, then (buildSnapshot) the identity issues again.
+    const failed = [...new Set(s.errors.filter(e => !issueText.has(e)))];
+    const typed = [...failed.map(text => ({ code: "failed_objects" as const, text })), ...[...new Map(issues.map(i => [i.text, i])).values()]];
+    for (const i of typed) counts.set(i.code, (counts.get(i.code) ?? 0) + 1);
+    return typed.map(i => i.text);
+  };
   const la = leftOut(a), lb = leftOut(b);
+  const limitations = [...counts].sort(([x], [y]) => (x < y ? -1 : 1)).map(([code, count]) => ({ code, count: Math.min(count, 1_000_000) }));
   const side = (issues: string[], s: Snapshot, name: string) => [...issues, ...s.warnings].map(w => `${name}: ${w}`);
   const result: DiffResult = {
     status: la.length || lb.length ? "partial" : "ok",
@@ -128,9 +144,11 @@ export function compareSnapshots(a: Snapshot, b: Snapshot, identical: boolean, o
     changes: [],
     warnings: [...side(la, a, "before"), ...side(lb, b, "after")],
     identical,
+    ...(limitations.length && { limitations }),
   };
   if (a.asset.class === b.asset.class && !(isSupported(a) && isSupported(b))) {
-    return { ...result, status: "unsupported", identical };
+    const { limitations: _, ...rest } = result;
+    return { ...rest, status: "unsupported", identical };
   }
   result.changes = diffSnapshots(a, b);
   return result;
@@ -152,7 +170,7 @@ function compareGenericSnapshots(a: Snapshot, b: Snapshot, identical: boolean, o
   if (!ga || !gb || a.asset.class !== b.asset.class) {
     const changes = diffSnapshots(a, b);
     const reason = "asset class changed: contents not compared";
-    return { ...base, status: "partial", changes, warnings: [reason], partialReasons: [reason] };
+    return { ...base, status: "partial", changes, warnings: [reason], partialReasons: [reason], limitations: [{ code: "class_changed", count: 1 }] };
   }
   const verified = options.verifiedClasses ?? VERIFIED_GENERIC_CLASSES;
   const property = (out: ChangeEvent[], path: string, x: Props, y: Props) =>
@@ -163,7 +181,7 @@ function compareGenericSnapshots(a: Snapshot, b: Snapshot, identical: boolean, o
     status: c.partial.length ? "partial" : "ok",
     changes: c.events.map(e => ({ ...e, text: describe(e) })),
     warnings: c.warnings,
-    ...(c.partial.length && { partialReasons: c.partial }),
+    ...(c.partial.length && { partialReasons: c.partial, limitations: c.limitations }),
     ...(c.found > c.events.length && { omittedChanges: c.found - c.events.length }),
     coverage: { before: ga.coverage, after: gb.coverage },
   };
