@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 changes requested F169–F173.
+Last reviewed: 2026-12-14 local · Merged baseline: `0a86ba7` (#55, observed). #56 second review: F171 residual.
+
+## PR #56 — Second G1.5 PR 2 review (2026-12-14 local)
+
+Main 0a86ba72a7d32ac62e14b26c11ad5996f5673b25 unchanged; sole open #56 head bf280e34977caccfebe4bb21429b7fca53c4465b, two ahead/zero behind, mergeable on recheck (initial metadata false); incremental 11 files +264/-26, overall 45 files +2639/-238. F169/F170/F172/F173 resolved at source and reported regression level. F171 semantic omission corrected but residual bounded-rendering issue blocks merge. No architecture/scope change, deployment, regeneration, merge or next assignment.
+
+F169 renderBounded explicit cut, surrogate boundary regression; F170 both present sides parent uniqueness/type and missing/duplicate checks; F172 validates UTC and offset-local JS date bounds; F173 aggregate comparison and final serialization counters plus worker stderr log, existing F039 forwarding restrictions retained. F171 combined scalar/reference display-only values and tests address prior semantic defect. F171 residual: packages/unity-diff/src/diff.ts override value helper compares showScalar/showRef at default limit against calls with Infinity. showScalar can JSON.stringify an entire scalar if it begins/ends with whitespace or includes control characters; default parser maxScalarLength is 16 Mi UTF-16 code units, and escaping can substantially expand temporary allocations. This breaks the bounded display rendering discipline just to decide cut. Track truncation explicitly or conservatively flag oversized values without full rendering; preserve combined display-only scalar/reference, original row/count and focused escaped-large-value regression. No new finding ID or full-suite repeat under D028/D030.
+
+Author response https://github.com/VThatRandomGuyV/LoreHub/pull/56#issuecomment-7699994915 reports 212 pass, 2 existing skips, 0 fail in focused suites; clean typecheck; negative controls reported. No new full suite/replay/heap measurement. Reviewer inspected incremental source/tests, exact head comparison and planning; no independent test execution, no head Actions runs or combined statuses, no formal GitHub review or merge. Prior planning dd46e6c.
 
 ## PR #56 — G1.5 PR 2 independent review (2026-12-14 local)
 
