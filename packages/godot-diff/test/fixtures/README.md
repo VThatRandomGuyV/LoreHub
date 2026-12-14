@@ -12,6 +12,7 @@ Official builds from the Godot GitHub releases, checked against the release's
 |---|---|
 | 4.6.3-stable | `4.6.3.stable.official.7d41c59c4` (`Godot_v4.6.3-stable_win64.exe.zip`) |
 | 4.5.2-stable | `4.5.2.stable.official.6ce3de25a` (`Godot_v4.5.2-stable_win64.exe.zip`) |
+| 4.4-stable | `4.4.stable.official.4c311cbee` (`Godot_v4.4-stable_win64.exe.zip`), tiles plan only |
 
 ## How they were made
 
@@ -28,6 +29,8 @@ LOREHUB_OUT=<dir> LOREHUB_PLAN=instances godot --headless --editor --path .   # 
 # migration: a copy of the 4.5.2 project with main.tscn replaced by the 4.5.2 "02-resave" file,
 # opened by 4.6.3
 LOREHUB_OUT=<dir> LOREHUB_PLAN=resave    godot --headless --editor --path .
+# tile maps (G1.5 PR 1): 4.6.3, then again with 4.4, each from a fresh copy
+LOREHUB_OUT=<dir> LOREHUB_PLAN=tiles     godot --headless --editor --path .
 ```
 
 Ids and uids are random per run, so a new run gives different files with the same structure.
@@ -46,6 +49,21 @@ Ids and uids are random per run, so a new run gives different files with the sam
 | `godot-4.5.2/main-01.tscn`, `main-02-rename.tscn` | 4.5.2 base `02-resave`, `03-rename` |
 | `migration/main-01-first-resave-4.6.3.tscn` | resave `10-first-resave` of `godot-4.5.2/main-01.tscn` (`11-second-resave` was identical) |
 | `migration/main-02-rename-4.6.3.tscn` | resave `12-rename` |
+
+### Tile maps (`tiles/`)
+
+`tiles/godot-4.4/` and `tiles/godot-4.6.3/` hold the `tiles` plan's saves of `level.tscn` (a
+Node2D with two `TileMapLayer` children, Ground and Deco, no tile set). After each save the plugin
+reloads the file with `CACHE_MODE_IGNORE` and writes the engine's own view of every layer,
+`get_used_cells` with source, atlas coordinates and alternative, sorted by y then x, to
+`<step>-level.cells.json`. The tests use those files as the expected decoding.
+
+| Fixture | Source step |
+|---|---|
+| `level-30-editor-save.tscn` | `30-editor-save`: Ground with 6 cells, including (−32768, 32767), (32767, −32768) and source id 40000; Deco with 1 cell (`31-resave` was identical) |
+| `level-32-paint.tscn` | `32-paint`: two cells added, one erased, two changed (atlas; source and alternative) |
+| `level-33-clear-deco.tscn` | `33-clear-deco`: Deco's only cell erased |
+| `level-34-fill.tscn` | `34-fill`: a 6 × 10 block painted on Ground (60 cells, more than the 50 rows listed) |
 
 ### Derived by hand (from the editor files above)
 

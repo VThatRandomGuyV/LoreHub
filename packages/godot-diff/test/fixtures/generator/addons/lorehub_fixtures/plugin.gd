@@ -4,7 +4,9 @@ extends EditorPlugin
 # Drives the editor through a fixed sequence of edits. After every save the
 # saved file's bytes are copied to $LOREHUB_OUT/<step>-<file>. The plan comes
 # from $LOREHUB_PLAN: "base" (build and edit from scratch), "resave" (open
-# main.tscn, save, rename, save: for scenes made by an older editor).
+# main.tscn, save, rename, save: for scenes made by an older editor), "tiles"
+# (a TileMapLayer's cells, G1.5: each snap also records the cells the engine
+# reads back from the saved file, as the expected data for the decoder).
 
 var out := ""
 
@@ -44,6 +46,8 @@ func _run() -> void:
 		await _resave()
 	elif plan == "instances":
 		await _instances()
+	elif plan == "tiles":
+		await _tiles()
 	print("LOREHUB done")
 	get_tree().quit()
 
@@ -187,3 +191,74 @@ func _instances() -> void:
 	await _save_open("21-boss-override", "res://main.tscn")
 	await _reload_save("22-reload-save", "res://main.tscn")
 	await _reload_save("23-reload-save", "res://main.tscn")
+
+# ---- Tile map layers (G1.5) ----------------------------------------------------
+
+# The cells the engine reads back from a saved file: the file is loaded again,
+# bypassing the cache, and each used cell of every TileMapLayer is listed as
+# [x, y, source, atlas x, atlas y, alternative], sorted by y then x. Written to
+# $LOREHUB_OUT/<step>-<file>.cells.json; independent of LoreHub's decoder.
+func _record_cells(step: String, path: String) -> void:
+	var ps: PackedScene = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var root := ps.instantiate()
+	var layers := {}
+	for node in root.find_children("*", "TileMapLayer", true, false):
+		var layer := node as TileMapLayer
+		var cells := []
+		for c in layer.get_used_cells():
+			var atlas := layer.get_cell_atlas_coords(c)
+			cells.append([c.x, c.y, layer.get_cell_source_id(c), atlas.x, atlas.y, layer.get_cell_alternative_tile(c)])
+		cells.sort_custom(func(a, b): return a[1] < b[1] or (a[1] == b[1] and a[0] < b[0]))
+		layers[str(root.get_path_to(layer))] = cells
+	root.free()
+	var f := FileAccess.open(out.path_join(step + "-" + path.get_file() + ".cells.json"), FileAccess.WRITE)
+	f.store_string(JSON.stringify({"engine": Engine.get_version_info().string, "layers": layers}, "", true))
+	f.close()
+
+func _save_tiles(step: String, path: String) -> void:
+	await _save_open(step, path)
+	_record_cells(step, path)
+
+func _tiles() -> void:
+	var root := Node2D.new()
+	root.name = "Level"
+	var ground := TileMapLayer.new(); ground.name = "Ground"; root.add_child(ground); ground.owner = root
+	var deco := TileMapLayer.new(); deco.name = "Deco"; root.add_child(deco); deco.owner = root
+	# Coordinates at both int16 extremes, negative ones, and a source id above 32767
+	# (the engine holds it as int16: 40000 reads back as -25536).
+	ground.set_cell(Vector2i(0, 0), 0, Vector2i(1, 1), 0)
+	ground.set_cell(Vector2i(1, 0), 0, Vector2i(2, 1), 0)
+	ground.set_cell(Vector2i(-1, 2), 1, Vector2i(0, 0), 2)
+	ground.set_cell(Vector2i(-32768, 32767), 0, Vector2i(3, 4), 0)
+	ground.set_cell(Vector2i(32767, -32768), 2, Vector2i(0, 5), 1)
+	ground.set_cell(Vector2i(4, -3), 40000, Vector2i(7, 0), 0)
+	deco.set_cell(Vector2i(2, 2), 0, Vector2i(0, 0), 0)
+	var ps := PackedScene.new(); ps.pack(root)
+	ResourceSaver.save(ps, "res://level.tscn")
+	root.free()
+	EditorInterface.get_resource_filesystem().scan()
+	await _wait()
+	EditorInterface.open_scene_from_path("res://level.tscn")
+	await _wait()
+	await _save_tiles("30-editor-save", "res://level.tscn")
+	await _save_tiles("31-resave", "res://level.tscn")
+	# Paint: two added, one removed, two changed (atlas; source and alternative).
+	var scene := EditorInterface.get_edited_scene_root()
+	var g: TileMapLayer = scene.get_node("Ground")
+	g.set_cell(Vector2i(2, 0), 0, Vector2i(3, 1), 0)
+	g.set_cell(Vector2i(-5, -5), 3, Vector2i(1, 0), 0)
+	g.erase_cell(Vector2i(1, 0))
+	g.set_cell(Vector2i(0, 0), 0, Vector2i(2, 2), 0)
+	g.set_cell(Vector2i(-1, 2), 2, Vector2i(0, 0), 1)
+	await _save_tiles("32-paint", "res://level.tscn")
+	# Clear one layer: Godot then does not store its tile_map_data at all.
+	scene = EditorInterface.get_edited_scene_root()
+	(scene.get_node("Deco") as TileMapLayer).clear()
+	await _save_tiles("33-clear-deco", "res://level.tscn")
+	# Fill a block: more cell changes than the decoder lists (50).
+	scene = EditorInterface.get_edited_scene_root()
+	g = scene.get_node("Ground")
+	for y in range(10, 16):
+		for x in range(-4, 6):
+			g.set_cell(Vector2i(x, y), 0, Vector2i(x & 3, y & 3), 0)
+	await _save_tiles("34-fill", "res://level.tscn")

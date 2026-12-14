@@ -21,7 +21,10 @@ const result = diffBytes(beforeBytes, afterBytes, { path: "Assets/Main.unity" })
 ```
 
 LoreHub registers it as the `unity-diff` handler (`apps/cli/src/report/handlers.ts`), from
-processor version 5.
+processor version 5. Processor version 6 (G1.5 PR 1, design
+[replay-findings-bulk-plan.md](design/replay-findings-bulk-plan.md) section 8) reads quoted values
+whose closing quote is at column 0, and nested sequences; see "Reader rules" and "Nested
+sequences".
 
 **Engine versions.** Only files saved by Unity 6000.3.19f1 were verified (the committed
 fixtures). Other Unity 6 and 2022.3 files use the same format as far as the research could
@@ -65,7 +68,7 @@ It refuses what Unity never writes instead of skipping it.
 - **Keys:** block and flow keys are plain, at most 1,024 characters, and may not start with an
   indicator or be quoted. Flow mappings need a space after `:`.
 - **Refused:** anchors, aliases, tags, block scalars, comments, tabs in indentation, complex
-  keys, nested sequences, and `: ` inside a plain scalar. A ` #` inside a plain scalar is text,
+  keys, and `: ` inside a plain scalar. A ` #` inside a plain scalar is text,
   as Unity writes it.
 - **Scalars:** decoded text. Plain scalars fold continuation lines; quoted scalars fold and
   unescape (YAML 1.1 escapes; `\/`, lone surrogates and code points above U+10FFFF are
@@ -81,6 +84,20 @@ It refuses what Unity never writes instead of skipping it.
   (4,096 pieces joined at a time), never by appending one string fragment to another, and its
   length is checked before each piece, run of blank lines or escape is added. One-character
   lines and escape-heavy values cost what their text costs (see "Measurements").
+- **Closing quote at column 0 (G1.5 D1):** Unity writes a string that ends in a line break
+  (TextMeshPro text) with its closing quote at the start of the next line. A continuation line
+  indented at or below the key is accepted only when its first non-space character is this
+  value's closing quote (`'` not followed by `'`, or `"`) and only spaces follow it before the end
+  of the line (in a flow collection, also its `,` `]` or `}`). The value ends there and the next
+  line is read normally. Any other under-indented line, an escaped `''` at column 0 included, is
+  still "unterminated quoted value". The decoded strings of the tests were checked against libyaml
+  (PyYAML's C loader) with `scripts/g15/d1-libyaml-oracle.py` and recorded as expected values.
+- **Nested sequences (G1.5 D2):** a block-sequence item may be a block sequence written in the
+  compact `- - …` form Unity writes (PolygonCollider2D `m_Points.m_Paths`), up to 8 compact
+  levels (`maxSequenceDepth`; Unity writes 2). Deeper is "sequences nested too deeply". Every
+  element counts against the value budget. The indented form (`-` alone, then a deeper `- …`)
+  and flow sequences inside flow sequences were already read by processor version 5, and are
+  still bounded by the nesting depth (64) alone.
 - **Lines inside quoted values:** every physical line of a multi-line quoted value is held to
   the line-length limit, blank continuation lines and the closing line (with its trailing
   spaces) included.
@@ -226,6 +243,40 @@ MonoBehaviour LoreHubY1Data Data: count 3 → 4
 Unchanged resaves (`00` → `01`, the second session's resave, and the scene resaved after a
 source-prefab edit) are byte-identical: "No changes".
 
+## Nested sequences
+
+A nested sequence that contains the compact form on either side is compared by position at each
+level, so order matters, and values are compared as exact text. Any other nested sequence (flow
+`[[…]]`, or the indented form) is compared whole, in one line, exactly as processor version 5
+compared it (F167); version 5 failed every file with the compact form, so a version-5 result
+that is not a failure is still the version-6 result. Each difference is a line under the field (from the tests, for a
+collider with no GameObject):
+
+```
+PolygonCollider2D: m_Points.m_Paths[0] 4 entries → 5 entries
+PolygonCollider2D: m_Points.m_Paths[0][4] added {x: 0, y: 2}
+PolygonCollider2D: m_Points.m_Paths[0][1] {x: 1, y: 0} → {x: 2, y: 0}
+PolygonCollider2D: m_Points.m_Paths[1] removed (was 3 entries [{x: 5, y: 5}, {x: 6, y: 5}, {x: 5, y: 6}])
+```
+
+A count change is listed before the element changes of that level. At most 50 rows are shown
+per field, then one line gives the number listed and the total:
+`PolygonCollider2D: m_Points.m_Paths: 10 more element changes not listed (50 of 60 listed)`. The
+comparison is still complete, so that alone does not make the file partial. Near the per-file
+limit of 1,000 changes, fewer rows are listed (one place is kept for the count line); the rows
+the field would have listed but the limit leaves out, and the count line when no place is left,
+are counted in `omittedChanges`, as every change past the limit is, and the file is partial
+(F166).
+
+The comparison is left out, for that field only and on both sides, when both values were read
+completely but cannot be compared safely: one side has more than 10,000 leaf elements, or the two
+sides are nested to different depths (a nested sequence on one side and a flat value on the
+other). The field is not taken to be absent, removed or empty. The file is `partial` with the
+fixed reason `field not compared: <class>.<field path> (<cause>)`, cause `over 10000 elements` or
+`nesting differs`, also in `warnings`. At most 10 such reasons are listed; one more reason counts
+the rest. A partial result with no changes reads "No semantic changes in what was compared (the
+comparison is partial)".
+
 ## Result shape
 
 `UnityDiffResult` follows the shared engine-handler contract
@@ -252,6 +303,7 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 | Values (mappings, sequences, scalars) per file | 2,097,152 |
 | Values for both versions together | 4,194,304 |
 | Nesting depth | 64 |
+| Compact nested sequences (`- - …`, `maxSequenceDepth`) | 8 |
 | Line length, decoded scalar | 16 MiB each, checked while accumulating |
 | Mapping key | 1,024 characters |
 | Flow collection | 64 KiB of source, 1,024 entries |
@@ -261,6 +313,9 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 | Changes kept | 1,000 | The rest counted in `omittedChanges` (`eventsNotStored` in reports), `partial` |
 | Order comparison | 4M cells per list, 4M members per file | "order changed" without names, counted warning |
 | Hierarchy walk | 1,024 levels | Label falls back to `&<fileID>`, counted warning |
+| Nested-sequence rows | 50 per field, fewer near the change limit | One line counts the rest; not partial (rows the change limit leaves out are `omittedChanges`) |
+| Nested-sequence comparison | 10,000 leaf elements per side | Field not compared, `partial` |
+| `field not compared` reasons | 10 per file | One more reason counts the rest |
 | Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe) |
 
 ### Measurements
@@ -322,6 +377,10 @@ Tests: `packages/unity-diff/test/unity-diff.test.ts` (semantics, criteria 1–13
 9.10), `packages/unity-diff/test/reader.test.ts` (the reader contract and the 9.2.5 adversarial
 rows), `apps/api/test/report-unity.test.ts` (the report pipeline, both handler configurations,
 selective compatibility) and `apps/cli/test/lorehub-diff.test.ts` (CLI routing).
+`packages/unity-diff/test/g15-parser.test.ts` covers G1.5 PR 1: column-0 closing quotes against
+libyaml-derived strings (LF and CRLF, blank lines, the next key and document read normally, and
+the failure cases), and nested sequences with exact expected rows for moved, added and removed
+points and paths, the row cap, both fallback causes, the depth limit and malformed nesting.
 
 | Criterion (9.10) | Evidence |
 |---|---|
@@ -383,7 +442,9 @@ steps. Malformed and adversarial inputs are derived in the tests.
 - No cross-file resolution: override targets, script guids and prefab sources stay as written,
   and the effective contents of an instance or variant are never shown.
 - Arrays and binary blobs inside documents (mesh data, curves) are compared whole: one line,
-  values cut at 200 characters.
+  values cut at 200 characters. Nested sequences are the exception (see "Nested sequences").
+- Nested sequences are compared by position, so inserting a point early in a path shows every
+  later point as changed. Matching points by value was not attempted.
 - Animator, animation and other formats, binary assets and `.meta` files have no handler.
 - Scenes larger than about 2 million values (about 32 MiB of typical scene text) are `error`
   under the current limits. The measurements show both versions at that limit within 512 MiB

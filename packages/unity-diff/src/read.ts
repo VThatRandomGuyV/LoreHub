@@ -44,6 +44,12 @@ export interface Sequence {
   readonly k: "q";
   readonly items: Node[];
   readonly flow: boolean;
+  /**
+   * Written in the compact nested form, as the item of a block sequence whose first item starts
+   * on the owning item's line (`- - …`, G1.5 D2). Processor version 5 refused that form, and only
+   * values containing it are compared by position (F167).
+   */
+  compact?: true;
 }
 
 /**
@@ -373,8 +379,14 @@ class Parser {
     return { k: "m", keys: [], values: [], flow };
   }
 
-  private newSequence(flow: boolean, depth: number): Sequence {
+  /**
+   * `chain`: a block sequence's place in a run of compact nested sequences (`- - …`, 1 = the
+   * outermost); 0 for a flow sequence. Flow sequences and the indented nested form, which
+   * processor version 5 already read, are bounded by `maxDepth` alone, as they were (F167).
+   */
+  private newSequence(flow: boolean, depth: number, chain: number): Sequence {
     this.depth(depth);
+    if (chain > this.L.maxSequenceDepth) this.fail("sequences nested too deeply");
     this.count();
     return { k: "q", items: [], flow };
   }
@@ -442,17 +454,20 @@ class Parser {
     if (KEY_FIRST.includes(key[0]) || first === SP || first === TAB || last === SP || last === TAB) this.fail("unsupported mapping key");
   }
 
-  /** A value starting at `p` on the current line (after `key:` or `-`); `n` is the owner's indentation. */
+  /**
+   * A value starting at `p` on the current line (after `key:` or `-`); `n` is the owner's
+   * indentation.
+   */
   private value(p: number, n: number, depth: number, inSequence: boolean): Node {
     const src = this.src;
     while (p < this.le && src.charCodeAt(p) === SP) p++;
     if (p >= this.le) {
       this.advance();
       this.skipBlank();
-      if (!this.eof && this.ind > n) return this.isItem(this.ls + this.ind) ? this.blockSequence(this.ind, depth + 1) : this.blockMapping(this.ind, depth + 1, -1);
+      if (!this.eof && this.ind > n) return this.isItem(this.ls + this.ind) ? this.blockSequence(this.ind, depth + 1, 1) : this.blockMapping(this.ind, depth + 1, -1);
       // Unity writes a mapping's sequence at the key's own indentation. In a sequence item, a
       // `- ` at the same indentation is the next item (an empty string is written `- `).
-      if (!inSequence && !this.eof && this.ind === n && this.isItem(this.ls + n)) return this.blockSequence(n, depth + 1);
+      if (!inSequence && !this.eof && this.ind === n && this.isItem(this.ls + n)) return this.blockSequence(n, depth + 1, 1);
       return this.scalar("", true);
     }
     const c = src.charCodeAt(p);
@@ -474,13 +489,20 @@ class Parser {
     return this.plain(p, n);
   }
 
-  private blockSequence(n: number, depth: number): Sequence {
-    const seq = this.newSequence(false, depth);
+  /**
+   * A block sequence at indentation `n`. With `inline`, its first item starts on the current
+   * line at column `n`, after the owning item's `- ` (the compact nested form `- - …`, D2).
+   */
+  private blockSequence(n: number, depth: number, chain: number, inline = false): Sequence {
+    const seq = this.newSequence(false, depth, chain);
+    if (inline) seq.compact = true;
     const src = this.src;
-    for (;;) {
-      this.skipBlank();
-      if (this.eof || this.ind < n) break;
-      if (this.ind > n) this.fail("unexpected indentation");
+    for (let first = inline; ; first = false) {
+      if (!first) {
+        this.skipBlank();
+        if (this.eof || this.ind < n) break;
+        if (this.ind > n) this.fail("unexpected indentation");
+      }
       const t = this.ls + n;
       if (!this.isItem(t)) break;
       const it = t + 2;
@@ -494,7 +516,11 @@ class Parser {
         seq.items.push(this.value(t + 1, n, depth, true));
         continue;
       }
-      if (this.isItem(it)) this.fail("nested sequences are not supported");
+      // `- - …`: the item is a sequence whose first item is on this line, at column n + 2.
+      if (this.isItem(it)) {
+        seq.items.push(this.blockSequence(n + 2, depth + 1, chain + 1, true));
+        continue;
+      }
       if (c === SQ || c === DQ || c === 123 || c === 91) {
         seq.items.push(this.value(it, n, depth, true));
         continue;
@@ -577,7 +603,9 @@ class Parser {
           q = c === CR ? k + 2 : k + 1;
           continue;
         }
-        if (k - q <= n) this.fail("unterminated quoted value");
+        // A line at or below the owner's indentation may only close this value (D1): Unity
+        // writes a string that ends in a line break with its closing quote at column 0.
+        if (k - q <= n && !this.closesAt(k, dq, stopAt >= 0)) this.fail("unterminated quoted value");
         return { at: k, blanks };
       }
     };
@@ -623,6 +651,25 @@ class Parser {
       append(decoded);
       i = j + 1 + width;
     }
+  }
+
+  /**
+   * Whether an under-indented continuation line starting at `k` is only this scalar's closing
+   * quote (G1.5 D1): `'` not followed by `'` (an escaped quote), or `"` (the line's first
+   * character, so never escaped), then nothing but spaces before the end of the line. In a flow
+   * collection the quote may instead be followed by the collection's own `,`, `]` or `}`, which
+   * the flow parser then checks as usual. Any other under-indented line is still an error.
+   */
+  private closesAt(k: number, dq: boolean, inFlow: boolean): boolean {
+    const src = this.src, len = src.length;
+    const c = src.charCodeAt(k);
+    if (dq ? c !== DQ : c !== SQ || src.charCodeAt(k + 1) === SQ) return false;
+    let i = k + 1;
+    while (i < len && src.charCodeAt(i) === SP) i++;
+    if (i >= len) return true;
+    const d = src.charCodeAt(i);
+    if (d === LF || (d === CR && src.charCodeAt(i + 1) === LF)) return true;
+    return inFlow && (d === 44 || d === 93 || d === 125);
   }
 
   /** The escape at the backslash `j`: its text and the characters it takes after the backslash. */
@@ -743,9 +790,10 @@ class Parser {
     return this.finish(map);
   }
 
+  /** Flow sequences nest within `maxDepth` only, as before D2: `maxSequenceDepth` is for block sequences. */
   private flowSequence(n: number, depth: number): Sequence {
     const src = this.src;
-    const seq = this.newSequence(true, depth);
+    const seq = this.newSequence(true, depth, 0);
     this.fp++;
     this.flowSpace(n);
     if (src.charCodeAt(this.fp) === 93) {
