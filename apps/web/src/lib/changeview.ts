@@ -228,6 +228,14 @@ function blueprintRow(row: Row, file: boolean): boolean {
   return file;
 }
 
+/**
+ * Whether a row may fold with its siblings (ENTITY_FOLD_MIN): a whole object, node or connection
+ * added or removed, with no field or values, and nothing cut (F175). Any other op (a reordered
+ * node, say) is a different change on each sibling, so it stays listed.
+ */
+export const entityFoldable = (r: ProjectedRecord): boolean =>
+  (r.op === "added" || r.op === "removed") && r.field === undefined && !r.before && !r.after && !r.rowCut && !r.textCut && !r.fieldCut && !r.editorOnly;
+
 // ---------------------------------------------------------------- the view
 
 interface Placed { row: Row; chain: string[]; category: ReturnType<typeof categoryOf> }
@@ -292,7 +300,7 @@ export function buildFileView(file: ReportFile): FileView {
   for (const p of placed) {
     const r = p.row.record!;
     const k = JSON.stringify(p.chain);
-    if (folded.has(p.row) || r.field !== undefined || r.before || r.after || inner.has(k) || chainRows.get(k) !== 1) continue;
+    if (folded.has(p.row) || !entityFoldable(r) || inner.has(k) || chainRows.get(k) !== 1) continue;
     const key = JSON.stringify([p.category.key, p.chain.slice(0, -1), r.op, r.kind]);
     const list = siblings.get(key);
     if (list) list.push(p);

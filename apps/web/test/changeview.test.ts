@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ProjectedRecord, RecordSegment, RecordValue, ReportFile, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
 import {
-  accountsForEveryRow, buildFileView, chainOf, editorOnlyLines, ENTITY_FOLD_MIN, FOLD_MIN, placedIndexes, planIndexes, planOf, previewOf, withoutRecordNotice, wording,
+  accountsForEveryRow, buildFileView, chainOf, editorOnlyLines, ENTITY_FOLD_MIN, entityFoldable, FOLD_MIN, placedIndexes, planIndexes, planOf, previewOf, withoutRecordNotice, wording,
   type FileView, type Group, type PlanLine,
 } from "../src/lib/changeview.ts";
 import { colourOf, showValue } from "../src/lib/valueformat.ts";
@@ -396,4 +396,25 @@ test("F175: Show all counts the changes under the lines, folded ones included", 
   // Drawn: the fold (40 rows) and 24 single rows; hidden: the other 6.
   assert.deepEqual([p.lines.filter(l => l.t !== "heading").length, p.hidden], [25, 6]);
   assert.deepEqual(previewOf(lines, 1000), { lines, total: 70, hidden: 0 });
+});
+
+test("F175: entity folds take whole additions and removals only, never cut rows or reordered nodes", () => {
+  const many = Array.from({ length: ENTITY_FOLD_MIN }, (_, n) => n);
+  // Ten new GameObjects under one parent fold; with one of them cut (row, text or field), they don't.
+  const added = (n: number, extra: Partial<ProjectedRecord> = {}) => rec("added", "object", [go("1", "Root"), go(String(100 + n), `G${n}`)], extra);
+  const ok = view(engineFile("unity-diff", many.map(n => [`G${n}: added`, added(n)])));
+  assert.deepEqual(ok.categories[0]!.groups[0]!.folds.map(f => [f.rows[0]!.record!.op, f.rows.length]), [["added", 10]], "valid sibling additions still fold");
+  for (const cut of [{ rowCut: true }, { textCut: true }, { fieldCut: true }] as const) {
+    const v = view(engineFile("unity-diff", many.map(n => [`G${n}: added`, added(n, n === 4 ? cut : {})])));
+    const root = v.categories[0]!.groups[0]!;
+    assert.deepEqual([root.folds.length, root.children.length], [0, 10], JSON.stringify(cut));
+  }
+  // Removed siblings fold as removals.
+  const removed = view(engineFile("godot-diff", many.map(n => [`node Main/E${n} removed`, rec("removed", "node", [seg("node:Main", "Main"), seg(`node:Main/E${n}`, `E${n}`)])])));
+  assert.deepEqual(removed.categories[0]!.groups[0]!.folds.map(f => [f.rows[0]!.record!.op, f.rows.length]), [["removed", 10]]);
+  // godot-diff records a reordered node with no field or values (diff.ts): each is its own change.
+  const reordered = view(engineFile("godot-diff", many.map(n => [`node Main/N${n}: moved from ${n} to ${n + 1}`, rec("reordered", "node", [seg("node:Main", "Main"), seg(`node:Main/N${n}`, `N${n}`)])])));
+  const main = reordered.categories[0]!.groups[0]!;
+  assert.deepEqual([main.folds.length, main.children.length], [0, 10], "reordered nodes stay listed");
+  assert.equal(entityFoldable(rec("changed", "object", [go("1", "A")])), false, "only added and removed");
 });

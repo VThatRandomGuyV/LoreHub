@@ -147,9 +147,10 @@ original text, spanning the table, when:
 different objects: same op, kind and field, uncut, with exact uncut values of the
 same type and text (or none), on at least `FOLD_MIN` = 3 distinct valid chains.
 Additions and removals fold only with their own op, so they are never shown as
-equivalent. Object additions or removals (rows with no field or values) fold
-only among siblings of one parent section, from `ENTITY_FOLD_MIN` = 10, and are
-drawn inside that parent. Every fold opens to its original rows, each with its
+equivalent. Whole objects added or removed (op `added` or `removed`, no field or
+values, nothing cut) fold only among siblings of one parent section, from
+`ENTITY_FOLD_MIN` = 10, and are drawn inside that parent; any other op, such as a
+reordered Godot node, stays listed (`entityFoldable`). Every fold opens to its original rows, each with its
 breadcrumb.
 
 **Accounting.** Every row the API sent is either placed, folded, in "Other
