@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 changes requested at c975e2a.
+Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 F175 residual at f49e113.
+
+## PR #57 — Second G1.5 PR 3 review (2026-12-14 local)
+
+Main 4464a5f370f417468a2760d01b3526796d4efbd8 unchanged; sole open #57 head f49e113fe9614e0aa5b82b04dbd4ee6574e49153, two ahead/zero behind, mergeable clean on recheck (initial false); incremental 12 files +640/-221, overall 26 files +2532/-62. F174/F176/F177 resolved at source and reported regression level; F175 substantially corrected but narrow entity-fold eligibility residual blocks merge. Architecture/scope pass. No deployment, regeneration, merge, formal GitHub approval or next assignment.
+
+Author reports owner approval of nine previously disclosed choices subject to F174–F177. No new decision necessary for residual correction. Preserve existing add/remove-only entity fold rule and cut flags, and approved preview/auto text/sidecar thresholds. Owner merge separate.
 
 ## PR #57 — G1.5 PR 3 independent review (2026-12-14 local)
 

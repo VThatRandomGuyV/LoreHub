@@ -1,5 +1,13 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 changes requested at c975e2a.
+Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 F175 residual at f49e113.
+
+## PR #57 — Second G1.5 PR 3 review (2026-12-14 local)
+
+Main 4464a5f370f417468a2760d01b3526796d4efbd8 unchanged; sole open #57 head f49e113fe9614e0aa5b82b04dbd4ee6574e49153, two ahead/zero behind, mergeable clean on recheck (initial false); incremental 12 files +640/-221, overall 26 files +2532/-62. F174/F176/F177 resolved at source and reported regression level; F175 substantially corrected but narrow entity-fold eligibility residual blocks merge. Architecture/scope pass. No deployment, regeneration, merge, formal GitHub approval or next assignment.
+
+F175 residual: apps/web/src/lib/changeview.ts:291–310 sibling entity fold eligibility does not check rowCut/textCut/fieldCut or require added/removed op. Property foldKey at 200–205 does check cut flags, but entity folding bypasses it. Reviewer reproduced the exact eligibility predicate on ten distinct added object rows (one rowCut, all ten folded) and ten reordered Godot node rows (all folded); Godot diff.ts:635–637 actually emits reordered node records without fields/values. Fold expansion now marks cut members, so original text is not lost, but the approved no-cut and addition/removal-only behavior is not enforced. Add cut guards and restrict op to added/removed, focused positive/negative entity-fold regressions; no new finding ID or full-suite rerun.
+
+Author consolidated PR comment reports 132 web tests passing, no failures/skips, typecheck and web build clean, script typechecks clean, synthetic screenshot recapture without CSP/console errors. No fresh replay or full suite per D028/D030; initial 181-job replay figures remain historical and updated placement/wording counts not measured. Prior full gate F059 runner timing failure remains recorded. Reviewer inspected latest source, regression tests, actual handler emission, planning and compare; reproduced isolated eligibility logic, not full package suite/replay/screenshot verification. No head Actions or combined status checks returned. PR description head/screenshots and aggregate counts remain stale; consolidated comment identifies current head and limits.
 
 ## PR #57 — G1.5 PR 3 independent review (2026-12-14 local)
 
