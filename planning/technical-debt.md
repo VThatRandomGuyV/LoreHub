@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+
+## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
+
+F178/F180 resolved at source and reported regression level. F179 residual: quadratic autoload predecessor lookup and same-label event identity lookup; correct before merge. Author reports 116/119 jsdom tests fail with window.matchMedia missing on both PR head and main; track separately, baseline attribution not independently reproduced. Retain F059 and documented parser/oracle/replay/visual limitations. No independent full-suite, replay or browser execution; no production deployment/regeneration verified.
 
 ## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
 
