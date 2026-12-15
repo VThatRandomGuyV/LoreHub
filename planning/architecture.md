@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: owner merge decision for PR #58; then PR4b after observed merge and owner go.
+
+## PR #58 — Final G1.5 PR 4a re-review (2026-12-15 local)
+
+PR #58 head 67d29e1402f5ffe6cb17b7d47c1b2d320353d680, main 16096ca: final architecture and scope pass. F179 residual resolved through one-pass predecessor indexing, per-label identity maps and cap-aware row construction in godot-diff, preserving exact semantic matching and existing processor v8 record/handler/store/web boundaries. F178/F180 previously resolved. No new dependencies, services, schema or version bump in correction. Recommend owner merge reviewed head; PR4b Unreal Config INI remains a separate scoped reuse-first assignment after observed merge and owner authorization.
 
 ## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
 
