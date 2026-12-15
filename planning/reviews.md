@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: owner merge decision for PR #58; then PR4b after observed merge and owner go.
+
+## PR #58 — Final G1.5 PR 4a re-review (2026-12-15 local)
+
+Main 16096ca12405144a23cd2261635261a2d2abea16 unchanged; sole open #58 at 67d29e1402f5ffe6cb17b7d47c1b2d320353d680, three ahead/zero behind, mergeable on recheck (initial false). Incremental two files +114/-19, overall 48 files +2371/-52. Prior planning c5e3ce29e8cb8d85b9dfc65a9e3e6d403702d8e0. Author response https://github.com/VThatRandomGuyV/LoreHub/pull/58#issuecomment-7753134357. **Review pass; recommend owner merge exact reviewed head. F178–F180 resolved; no new blocking finding.** Architecture and scope pass.
+
+F179 residual: project.ts:299–306 precomputes autoload predecessor once in a map using the same full-name predicate/order as loads(); compareAutoload uses lookup, not per-addition scans. distinctLabels:400–416 assigns per-label identity numbers in first-appearance order with maps. compareAction, compareEvents, compareAutoload and autoloadOrder skip record/text construction when full while counting each omitted row; event collision note sets remain lazily built once as needed. Identity matching, output ordering, cut flags and processor v8 unchanged. Regression source exercises constant settings-iteration count with 3 vs 5,000 added autoloads (1,000 kept/4,000 omitted), 3,000 same-label identities reversed and exact record/text prefix/omission counts across caps 0–10. No timing assertion. F178/F180 unchanged from prior accepted correction.
+
+Author reports project 12/12, oracle 4/4, focused suites 139 pass/1 skip, pure web 134/134, typecheck clean (Node 22.23.5); prior web build/scratch replay/full-suite evidence retained, not rerun per D028/D030. No head Actions or combined statuses returned. Reviewer inspected incremental patch/source/regression assertions but did not independently execute package tests, replay or browser/screenshot. Prior corrected oracle evidence 23/23 pairs ok, 62/62 settings matched, no missing/spurious; no replay autoload or same-label reorders. No new owner decision in latest revision; prior recommendations remain distinct from approval. PR description remains historical; consolidated response identifies current SHA. No formal GitHub approval, product edits, merge, deployment, production regeneration or next implementation started. PR4b handoff conditional on observed #58 merge and explicit owner authorization.
 
 ## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
 
