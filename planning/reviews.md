@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+
+## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
+
+Main 16096ca12405144a23cd2261635261a2d2abea16 unchanged; #58 open at 6c42f8135596149470b4b61ceec6e2ce4268ad5c, two ahead/zero behind, mergeable on recheck, 48 files +2276/-52. F178 and F180 resolved at source and reported regression level. F179 order/position and collision presentation corrected, but residual quadratic work introduced by the correction blocks merge. Architecture/scope pass. No formal GitHub approval, merge, deployment, production regeneration or next assignment.
+
+F179 residual (P2): packages/godot-diff/src/project.ts:451–475 calls loads(current) and indexOf for every added autoload, even after c.add would omit a row. N added autoloads cause N full settings scans plus N linear position searches; 10,000 additions imply ~150 million filter/index checks alone. distinctLabels at 381–395 similarly uses repeated includes/indexOf for same-label distinct identities. Precompute predecessor mapping once; use per-label identity-to-number maps; retain bounded outputs, change cap counts, ordering semantics and focused synthetic regressions, without a timing-fragile test. No new processor bump or architecture change.
+
+F178: per-assignment config version refusal and empty-tag retention verified in project.ts and parse.ts; explicit refusal of nonplain numeric versions recommended. F180: exact structured record identity, independent order accounting, separate counts, negative cases; approximate line-based oracle remains a coverage check, not proof of semantics. Author reports 137 focused pass/1 skip, 134 pure web pass, typecheck/build clean, 23/23 scratch project pairs OK and 62/62 changed settings identified, zero missing/spurious; no replay autoload reorder examples. Author reports 116/119 jsdom tests fail with matchMedia missing, also on main; track separately, no independent reproduction. Synthetic screenshot reported, not inspected independently. No head Actions or combined statuses returned. Reviewer inspected source, tests, planning and compare, derived operation counts; did not run repo tests/replay/browser. Prior planning 9dfe9cb. No full-suite repeat under D028/D030.
 
 ## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
 
