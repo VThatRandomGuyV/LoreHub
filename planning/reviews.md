@@ -1,5 +1,15 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 F175 residual at f49e113.
+Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 review pass at e45a8d9; owner merge pending.
+
+## PR #57 — Final G1.5 PR 3 re-review (2026-12-14 local)
+
+Main 4464a5f370f417468a2760d01b3526796d4efbd8 unchanged; sole open #57 head e45a8d953fb9e115ef38343ca1e6d1f302fe72cd, three ahead/zero behind, mergeable clean on recheck (initial false); incremental 3 files +35/-5, overall 26 files +2562/-62. F174–F177 resolved at source and reported regression level. Review pass; recommend owner merge exact reviewed head. Architecture/scope pass, no new blocking finding. No deployment, regeneration, merge, formal GitHub approval or next assignment performed.
+
+F175 residual closed: changeview.ts entityFoldable requires added/removed, no field or values, no rowCut/textCut/fieldCut/editorOnly. Sibling loop invokes it and retains leaf, distinct identity, parent and threshold checks. Regression exercises 10 valid additions/removals, each cut flag at threshold, reordered and changed operations; shared view test helper checks both placement and render-plan accounting. Reviewer inspected exact incremental patch/source/test helper and independently exercised isolated equivalent eligibility predicate; author reports old-predicate negative control. Docs updated.
+
+Author's consolidated PR comment reports 133 web tests pass, 0 fail/skip, typecheck, web build and two script typechecks clean (Node 22.23.5). No full suite or replay repeat under D028/D030; original milestone F059 runner timing failure remains tracked. Initial 181/181 local replay and 18,085 rows figures are historical, not refreshed for final placement/wording. PR description head and screenshot links stale; current consolidated comment identifies reviewed head. No head Actions runs or combined statuses returned. Reviewer did not independently execute package tests, repeat replay or inspect screenshots. Owner UI acceptance remains separate.
+
+Prior planning c4263c9. No further correction/retest cycle required; owner decision and separate next assignment.
 
 ## PR #57 — Second G1.5 PR 3 review (2026-12-14 local)
 

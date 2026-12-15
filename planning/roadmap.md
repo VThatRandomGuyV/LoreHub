@@ -1,5 +1,11 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 F175 residual at f49e113.
+Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 review pass at e45a8d9; owner merge pending.
+
+## PR #57 — Final G1.5 PR 3 re-review (2026-12-14 local)
+
+Main 4464a5f370f417468a2760d01b3526796d4efbd8 unchanged; sole open #57 head e45a8d953fb9e115ef38343ca1e6d1f302fe72cd, three ahead/zero behind, mergeable clean on recheck (initial false); incremental 3 files +35/-5, overall 26 files +2562/-62. F174–F177 resolved at source and reported regression level. Review pass; recommend owner merge exact reviewed head. Architecture/scope pass, no new blocking finding. No deployment, regeneration, merge, formal GitHub approval or next assignment performed.
+
+Next gate: owner UI acceptance/merge decision for #57 exact reviewed head. After observed merge and explicit owner assignment, G1.5 PR4a project.godot, then 4b Unreal Config INI, 4c Unity animation/controller, followed by §10 evidence-led coverage. Keep coordinated production regeneration and deployment separate and owner-controlled.
 
 ## PR #57 — Second G1.5 PR 3 review (2026-12-14 local)
 
