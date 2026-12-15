@@ -1,5 +1,9 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+
+## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
+
+Recommend the disclosed strict config_version refusal policy, positional/numbered order wording with cut flags, and the pure aggregate-only oracle under scripts/g15 with focused package tests. Recommendations are not owner approval. F179 residual requires linear-time indexing, preserving output and the processor v8 contract. No new processor bump, deployment or production regeneration authorized.
 
 ## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
 
