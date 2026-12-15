@@ -179,6 +179,15 @@ Nothing regenerates them automatically.
   version is deployed (owner-controlled, `lorehub-admin enqueue`); nothing is regenerated
   automatically. The job and runner steps below apply: stop every version-6 runner and drain or
   cancel version-6 jobs first.
+- **Version 8 (`project.godot`, G1.5 PR 4a).** `godot-diff` now also compares `project.godot`
+  ([godot-diff.md](godot-diff.md#project-settings-projectgodot)): a changed `project.godot`,
+  `no_handler` before, is now compared. Nothing else changes. Versions 7 and 6 stay compatible
+  for every revision without such a file left `no_handler`; versions 5 to 2 keep the rules above,
+  plus the same `project.godot` rule. A report with a changed `project.godot` left `no_handler`
+  is not served, and the page shows that a report of another version exists. The new file also
+  counts toward `maxHandledFiles`, as any compared file does. Regenerate only the revisions you
+  choose; the job and runner steps below apply: stop every version-7 runner and drain or cancel
+  version-7 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

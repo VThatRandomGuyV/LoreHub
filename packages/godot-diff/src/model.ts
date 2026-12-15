@@ -99,6 +99,11 @@ const idText = (v: Value | undefined): string | undefined => (v?.t === "str" ? v
 
 /** Decode and model a text file's bytes. Throws ModelError (or ParseError for malformed syntax). */
 export function readDocument(bytes: Uint8Array): GodotDocument {
+  return buildDocument(parseDocument(decodeText(bytes)));
+}
+
+/** A Godot text file's bytes as text. Throws ModelError for a binary resource, binary content or invalid UTF-8. */
+export function decodeText(bytes: Uint8Array): string {
   if (bytes.length >= 4) {
     const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
     if (magic === "RSRC" || magic === "RSCC") throw new ModelError("unsupported", "binary Godot resource (.scn/.res format)");
@@ -110,7 +115,7 @@ export function readDocument(bytes: Uint8Array): GodotDocument {
   } catch {
     throw new ModelError("malformed", "not valid UTF-8 text");
   }
-  return buildDocument(parseDocument(text));
+  return text;
 }
 
 export function buildDocument(sections: Section[]): GodotDocument {

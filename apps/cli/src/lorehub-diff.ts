@@ -1,11 +1,11 @@
 /**
- * lorehub-diff: readable diffs of Unreal .uasset files, Godot .tscn / .tres files and Unity
+ * lorehub-diff: readable diffs of Unreal .uasset files, Godot .tscn / .tres / project.godot files and Unity
  * .unity / .prefab / .asset / .mat files (text serialization).
  *
  *   lorehub-diff [--json] <before> <after>   one line per change, or the differ's result as JSON
  *   lorehub-diff snapshot <file.uasset>      the normalized snapshot as JSON (Unreal only)
  *
- * The differ is chosen by the second file's extension: .tscn / .tres go to godot-diff,
+ * The differ is chosen by the second file's name: .tscn / .tres / project.godot go to godot-diff,
  * .unity / .prefab / .asset / .mat to unity-diff, everything else to uasset-diff.
  *
  * Exit codes: 0 diffed (status ok or partial), 1 a file could not be read or decoded, 2 usage,

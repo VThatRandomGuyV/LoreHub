@@ -1,4 +1,4 @@
-export { acceptsPath, diffBytes, diffFiles, EXIT_CODES, formatText, MAX_CHANGES } from "./files.ts";
+export { acceptsPath, diffBytes, diffFiles, diffPath, diffProjectBytes, EXIT_CODES, formatText, MAX_CHANGES } from "./files.ts";
 export type { GodotDiffResult, GodotDiffStatus, SideInfo } from "./files.ts";
 export { compareDocuments } from "./diff.ts";
 export type { ChangeKind, ChangeOp, Comparison, Coverage, GodotChange } from "./diff.ts";
@@ -9,3 +9,7 @@ export type { Value, Prop, Section } from "./parse.ts";
 export { godotHandler } from "./handler.ts";
 export { decodeTiles, diffTiles, MAX_TILE_CELLS, MAX_TILE_REASONS, MAX_TILE_ROWS } from "./tiles.ts";
 export type { Cell, CellChange, TileCells, TileDecode, TileDiff } from "./tiles.ts";
+export { acceptsProjectPath, compareProjects, eventLabel, PROJECT_CONFIG_VERSION, readProject } from "./project.ts";
+export type { ProjectComparison, ProjectCoverage, ProjectDocument, Setting } from "./project.ts";
+export { parseConfig } from "./parse.ts";
+export type { ConfigEntry } from "./parse.ts";

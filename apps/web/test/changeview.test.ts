@@ -91,6 +91,34 @@ test("Godot: nodes, resources and connections are their own sections; the file h
   assert.deepEqual(v.other.map(r => r.text), ["node removed"]);
 });
 
+test("Godot project.godot (processor version 8): sections of settings, an input action within its section", () => {
+  const display = seg("section:display", "[display]"), input = seg("section:input", "[input]"), top = seg("section:", "(no section)");
+  const jump = [input, seg("setting:input/jump", "jump")];
+  const f = engineFile("godot-diff", [
+    ["[display] window/size/viewport_width: set to 1920", rec("added", "setting", [display], { field: ["window/size/viewport_width"], after: exact("int", "1920") })],
+    ["[input] jump: deadzone 0.5 → 0.2", rec("changed", "setting", jump, { field: ["deadzone"], before: exact("float", "0.5"), after: exact("float", "0.2") })],
+    ["[input] jump: event added: Space (physical)", rec("added", "input_event", jump, { field: ["events"], after: { type: "other", text: "Object(InputEventKey, …", cut: true } })],
+    ["[input] save: action added (Ctrl+S (physical))", rec("added", "input_action", [input], { field: ["save"], after: { type: "map", text: "{…", cut: true } })],
+    ["config_version: 4 → 5", rec("changed", "setting", [top], { field: ["config_version"], before: exact("int", "4"), after: exact("int", "5") })],
+    ["[display] window/size/viewport_height: unset (was 720)", rec("removed", "setting", [display], { field: ["window/size/viewport_height"], before: exact("int", "720") })],
+  ]);
+  const v = view(f);
+  assert.deepEqual(v.categories.map(c => [c.title, c.total]), [["Settings", 6]]);
+  assert.deepEqual(labels(v.categories[0]!.groups), [
+    ["[display]", [0, 5], []],
+    ["[input]", [3], [["jump", [1, 2], []]]],
+    ["(no section)", [4], []],
+  ]);
+  assert.deepEqual(v.other, []);
+  // Settings are worded "set" / "unset", as the original says; events and whole actions keep their text.
+  assert.equal(wording("godot-diff", f.semantic!.records!.items[0]!)!.title, "window/size/viewport_width set");
+  assert.equal(wording("godot-diff", f.semantic!.records!.items[5]!)!.title, "window/size/viewport_height unset");
+  assert.equal(wording("godot-diff", f.semantic!.records!.items[1]!)!.title, "deadzone");
+  assert.equal(wording("godot-diff", f.semantic!.records!.items[2]!), null);
+  assert.equal(wording("godot-diff", f.semantic!.records!.items[3]!), null);
+  assert.equal(wording("godot-diff", rec("changed", "autoload", [seg("section:autoload", "[autoload]")], { field: ["Game"], before: exact("string", "\"res://a.gd\""), after: exact("string", "\"res://b.gd\"") })), null, "autoload rows keep their own wording");
+});
+
 test("Unreal: Level → actor → component from object paths; Blueprint rows keep their grouping", () => {
   const events = [
     event(0, { op: "changed", kind: "property", name: "bHidden", text: "Level.Lamp: bHidden false → true" }),

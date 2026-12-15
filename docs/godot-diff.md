@@ -1,7 +1,8 @@
 # godot-diff: Godot text scenes and resources
 
-`packages/godot-diff` compares two versions of a Godot `.tscn` or `.tres` file and reports
-one line per change. It is the first slice of Track G
+`packages/godot-diff` compares two versions of a Godot `.tscn` or `.tres` file, or of a
+`project.godot` ([Project settings](#project-settings-projectgodot)), and reports one line per
+change. It is the first slice of Track G
 ([design/engine-support-proposal.md](design/engine-support-proposal.md), section 4).
 
 Like the Unreal differ, it is standalone. It needs no Godot editor, no Lore, no network and
@@ -235,6 +236,54 @@ most 10 are listed (`MAX_TILE_REASONS`); one more reason, `tile data not decoded
 (not listed)`, counts the other layers that failed (F168). Every failed layer still has its
 "not decoded" line.
 
+## Project settings (`project.godot`)
+
+From processor version 8 (G1.5 PR 4a) the handler also takes any path ending in `project.godot`
+(`diffProjectBytes`, `src/project.ts`; `npm run diff -- old/project.godot new/project.godot`).
+
+**How it is read.** As the engine reads it, pinned to 4.4-stable
+(`4c311cbee68c0b66ff8ebb8b0defdd9979dd2a41`) and 4.6.3-stable
+(`35e80b3a8822a9df9be390814b62f44c0a9c69e8`); the functions below are the same at both tags.
+
+| Engine source | What LoreHub does |
+|---|---|
+| `ProjectSettings::_load_settings_text` (core/config/project_settings.cpp) reads ConfigFile text through `VariantParser::parse_tag_assign_eof` with a simple tag | `parseConfig` (`src/parse.ts`) reads the same text. Values go through the existing Variant reader used for `.tscn` / `.tres` |
+| `[name]`: up to the first unescaped `]`, edges stripped (`_parse_tag`, simple tag) | The same; a `\` stays in the name, as ProjectSettings keeps it |
+| A key: every character above U+0020 up to `=`; `;` starts a comment; a quoted key is a string (`parse_tag_assign_eof`, `property_name_encode`) | The same. A key with no `=` and an empty key, which Godot skips silently, are refused as malformed |
+| Each assignment sets `<section>/<key>` (or `<key>` before the first section); a later one replaces the value and keeps the setting's place; `null` unsets it (`ProjectSettings::_set`) | Settings are matched by that full name, last assignment wins, `null` unsets; a note counts repeats and nulls |
+| `save_custom` writes each setting under the text before its first `/` | Each setting is shown under that section, whatever section it was written in |
+| A setting at its default is not written | A removed line reads "unset (was …)": the file does not say the default |
+| `CONFIG_VERSION` is 5; a newer `config_version` is refused | Also refused, as `unsupported`. Older ones (Godot 3) are compared as written, without the engine's `_convert_to_last_version` renames |
+
+**Changes.** Values compare whole and structurally (as node properties do), with three exceptions:
+
+| Setting | Rows |
+|---|---|
+| `[input]` actions (`{"deadzone": …, "events": [Object(InputEvent…, …), …]}`) | An action added or removed, with its events listed; each key changed (`deadzone 0.5 → 0.2`); each event added or removed; one "events reordered" row when the kept events changed order. Events are compared as exact values, repeats counted. Each is described from its saved properties: the key (`Ctrl+S (physical)`, names from Godot's key table, `src/keys.ts`), mouse button, joypad button or axis, and `on device N` unless it is −1 (all devices). The description is display only: two events with the same description are never matched; when an added and a removed event read the same, both rows say so |
+| `[autoload]` entries (`"*res://game.gd"`) | Added, removed, the path changed, the global variable (`*`) enabled or disabled, and one "load order" row when the autoloads on both sides changed order (their order is the engine's load order) |
+| Anything else | `[display] window/size/viewport_width: 1152 → 1920`, `… set to …`, `… unset (was …)`. A setting outside any section reads `config_version: 4 → 5`. The main scene is `[application] run/main_scene` |
+
+An action or autoload of another shape, such as a hand-written value that is not a dictionary or
+a string, is compared whole like any other setting. The order of other settings, comments and
+spacing are not compared: a file that differs only in them reads "No setting changes". Nothing
+is left out, so a comparison is partial only above the 1,000-change cap
+(`changes_truncated`).
+
+**Records** (version 7 contract, new ids): `section:<name>` (empty for the settings before the
+first section) with the setting's key as the field; an input action's own keys and events have
+the section chain `section:input` → `setting:input/<action>`. Kinds: `setting`, `input_action`,
+`input_event`, `autoload`. Values are exact unless cut (no file-local references exist here).
+`before.class` / `after.class` is `ProjectSettings`; `projectCoverage` counts the settings of
+each side and those on both.
+
+**Reuse.** No JavaScript or TypeScript reader or differ of `project.godot` was found. Python's
+`godot-project-parser` reads it as TOML, which is not Godot's format (typed arrays, `Object(…)`
+values). So LoreHub reuses its own Variant reader and adds only the ConfigFile layer above it.
+
+**Fixtures.** `test/fixtures/project/godot-4.4/` and `godot-4.6.3/`, saved by each official
+build through `ProjectSettings.save()` (the generator's `project` plan, below). The two
+versions write the same text except `config/features` (`"4.4"` / `"4.6"`).
+
 ## Result shape
 
 `GodotDiffResult` (`src/files.ts`) follows the shared engine-handler contract
@@ -329,8 +378,8 @@ cells, and compare each pair's output with hand-written expected lines.
   hand-written files in the 4.6 layout, not editor-saved ones.
 - Of Godot's value checks, only string escapes and surrogates are repeated. Malformed
   constructor arguments, invalid base64 and repeated property names are read without error.
-- The handler accepts `.tscn` and `.tres` only. Binary `.scn` / `.res` stay without a
-  handler, so a report shows them as `unsupported` / `no_handler`, as before.
+- The handler accepts `.tscn`, `.tres` and `project.godot` only (`override.cfg` and other
+  ConfigFile texts are not taken). Binary `.scn` / `.res` stay without a handler, so a report shows them as `unsupported` / `no_handler`, as before.
 
 ## Existing implementations compared
 

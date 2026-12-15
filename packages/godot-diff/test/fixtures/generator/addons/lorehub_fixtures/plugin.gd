@@ -6,7 +6,9 @@ extends EditorPlugin
 # from $LOREHUB_PLAN: "base" (build and edit from scratch), "resave" (open
 # main.tscn, save, rename, save: for scenes made by an older editor), "tiles"
 # (a TileMapLayer's cells, G1.5: each snap also records the cells the engine
-# reads back from the saved file, as the expected data for the decoder).
+# reads back from the saved file, as the expected data for the decoder),
+# "project" (project settings saved by ProjectSettings.save(): main scene, input
+# actions, autoloads, other settings; G1.5 PR 4a).
 
 var out := ""
 
@@ -48,6 +50,8 @@ func _run() -> void:
 		await _instances()
 	elif plan == "tiles":
 		await _tiles()
+	elif plan == "project":
+		await _project()
 	print("LOREHUB done")
 	get_tree().quit()
 
@@ -262,3 +266,76 @@ func _tiles() -> void:
 		for x in range(-4, 6):
 			g.set_cell(Vector2i(x, y), 0, Vector2i(x & 3, y & 3), 0)
 	await _save_tiles("34-fill", "res://level.tscn")
+
+# ---- project.godot (G1.5 PR 4a) ------------------------------------------------
+# Each step changes ProjectSettings and saves through ProjectSettings.save(), the
+# path the editor's Project Settings dialog uses, then copies project.godot.
+
+func _save_project(step: String) -> void:
+	var err := ProjectSettings.save()
+	if err != OK:
+		push_error("ProjectSettings.save failed: %d" % err)
+	await _wait()
+	_snap(step, "res://project.godot")
+
+func _key(physical: Key, ctrl := false) -> InputEventKey:
+	var e := InputEventKey.new()
+	e.physical_keycode = physical
+	e.ctrl_pressed = ctrl
+	return e
+
+func _mouse(button: MouseButton) -> InputEventMouseButton:
+	var e := InputEventMouseButton.new()
+	e.button_index = button
+	return e
+
+func _joy(button: JoyButton) -> InputEventJoypadButton:
+	var e := InputEventJoypadButton.new()
+	e.button_index = button
+	return e
+
+func _project() -> void:
+	await _save_project("40-editor-save")
+	await _save_project("41-resave")
+	# Main scene and a plain string setting.
+	ProjectSettings.set_setting("application/run/main_scene", "res://level.tscn")
+	ProjectSettings.set_setting("application/config/description", "Fixture project")
+	await _save_project("42-main-scene")
+	# Two input actions.
+	var key_a := _key(KEY_A)
+	var mouse_left := _mouse(MOUSE_BUTTON_LEFT)
+	ProjectSettings.set_setting("input/move_left", {"deadzone": 0.5, "events": [key_a, _key(KEY_LEFT)]})
+	ProjectSettings.set_setting("input/jump", {"deadzone": 0.5, "events": [_key(KEY_SPACE), _joy(JOY_BUTTON_A)]})
+	await _save_project("43-input")
+	# Edit: deadzone, one event removed and one added, an action removed, an action added.
+	ProjectSettings.set_setting("input/move_left", {"deadzone": 0.2, "events": [key_a, mouse_left]})
+	ProjectSettings.set_setting("input/jump", null)
+	ProjectSettings.set_setting("input/save", {"deadzone": 0.5, "events": [_key(KEY_S, true)]})
+	await _save_project("44-input-edit")
+	# The same events in another order.
+	ProjectSettings.set_setting("input/move_left", {"deadzone": 0.2, "events": [mouse_left, key_a]})
+	await _save_project("45-input-reorder")
+	# Autoloads ("*" marks a global variable).
+	ProjectSettings.set_setting("autoload/Game", "*res://main.gd")
+	ProjectSettings.set_setting("autoload/Hud", "res://hud.gd")
+	await _save_project("46-autoload")
+	# Hud becomes a global variable, Game's script changes, and the two swap order.
+	ProjectSettings.set_setting("autoload/Hud", "*res://hud.gd")
+	ProjectSettings.set_setting("autoload/Game", "*res://stats.gd")
+	var game := ProjectSettings.get_order("autoload/Game")
+	var hud := ProjectSettings.get_order("autoload/Hud")
+	ProjectSettings.set_order("autoload/Game", hud)
+	ProjectSettings.set_order("autoload/Hud", game)
+	await _save_project("47-autoload-edit")
+	# Other settings: a new section, a feature override, a colour.
+	ProjectSettings.set_setting("display/window/size/viewport_width", 1920)
+	ProjectSettings.set_setting("display/window/size/viewport_width.mobile", 1280)
+	ProjectSettings.set_setting("layer_names/2d_physics/layer_1", "player")
+	ProjectSettings.set_setting("rendering/environment/defaults/default_clear_color", Color(0.1, 0.2, 0.3, 1))
+	await _save_project("48-settings")
+	# Back to the default (no longer saved), the only layer name cleared (its section
+	# goes), the override changed.
+	ProjectSettings.set_setting("display/window/size/viewport_width", 1152)
+	ProjectSettings.set_setting("layer_names/2d_physics/layer_1", "")
+	ProjectSettings.set_setting("display/window/size/viewport_width.mobile", 720)
+	await _save_project("49-settings-reset")
