@@ -1,5 +1,11 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-14 local · Merged baseline: `4464a5f` (#56, observed). #57 review pass at e45a8d9; owner merge pending.
+Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: G1.5 PR4a.
+
+## PR #57 — Merge reconciliation (2026-12-14 local)
+
+Observed PR #57 merged; main is 16096ca12405144a23cd2261635261a2d2abea16, matching GitHub merge commit, with no open PRs at check. Final reviewed head e45a8d953fb9e115ef38343ca1e6d1f302fe72cd; F174–F177 closed by prior review. Merge observed, not performed by reviewer. No deployment or regeneration verified.
+
+GitHub merge and main verified; no open PRs. No new code review performed. Next prompt scoped to PR4a using approved design §8/§11.
 
 ## PR #57 — Final G1.5 PR 3 re-review (2026-12-14 local)
 
