@@ -8,7 +8,7 @@
  * agrees with; nothing is taken from it otherwise.
  */
 import type {
-  ChangedPath, ChangeKind, InvalidReason, ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionDetail, RevisionReport,
+  ChangedPath, ChangeKind, InvalidReason, Limitation, LimitationCode, ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionDetail, RevisionReport,
   SemanticDiff, SemanticEvent,
 } from "@lorehub/api-types";
 import { formatSize } from "./format.ts";
@@ -125,8 +125,14 @@ export function eventCountsNotice(s: SemanticDiff): string | null {
   return null;
 }
 
+/**
+ * What a comparison found. Whether it is complete or generic is a separate signal (fileSignals),
+ * shown beside it, so a partial file's outcome says only what was found.
+ */
 function diffedOutcome(semantic: SemanticDiff): Outcome {
-  if (semantic.status === "partial") return { tone: "partial", text: `${count(semantic)} · incomplete` };
+  if (semantic.status === "partial") {
+    return changesFound(semantic) > 0 ? { tone: "changes", text: count(semantic) } : { tone: "neutral", text: "0 changes listed" };
+  }
   if (semantic.eventCount > 0) return { tone: "changes", text: count(semantic) };
   if (semantic.identical === true) return { tone: "none", text: "No changes" };
   if (semantic.identical === false) return { tone: "none", text: "No semantic changes (bytes differ in data LoreHub does not compare)" };
@@ -185,6 +191,134 @@ export function coverageParts(c: ReportCoverage): string[] {
   ];
   return parts.filter(([n]) => n > 0).map(([n, text]) => `${n} ${text}`);
 }
+
+// ---------------------------------------------------------------- signals (G1.5 PR 3)
+// docs/design/replay-findings-bulk-plan.md, section 6: outcome, completeness and confidence are
+// separate, and the last two come only from typed evidence (`limitations`), never from text.
+
+/** Whether a compared file is complete. `codes` null: the report does not say why (before v7, or an invalid list). */
+export type Completeness = { state: "complete" } | { state: "incomplete"; codes: LimitationCode[] | null };
+
+export interface FileSignals {
+  /** null: the file was not compared (its outcome says why). */
+  completeness: Completeness | null;
+  /** Compared generically: partial only because the class is not yet on the verified list. */
+  generic: boolean;
+}
+
+/** Every limitation code, and the bounds the server validates with (report-store records.ts). */
+export const LIMITATION_CODES = Object.keys({
+  unverified_class: 0, undecoded_properties: 0, failed_objects: 0, changes_truncated: 0, field_not_compared: 0, opaque_data_changed: 0,
+  unclaimed_bytes: 0, class_changed: 0, duplicate_identity: 0, placeholder_unrecognized: 0, tile_data_not_decoded: 0, compared_as_whole: 0,
+  identity_unresolved: 0,
+} satisfies Record<LimitationCode, 0>) as readonly LimitationCode[];
+export const LIMITATION_LIMITS = { entries: 16, count: 1_000_000 } as const;
+const CODES: ReadonlySet<string> = new Set(LIMITATION_CODES);
+
+/**
+ * A file's limitations under the server's rules, all or nothing (F177), or null when they break any:
+ * - a result that is not partial has none (`[]`);
+ * - a partial one has 1 to 16 entries, each `{ code, count }` and nothing else, with a known code
+ *   that appears once and a whole count from 1 to 1,000,000.
+ */
+export function validLimitations(value: unknown, status: unknown): Limitation[] | null {
+  if (status !== "partial") return Array.isArray(value) && value.length === 0 ? [] : null;
+  if (!Array.isArray(value) || value.length === 0 || value.length > LIMITATION_LIMITS.entries) return null;
+  const seen = new Set<string>();
+  const out: Limitation[] = [];
+  for (const l of value) {
+    if (typeof l !== "object" || l === null || Array.isArray(l)) return null;
+    const o = l as Record<string, unknown>;
+    if (Object.keys(o).some(k => k !== "code" && k !== "count")) return null;
+    if (typeof o.code !== "string" || !CODES.has(o.code) || seen.has(o.code)) return null;
+    if (typeof o.count !== "number" || !Number.isSafeInteger(o.count) || o.count < 1 || o.count > LIMITATION_LIMITS.count) return null;
+    seen.add(o.code);
+    out.push({ code: o.code as LimitationCode, count: o.count });
+  }
+  return out;
+}
+
+export const LIMITATION_WORDING: Record<LimitationCode, string> = {
+  unverified_class: "the class is not yet verified",
+  undecoded_properties: "some properties could not be decoded",
+  failed_objects: "some objects could not be read",
+  changes_truncated: "there were more changes than the report keeps",
+  field_not_compared: "some fields were not compared",
+  opaque_data_changed: "data LoreHub cannot read changed",
+  unclaimed_bytes: "some bytes are not accounted for",
+  class_changed: "the asset's class changed",
+  duplicate_identity: "some objects share an identity, so they were not matched",
+  placeholder_unrecognized: "some placeholders were not recognised",
+  tile_data_not_decoded: "tile data could not be decoded",
+  compared_as_whole: "some values were compared as a whole",
+  identity_unresolved: "some identities could not be resolved",
+};
+
+/**
+ * The completeness and confidence of one report entry (rules 1 and 2 of section 6). Verification
+ * only: status partial, a non-empty list, and every code `unverified_class`. Any other partial,
+ * including one without a list (older reports), is incomplete. Changes the handler found but did
+ * not store make a file incomplete whatever its status says.
+ */
+export function fileSignals(file: ReportFile): FileSignals {
+  const s = file.semantic;
+  if (!s || file.processing !== "diffed") return { completeness: null, generic: false };
+  // Checked again here, whole (F177): a list that breaks any rule is no evidence, so it can't make
+  // a partial file generic; the file reads as incomplete with no known reasons.
+  const valid = validLimitations(s.limitations, s.status);
+  const list = valid !== null && valid.length > 0 ? valid : null;
+  if (s.status !== "partial" && s.eventsNotStored === 0) return { completeness: { state: "complete" }, generic: false };
+  if (s.status === "partial" && s.eventsNotStored === 0 && list && list.every(l => l.code === "unverified_class")) {
+    return { completeness: { state: "complete" }, generic: true };
+  }
+  return { completeness: { state: "incomplete", codes: list ? list.map(l => l.code) : null }, generic: false };
+}
+
+/** Why a file is incomplete, in words; a list the report doesn't have reads as unknown. */
+export function incompleteText(c: Extract<Completeness, { state: "incomplete" }>): string {
+  if (c.codes === null) return "Incomplete: the report does not say which parts were left out";
+  const reasons = c.codes.filter(code => code !== "unverified_class").map(code => LIMITATION_WORDING[code]);
+  return `Incomplete: ${new Intl.ListFormat("en").format(reasons.length > 0 ? reasons : [LIMITATION_WORDING.unverified_class])}`;
+}
+
+/** The commit-level signals over the entries used for this revision's changed paths (rule 3). */
+export interface CommitSignals {
+  /** Compared, but incomplete. */
+  incomplete: number;
+  /** Complete except that the class is not yet verified. */
+  generic: number;
+  /** A handler failed, or the stored result is malformed. */
+  failed: number;
+  /** Not compared because of the report's limits, or content that could not be read. */
+  notCompared: number;
+  /** A handler exists, but not for this asset type. */
+  unsupported: number;
+  /** No semantic comparison exists for this file type (code, text, images): their text diffs stand. */
+  noHandler: number;
+}
+
+export function commitSignals(r: Extract<Reconciled, { state: "available" }>, changes: ChangedPath[]): CommitSignals {
+  const out: CommitSignals = { incomplete: 0, generic: 0, failed: 0, notCompared: 0, unsupported: 0, noHandler: 0 };
+  for (const c of changes) {
+    const e = r.entry(c);
+    if (e.state !== "matched") continue;
+    const f = e.file;
+    const sig = fileSignals(f);
+    if (sig.completeness?.state === "incomplete") out.incomplete++;
+    if (sig.generic) out.generic++;
+    switch (f.code) {
+      case "handler_threw": case "handler_error": case "malformed_output": out.failed++; break;
+      case "file_limit": case "size_limit": case "size_unknown": case "download_limit": case "read_failed": case "no_content": out.notCompared++; break;
+      case "handler_unsupported": out.unsupported++; break;
+      case "no_handler": out.noHandler++; break;
+      default: break;
+    }
+  }
+  return out;
+}
+
+/** Whether anything compared or meant to be compared is missing: the commit then reads "Incomplete". */
+export const commitIncomplete = (s: CommitSignals): boolean => s.incomplete + s.failed + s.notCompared + s.unsupported > 0;
 
 /** Some changed file was not, or not completely, compared: a short list of changes proves nothing. */
 export const coverageIncomplete = (r: RevisionReport): boolean =>
@@ -265,6 +399,11 @@ const SHORT_ID = 8;
  * a name that more than one graph has, or that is empty, is labelled with a short id.
  */
 export function groupEvents(semantic: SemanticDiff, shown: number): EventGroup[] {
+  return groupEventList(semantic, semantic.events.slice(0, shown));
+}
+
+/** groupEvents over a chosen list of the file's events, in their order (the change view's Blueprint rows). */
+export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[]): EventGroup[] {
   const blackboard = isBlackboard(semantic);
   const fixed = new Map<FixedGroup, SemanticEvent[]>();
   const graphs = new Map<string, SemanticEvent[]>();
@@ -276,7 +415,7 @@ export function groupEvents(semantic: SemanticDiff, shown: number): EventGroup[]
   // Names come from every event that was sent, so a label doesn't change with "Show all".
   const names = new Map<string, string>();
   for (const e of semantic.events) if (e.graph && !names.has(e.graph.id)) names.set(e.graph.id, e.graph.name);
-  for (const e of semantic.events.slice(0, shown)) {
+  for (const e of list) {
     if (e.graph) push(graphs, e.graph.id, e);
     else push(fixed, fixedGroup(e.kind, blackboard), e);
   }

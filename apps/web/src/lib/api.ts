@@ -16,10 +16,10 @@ import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
-  SemanticEvent, ServerSummary, TreeEntry, TreeListing,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
-import { entryKey } from "./report.ts";
+import { entryKey, validLimitations } from "./report.ts";
 
 /** API error codes, plus the client's own: the API unreachable, a malformed response. */
 export type FailureCode = ErrorCode | "network" | "invalid_response";
@@ -192,8 +192,34 @@ function revisionSummary(v: unknown): RevisionSummary {
   return {
     revision: hash(o.revision, "revision"), number: num(o.number, "revision number"),
     parents: arr(o.parents, "parents").map(p => hash(p, "parent")),
-    message: nullableStr(o.message, "message"), timestamp: nullableNum(o.timestamp, "timestamp"), author: null,
+    message: nullableStr(o.message, "message"), timestamp: nullableNum(o.timestamp, "timestamp"),
+    // Recorded names and Git times (G1.5, design section 9). Optional for older servers; a value
+    // of the wrong shape reads as absent ("Author unknown", Lore's timestamp), never as an error.
+    author: typeof o.author === "string" ? o.author : null,
+    committer: typeof o.committer === "string" ? o.committer : null,
+    gitDates: lenient(() => gitDates(o.gitDates)),
   };
+}
+
+/** A parse that yields null instead of failing: for optional sections that only add detail. */
+function lenient<T>(parse: () => T): T | null {
+  try {
+    return parse();
+  } catch (e) {
+    if (e instanceof Shape) return null;
+    throw e;
+  }
+}
+
+function gitDate(v: unknown, what: string): GitDate {
+  const o = obj(v, what);
+  return { seconds: num(o.seconds, what), offset: str(o.offset, what) };
+}
+
+function gitDates(v: unknown): RevisionSummary["gitDates"] {
+  if (v === undefined || v === null) return null;
+  const o = obj(v, "git dates");
+  return { authored: gitDate(o.authored, "authored"), committed: gitDate(o.committed, "committed") };
 }
 
 const CHANGE_KINDS = ["added", "removed", "modified", "moved", "copied"] as const;
@@ -265,6 +291,11 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
       : g.state === "stored" ? { state: "stored", semantic: counted(g.semantic, "graph views"), layout: counted(g.layout, "graph views"), omitted: counted(g.omitted, "graph views") }
       : fail("graph views state is not stored or invalid");
   }
+  // Limitations and records (processor version 7). Optional; a list that breaks any of the
+  // server's rules reads as none, whole (F177: a partial file then reads as incomplete), and
+  // records of the wrong shape as `invalid`.
+  if (o.limitations !== undefined) s.limitations = o.limitations === null ? null : validLimitations(o.limitations, s.status);
+  if (o.records !== undefined) s.records = lenient(() => records(o.records)) ?? { state: "invalid", shown: 0, items: [] };
   const shownFits = handler === "uasset-diff" || s.events.length > 0
     ? s.eventsShown === s.events.length
     : s.eventsShown <= s.summary.length;
@@ -272,6 +303,43 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
   const graphs = new Set(s.graphIds);
   if (s.events.some(e => e.graph !== null && !graphs.has(e.graph.id))) fail("an event names a graph that is not listed");
   return s;
+}
+
+const VALUE_TYPES = ["bool", "int", "float", "string", "vector", "color", "ref", "list", "map", "bytes", "other"] as const;
+const flag = (v: unknown, what: string): true | undefined => v === undefined ? undefined : v === true ? true : fail(`${what} is not true`);
+
+function recordValue(v: unknown): RecordValue | undefined {
+  if (v === undefined) return undefined;
+  const o = obj(v, "record value");
+  const exact = flag(o.exact, "exact"), cut = flag(o.cut, "cut");
+  if (exact && cut) fail("a record value is both exact and cut");
+  return { type: oneOf(o.type, VALUE_TYPES, "value type"), text: str(o.text, "value text"), ...(exact && { exact }), ...(cut && { cut }) };
+}
+
+function segment(v: unknown): RecordSegment {
+  const o = obj(v, "record segment");
+  const cut = flag(o.cut, "segment cut");
+  return { label: str(o.label, "segment label"), ...(o.id !== undefined && { id: str(o.id, "segment id") }), ...(cut && { cut }) };
+}
+
+function record(v: unknown): ProjectedRecord {
+  const o = obj(v, "record");
+  const r: ProjectedRecord = { op: str(o.op, "record op"), kind: str(o.kind, "record kind"), section: arr(o.section, "record section").map(segment) };
+  if (o.field !== undefined) r.field = strings(o.field, "record field");
+  const before = recordValue(o.before), after = recordValue(o.after);
+  if (before) r.before = before;
+  if (after) r.after = after;
+  for (const k of ["fieldCut", "textCut", "editorOnly", "rowCut"] as const) if (flag(o[k], k)) r[k] = true;
+  return r;
+}
+
+function records(v: unknown): NonNullable<SemanticDiff["records"]> {
+  const o = obj(v, "records");
+  const state = oneOf(o.state, ["legacy", "stored", "invalid", "unavailable"] as const, "records state");
+  const items = arr(o.items, "record items").map(record);
+  const shown = counted(o.shown, "records shown");
+  if (shown !== items.length) fail("records shown does not fit the items");
+  return { state, shown, items };
 }
 
 function reportFile(v: unknown): ReportFile {

@@ -283,6 +283,7 @@ configured `webDir`.
 | `src/lib/refstate.ts` | Branch-following versus pinned ref state, the historical banner text, the Commits tab and history page links (item 3a). |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
 | `src/lib/filetree.ts` | The changed-files tree of the revision page. |
+| `src/lib/changeview.ts`, `src/lib/valueformat.ts`, `src/lib/sidecars.ts`, `src/lib/authors.ts` | G1.5: the change view's sections, folds, wording and values; sidecars and text diff headlines; recorded names and times ([revision-report.md](revision-report.md)). |
 | `src/pages/Graph.tsx` | Stage 3: the graph page (loaded only when a graph is opened): graph list, breadcrumb, coverage, sides, change list. |
 | `src/graph/renderer.ts`, `src/graph/graph.css` | The renderer chunk (loaded only when a side is drawn): mounts the vendored ueblueprint read-only and applies the route's marks. |
 | `src/lib/graph.ts`, `src/lib/t3d.ts` | Pure: the render cap R, layout and focus windows, coverage wording, breadcrumbs; a stored side as clipboard text for the renderer. |
@@ -422,6 +423,10 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
     path.
 - **`filetree.test.ts`:** the revision page's changed-files tree: folders and
   files from paths, single-folder chains as one step, folders first.
+- **`changeview.test.ts`, `signals.test.ts`** (G1.5): the change view's grouping, folding,
+  wording, flat reasons and row accounting; completeness and confidence signals; recorded
+  names, Git and Lore times; sidecars and text diff headlines
+  ([revision-report.md](revision-report.md)).
 - **`text-routes.test.ts`:**
   - text or binary decisions (NUL, invalid UTF-8, UTF-16);
   - line splitting;
@@ -685,8 +690,10 @@ tools allow; no plugin was installed. The tools were `BlueprintTools.get_node_in
 - **No syntax highlighting,** in files or in diffs.
 - **Large files.** Text files up to the API's 5 MiB limit are rendered whole,
   in one text block.
-- **No time zone or author.** Times use the browser's locale and time zone,
-  and Lore provides no author ("Author not recorded by Lore").
+- **Times and authors.** Lore times use the browser's locale and time zone. Git
+  times of imported revisions are shown with their original offset and in local
+  time. Recorded author names are claims, not verified accounts
+  ([revision-report.md](revision-report.md), "The change view").
 - **Dev server CSP.** The Vite dev server sends no CSP (its hot reload uses
   inline scripts); the production build served by the API does.
 - **Graph views:**

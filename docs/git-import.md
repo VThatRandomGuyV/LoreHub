@@ -219,8 +219,9 @@ get enqueued depends on how the repository is followed (docs/discovery.md):
   have not been tested against Lore.
 - Committed bytes only: content that Git filters other than LFS (e.g. `git-crypt`) would produce at
   checkout is imported as stored.
-- LoreHub's revision pages show the original message and date but say "Author not recorded by
-  Lore": the browsing API does not yet read `created-by` or the `git.*` keys.
+- LoreHub's revision pages show the original message, the recorded author and committer names
+  (claims, not verified accounts) and the original Git times with their offsets
+  ([revision-report.md](revision-report.md), "The change view").
 - One push per commit: a history of thousands of commits takes a matching number of round trips.
 - LFS objects are uploaded straight from the LFS store in small batches; histories much larger
   than a game-jam repository have not been measured.
