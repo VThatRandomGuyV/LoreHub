@@ -11,7 +11,7 @@
 //     --api http://127.0.0.1:4300 --server local --repo <name> --revisions <file of hashes>
 import { readFileSync } from "node:fs";
 import type { ReportLookup, RevisionDetail } from "../../packages/api-types/src/index.ts";
-import { accountsForEveryRow, buildFileView, isEngineHandler, wording } from "../../apps/web/src/lib/changeview.ts";
+import { accountsForEveryRow, buildFileView, editorOnlyLines, isEngineHandler, planIndexes, planOf } from "../../apps/web/src/lib/changeview.ts";
 import { commitIncomplete, commitSignals, coverageIncomplete, fileSignals, reconcile } from "../../apps/web/src/lib/report.ts";
 import { sidecarOwners } from "../../apps/web/src/lib/sidecars.ts";
 
@@ -76,7 +76,11 @@ for (const rev of revisions) {
     rows.sent += v.rows.length;
     rows.notSent += s.eventCount - s.eventsShown;
     rows.notStoredByHandler += s.eventsNotStored;
-    if (v.rows.length !== s.eventsShown || s.eventsShown > s.eventCount || !accountsForEveryRow(v)) rows.accountingFailures++;
+    // What is drawn (F175): every row sent exactly once, in the table or the editor-only block.
+    const plan = planOf(v, s);
+    const drawn = [...planIndexes(plan), ...planIndexes(editorOnlyLines(v))].sort((a, b) => a - b);
+    const drawnOnce = drawn.length === v.rows.length && drawn.every((n, i) => n === v.rows[i]!.index);
+    if (v.rows.length !== s.eventsShown || s.eventsShown > s.eventCount || !accountsForEveryRow(v) || !drawnOnce) rows.accountingFailures++;
     for (const fold of v.folds) { rows.folds++; rows.folded += fold.rows.length; }
     type G = typeof v.categories[number]["groups"][number];
     const sectionFolds = (fs: typeof v.folds) => { for (const fold of fs) { rows.sectionFolds++; rows.sectionFolded += fold.rows.length; } };
@@ -89,7 +93,10 @@ for (const rev of revisions) {
     rows.editorOnly += v.editorOnly.length;
     rows.withoutRecord += v.withoutRecord;
     rows.placed += v.folds.reduce((n, fold) => n + fold.rows.length, 0) + v.categories.reduce((n, c) => n + c.total, 0) + v.blueprint.length + v.other.length + v.editorOnly.length;
-    if (v.mode !== "blueprint") for (const row of v.rows) rows[wording(v.handler, row.record) ? "reworded" : "original"]++;
+    // Rows drawn on their own: worded only where drawn in a section (F174), else original text.
+    // Folded rows are counted under folded and sectionFolded, so the four add up to sent.
+    for (const l of plan) if (l.t === "row" || l.t === "event") rows[l.t === "row" && l.words ? "reworded" : "original"]++;
+    rows.original += v.editorOnly.length;
   }
 }
 console.log(JSON.stringify(out, null, 2));

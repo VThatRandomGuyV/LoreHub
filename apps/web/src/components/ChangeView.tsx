@@ -9,117 +9,54 @@
  */
 import { useId, useMemo, useState } from "react";
 import type { ReportFile } from "@lorehub/api-types";
-import { buildFileView, FLAT_WORDING, wording, type EngineHandler, type FileView, type Fold, type Group, type Row } from "../lib/changeview.ts";
-import { eventCountsNotice, graphsNotSent, groupEventList, opMarker, plural } from "../lib/report.ts";
+import {
+  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, withoutRecordNotice,
+  type EngineHandler, type PlanLine, type Worded,
+} from "../lib/changeview.ts";
+import { eventCountsNotice, graphsNotSent, opMarker, plural } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { swatchFill, type ShownValue } from "../lib/valueformat.ts";
-import { EventRow, FileChanges, Notes, ROWS } from "./SemanticDetails.tsx";
+import { Notes, ROWS } from "./SemanticDetails.tsx";
 
-/** Change rows drawn before "Show all". */
-export const INITIAL_CHANGE_ROWS = 25;
+/** Change lines drawn before "Show all". */
+export const INITIAL_CHANGE_ROWS = PREVIEW_LINES;
 
 const linkButton = "rounded text-link hover:underline";
 const gutterOf = (op: string) => ROWS[opMarker(op).marker] ?? { row: "bg-canvas", gutter: "bg-subtle text-muted" };
 
-/** The change view of a file, or the existing Blueprint list when that is all the file has. */
+/**
+ * The change view of a file. Everything, Blueprint and Blackboard groups included, is drawn from
+ * one plan (lib/changeview.ts planOf), so every row keeps its cut marker and editor-only rows stay
+ * collapsed (F175).
+ */
 export function ChangeView({ file, label }: { file: ReportFile; label: string }) {
-  const view = useMemo(() => buildFileView(file), [file]);
-  if (view.mode === "blueprint") {
-    return (
-      <>
-        {view.reason && <FlatNote text={FLAT_WORDING[view.reason]} />}
-        <FileChanges file={file} label={label} />
-      </>
-    );
-  }
-  return <Sectioned file={file} view={view} label={label} />;
-}
-
-function FlatNote({ text }: { text: string }) {
-  return <p className="border-b border-line bg-subtle px-4 py-1.5 text-xs text-muted">{text}</p>;
-}
-
-/** A display line of the table: built in order, then cut after the first rows. */
-type Line =
-  | { t: "heading"; key: string; text: string; count: number; depth: number; strong: boolean; title?: string }
-  /** `label`: a section holding only this row, drawn inline instead of as a heading. */
-  | { t: "row"; key: string; row: Row; depth: number; label?: string }
-  | { t: "fold"; key: string; fold: Fold; depth: number }
-  | { t: "event"; key: string; row: Row };
-
-function linesOf(view: FileView, file: ReportFile): Line[] {
-  const out: Line[] = [];
-  if (view.folds.length > 0) {
-    out.push({ t: "heading", key: "folds", text: "Repeated changes", count: view.folds.reduce((n, f) => n + f.rows.length, 0), depth: 0, strong: true });
-    for (const f of view.folds) out.push({ t: "fold", key: `fold:${f.key}`, fold: f, depth: 0 });
-  }
-  const walk = (g: Group) => {
-    if (g.rows.length === 1 && g.folds.length === 0 && g.children.length === 0) {
-      out.push({ t: "row", key: `r:${g.rows[0]!.index}`, row: g.rows[0]!, depth: g.depth, label: g.label });
-      return;
-    }
-    out.push({ t: "heading", key: `g:${g.key}`, text: g.label, count: g.total, depth: g.depth, strong: false, ...(g.labelCut && { title: "Name shortened" }) });
-    for (const r of g.rows) out.push({ t: "row", key: `r:${r.index}`, row: r, depth: g.depth + 1 });
-    for (const f of g.folds) out.push({ t: "fold", key: `fold:${f.key}`, fold: f, depth: g.depth + 1 });
-    g.children.forEach(walk);
-  };
-  for (const c of view.categories) {
-    if (c.title !== null && (view.categories.length > 1 || view.handler !== "unity-diff")) out.push({ t: "heading", key: `c:${c.key}`, text: c.title, count: c.total, depth: 0, strong: true });
-    for (const f of c.folds) out.push({ t: "fold", key: `fold:${f.key}`, fold: f, depth: 0 });
-    c.groups.forEach(walk);
-  }
-  if (view.blueprint.length > 0) {
-    const byEvent = new Map(view.blueprint.map(r => [r.event!, r]));
-    for (const g of groupEventList(file.semantic!, view.blueprint.map(r => r.event!))) {
-      out.push({ t: "heading", key: `bp:${g.key}`, text: g.title, count: g.events.length, depth: 0, strong: true, ...(g.graphId !== null && { title: `Graph id ${g.graphId}` }) });
-      for (const e of g.events) out.push({ t: "event", key: `e:${byEvent.get(e)!.index}`, row: byEvent.get(e)! });
-    }
-  }
-  if (view.other.length > 0) {
-    // In a flat file every row is here, and the note above the table says why; no heading needed then.
-    if (view.mode === "sectioned" || view.blueprint.length > 0) out.push({ t: "heading", key: "other", text: "Other changes", count: view.other.length, depth: 0, strong: true });
-    for (const r of view.other) out.push({ t: "row", key: `r:${r.index}`, row: r, depth: 0 });
-  }
-  return out;
-}
-
-const isChange = (l: Line) => l.t !== "heading";
-
-function Sectioned({ file, view, label }: { file: ReportFile; view: FileView; label: string }) {
   const s = file.semantic!;
-  const handler = view.handler;
+  const view = useMemo(() => buildFileView(file), [file]);
+  const lines = useMemo(() => planOf(view, s), [view, s]);
   const [all, setAll] = useState(false);
   const panel = useId();
-  const lines = useMemo(() => linesOf(view, file), [view, file]);
-  const changes = lines.filter(isChange).length;
-  // Cut after the first rows; a heading is drawn only with a row after it.
-  let shown = lines;
-  if (!all && changes > INITIAL_CHANGE_ROWS) {
-    let n = 0;
-    const end = lines.findIndex(l => isChange(l) && ++n > INITIAL_CHANGE_ROWS);
-    shown = lines.slice(0, end);
-    while (shown.length > 0 && shown[shown.length - 1]!.t === "heading") shown = shown.slice(0, -1);
-  }
+  const preview = previewOf(lines);
+  const shown = all ? lines : preview.lines;
   const notice = eventCountsNotice(s);
-  const graphsLeftOut = handler === "uasset-diff" ? graphsNotSent(s) : 0;
+  const graphsLeftOut = view.handler === "uasset-diff" ? graphsNotSent(s) : 0;
+  const withoutRecord = view.mode === "flat" ? null : withoutRecordNotice(view);
   return (
     <div id={panel} className="text-[13px]">
       {view.reason && <FlatNote text={FLAT_WORDING[view.reason]} />}
-      {view.mode === "sectioned" && view.withoutRecord > 0 && (
-        <FlatNote text={`${plural(view.withoutRecord, "change was", "changes were")} sent without its record and ${view.withoutRecord === 1 ? "is" : "are"} listed under Other changes as recorded.`} />
-      )}
+      {withoutRecord && <FlatNote text={withoutRecord} />}
       {shown.length > 0 && (
         <table className="w-full border-collapse">
           <thead className="sr-only"><tr><th>Change</th><th>What</th><th>Before</th><th>After</th></tr></thead>
-          <tbody>{shown.map(l => <LineRow key={l.key} line={l} handler={handler} />)}</tbody>
+          <tbody>{shown.map(l => <LineRow key={l.key} line={l} />)}</tbody>
         </table>
       )}
-      {changes > INITIAL_CHANGE_ROWS && (
+      {preview.hidden > 0 && (
         <button
           type="button" aria-expanded={all} aria-controls={panel} onClick={() => setAll(!all)}
           className="block w-full border-t border-line bg-subtle py-1.5 text-center text-xs font-medium text-link hover:bg-hunk"
         >
-          {all ? "Show fewer changes" : `Show all ${plural(changes, "change")}`}<span className="sr-only"> of {label}</span>
+          {all ? "Show fewer changes" : `Show all ${plural(preview.total, "change")} (${preview.hidden.toLocaleString("en-US")} not shown yet)`}
+          <span className="sr-only"> of {label}</span>
         </button>
       )}
       {notice !== null && (
@@ -128,13 +65,19 @@ function Sectioned({ file, view, label }: { file: ReportFile; view: FileView; la
           {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
         </p>
       )}
-      {view.editorOnly.length > 0 && <EditorOnly rows={view.editorOnly} handler={handler} />}
+      {view.editorOnly.length > 0 && <EditorOnly lines={editorOnlyLines(view)} />}
       <Notes file={file} extra={view.extraLines} />
     </div>
   );
 }
 
-function LineRow({ line, handler }: { line: Line; handler: EngineHandler }) {
+function FlatNote({ text }: { text: string }) {
+  return <p className="border-b border-line bg-subtle px-4 py-1.5 text-xs text-muted">{text}</p>;
+}
+
+const Shortened = ({ cut }: { cut: boolean }) => (cut ? <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span> : null);
+
+function LineRow({ line }: { line: PlanLine }) {
   switch (line.t) {
     case "heading":
       return (
@@ -145,10 +88,21 @@ function LineRow({ line, handler }: { line: Line; handler: EngineHandler }) {
           </td>
         </tr>
       );
-    case "row": return <ChangeRow row={line.row} handler={handler} depth={line.depth} label={line.label} />;
-    case "event": return <tr><td colSpan={4} className="p-0"><ul><EventRow event={line.row.event!} /></ul></td></tr>;
-    case "fold": return <FoldRow fold={line.fold} handler={handler} depth={line.depth} />;
+    case "row": return <ChangeRow line={line} />;
+    case "event": return <EventLine line={line} />;
+    case "fold": return <FoldRow line={line} />;
   }
+}
+
+/** A Blueprint or Blackboard event, as the existing list draws it, with its cut marker. */
+function EventLine({ line }: { line: Extract<PlanLine, { t: "event" }> }) {
+  const op = line.row.event!.op;
+  return (
+    <tr className={gutterOf(op).row}>
+      <Marker op={op} />
+      <td colSpan={3} className="py-1 pr-3 pl-3 font-mono break-words">{visibleName(line.row.text)}<Shortened cut={line.cut} /></td>
+    </tr>
+  );
 }
 
 /** Indentation per section depth (fixed classes: Tailwind sees them whole). */
@@ -187,12 +141,10 @@ function Original({ text, cut }: { text: string; cut: boolean }) {
   );
 }
 
-function ChangeRow({ row, handler, depth, label }: { row: Row; handler: EngineHandler; depth: number; label?: string }) {
+function ChangeRow({ line }: { line: Extract<PlanLine, { t: "row" }> }) {
   const [original, setOriginal] = useState(false);
-  const r = row.record;
-  const words = wording(handler, r);
-  const op = r?.op ?? row.event?.op ?? "";
-  const cut = r?.rowCut === true || r?.textCut === true;
+  const { row, words, cut, depth, label } = line;
+  const op = row.record?.op ?? row.event?.op ?? "";
   const indent = INDENT[Math.min(depth, INDENT.length - 1)];
   const where = label !== undefined && <span className="mr-2 font-mono text-muted">{visibleName(label)} ›</span>;
   if (!words) {
@@ -201,8 +153,7 @@ function ChangeRow({ row, handler, depth, label }: { row: Row; handler: EngineHa
         <Marker op={op} />
         <td colSpan={3} className={`py-1 pr-3 font-mono break-words ${indent}`}>
           {/* The original text names its object already. */}
-          {visibleMessage(row.text)}
-          {cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
+          {visibleMessage(row.text)}<Shortened cut={cut} />
         </td>
       </tr>
     );
@@ -217,19 +168,20 @@ function ChangeRow({ row, handler, depth, label }: { row: Row; handler: EngineHa
         </button>
         {original && <Original text={row.text} cut={cut} />}
       </td>
-      <Value value={words.before} side="before" />
-      <Value value={words.after} side="after" />
+      <Values words={words} />
     </tr>
   );
 }
 
+const Values = ({ words }: { words: Worded }) => <><Value value={words.before} side="before" /><Value value={words.after} side="after" /></>;
+
 const kindWord = (kind: string) => kind.replace(/_/g, " ");
 
 /** One row standing for alike rows on several objects; it opens to every original row. */
-function FoldRow({ fold, handler, depth }: { fold: Fold; handler: EngineHandler; depth: number }) {
+function FoldRow({ line }: { line: Extract<PlanLine, { t: "fold" }> }) {
   const [open, setOpen] = useState(false);
+  const { fold, words, depth, members } = line;
   const sample = fold.rows[0]!.record!;
-  const words = wording(handler, sample);
   const title = words?.title ?? `${kindWord(sample.kind)} ${opMarker(sample.op).word}`;
   return (
     <>
@@ -241,13 +193,13 @@ function FoldRow({ fold, handler, depth }: { fold: Fold; handler: EngineHandler;
             {open ? "Hide" : "on"} {plural(fold.rows.length, "object")}
           </button>
         </td>
-        {words ? <><Value value={words.before} side="before" /><Value value={words.after} side="after" /></> : <td colSpan={2} />}
+        {words ? <Values words={words} /> : <td colSpan={2} />}
       </tr>
-      {open && fold.rows.map((r, i) => (
-        <tr key={r.index} className="bg-canvas">
+      {open && members.map(m => (
+        <tr key={m.row.index} className="bg-canvas">
           <td />
           <td colSpan={3} className={`py-0.5 pr-3 font-mono text-xs break-words ${INDENT[Math.min(depth + 1, INDENT.length - 1)]}`}>
-            <span className="text-muted">{fold.where[i]!.map(visibleName).join(" › ")}: </span>{visibleMessage(r.text)}
+            <span className="text-muted">{m.where.map(visibleName).join(" › ")}: </span>{visibleMessage(m.row.text)}<Shortened cut={m.cut} />
           </td>
         </tr>
       ))}
@@ -255,15 +207,14 @@ function FoldRow({ fold, handler, depth }: { fold: Fold; handler: EngineHandler;
   );
 }
 
-/** Editor-only changes: collapsed, counted, never hidden. */
-function EditorOnly({ rows, handler }: { rows: Row[]; handler: EngineHandler }) {
+/** Editor-only changes (flagged by the handler only): collapsed, counted, never hidden. */
+function EditorOnly({ lines }: { lines: PlanLine[] }) {
   return (
     <details className="border-t border-line px-4 py-1.5 text-xs text-muted">
-      <summary className="cursor-pointer select-none">{plural(rows.length, "editor-only change")} (editor state, not game data)</summary>
+      <summary className="cursor-pointer select-none">{plural(lines.length, "editor-only change")} (marked by the reader as editor state, not game data)</summary>
       <table className="mt-1 w-full border-collapse text-[13px]">
-        <tbody>{rows.map(r => <ChangeRow key={r.index} row={r} handler={handler} depth={0} />)}</tbody>
+        <tbody>{lines.map(l => <LineRow key={l.key} line={l} />)}</tbody>
       </table>
     </details>
   );
 }
-

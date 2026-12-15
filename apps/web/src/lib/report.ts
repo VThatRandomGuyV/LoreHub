@@ -8,7 +8,7 @@
  * agrees with; nothing is taken from it otherwise.
  */
 import type {
-  ChangedPath, ChangeKind, InvalidReason, LimitationCode, ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionDetail, RevisionReport,
+  ChangedPath, ChangeKind, InvalidReason, Limitation, LimitationCode, ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionDetail, RevisionReport,
   SemanticDiff, SemanticEvent,
 } from "@lorehub/api-types";
 import { formatSize } from "./format.ts";
@@ -206,6 +206,38 @@ export interface FileSignals {
   generic: boolean;
 }
 
+/** Every limitation code, and the bounds the server validates with (report-store records.ts). */
+export const LIMITATION_CODES = Object.keys({
+  unverified_class: 0, undecoded_properties: 0, failed_objects: 0, changes_truncated: 0, field_not_compared: 0, opaque_data_changed: 0,
+  unclaimed_bytes: 0, class_changed: 0, duplicate_identity: 0, placeholder_unrecognized: 0, tile_data_not_decoded: 0, compared_as_whole: 0,
+  identity_unresolved: 0,
+} satisfies Record<LimitationCode, 0>) as readonly LimitationCode[];
+export const LIMITATION_LIMITS = { entries: 16, count: 1_000_000 } as const;
+const CODES: ReadonlySet<string> = new Set(LIMITATION_CODES);
+
+/**
+ * A file's limitations under the server's rules, all or nothing (F177), or null when they break any:
+ * - a result that is not partial has none (`[]`);
+ * - a partial one has 1 to 16 entries, each `{ code, count }` and nothing else, with a known code
+ *   that appears once and a whole count from 1 to 1,000,000.
+ */
+export function validLimitations(value: unknown, status: unknown): Limitation[] | null {
+  if (status !== "partial") return Array.isArray(value) && value.length === 0 ? [] : null;
+  if (!Array.isArray(value) || value.length === 0 || value.length > LIMITATION_LIMITS.entries) return null;
+  const seen = new Set<string>();
+  const out: Limitation[] = [];
+  for (const l of value) {
+    if (typeof l !== "object" || l === null || Array.isArray(l)) return null;
+    const o = l as Record<string, unknown>;
+    if (Object.keys(o).some(k => k !== "code" && k !== "count")) return null;
+    if (typeof o.code !== "string" || !CODES.has(o.code) || seen.has(o.code)) return null;
+    if (typeof o.count !== "number" || !Number.isSafeInteger(o.count) || o.count < 1 || o.count > LIMITATION_LIMITS.count) return null;
+    seen.add(o.code);
+    out.push({ code: o.code as LimitationCode, count: o.count });
+  }
+  return out;
+}
+
 export const LIMITATION_WORDING: Record<LimitationCode, string> = {
   unverified_class: "the class is not yet verified",
   undecoded_properties: "some properties could not be decoded",
@@ -231,7 +263,10 @@ export const LIMITATION_WORDING: Record<LimitationCode, string> = {
 export function fileSignals(file: ReportFile): FileSignals {
   const s = file.semantic;
   if (!s || file.processing !== "diffed") return { completeness: null, generic: false };
-  const list = Array.isArray(s.limitations) && s.limitations.length > 0 ? s.limitations : null;
+  // Checked again here, whole (F177): a list that breaks any rule is no evidence, so it can't make
+  // a partial file generic; the file reads as incomplete with no known reasons.
+  const valid = validLimitations(s.limitations, s.status);
+  const list = valid !== null && valid.length > 0 ? valid : null;
   if (s.status !== "partial" && s.eventsNotStored === 0) return { completeness: { state: "complete" }, generic: false };
   if (s.status === "partial" && s.eventsNotStored === 0 && list && list.every(l => l.code === "unverified_class")) {
     return { completeness: { state: "complete" }, generic: true };

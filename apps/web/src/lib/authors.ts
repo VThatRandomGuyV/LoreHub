@@ -44,8 +44,8 @@ export function peopleOf(r: Pick<RevisionSummary, "author" | "committer">): Peop
 const OFFSET = /^([+-])(\d{2})(\d{2})$/;
 /** Git offsets are at most 14 hours from UTC in practice; anything else is not trusted. */
 const MAX_OFFSET_MINUTES = 14 * 60;
-/** JavaScript's Date range, in seconds. */
-const MAX_SECONDS = 8.64e12;
+/** JavaScript's Date range, in milliseconds either side of the epoch. */
+const MAX_MS = 8.64e15;
 
 /** The offset of a Git time in minutes east of UTC, or null when it is not a valid `±hhmm`. */
 export function offsetMinutes(offset: string): number | null {
@@ -56,28 +56,45 @@ export function offsetMinutes(offset: string): number | null {
   return m[1] === "-" ? -minutes : minutes;
 }
 
-const validGitDate = (d: GitDate | undefined | null): d is GitDate =>
-  !!d && Number.isSafeInteger(d.seconds) && Math.abs(d.seconds) <= MAX_SECONDS && offsetMinutes(d.offset) !== null;
+/**
+ * A Git time that can be shown: whole seconds and a valid offset, with both the instant and the
+ * instant shifted by its offset inside the Date range (F176: a time at the edge of the range,
+ * shifted past it, would make the date formatter throw).
+ */
+export function validGitDate(d: GitDate | undefined | null): d is GitDate {
+  if (!d || !Number.isSafeInteger(d.seconds)) return false;
+  const offset = offsetMinutes(d.offset);
+  if (offset === null) return false;
+  const ms = d.seconds * 1000, shifted = ms + offset * 60_000;
+  return Math.abs(ms) <= MAX_MS && Math.abs(shifted) <= MAX_MS;
+}
 
 const ORIGINAL = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-/** A Git time in its own offset, `13 Dec 2026, 14:05 +0100`, and in local time. */
-export function gitTime(d: GitDate): { original: string; local: string; ms: number } {
+export interface GitTime { original: string; local: string; ms: number }
+
+/** A Git time in its own offset, `13 Dec 2026, 14:05 +0100`, and in local time; null when it can't be shown. */
+export function gitTime(d: GitDate): GitTime | null {
+  if (!validGitDate(d)) return null;
   const ms = d.seconds * 1000;
-  const shifted = new Date(ms + offsetMinutes(d.offset)! * 60_000);
-  return { original: `${ORIGINAL.format(shifted)} ${d.offset}`, local: new Date(ms).toLocaleString(), ms };
+  try {
+    return { original: `${ORIGINAL.format(new Date(ms + offsetMinutes(d.offset)! * 60_000))} ${d.offset}`, local: new Date(ms).toLocaleString(), ms };
+  } catch {
+    return null; // A formatter that still refuses the date: the Lore timestamp stands.
+  }
 }
 
 export type Times =
-  | { kind: "git"; authored: ReturnType<typeof gitTime>; committed: ReturnType<typeof gitTime> | null }
+  | { kind: "git"; authored: GitTime; committed: GitTime | null }
   | { kind: "lore"; dated: number | null };
 
-/** Git times when both are valid (committed only when it differs), else Lore's timestamp. */
+/** Git times when both can be shown (committed only when it differs), else Lore's timestamp. */
 export function timesOf(r: Pick<RevisionSummary, "timestamp" | "gitDates">): Times {
   const g = r.gitDates;
-  if (g && validGitDate(g.authored) && validGitDate(g.committed)) {
+  const authored = g ? gitTime(g.authored) : null, committed = g ? gitTime(g.committed) : null;
+  if (g && authored && committed) {
     const same = g.authored.seconds === g.committed.seconds && g.authored.offset === g.committed.offset;
-    return { kind: "git", authored: gitTime(g.authored), committed: same ? null : gitTime(g.committed) };
+    return { kind: "git", authored, committed: same ? null : committed };
   }
   return { kind: "lore", dated: r.timestamp };
 }

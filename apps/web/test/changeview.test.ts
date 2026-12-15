@@ -3,8 +3,11 @@
 // Pure functions over made-up reports in the API's shape: no DOM, no server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ProjectedRecord, RecordSegment, RecordValue, ReportFile, SemanticDiff } from "@lorehub/api-types";
-import { accountsForEveryRow, buildFileView, chainOf, ENTITY_FOLD_MIN, FOLD_MIN, placedIndexes, wording, type FileView, type Group } from "../src/lib/changeview.ts";
+import type { ProjectedRecord, RecordSegment, RecordValue, ReportFile, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
+import {
+  accountsForEveryRow, buildFileView, chainOf, editorOnlyLines, ENTITY_FOLD_MIN, FOLD_MIN, placedIndexes, planIndexes, planOf, previewOf, withoutRecordNotice, wording,
+  type FileView, type Group, type PlanLine,
+} from "../src/lib/changeview.ts";
 import { colourOf, showValue } from "../src/lib/valueformat.ts";
 import { diffed, event } from "./report-data.ts";
 
@@ -30,6 +33,9 @@ const labels = (groups: Group[]): unknown => groups.map(g => [g.label, g.rows.ma
 const view = (f: ReportFile): FileView => {
   const v = buildFileView(f);
   assert.ok(accountsForEveryRow(v), "every row sent is placed exactly once");
+  // What is drawn: every row exactly once, in the table or the editor-only block (F175).
+  const drawn = [...planIndexes(planOf(v, f.semantic!)), ...planIndexes(editorOnlyLines(v))].sort((a, b) => a - b);
+  assert.deepEqual(drawn, v.rows.map(r => r.index), "every row sent is drawn exactly once");
   return v;
 };
 
@@ -209,8 +215,9 @@ test("values: vectors, colours with a swatch, numbers and references; cut values
   assert.equal(colourOf("Color(a, b, c)"), null);
   assert.equal(showValue(exact("int", "1234567")).text, "1,234,567");
   assert.equal(showValue(exact("float", "0.30000001")).text, "0.30000001", "floats as written");
-  assert.equal(showValue(exact("ref", "none")).text, "None");
-  assert.equal(showValue(exact("ref", "/Game/Blue/BP_Door.BP_Door_C")).text, "BP_Door_C");
+  // References as sent (F174): a shortened name could make two different objects read the same.
+  assert.equal(showValue(exact("ref", "none")).text, "none");
+  assert.equal(showValue(exact("ref", "/Game/Blue/BP_Door.BP_Door_C")).text, "/Game/Blue/BP_Door.BP_Door_C");
   const cut = showValue({ type: "color", text: "{r: 1, g: 0.5…", cut: true });
   assert.deepEqual([cut.text, cut.rgba, cut.cut], ["{r: 1, g: 0.5…", null, true]);
   assert.equal(showValue(exact("string", "{x: 1, y: 2}")).text, "{x: 1, y: 2}", "only typed vectors are rewritten");
@@ -238,8 +245,9 @@ test("accounting: rows sent without their record follow under Other changes; sum
   const r0 = rec("changed", "property", [go("1", "P")], prop("m_X", "1", "2"));
   const f = engineFile("unity-diff", [["a", r0], ["b", null], ["c", null]], { status: "partial", eventCount: 5, summary: ["a", "b", "c"], eventsShown: 3 });
   const v = view(f);
-  assert.equal(v.withoutRecord, 2);
+  assert.deepEqual([v.withoutRecord, v.withoutRecordOther], [2, 2]);
   assert.deepEqual(v.other.map(r => r.text), ["b", "c"]);
+  assert.equal(withoutRecordNotice(v), "2 changes were sent without their records and are listed under Other changes as recorded.");
   assert.deepEqual(placedIndexes(v).sort(), [0, 1, 2]);
   // All rows sent, plus the handler's trailing line: the line is not a change row.
   const g = engineFile("unity-diff", [["a", r0]], { status: "partial", summary: ["a", "Partial comparison: something (see warnings)"], eventCount: 1, eventsShown: 1 });
@@ -247,5 +255,145 @@ test("accounting: rows sent without their record follow under Other changes; sum
   assert.deepEqual([w.rows.length, w.extraLines], [1, ["Partial comparison: something (see warnings)"]]);
   // Editor-only rows are collapsed apart, and still placed and counted.
   const e = view(engineFile("godot-diff", [["meta", rec("changed", "node", [seg("node:A", "A")], { ...prop("_edit_lock_", "0", "1"), editorOnly: true })]]));
-  assert.deepEqual([e.editorOnly.length, e.mode, e.reason], [1, "flat", "no_identity"]);
+  assert.deepEqual([e.editorOnly.length, e.mode, e.reason], [1, "flat", null], "nothing is listed flat, so no reason is given");
+});
+
+// ---------------------------------------------------------------- review round 1 (F174, F175)
+
+const rowLines = (lines: PlanLine[]) => lines.filter((l): l is Extract<PlanLine, { t: "row" }> => l.t === "row");
+
+test("F174: a row that can't be placed keeps its original text, however complete its record (ambiguous Unity parent)", () => {
+  const values = { field: ["m_Speed"], before: exact("float", "2"), after: exact("float", "4") };
+  const f = engineFile("unity-diff", [
+    ["Door/Light: m_Speed 2 → 4", rec("changed", "property", [go("10", "Door"), seg("11", "Light")], values)],
+    // F170: the handler left the GameObject id out because the parent is ambiguous.
+    ["Door/Light: m_Speed 2 → 4 (other door)", rec("changed", "property", [seg(undefined, "Door"), seg("31", "Light")], values)],
+  ]);
+  const v = view(f);
+  const rows = rowLines(planOf(v, f.semantic!));
+  assert.deepEqual(rows.map(l => [l.row.index, l.words?.title ?? null]), [[0, "m_Speed"], [1, null]],
+    "only the placed row is worded; the other keeps the text that names its object");
+  assert.deepEqual(v.other.map(r => r.index), [1]);
+  // Editor-only rows are drawn outside their sections too: original text.
+  const e = view(engineFile("unity-diff", [["P: m_X 1 → 2", rec("changed", "property", [go("1", "P")], { ...prop("m_X", "1", "2"), editorOnly: true })]]));
+  assert.deepEqual(editorOnlyLines(e).map(l => l.t === "row" && l.words), [null]);
+});
+
+test("F174: templates take exact values of handler-specific kinds only (non-exact Godot reference)", () => {
+  const node = (extra: Partial<ProjectedRecord>) => rec("changed", "node", [seg("node:Player", "Player")], { field: ["texture"], ...extra });
+  // godot-diff marks a value holding a resource reference as not exact: display text only.
+  assert.equal(wording("godot-diff", node({ before: { type: "ref", text: "ExtResource(\"1_a\")" }, after: { type: "ref", text: "ExtResource(\"2_b\")" } })), null);
+  for (const type of ["string", "list", "map", "ref"] as const) {
+    assert.equal(wording("godot-diff", node({ before: { type, text: "a" }, after: { type, text: "b" } })), null, `non-exact ${type}`);
+  }
+  assert.equal(wording("godot-diff", node({ before: exact("bytes", "{}"), after: exact("bytes", "{ }") })), null, "byte summaries");
+  assert.equal(wording("godot-diff", node({ before: exact("string", "a"), after: exact("string", "b") }))!.title, "texture", "exact values are worded");
+  const refused: Array<[string, Parameters<typeof wording>[0], ProjectedRecord]> = [
+    ["Unity whole object field", "unity-diff", rec("changed", "object", [go("1", "P")], prop("m_X", "1", "2"))],
+    ["Unity set membership", "unity-diff", rec("changed", "set", [go("1", "P")], prop("m_X", "1", "2"))],
+    ["Godot connection", "godot-diff", rec("changed", "connection", [seg("conn:x", "x")], { field: ["binds"], before: exact("list", "[1]"), after: exact("list", "[2]") })],
+    ["Godot external resource", "godot-diff", rec("changed", "ext_resource", [seg("ext:uid:1", "x")], { field: ["path"], before: exact("string", "a"), after: exact("string", "b") })],
+    ["Godot file header", "godot-diff", rec("changed", "file", [seg("file", "file")], { field: ["(kind)"], before: exact("string", "a"), after: exact("string", "b") })],
+    ["Godot node attribute", "godot-diff", rec("changed", "node", [seg("node:A", "A")], { field: ["@type"], before: exact("string", "Node2D"), after: exact("string", "Sprite2D") })],
+    ["Godot group field of another kind", "godot-diff", rec("added", "node", [seg("node:A", "A")], { field: ["@groups"], after: exact("string", "x") })],
+    ["Unreal class default", "uasset-diff", rec("changed", "default", [seg("defaults", "Class defaults")], prop("Speed", "1", "2"))],
+    ["Unreal object class change", "uasset-diff", rec("changed", "object", [seg("object:L", "L")], { field: ["class"], before: exact("ref", "/Script/A"), after: exact("ref", "/Script/B") })],
+    ["values that read the same", "unity-diff", rec("changed", "property", [go("1", "P")], { field: ["m_X"], before: exact("int", "12345"), after: exact("int", "12,345") })],
+  ];
+  for (const [what, handler, r] of refused) assert.equal(wording(handler, r), null, what);
+});
+
+/** A uasset-diff file: [event, record or null] rows, records stored up to the first null. */
+function uassetFile(rows: Array<[SemanticEvent, ProjectedRecord | null]>, s: Partial<SemanticDiff> = {}): ReportFile {
+  const items = rows.map(([, r]) => r);
+  const cut = items.findIndex(r => r === null);
+  const prefix = (cut < 0 ? items : items.slice(0, cut)) as ProjectedRecord[];
+  return diffed("Content/Map.umap", { assetClass: "World", events: rows.map(([e]) => e), records: { state: "stored", shown: prefix.length, items: prefix }, limitations: [], ...s });
+}
+const ev = (n: number, op: string, kind: string, extra: Partial<SemanticEvent> = {}) => event(n, { op, kind, text: `${kind} ${op} ${n}`, ...extra });
+
+test("F175: generic Unreal rows that can't be placed are Other changes; genuine Blueprint rows keep their groups", () => {
+  const deep = [seg("object:L", "L"), seg("object:L.A", "A"), seg(undefined, "B.C.D", true)];
+  const f = uassetFile([
+    [ev(0, "changed", "property"), rec("changed", "property", [seg("object:L", "L"), seg("object:L.A", "A")], prop("bX", "1", "2"))],
+    // Deeper than the section allows: the last segment has no id (uasset-diff objectSection).
+    [ev(1, "changed", "property"), rec("changed", "property", deep, prop("bY", "1", "2"))],
+    [ev(2, "changed", "package"), rec("changed", "package", [seg("package", "Package data")], { field: ["trailer"], before: exact("bytes", "{}"), after: exact("bytes", "{ }") })],
+    [ev(3, "added", "variable"), rec("added", "variable", [seg("variable:V", "V")])],
+    [ev(4, "changed", "property"), rec("changed", "property", [seg("blueprint", "Blueprint")], prop("bZ", "1", "2"))],
+    [ev(5, "added", "node", { graph: { id: "g1", name: "EventGraph" } }), rec("added", "node", [seg("graph:g1", "EventGraph"), seg("node:n1", "Print")])],
+  ]);
+  const v = view(f);
+  assert.deepEqual([v.mode, v.other.map(r => r.index), v.blueprint.map(r => r.index)], ["sectioned", [1, 2], [3, 4, 5]]);
+  const lines = planOf(v, f.semantic!);
+  assert.deepEqual(lines.filter(l => l.t === "heading").map(l => l.t === "heading" && l.text), ["Objects", "L", "Class and defaults", "Variables", "Graph EventGraph", "Other changes"]);
+  assert.ok(rowLines(lines).filter(l => [1, 2].includes(l.row.index)).every(l => l.words === null), "Other changes keep their original text");
+});
+
+test("F175: without usable records a generic Unreal file is flat with its reason; a Blueprint keeps its groups", () => {
+  for (const state of ["legacy", "invalid", "unavailable"] as const) {
+    const generic = uassetFile([[ev(0, "changed", "property"), null], [ev(1, "added", "object"), null], [ev(2, "changed", "package"), null]], { records: { state, shown: 0, items: [] } });
+    const g = view(generic);
+    assert.deepEqual([g.mode, g.reason, g.other.map(r => r.index), g.blueprint.length], ["flat", state, [0, 1, 2], 0], state);
+    assert.ok(planOf(g, generic.semantic!).every(l => l.t !== "heading"), "a flat file has no section headings");
+    // A Blueprint (a kind only its comparison emits): every event in the existing groups, property ones included.
+    const bp = uassetFile([[ev(0, "added", "variable"), null], [ev(1, "changed", "property"), null]], { assetClass: "Blueprint", records: { state, shown: 0, items: [] } });
+    const b = view(bp);
+    assert.deepEqual([b.mode, b.reason, b.blueprint.map(r => r.index), b.other.length], ["blueprint", state, [0, 1], 0], state);
+  }
+  const absent = uassetFile([[ev(0, "added", "object"), null]]);
+  delete absent.semantic!.records;
+  assert.deepEqual([view(absent).mode, view(absent).reason], ["flat", "absent"]);
+});
+
+test("F175: rows sent without their record are drawn where the notice says", () => {
+  const placedRec = rec("changed", "property", [seg("object:L", "L")], prop("bX", "1", "2"));
+  const f = uassetFile([[ev(0, "changed", "property"), placedRec], [ev(1, "added", "variable"), null], [ev(2, "added", "object"), null]]);
+  const v = view(f);
+  assert.deepEqual([v.withoutRecord, v.withoutRecordOther, v.blueprint.map(r => r.index), v.other.map(r => r.index)], [2, 1, [1], [2]]);
+  assert.equal(withoutRecordNotice(v), "2 changes were sent without their records: 1 is listed under Other changes and 1 in its Blueprint group, as recorded.");
+  const bpOnly = view(uassetFile([[ev(0, "changed", "property"), placedRec], [ev(1, "added", "variable"), null]]));
+  assert.equal(withoutRecordNotice(bpOnly), "1 change was sent without its record and is listed in its Blueprint group as recorded.");
+});
+
+test("F175: cut rows never fold, and every drawn line carries its cut flag", () => {
+  const alike = (n: number, extra: Partial<ProjectedRecord> = {}) => rec("changed", "property", [go(String(100 + n), `G${n}`)], { ...prop("m_Enabled", "1", "0"), ...extra });
+  const cut = view(engineFile("unity-diff", [0, 1, 2].map(n => [`row ${n}…`, alike(n, n === 1 ? { rowCut: true } : n === 2 ? { textCut: true } : {})])));
+  assert.equal(cut.folds.length, 0);
+  const f = engineFile("unity-diff", [0, 1, 2].map(n => [`row ${n}…`, alike(n, n > 0 ? { rowCut: true } : {})]));
+  assert.deepEqual(rowLines(planOf(view(f), f.semantic!)).map(l => [l.row.index, l.cut, l.words === null]), [[0, false, false], [1, true, true], [2, true, true]],
+    "a cut row keeps its (marked) original text");
+  // Blueprint events: the flag comes from their record.
+  const bp = uassetFile([[ev(0, "added", "variable"), rec("added", "variable", [seg("variable:V", "V")], { rowCut: true })], [ev(1, "added", "variable"), rec("added", "variable", [seg("variable:W", "W")])]]);
+  assert.deepEqual(planOf(view(bp), bp.semantic!).filter(l => l.t === "event").map(l => l.t === "event" && l.cut), [true, false]);
+  // Fold members: each with its own flag (all false, since cut rows don't fold).
+  const folded = engineFile("unity-diff", [0, 1, 2].map(n => [`row ${n}`, alike(n)]));
+  const fold = planOf(view(folded), folded.semantic!).find(l => l.t === "fold");
+  assert.ok(fold && fold.t === "fold" && fold.members.length === 3 && fold.members.every(m => m.cut === false));
+});
+
+test("F175: editor-only rows are collapsed apart, also in a Blueprint, and only when flagged", () => {
+  const f = uassetFile([
+    [ev(0, "added", "variable"), rec("added", "variable", [seg("variable:V", "V")], { editorOnly: true })],
+    [ev(1, "added", "variable"), rec("added", "variable", [seg("variable:W", "W")])],
+    // A property named like editor state is not editor-only unless the record says so.
+    [ev(2, "changed", "property"), rec("changed", "property", [seg("object:L", "L")], prop("bIsEditorOnlyActor", "0", "1"))],
+  ]);
+  const v = view(f);
+  assert.deepEqual([v.editorOnly.map(r => r.index), v.blueprint.map(r => r.index), placedIndexes(v).length], [[0], [1], 3]);
+  assert.ok(!planIndexes(planOf(v, f.semantic!)).includes(0), "not in the table");
+});
+
+test("F175: Show all counts the changes under the lines, folded ones included", () => {
+  // 40 alike rows on distinct objects (one fold line) and 30 single rows.
+  const rows: Array<[string, ProjectedRecord]> = [];
+  for (let n = 0; n < 40; n++) rows.push([`f${n}`, rec("changed", "property", [go(String(1000 + n), `F${n}`), seg(String(5000 + n), "T")], prop("m_S", "1", "2"))]);
+  for (let n = 0; n < 30; n++) rows.push([`s${n}`, rec("changed", "property", [go(String(2000 + n), `S${n}`)], prop(`m_${n}`, "1", "2"))]);
+  const f = engineFile("unity-diff", rows);
+  const lines = planOf(view(f), f.semantic!);
+  const p = previewOf(lines, 25);
+  assert.equal(p.total, 70, "every change row, not display lines");
+  // Drawn: the fold (40 rows) and 24 single rows; hidden: the other 6.
+  assert.deepEqual([p.lines.filter(l => l.t !== "heading").length, p.hidden], [25, 6]);
+  assert.deepEqual(previewOf(lines, 1000), { lines, total: 70, hidden: 0 });
 });

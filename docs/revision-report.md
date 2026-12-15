@@ -102,7 +102,7 @@ segment of the chain has a valid id for its handler (decimal fileID for Unity;
 |---|---|
 | Unity | GameObject → component → property, in one tree |
 | Godot | "Nodes", "Resources", "Connections" (and "File"), each a tree |
-| Unreal | "Objects" (actor → component → property, by outer chain); Blueprint and Blackboard rows keep their existing groups |
+| Unreal | "Objects" (actor → component → property, by outer chain); Blueprint and Blackboard events keep their existing groups |
 
 A section with one row and nothing under it is drawn inline: the row carries its
 section's label (`Player › Transform`). Sections keep the order in which their
@@ -110,17 +110,38 @@ first row appears. Anything that can't be placed (no record, a chain with a
 missing or invalid id, which includes every Godot removal by the handler's design)
 goes under **Other changes**, in its original order.
 
-**Readable values.** A row whose record is complete gets Before and After columns
-(`src/lib/valueformat.ts`): vectors as `(1, 2, 3)`, colours with a swatch (an SVG
-`fill`, which the `style-src 'self'` policy allows), large integers with
-separators, Unreal object paths by their last name, `None`. Plain-language
-titles come only from typed records: the field (`m_SavedProperties.m_Colors._Color`),
-"Renamed", "Added to group" / "Removed from group" (Godot groups). Every reworded
-row has an "Original" toggle with the stored text. A row keeps its original text,
-spanning the table, when its record is missing or cut, has no field, has a value
-that is cut or display-only (Unity override additions and removals with an object
-reference, F171), or has a kind whose wording is the meaning (Unity `override`,
-`list`, `placeholder`; Godot `editable`; Unreal `link`, `graph`, `node`, `pin`).
+Unreal events keep the existing Blueprint and Blackboard groups (Class and
+defaults, Variables, Components, graphs…) only when they are Blueprint or
+Blackboard events: a kind only that comparison emits, an event in a graph, or a
+property whose record section is a Blueprint owner (`blueprint`, `defaults`,
+`variable:`…). Without a usable record, a property event counts as one only in a
+file that has such events at all. Generic object and package rows that can't be
+placed (a chain too deep for its section, package data, rows of a file without
+usable records) are Other changes, and a generic file without usable records is
+flat with its reason (F175).
+
+**Readable values.** A row drawn in its section, whose record allows a template,
+gets Before and After columns (`src/lib/valueformat.ts`): vectors as `(1, 2, 3)`,
+colours with a swatch (an SVG `fill`, which the `style-src 'self'` policy allows),
+large integers with separators; references and everything else as sent. Titles
+come only from handler- and kind-specific templates (F174):
+
+| Handler | Kinds worded | Title |
+|---|---|---|
+| Unity | `property` | the key path (`m_SavedProperties.m_Colors._Color`) |
+| Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups` | the property, "Renamed", "Added to group" / "Removed from group" |
+| Unreal | `property` | the property path |
+
+Every worded row has an "Original" toggle with the stored text. A row keeps its
+original text, spanning the table, when:
+- it is not drawn in its section (Other changes, editor-only), so only its text
+  names its object;
+- its record is missing, its text, field or a value is cut, or it has no field;
+- a value is not exact (references inside values, resources, display-only text
+  such as F171's Unity override references), or is a byte summary;
+- its kind has no template (overrides, list and set rows, connections, external
+  resources, the Godot file header, Unreal defaults, Blueprint events);
+- or both values would read the same.
 
 **Folding** (§7.3). "Repeated changes" holds rows that are the same change on
 different objects: same op, kind and field, uncut, with exact uncut values of the
@@ -132,9 +153,14 @@ drawn inside that parent. Every fold opens to its original rows, each with its
 breadcrumb.
 
 **Accounting.** Every row the API sent is either placed, folded, in "Other
-changes" or in the editor-only list, exactly once (`accountsForEveryRow`, checked
-by the tests and by the replay checker). The first 25 lines are shown, then "Show
-all N changes"; events the API left out are counted as before.
+changes", in a Blueprint group or in the editor-only list, exactly once
+(`accountsForEveryRow`). What is drawn is one plan (`planOf`, `editorOnlyLines`):
+every row is in exactly one line, and each line carries its row's cut flag
+("(text shortened)"), fold members included; rows whose text was cut never fold.
+The tests and the replay checker check both. The first 25 lines are drawn, then
+"Show all N changes (M not shown yet)", where N and M count change rows, the rows
+of a fold included (`previewOf`). Events the API left out are counted as before,
+and rows sent without their record are named where they are drawn.
 
 **Flat files.** A file is drawn flat, with the reason above its rows, when:
 
@@ -160,10 +186,14 @@ outcome:
 | Generic | partial, nothing unstored, and every limitation `unverified_class` | "Generic comparison" label; the panel counts such files and says nothing is known to be missing |
 | Incomplete | any other partial (typed codes, or none: legacy reports) | "Incomplete" label with the reasons as a tooltip; the panel's banner |
 
-A legacy partial report has no codes, so it reads Incomplete. Warnings stay in a
-collapsed "notes" block. Rows flagged editor-only by the handler (`editorOnly`)
-go into a collapsed block that keeps them in the counts; nothing is inferred from
-property names. No handler flags any yet.
+A legacy partial report has no codes, so it reads Incomplete. The list is
+checked whole by the server's rules (`validLimitations`, F177): known codes, each
+once, counts from 1 to 1,000,000, at most 16 entries, none on a result that is not
+partial. A list that breaks any rule is read as none, so it can never make a file
+Generic. Warnings stay in a collapsed "notes" block. Rows flagged editor-only by
+the handler (`editorOnly`) go into a collapsed block, in Blueprints too, that keeps
+them in the counts; nothing is inferred from property names. No handler flags any
+yet.
 
 **Files beside each other.** `.meta`, `.import` and `.uid` files are drawn inside
 the box of the asset they belong to when that asset changed in the same revision
@@ -177,7 +207,9 @@ Only the first 20 such files load on their own; the rest keep "Show text diff".
 name is a recorded claim, never a verified account: the hover note says so, and a
 name with control or bidi characters, or shaped like an email address, is not
 shown. Git author and committer times are shown when both are valid, with their
-original offset and the local time; otherwise the Lore timestamp. No email,
+original offset and the local time; otherwise the Lore timestamp. Valid means whole
+seconds, an offset of at most ±14:00, and the time both as recorded and shifted by
+its offset inside the Date range (F176). No email,
 revision metadata or Git commit id is shown.
 
 ![Byline, panel signals and the first files](images/change-view-revision.png)
@@ -434,6 +466,6 @@ Almost all of a lookup is the repository list that every lookup asks for.
 - **Change view (G1.5):**
   - Godot removals carry no id by the handler's design, so they are under "Other changes";
   - Unity override, list and placeholder rows, and display-only values, keep their original text;
-  - floats are shown as the handler wrote them, and Unreal references by their last name only;
+  - floats are shown as the handler wrote them, and references in full;
   - no handler flags editor-only changes yet, so that block never appears;
   - only the first 20 text diffs load with the page.

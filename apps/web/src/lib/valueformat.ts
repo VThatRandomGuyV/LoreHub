@@ -81,18 +81,6 @@ function numberText(text: string, type: "int" | "float"): string {
   return text;
 }
 
-/** An Unreal object path's last name (`/Game/A/B.B_C` → `B_C`), or null when it is not one. */
-function objectName(text: string): string | null {
-  if (!/^\/[^\s]*[.:][^\s./:]+$/.test(text)) return null;
-  const name = text.slice(Math.max(text.lastIndexOf("."), text.lastIndexOf(":")) + 1);
-  return name.length > 0 && name.length < text.length ? name : null;
-}
-
-function refText(text: string): string {
-  if (text === "none") return "None";
-  return objectName(text) ?? text;
-}
-
 /** A record value for its column. */
 export function showValue(v: RecordValue): ShownValue {
   const base = { exact: v.text, type: v.type, cut: v.cut === true, rgba: null };
@@ -105,7 +93,7 @@ export function showValue(v: RecordValue): ShownValue {
       return c ? { ...base, text: `(${c.components.join(", ")})`, rgba: c.rgba } : { ...base, text: v.text };
     }
     case "int": case "float": return { ...base, text: numberText(v.text, v.type) };
-    case "ref": return { ...base, text: refText(v.text) };
+    // References as sent: a shortened name could make two different objects read as the same (F174).
     default: return { ...base, text: v.text };
   }
 }

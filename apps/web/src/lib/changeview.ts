@@ -11,14 +11,20 @@
  *   always lists its original rows.
  * - **Other changes**: every row that can't be placed by its record, in its original order (no
  *   record sent, a cut or missing id, or a file whose records are legacy, invalid or unavailable).
- * - **Blueprint rows** (uasset-diff outside the object tree) keep the existing grouping by kind
- *   and graph id (report.ts groupEvents).
+ * - **Blueprint rows**: uasset-diff events of a Blueprint or Blackboard (by their kind, graph or
+ *   record section, never by a label) keep the existing grouping by kind and graph id (report.ts
+ *   groupEventList). Generic object and package rows that can't be placed are Other changes (F175).
  * - **Editor-only** rows (records marked `editorOnly`) are collapsed, never hidden or uncounted.
  *
- * Plain wording comes only from a template whose fields are all present and uncut; every worded
- * row keeps its original text one click away.
+ * Plain wording comes only from a handler- and kind-specific template over exact, uncut values,
+ * and only for a row drawn in its section, so the object it belongs to is never lost (F174). Every
+ * worded row keeps its original text one click away.
+ *
+ * `planOf` turns a view into the lines drawn, each with its rows and cut flags (F175), so what is
+ * drawn can be checked here without a DOM.
  */
-import type { ProjectedRecord, RecordValue, ReportFile, SemanticEvent } from "@lorehub/api-types";
+import type { ProjectedRecord, RecordValue, ReportFile, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
+import { groupEventList, plural } from "./report.ts";
 import { showValue, type ShownValue } from "./valueformat.ts";
 
 export type EngineHandler = "unity-diff" | "godot-diff" | "uasset-diff";
@@ -112,6 +118,8 @@ export interface FileView {
   other: Row[];
   /** Rows sent without their record (state stored): `eventsShown − shown`. */
   withoutRecord: number;
+  /** Of those, the ones under Other changes (the rest are Blueprint events in their groups). */
+  withoutRecordOther: number;
   /** Summary lines after the change lines (unity-diff, godot-diff), e.g. why the comparison is partial. */
   extraLines: string[];
 }
@@ -188,12 +196,36 @@ export function rowsOf(file: ReportFile, items: ProjectedRecord[]): Row[] {
 
 const usableExact = (v: RecordValue | undefined) => v === undefined || (v.exact === true && v.cut !== true);
 
-/** The fold key of a placed row, or null when the row may not fold (7.3). */
+/** The fold key of a placed row, or null when the row may not fold (7.3). A row whose text was cut never folds (F175). */
 export function foldKey(category: string, r: ProjectedRecord): string | null {
-  if (r.editorOnly || r.fieldCut || !r.field || r.field.length === 0) return null;
+  if (r.editorOnly || r.rowCut || r.textCut || r.fieldCut || !r.field || r.field.length === 0) return null;
   if (!usableExact(r.before) || !usableExact(r.after)) return null;
   // Additions and removals have different ops, so they never share a key.
   return JSON.stringify([category, r.op, r.kind, r.field ?? null, r.before ? [r.before.type, r.before.text] : null, r.after ? [r.after.type, r.after.text] : null]);
+}
+
+// ---------------------------------------------------------------- Blueprint rows (uasset-diff)
+
+/** Event kinds only the Blueprint and Blackboard comparison emits; the generic one emits object, package and property. */
+const BLUEPRINT_KINDS: ReadonlySet<string> = new Set(["blueprint", "blackboard", "asset", "default", "variable", "component", "interface", "key", "graph", "node", "link", "pin"]);
+/** Record sections of Blueprint and Blackboard owners (uasset-diff records.ts ownerSection). */
+const BLUEPRINT_SECTION = /^(?:blueprint|blackboard|asset|defaults|(?:graph|node|variable|component|key|interface):[^]+)$/;
+
+/** Whether a file's events come from the Blueprint or Blackboard comparison: one of its kinds, or an event in a graph. */
+export const blueprintEvents = (s: SemanticDiff): boolean => s.events.some(e => BLUEPRINT_KINDS.has(e.kind) || e.graph !== null);
+
+/**
+ * Whether a uasset row keeps the existing Blueprint grouping. By the event's kind or graph; a
+ * property event (both comparisons emit them) by its record's first section id, or, without a
+ * usable record, by whether the file is a Blueprint or Blackboard at all. Never by a label.
+ */
+function blueprintRow(row: Row, file: boolean): boolean {
+  const e = row.event!;
+  if (BLUEPRINT_KINDS.has(e.kind) || e.graph !== null) return true;
+  if (e.kind !== "property") return false;
+  const id = row.record?.section[0]?.id;
+  if (row.record) return id !== undefined && validId("uasset-diff", id) && BLUEPRINT_SECTION.test(id);
+  return file;
 }
 
 // ---------------------------------------------------------------- the view
@@ -206,19 +238,25 @@ export function buildFileView(file: ReportFile): FileView {
   const s = file.semantic!;
   const { state, items } = recordsOf(file);
   const rows = rowsOf(file, items);
-  const extraLines = handler === "uasset-diff" ? [] : s.summary.slice(Math.max(s.eventCount, s.eventsShown));
+  // uasset-diff: a result without events keeps its summary lines, as notes.
+  const extraLines = handler === "uasset-diff" ? (s.events.length === 0 ? s.summary : []) : s.summary.slice(Math.max(s.eventCount, s.eventsShown));
+  const bpFile = handler === "uasset-diff" && blueprintEvents(s);
 
   const editorOnly: Row[] = [];
   const blueprint: Row[] = [];
   const other: Row[] = [];
   const placed: Placed[] = [];
+  let withoutRecordOther = 0;
   for (const row of rows) {
     const r = row.record;
     if (r?.editorOnly) { editorOnly.push(row); continue; }
     const chain = r ? chainOf(handler, r) : null;
     if (chain && r) placed.push({ row, chain, category: categoryOf(handler, chain[0]!) });
-    else if (handler === "uasset-diff") blueprint.push(row);
-    else other.push(row);
+    else if (handler === "uasset-diff" && blueprintRow(row, bpFile)) blueprint.push(row);
+    else {
+      other.push(row);
+      if (!r && state === "stored") withoutRecordOther++;
+    }
   }
 
   // Property folds: alike rows across distinct identities, at least FOLD_MIN of them.
@@ -307,16 +345,17 @@ export function buildFileView(file: ReportFile): FileView {
   const categories: Category[] = [...cats.values()].sort((a, b) => a.order - b.order).map(c => c.category);
 
   const usable = state === "stored";
-  // With no rows there is nothing to place, so no reason is given either.
-  const why: FlatReason | null = rows.length === 0 ? null : usable ? "no_identity" : state as FlatReason;
+  // A reason is given only for rows drawn without sections: none when every row is placed,
+  // collapsed as editor-only or in its Blueprint group by usable records.
+  const why: FlatReason | null = usable ? (other.length === 0 ? null : "no_identity") : rows.length === editorOnly.length ? null : state as FlatReason;
   let mode: FileView["mode"];
   let reason: FlatReason | null;
   if (folds.length > 0 || categories.length > 0) { mode = "sectioned"; reason = null; }
-  else if (handler === "uasset-diff" && blueprint.length > 0) { mode = "blueprint"; reason = usable ? null : why; }
+  else if (blueprint.length > 0) { mode = "blueprint"; reason = usable ? null : why; }
   else { mode = "flat"; reason = why; }
   return {
     handler, mode, reason, records: state, rows, folds, categories, blueprint, editorOnly, other,
-    withoutRecord: usable ? rows.length - items.length : 0, extraLines,
+    withoutRecord: usable ? rows.length - items.length : 0, withoutRecordOther, extraLines,
   };
 }
 
@@ -360,37 +399,61 @@ export function fieldTitle(field: string[]): string {
   return out;
 }
 
-/** A value a template may show: present, uncut, and not display-only text of no known type. */
-const templatable = (v: RecordValue | undefined): v is RecordValue => v !== undefined && v.cut !== true && !(v.type === "other" && v.exact !== true);
+/**
+ * A value a template may show: present, exact and uncut (F174). A value the handler could only
+ * render for display (a reference inside a value, a resource, undecoded data) is not exact, so its
+ * row keeps the original text. Byte summaries and untyped text are never templated.
+ */
+const templatable = (v: RecordValue | undefined): v is RecordValue =>
+  v !== undefined && v.exact === true && v.cut !== true && v.type !== "other" && v.type !== "bytes";
 
-/** Kinds whose original wording says more than a template could. */
-const ORIGINAL_ONLY: Record<EngineHandler, ReadonlySet<string>> = {
-  // Overrides name their target and property path in the field (F171: reference-valued additions
-  // and removals are display-only); list rows are display text; placeholders have no field.
-  "unity-diff": new Set(["override", "list", "placeholder"]),
-  "godot-diff": new Set(["editable"]),
-  "uasset-diff": new Set(["link", "graph", "node", "pin"]),
+/**
+ * The kinds each handler may word, and nothing else (F174). Each is a property of the section the
+ * row is drawn in, so "field: before → after" under that section says what the original says:
+ * - unity-diff `property`: a key path of the GameObject or component (not overrides, list or set
+ *   membership, placeholders or whole objects);
+ * - godot-diff `node`, `sub_resource`, `resource`: a property of that node or resource (not the
+ *   file header, external resources, connections or editable children), plus the group template;
+ * - uasset-diff `property`: a decoded property of the export in its object section.
+ */
+const TEMPLATE_KINDS: Record<EngineHandler, ReadonlySet<string>> = {
+  "unity-diff": new Set(["property"]),
+  "godot-diff": new Set(["node", "sub_resource", "resource", "group"]),
+  "uasset-diff": new Set(["property"]),
 };
 
 /**
  * The plain wording of a row, or null when its original text is shown instead. A template needs a
- * record whose field and values are all present and uncut, and an original text the response did
- * not cut (cut text is shown as it is, 7.3).
+ * kind its handler may word (TEMPLATE_KINDS), a record whose field and values are all present,
+ * exact and uncut, and an original text the response did not cut (cut text is shown as it is, 7.3).
+ * Only rows drawn in their section may use it (`planOf`): without the section, the original text is
+ * the only thing that names the object (F174).
  */
 export function wording(handler: EngineHandler, r: ProjectedRecord | null): Worded | null {
   if (!r || r.rowCut || r.textCut || r.fieldCut || !r.field || r.field.length === 0) return null;
-  if (r.field.some(f => f.length === 0) || ORIGINAL_ONLY[handler].has(r.kind)) return null;
-  const title = fieldTitle(r.field);
-  if (handler === "godot-diff" && r.kind === "group" && r.field.length === 1 && r.field[0] === "@groups") {
-    if (r.op === "added" && templatable(r.after) && !r.before) return { title: "Added to group", after: showValue(r.after) };
-    if (r.op === "removed" && templatable(r.before) && !r.after) return { title: "Removed from group", before: showValue(r.before) };
-    return null;
+  if (r.field.some(f => f.length === 0) || !TEMPLATE_KINDS[handler].has(r.kind)) return null;
+  if (handler === "godot-diff") {
+    const groups = r.field.length === 1 && r.field[0] === "@groups";
+    if (r.kind === "group" || groups) {
+      if (!(r.kind === "group" && groups)) return null;
+      if (r.op === "added" && templatable(r.after) && !r.before) return { title: "Added to group", after: showValue(r.after) };
+      if (r.op === "removed" && templatable(r.before) && !r.after) return { title: "Removed from group", before: showValue(r.before) };
+      return null;
+    }
+    // Attributes (`@type`, `@instance`, `@parent`…) are the node's header, not a property: the
+    // original wording says what they mean. A rename is the one exception.
+    if (r.field.some(f => f.startsWith("@")) && !(r.op === "renamed" && r.field.length === 1 && r.field[0] === "@name")) return null;
   }
+  const title = fieldTitle(r.field);
   switch (r.op) {
     case "changed":
-    case "renamed":
+    case "renamed": {
       if (!templatable(r.before) || !templatable(r.after)) return null;
-      return { title: r.op === "renamed" ? "Renamed" : title, before: showValue(r.before), after: showValue(r.after) };
+      const before = showValue(r.before), after = showValue(r.after);
+      // Two values that read the same would say nothing changed: the original text says what did.
+      if (before.text === after.text) return null;
+      return { title: r.op === "renamed" ? "Renamed" : title, before, after };
+    }
     case "added":
       if (r.before || !templatable(r.after)) return null;
       return { title: `${title} added`, after: showValue(r.after) };
@@ -400,4 +463,118 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     default:
       return null;
   }
+}
+
+// ---------------------------------------------------------------- what is drawn
+
+/** Whether a row's text was cut, by the handler or the response. Without a record it is not known. */
+export const textCut = (row: Row): boolean => row.record?.rowCut === true || row.record?.textCut === true;
+
+/** One line of a file's table, in order. Every change row of the view is in exactly one line (F175). */
+export type PlanLine =
+  | { t: "heading"; key: string; text: string; count: number; depth: number; strong: boolean; title?: string }
+  /**
+   * A change row. `words`: its template, only for a row drawn in its section (F174); `label`: the
+   * section of a section that holds only this row, drawn inline instead of as a heading.
+   */
+  | { t: "row"; key: string; row: Row; depth: number; label?: string; words: Worded | null; cut: boolean }
+  /** Alike rows on several objects; it opens to every original row, each with its section path and cut flag. */
+  | { t: "fold"; key: string; fold: Fold; depth: number; words: Worded | null; members: Array<{ row: Row; where: string[]; cut: boolean }> }
+  /** A Blueprint or Blackboard event in its existing group. */
+  | { t: "event"; key: string; row: Row; cut: boolean };
+
+/** The change rows a line stands for: a fold all of its rows, a heading none. */
+export const lineRows = (l: PlanLine): number => (l.t === "heading" ? 0 : l.t === "fold" ? l.fold.rows.length : 1);
+
+const rowLine = (row: Row, depth: number, words: Worded | null, label?: string): PlanLine =>
+  ({ t: "row", key: `r:${row.index}`, row, depth, words, cut: textCut(row), ...(label !== undefined && { label }) });
+
+function foldLine(handler: EngineHandler, fold: Fold, depth: number): PlanLine {
+  return {
+    t: "fold", key: `fold:${fold.key}`, fold, depth, words: wording(handler, fold.rows[0]!.record),
+    members: fold.rows.map((row, i) => ({ row, where: fold.where[i]!, cut: textCut(row) })),
+  };
+}
+
+/** The lines of the table (editor-only rows are apart: `editorOnlyLines`). */
+export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
+  const h = view.handler;
+  const out: PlanLine[] = [];
+  if (view.folds.length > 0) {
+    out.push({ t: "heading", key: "folds", text: "Repeated changes", count: view.folds.reduce((n, f) => n + f.rows.length, 0), depth: 0, strong: true });
+    for (const f of view.folds) out.push(foldLine(h, f, 0));
+  }
+  const walk = (g: Group) => {
+    if (g.rows.length === 1 && g.folds.length === 0 && g.children.length === 0) {
+      out.push(rowLine(g.rows[0]!, g.depth, wording(h, g.rows[0]!.record), g.label));
+      return;
+    }
+    out.push({ t: "heading", key: `g:${g.key}`, text: g.label, count: g.total, depth: g.depth, strong: false, ...(g.labelCut && { title: "Name shortened" }) });
+    for (const r of g.rows) out.push(rowLine(r, g.depth + 1, wording(h, r.record)));
+    for (const f of g.folds) out.push(foldLine(h, f, g.depth + 1));
+    g.children.forEach(walk);
+  };
+  for (const c of view.categories) {
+    if (c.title !== null && (view.categories.length > 1 || h !== "unity-diff")) out.push({ t: "heading", key: `c:${c.key}`, text: c.title, count: c.total, depth: 0, strong: true });
+    for (const f of c.folds) out.push(foldLine(h, f, 0));
+    c.groups.forEach(walk);
+  }
+  if (view.blueprint.length > 0) {
+    const byEvent = new Map(view.blueprint.map(r => [r.event!, r]));
+    for (const g of groupEventList(semantic, view.blueprint.map(r => r.event!))) {
+      out.push({ t: "heading", key: `bp:${g.key}`, text: g.title, count: g.events.length, depth: 0, strong: true, ...(g.graphId !== null && { title: `Graph id ${g.graphId}` }) });
+      for (const e of g.events) {
+        const row = byEvent.get(e)!;
+        out.push({ t: "event", key: `e:${row.index}`, row, cut: textCut(row) });
+      }
+    }
+  }
+  if (view.other.length > 0) {
+    // In a flat file every row is here, and the note above the table says why; no heading needed then.
+    if (view.mode !== "flat") out.push({ t: "heading", key: "other", text: "Other changes", count: view.other.length, depth: 0, strong: true });
+    // Not in a section: the original text is all that names the object, so it is never reworded (F174).
+    for (const r of view.other) out.push(rowLine(r, 0, null));
+  }
+  return out;
+}
+
+/** Editor-only rows, collapsed apart: original text only, since they are drawn outside their sections. */
+export const editorOnlyLines = (view: FileView): PlanLine[] => view.editorOnly.map(r => rowLine(r, 0, null));
+
+/** Every row index in a plan, once per appearance (accounting: with `editorOnlyLines`, each row exactly once). */
+export function planIndexes(lines: PlanLine[]): number[] {
+  const out: number[] = [];
+  for (const l of lines) {
+    if (l.t === "fold") for (const m of l.members) out.push(m.row.index);
+    else if (l.t !== "heading") out.push(l.row.index);
+  }
+  return out;
+}
+
+/** Lines drawn before "Show all" (approved: 25). */
+export const PREVIEW_LINES = 25;
+
+/**
+ * The lines drawn at first: the first `limit` change lines (a fold is one line), with no heading
+ * left without a line under it. The counts are of change rows, folded ones included (F175):
+ * `total` in the table, `hidden` of those not drawn yet.
+ */
+export function previewOf(lines: PlanLine[], limit = PREVIEW_LINES): { lines: PlanLine[]; total: number; hidden: number } {
+  const total = lines.reduce((n, l) => n + lineRows(l), 0);
+  let n = 0;
+  const end = lines.findIndex(l => l.t !== "heading" && ++n > limit);
+  if (end < 0) return { lines, total, hidden: 0 };
+  let shown = lines.slice(0, end);
+  while (shown.length > 0 && shown[shown.length - 1]!.t === "heading") shown = shown.slice(0, -1);
+  return { lines: shown, total, hidden: total - shown.reduce((k, l) => k + lineRows(l), 0) };
+}
+
+/** The note for rows sent without their record, saying where they are drawn (F175). */
+export function withoutRecordNotice(view: FileView): string | null {
+  const n = view.withoutRecord;
+  if (n === 0) return null;
+  const sent = `${plural(n, "change was", "changes were")} sent without ${n === 1 ? "its record" : "their records"}`;
+  if (view.withoutRecordOther === n) return `${sent} and ${n === 1 ? "is" : "are"} listed under Other changes as recorded.`;
+  if (view.withoutRecordOther === 0) return `${sent} and ${n === 1 ? "is" : "are"} listed in ${n === 1 ? "its" : "their"} Blueprint group as recorded.`;
+  return `${sent}: ${view.withoutRecordOther} ${view.withoutRecordOther === 1 ? "is" : "are"} listed under Other changes and ${n - view.withoutRecordOther} in ${n - view.withoutRecordOther === 1 ? "its" : "their"} Blueprint group, as recorded.`;
 }

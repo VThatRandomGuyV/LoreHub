@@ -16,10 +16,10 @@ import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
-  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, Limitation, LimitationCode, ProjectedRecord, RecordSegment, RecordValue,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
-import { entryKey } from "./report.ts";
+import { entryKey, validLimitations } from "./report.ts";
 
 /** API error codes, plus the client's own: the API unreachable, a malformed response. */
 export type FailureCode = ErrorCode | "network" | "invalid_response";
@@ -291,9 +291,10 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
       : g.state === "stored" ? { state: "stored", semantic: counted(g.semantic, "graph views"), layout: counted(g.layout, "graph views"), omitted: counted(g.omitted, "graph views") }
       : fail("graph views state is not stored or invalid");
   }
-  // Limitations and records (processor version 7). Optional; a list of the wrong shape reads as
-  // none (a partial file then reads as incomplete), and records of the wrong shape as `invalid`.
-  if (o.limitations !== undefined) s.limitations = o.limitations === null ? null : lenient(() => arr(o.limitations, "limitations").map(limitation));
+  // Limitations and records (processor version 7). Optional; a list that breaks any of the
+  // server's rules reads as none, whole (F177: a partial file then reads as incomplete), and
+  // records of the wrong shape as `invalid`.
+  if (o.limitations !== undefined) s.limitations = o.limitations === null ? null : validLimitations(o.limitations, s.status);
   if (o.records !== undefined) s.records = lenient(() => records(o.records)) ?? { state: "invalid", shown: 0, items: [] };
   const shownFits = handler === "uasset-diff" || s.events.length > 0
     ? s.eventsShown === s.events.length
@@ -302,17 +303,6 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
   const graphs = new Set(s.graphIds);
   if (s.events.some(e => e.graph !== null && !graphs.has(e.graph.id))) fail("an event names a graph that is not listed");
   return s;
-}
-
-const LIMITATION_CODES = Object.keys({
-  unverified_class: 0, undecoded_properties: 0, failed_objects: 0, changes_truncated: 0, field_not_compared: 0, opaque_data_changed: 0,
-  unclaimed_bytes: 0, class_changed: 0, duplicate_identity: 0, placeholder_unrecognized: 0, tile_data_not_decoded: 0, compared_as_whole: 0,
-  identity_unresolved: 0,
-} satisfies Record<LimitationCode, 0>) as LimitationCode[];
-
-function limitation(v: unknown): Limitation {
-  const o = obj(v, "limitation");
-  return { code: oneOf(o.code, LIMITATION_CODES, "limitation code"), count: counted(o.count, "limitation count") };
 }
 
 const VALUE_TYPES = ["bool", "int", "float", "string", "vector", "color", "ref", "list", "map", "bytes", "other"] as const;
