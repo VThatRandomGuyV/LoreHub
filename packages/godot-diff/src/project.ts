@@ -17,16 +17,19 @@
  *
  * Values are compared whole and structurally (values.ts `equal`), except:
  * - `[input]` actions, `{ "deadzone": …, "events": [ … ] }`: per key, and events as a list of
- *   values (added, removed, reordered). An event is described by a label from its saved
- *   properties (keys.ts); the label is display only and never used to match.
- * - `[autoload]` entries, `"*res://path"` strings: the path and the global-variable flag (`*`).
+ *   values (added and removed with their positions, reordered). An event is described by a label
+ *   from its saved properties (keys.ts); the label is display only and never used to match, and
+ *   different events with one label are numbered where a row lists them.
+ * - `[autoload]` entries, `"*res://path"` strings: the path, the global-variable flag (`*`), and
+ *   for an added one where it loads; the load order of the others is one reordered row.
  * Anything else, or an action or autoload of another shape, is one changed value. Nothing is
  * left out, so a comparison is partial only when the change limit is reached.
  */
-import type { ChangeRecord, Limitation, RecordSegment, RecordValue } from "@lorehub/core";
+import type { ChangeRecord, Limitation, RecordSegment } from "@lorehub/core";
 import type { GodotChange } from "./diff.ts";
 import { JOY_AXES, JOY_BUTTONS, keyName, MOUSE_BUTTONS } from "./keys.ts";
 import { parseConfig, type Value } from "./parse.ts";
+import { ModelError } from "./model.ts";
 import { fieldOf, godotValue, segment, shownValue } from "./records.ts";
 import { cut, equal, identityText, MAX_VALUE_TEXT, render, type Resolver, type Side } from "./values.ts";
 
@@ -45,7 +48,7 @@ export interface Setting {
 export interface ProjectDocument {
   /** Effective settings by name, in the engine's order (first assignment, again after an unset). */
   settings: Map<string, Setting>;
-  /** `config_version` as written, when it is a number. */
+  /** The last `config_version` (before the first section), as written; each one was checked. */
   configVersion?: string;
   /** Assignments to a name already set. */
   repeats: number;
@@ -67,14 +70,38 @@ export interface ProjectComparison {
   coverage: ProjectCoverage;
 }
 
-/** Model a project.godot text (already decoded). Throws ParseError for malformed syntax. */
+/**
+ * `config_version` before the first section, checked at each assignment in file order, as
+ * `_load_settings_text` checks it: the first one newer than CONFIG_VERSION stops the reading
+ * (unsupported), whatever follows. The engine converts any value to an int (a string through
+ * `to_int`, a float truncated, an int64 cut to 32 bits); LoreHub takes only a whole number written
+ * as one, of at most 9 digits, and refuses anything else as unsupported rather than guess.
+ */
+function checkConfigVersion(value: Value, line: number): string {
+  if (value.t !== "num" || !/^-?[0-9]{1,9}$/.test(value.text)) {
+    throw new ModelError("unsupported", `config_version on line ${line} is ${cut(shownText(value), 100)}, not a whole number LoreHub reads as a version`);
+  }
+  if (Number(value.text) > PROJECT_CONFIG_VERSION) {
+    throw new ModelError("unsupported", `config_version ${value.text} on line ${line} is newer than the Godot versions LoreHub reads (${PROJECT_CONFIG_VERSION})`);
+  }
+  return value.text;
+}
+
+/**
+ * Model a project.godot text (already decoded). Throws ParseError for malformed syntax and
+ * ModelError (unsupported) for a config_version LoreHub does not read (checkConfigVersion).
+ */
 export function readProject(text: string): ProjectDocument {
   const settings = new Map<string, Setting>();
   let repeats = 0, unsets = 0;
   let configVersion: string | undefined;
-  for (const e of parseConfig(text)) {
+  // Checked while reading, so a refused version stops the reading where the engine stops.
+  const entries = parseConfig(text, e => {
+    if (!e.section && e.key === "config_version") configVersion = checkConfigVersion(e.value, e.line);
+  });
+  for (const e of entries) {
+    // config_version is not a setting for the engine; it is compared as one, so a change shows.
     const name = e.section ? `${e.section}/${e.key}` : e.key;
-    if (!e.section && e.key === "config_version" && e.value.t === "num") configVersion = e.value.text;
     if (e.value.t === "id" && e.value.name === "null") {
       unsets++;
       settings.delete(name);
@@ -199,9 +226,6 @@ const listLabels = (events: Value[]): string => {
   return events.length > LISTED_EVENTS ? `${shown} and ${events.length - LISTED_EVENTS} more` : shown;
 };
 
-/** Display-only list text for a record. */
-const listValue = (items: string[]): RecordValue => shownValue(cut(items.join(", "), 199));
-
 class ProjectComparer {
   readonly changes: GodotChange[] = [];
   readonly records: ChangeRecord[] = [];
@@ -216,7 +240,8 @@ class ProjectComparer {
     return this.changes.length >= this.max;
   }
 
-  add(change: GodotChange, r: Omit<ChangeRecord, "op" | "kind">): void {
+  /** `textCut`: a part of the text was already shortened (a name or list cut to fit). */
+  add(change: GodotChange, r: Omit<ChangeRecord, "op" | "kind">, textCut = false): void {
     if (this.full) {
       this.omitted++;
       return;
@@ -226,7 +251,7 @@ class ProjectComparer {
     change.target = cut(change.target, 200);
     this.changes.push(change);
     const record: ChangeRecord = { op: change.op, kind: change.kind, ...r };
-    if (change.text !== text) record.textCut = true;
+    if (textCut || change.text !== text) record.textCut = true;
     this.records.push(record);
   }
 
@@ -272,7 +297,7 @@ export function compareProjects(a: ProjectDocument, b: ProjectDocument, max: num
     if (x && y && equal(x, y, PLAIN)) continue;
     const { section, key } = sectionOf(name);
     if (section === "input" && compareAction(c, key, x, y)) continue;
-    if (section === "autoload" && compareAutoload(c, key, x, y)) continue;
+    if (section === "autoload" && compareAutoload(c, key, x, y, b)) continue;
     const shownKey = cut(key, 200);
     const head = section ? `[${cut(section, 200)}]` : shownKey;
     c.value(head, section ? `${head} ${shownKey}: ` : `${shownKey}: `, [sectionSegment(section)], [key], x, y);
@@ -327,10 +352,55 @@ function compareAction(c: ProjectComparer, action: string, x: Value | undefined,
   return true;
 }
 
+/** A name or label as shown in a row: cut to 200 characters, and whether it was. */
+const part = (t: string): [string, boolean] => {
+  const shown = cut(t, 200);
+  return [shown, shown !== t];
+};
+
 /**
- * Events as a list of exact values: those only in the previous list are removed, those only in
- * the current list added (repeats counted), and a different order of the rest is one reordered
- * row. Events are never matched by their labels.
+ * Two orders of the same items, by exact identity (`ids`), shown by their labels: only the run
+ * that differs, with "…" for the items the same at either end, each side cut to 200 characters.
+ * `cut` says a side was cut (not the "…" of the unchanged ends, which the text says).
+ */
+function orderTexts(ia: string[], ib: string[], la: string[], lb: string[]): { before: string; after: string; cut: boolean } {
+  let p = 0;
+  while (p < ia.length && ia[p] === ib[p]) p++;
+  let q = 0;
+  while (q < ia.length - p && ia[ia.length - 1 - q] === ib[ib.length - 1 - q]) q++;
+  const side = (l: string[]) => [...(p ? ["…"] : []), ...l.slice(p, l.length - q), ...(q ? ["…"] : [])].join(", ");
+  const [before, cb] = part(side(la)), [after, ca] = part(side(lb));
+  return { before, after, cut: cb || ca };
+}
+
+/**
+ * Labels for events, numbered where one label stands for events that differ (`#1`, `#2`, in
+ * order of first appearance), so a row never shows two different events as the same text.
+ * Events with the same identity share a label and a number.
+ */
+function distinctLabels(values: Value[], ids: string[]): { labels: string[]; numbered: boolean } {
+  const plain = values.map(eventLabel);
+  const byLabel = new Map<string, string[]>();
+  plain.forEach((l, i) => {
+    const seen = byLabel.get(l) ?? [];
+    if (!seen.includes(ids[i])) seen.push(ids[i]);
+    byLabel.set(l, seen);
+  });
+  let numbered = false;
+  const labels = plain.map((l, i) => {
+    const seen = byLabel.get(l)!;
+    if (seen.length < 2) return l;
+    numbered = true;
+    return `${l} #${seen.indexOf(ids[i]) + 1}`;
+  });
+  return { labels, numbered };
+}
+
+/**
+ * Events as a list of exact values (matched by identityText, never by label): those only in the
+ * previous list are removed and those only in the current list added (repeats counted), each with
+ * its position in its list, so the current list can be rebuilt from the rows; a different order of
+ * the rest is one reordered row, showing the run that moved.
  */
 function compareEvents(c: ProjectComparer, target: string, section: RecordSegment[], a: Value[], b: Value[]): void {
   const ids = (list: Value[]) => list.map(v => identityText(v));
@@ -355,24 +425,29 @@ function compareEvents(c: ProjectComparer, target: string, section: RecordSegmen
   for (const i of removed) {
     const label = eventLabel(a[i]);
     const same = addedLabels.has(label) ? "; an added event has the same description, so they differ in values not shown here" : "";
-    c.add({ op: "removed", kind: "input_event", target, field: "events", before: label, text: `${target}: event removed: ${label}${same}` }, { section, ...field, before: godotValue(a[i], NO_REFS) });
+    c.add({ op: "removed", kind: "input_event", target, field: "events", before: label, text: `${target}: event removed: ${label} (was event ${i + 1} of ${a.length})${same}` }, { section, ...field, before: godotValue(a[i], NO_REFS) });
   }
   for (const i of added) {
     const label = eventLabel(b[i]);
     const same = removedLabels.has(label) ? "; a removed event has the same description, so they differ in values not shown here" : "";
-    c.add({ op: "added", kind: "input_event", target, field: "events", after: label, text: `${target}: event added: ${label}${same}` }, { section, ...field, after: godotValue(b[i], NO_REFS) });
+    c.add({ op: "added", kind: "input_event", target, field: "events", after: label, text: `${target}: event added: ${label} (event ${i + 1} of ${b.length})${same}` }, { section, ...field, after: godotValue(b[i], NO_REFS) });
   }
   // The kept events in their previous order against their current order.
   const before = keptA.map(i => ia[i]), after = keptB.map(i => ib[i]);
-  if (before.some((id, i) => id !== after[i])) {
-    const la = keptA.map(i => eventLabel(a[i])), lb = keptB.map(i => eventLabel(b[i]));
-    c.add({ op: "reordered", kind: "input_event", target, field: "events", before: cut(la.join(", "), 200), after: cut(lb.join(", "), 200), text: `${target}: events reordered: ${cut(la.join(", "), 200)} → ${cut(lb.join(", "), 200)}` },
-      { section, ...field, before: listValue(la), after: listValue(lb) });
-  }
+  if (!before.some((id, i) => id !== after[i])) return;
+  const { labels, numbered } = distinctLabels([...keptA.map(i => a[i]), ...keptB.map(i => b[i])], [...before, ...after]);
+  const o = orderTexts(before, after, labels.slice(0, before.length), labels.slice(before.length));
+  const note = numbered ? "; events with the same description are numbered to tell them apart" : "";
+  c.add({ op: "reordered", kind: "input_event", target, field: "events", before: o.before, after: o.after, text: `${target}: events reordered: ${o.before} → ${o.after}${note}` },
+    { section, ...field, before: shownValue(o.before), after: shownValue(o.after) }, o.cut);
 }
 
-/** An `[autoload]` entry: its path and global flag. False: not an autoload string on a side that has it. */
-function compareAutoload(c: ProjectComparer, name: string, x: Value | undefined, y: Value | undefined): boolean {
+/**
+ * An `[autoload]` entry: its path and global flag; an added one says where it loads (after which
+ * autoload, or first), so the current load order can be rebuilt from the rows. False: not an
+ * autoload string on a side that has it.
+ */
+function compareAutoload(c: ProjectComparer, name: string, x: Value | undefined, y: Value | undefined, current: ProjectDocument): boolean {
   const pa = x && autoloadOf(x), pb = y && autoloadOf(y);
   if ((x && !pa) || (y && !pb)) return false;
   const shown = cut(name, 200);
@@ -387,21 +462,27 @@ function compareAutoload(c: ProjectComparer, name: string, x: Value | undefined,
     if (pa.global !== pb.global) parts.push(`global variable ${pb.global ? "enabled" : "disabled"}`);
     c.add({ op: "changed", kind: "autoload", target, field: shown, before: shownText(x!), after: shownText(y!), text: `${target}: ${parts.join(", ")}` }, rec);
   } else if (pb) {
-    c.add({ op: "added", kind: "autoload", target, field: shown, after: shownText(y!), text: `${target}: added, ${showAutoload(pb)}` }, rec);
+    const order = loads(current);
+    const i = order.indexOf(`autoload/${name}`);
+    const [prev, prevCut] = i > 0 ? part(order[i - 1].slice("autoload/".length)) : ["", false];
+    const where = i > 0 ? `loaded after ${prev}` : "loaded first";
+    c.add({ op: "added", kind: "autoload", target, field: shown, after: shownText(y!), text: `${target}: added, ${showAutoload(pb)}, ${where}` }, rec, prevCut);
   } else if (pa) {
     c.add({ op: "removed", kind: "autoload", target, field: shown, before: shownText(x!), text: `${target}: removed (was ${showAutoload(pa)})` }, rec);
   }
   return true;
 }
 
-/** The load order of the autoloads present on both sides (the engine's setting order). */
+/** Autoload settings in the engine's order, which is their load order. */
+const loads = (d: ProjectDocument) => [...d.settings.keys()].filter(n => n.startsWith("autoload/"));
+
+/** The load order of the autoloads present on both sides (the engine's setting order): the run that moved. */
 function autoloadOrder(c: ProjectComparer, a: ProjectDocument, b: ProjectDocument): void {
-  const loads = (d: ProjectDocument) => [...d.settings.keys()].filter(n => n.startsWith("autoload/"));
   const both = (d: ProjectDocument, o: ProjectDocument) => loads(d).filter(n => o.settings.has(n));
   const before = both(a, b), after = both(b, a);
   if (!before.some((n, i) => n !== after[i])) return;
-  const la = before.map(n => n.slice("autoload/".length)), lb = after.map(n => n.slice("autoload/".length));
-  const ta = cut(la.join(", "), 200), tb = cut(lb.join(", "), 200);
-  c.add({ op: "reordered", kind: "autoload", target: "[autoload]", before: ta, after: tb, text: `[autoload] load order: ${ta} → ${tb}` },
-    { section: [sectionSegment("autoload")], before: listValue(la), after: listValue(lb) });
+  const name = (n: string) => n.slice("autoload/".length);
+  const o = orderTexts(before, after, before.map(name), after.map(name));
+  c.add({ op: "reordered", kind: "autoload", target: "[autoload]", before: o.before, after: o.after, text: `[autoload] load order: ${o.before} → ${o.after}` },
+    { section: [sectionSegment("autoload")], before: shownValue(o.before), after: shownValue(o.after) }, o.cut);
 }

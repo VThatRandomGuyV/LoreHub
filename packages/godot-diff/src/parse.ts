@@ -71,13 +71,16 @@ export interface ConfigEntry {
  * them refusals (ParseError), never a different reading: a key with no `=` or an empty key, which
  * Godot skips without a word.
  * - `[name]`: everything up to the first `]` not preceded by `\`, edges stripped (strip_edges); the
- *   backslash stays in the name, as ProjectSettings keeps it.
+ *   backslash stays in the name, as ProjectSettings keeps it. An empty name (`[]`, `[  ]`) leaves
+ *   the section as it was, as the engine does (`else if (!next_tag.name.is_empty())`).
  * - a key: every character above U+0020 up to `=`; whitespace and line breaks inside it are
  *   dropped, `;` starts a comment to the end of the line, and a quoted part is decoded as a string.
  * - the value: Godot's Variant text, read by the same reader as `.tscn` / `.tres` values.
+ * `each` sees every assignment as soon as it is read, before the rest of the text: what it throws
+ * stops the reading there, as the engine stops at the first assignment it refuses.
  */
-export function parseConfig(text: string): ConfigEntry[] {
-  return new Reader(text).config();
+export function parseConfig(text: string, each?: (entry: ConfigEntry) => void): ConfigEntry[] {
+  return new Reader(text).config(each);
 }
 
 class Reader {
@@ -154,7 +157,7 @@ class Reader {
   }
 
   /** A ConfigFile text (parseConfig). */
-  config(): ConfigEntry[] {
+  config(each?: (entry: ConfigEntry) => void): ConfigEntry[] {
     const s = this.s;
     const out: ConfigEntry[] = [];
     let section = "";
@@ -162,7 +165,8 @@ class Reader {
       this.skip(true);
       if (this.i >= s.length) return out;
       if (s[this.i] === "[") {
-        section = this.simpleTag();
+        const name = this.simpleTag();
+        if (name) section = name; // an empty tag keeps the section (_load_settings_text)
         continue;
       }
       const start = this.i;
@@ -183,7 +187,9 @@ class Reader {
         }
       }
       if (!key) this.fail("expected a key before '='", start);
-      out.push({ section, key, line: this.line(start), value: this.value(0) });
+      const entry: ConfigEntry = { section, key, line: this.line(start), value: this.value(0) };
+      each?.(entry);
+      out.push(entry);
     }
   }
 

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { compareDocuments, MAX_CHANGES, type Coverage, type GodotChange } from "./diff.ts";
 import { decodeText, ModelError, readDocument, type GodotDocument } from "./model.ts";
 import { ParseError } from "./parse.ts";
-import { acceptsProjectPath, compareProjects, PROJECT_CONFIG_VERSION, readProject, type ProjectCoverage, type ProjectDocument } from "./project.ts";
+import { acceptsProjectPath, compareProjects, readProject, type ProjectCoverage, type ProjectDocument } from "./project.ts";
 
 export type GodotDiffStatus = "ok" | "partial" | "unsupported" | "error";
 
@@ -123,12 +123,8 @@ type ReadProject = { doc: ProjectDocument } | { fail: "unsupported" | "error"; r
 
 function readProjectSide(bytes: Uint8Array, side: string): ReadProject {
   try {
-    const doc = readProject(decodeText(bytes));
-    // The engine refuses a newer config_version (ProjectSettings::_load_settings_text): its meaning is unknown here too.
-    if (doc.configVersion !== undefined && Number(doc.configVersion) > PROJECT_CONFIG_VERSION) {
-      return { fail: "unsupported", reason: `${side}: config_version ${doc.configVersion} is newer than the Godot versions LoreHub reads (${PROJECT_CONFIG_VERSION})` };
-    }
-    return { doc };
+    // A newer or unreadable config_version is refused by readProject (ModelError, unsupported).
+    return { doc: readProject(decodeText(bytes)) };
   } catch (e) {
     if (e instanceof ModelError) return { fail: e.kind === "unsupported" ? "unsupported" : "error", reason: `${side}: ${e.message}` };
     if (e instanceof ParseError) return { fail: "error", reason: `${side}: malformed text: ${e.message}` };

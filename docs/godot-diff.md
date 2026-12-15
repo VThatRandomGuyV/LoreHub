@@ -248,26 +248,27 @@ From processor version 8 (G1.5 PR 4a) the handler also takes any path ending in 
 | Engine source | What LoreHub does |
 |---|---|
 | `ProjectSettings::_load_settings_text` (core/config/project_settings.cpp) reads ConfigFile text through `VariantParser::parse_tag_assign_eof` with a simple tag | `parseConfig` (`src/parse.ts`) reads the same text. Values go through the existing Variant reader used for `.tscn` / `.tres` |
-| `[name]`: up to the first unescaped `]`, edges stripped (`_parse_tag`, simple tag) | The same; a `\` stays in the name, as ProjectSettings keeps it |
+| `[name]`: up to the first unescaped `]`, edges stripped (`_parse_tag`, simple tag); an empty name (`[]`, `[  ]`) leaves the section as it was (`else if (!next_tag.name.is_empty())`) | The same; a `\` stays in the name, as ProjectSettings keeps it. An empty tag keeps the section, also before the first section, where `config_version` is still the version |
 | A key: every character above U+0020 up to `=`; `;` starts a comment; a quoted key is a string (`parse_tag_assign_eof`, `property_name_encode`) | The same. A key with no `=` and an empty key, which Godot skips silently, are refused as malformed |
 | Each assignment sets `<section>/<key>` (or `<key>` before the first section); a later one replaces the value and keeps the setting's place; `null` unsets it (`ProjectSettings::_set`) | Settings are matched by that full name, last assignment wins, `null` unsets; a note counts repeats and nulls |
 | `save_custom` writes each setting under the text before its first `/` | Each setting is shown under that section, whatever section it was written in |
 | A setting at its default is not written | A removed line reads "unset (was …)": the file does not say the default |
-| `CONFIG_VERSION` is 5; a newer `config_version` is refused | Also refused, as `unsupported`. Older ones (Godot 3) are compared as written, without the engine's `_convert_to_last_version` renames |
+| `config_version` before the first section is not a setting: each assignment is converted to an int and checked in turn, and the first one above `CONFIG_VERSION` (5) stops the loading, whatever follows | Each assignment is checked in file order while reading, so a newer version is `unsupported` even when a later assignment is older or later text is malformed. A value that is not a whole number written as one (a string, float, `null`, `true`, hex, or more than 9 digits, which the engine would convert) is also refused as `unsupported` rather than guessed. The last version is compared as a setting (`config_version: 4 → 5`). Older ones (Godot 3) are compared as written, without the engine's `_convert_to_last_version` renames |
 
 **Changes.** Values compare whole and structurally (as node properties do), with three exceptions:
 
 | Setting | Rows |
 |---|---|
-| `[input]` actions (`{"deadzone": …, "events": [Object(InputEvent…, …), …]}`) | An action added or removed, with its events listed; each key changed (`deadzone 0.5 → 0.2`); each event added or removed; one "events reordered" row when the kept events changed order. Events are compared as exact values, repeats counted. Each is described from its saved properties: the key (`Ctrl+S (physical)`, names from Godot's key table, `src/keys.ts`), mouse button, joypad button or axis, and `on device N` unless it is −1 (all devices). The description is display only: two events with the same description are never matched; when an added and a removed event read the same, both rows say so |
-| `[autoload]` entries (`"*res://game.gd"`) | Added, removed, the path changed, the global variable (`*`) enabled or disabled, and one "load order" row when the autoloads on both sides changed order (their order is the engine's load order) |
+| `[input]` actions (`{"deadzone": …, "events": [Object(InputEvent…, …), …]}`) | An action added or removed, with its events listed; each key changed (`deadzone 0.5 → 0.2`); each event added (`(event 2 of 3)`, its place in the current list) or removed (`(was event 2 of 2)`); one "events reordered" row when the kept events changed order, showing the run that moved with `…` for the ends that did not. The rows give the current list exactly. Events are compared as exact values, repeats counted. Each is described from its saved properties: the key (`Ctrl+S (physical)`, names from Godot's key table, `src/keys.ts`), mouse button, joypad button or axis, and `on device N` unless it is −1 (all devices). The description is display only: two events with the same description are never matched; when an added and a removed event read the same, both rows say so, and different events with the same description in a reordered row are numbered (`A (physical) #1`) |
+| `[autoload]` entries (`"*res://game.gd"`) | Added (with where it loads: `loaded first` or `loaded after Game`), removed, the path changed, the global variable (`*`) enabled or disabled, and one "load order" row when the autoloads on both sides changed order (their order is the engine's load order), showing the run that moved. The rows give the current load order exactly |
 | Anything else | `[display] window/size/viewport_width: 1152 → 1920`, `… set to …`, `… unset (was …)`. A setting outside any section reads `config_version: 4 → 5`. The main scene is `[application] run/main_scene` |
 
 An action or autoload of another shape, such as a hand-written value that is not a dictionary or
 a string, is compared whole like any other setting. The order of other settings, comments and
 spacing are not compared: a file that differs only in them reads "No setting changes". Nothing
 is left out, so a comparison is partial only above the 1,000-change cap
-(`changes_truncated`).
+(`changes_truncated`). Names in rows and each side of an order row are cut at 200 characters;
+a record whose text was cut anywhere says so (`textCut`).
 
 **Records** (version 7 contract, new ids): `section:<name>` (empty for the settings before the
 first section) with the setting's key as the field; an input action's own keys and events have

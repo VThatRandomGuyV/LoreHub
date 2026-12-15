@@ -27,8 +27,8 @@ const STEPS: [string, string[]][] = [
   ]],
   ["44-input-edit", [
     "[input] move_left: deadzone 0.5 → 0.2",
-    "[input] move_left: event removed: Left (physical) on device 0",
-    "[input] move_left: event added: mouse left on device 0",
+    "[input] move_left: event removed: Left (physical) on device 0 (was event 2 of 2)",
+    "[input] move_left: event added: mouse left on device 0 (event 2 of 2)",
     "[input] save: action added (Ctrl+S (physical) on device 0)",
     "[input] jump: action removed (Space (physical) on device 0, joypad button 0 (A) on device 0)",
   ]],
@@ -36,8 +36,8 @@ const STEPS: [string, string[]][] = [
     "[input] move_left: events reordered: A (physical) on device 0, mouse left on device 0 → mouse left on device 0, A (physical) on device 0",
   ]],
   ["46-autoload", [
-    "[autoload] Game: added, res://main.gd (global variable)",
-    "[autoload] Hud: added, res://hud.gd",
+    "[autoload] Game: added, res://main.gd (global variable), loaded first",
+    "[autoload] Hud: added, res://hud.gd, loaded after Game",
   ]],
   ["47-autoload-edit", [
     "[autoload] Hud: global variable enabled",
@@ -165,17 +165,17 @@ test("unexpected shapes compare whole; same-looking events say so", () => {
   const act = (e: string) => `[input]\nfire={\n"deadzone": 0.5,\n"events": [${e}]\n}\n`;
   // Device 3 and device 4 read "on device 3" / "on device 4": told apart by the label.
   assert.deepEqual(formatText(synthetic(act(ev(3)), act(ev(4)))), [
-    "[input] fire: event removed: A (physical) on device 3",
-    "[input] fire: event added: A (physical) on device 4",
+    "[input] fire: event removed: A (physical) on device 3 (was event 1 of 1)",
+    "[input] fire: event added: A (physical) on device 4 (event 1 of 1)",
   ]);
   // Differing only in a property the label does not show.
   const ev2 = (echo: string) => `Object(InputEventKey,"device":-1,"physical_keycode":65,"echo":${echo})`;
   assert.deepEqual(formatText(synthetic(act(ev2("false")), act(ev2("true")))), [
-    "[input] fire: event removed: A (physical); an added event has the same description, so they differ in values not shown here",
-    "[input] fire: event added: A (physical); a removed event has the same description, so they differ in values not shown here",
+    "[input] fire: event removed: A (physical) (was event 1 of 1); an added event has the same description, so they differ in values not shown here",
+    "[input] fire: event added: A (physical) (event 1 of 1); a removed event has the same description, so they differ in values not shown here",
   ]);
   // A duplicate event added: counted, not lost.
-  assert.deepEqual(formatText(synthetic(act(ev(-1)), act(`${ev(-1)}, ${ev(-1)}`))), ["[input] fire: event added: A (physical)"]);
+  assert.deepEqual(formatText(synthetic(act(ev(-1)), act(`${ev(-1)}, ${ev(-1)}`))), ["[input] fire: event added: A (physical) (event 2 of 2)"]);
   assert.deepEqual(formatText(synthetic(act(ev(-1)), "[input]\nfire={\n\"deadzone\": 0.5\n}\n")), ["[input] fire: events unset (was [Object(InputEventKey, \"device\": -1, \"physical_keycode\": 65, \"ctrl_pressed\": false)])"]);
 });
 
@@ -206,7 +206,7 @@ test("malformed and unsupported input, never a guess", () => {
   assert.match(error("[a]\nx=\"\\uD800\"\n"), /unpaired lead surrogate/);
   assert.equal(diffProjectBytes(ok, new Uint8Array([0x5b, 0xff, 0x5d])).reason, "current version: not valid UTF-8 text");
   const newer = diffProjectBytes(ok, text("config_version=6\n[a]\nx=1\n"));
-  assert.deepEqual([newer.status, newer.reason], ["unsupported", "current version: config_version 6 is newer than the Godot versions LoreHub reads (5)"]);
+  assert.deepEqual([newer.status, newer.reason], ["unsupported", "current version: config_version 6 on line 1 is newer than the Godot versions LoreHub reads (5)"]);
   assert.equal(diffProjectBytes(ok, text("RSRC\0\0\0")).status, "unsupported");
   assert.throws(() => parseConfig("x=" + "[".repeat(100)), ParseError);
 });
@@ -223,4 +223,82 @@ test("the change limit: a partial result, the rest counted", async () => {
   const c = synthetic(`[s]\n${long}=1\n`, `[s]\n${long}=2\n`);
   assert.equal(c.changes.length, 1);
   assert.ok(c.changes[0].text.includes("…"));
+});
+
+// F178: config_version and empty section tags as the pinned engines read them
+// (ProjectSettings::_load_settings_text, identical at 4.4-stable and 4.6.3-stable).
+test("F178: every config_version assignment is checked in order; an empty tag keeps the section", () => {
+  const ok = text("config_version=5\n[a]\nx=1\n");
+  const status = (s: string) => {
+    const r = diffProjectBytes(ok, text(s));
+    return [r.status, r.reason];
+  };
+  // Negative: a newer version stops the reading, even when a later assignment is older.
+  assert.deepEqual(status("config_version=6\nconfig_version=5\n[a]\nx=1\n"),
+    ["unsupported", "current version: config_version 6 on line 1 is newer than the Godot versions LoreHub reads (5)"]);
+  // ...and before text the engine never reaches: unsupported, not malformed.
+  assert.deepEqual(status("config_version=6\n[a]\nx=Vector2(1,\n")[0], "unsupported");
+  // Malformed text before a newer version is malformed.
+  assert.deepEqual(status("[a\nconfig_version=6\n")[0], "error");
+  // A version that is not a plain whole number: the engine converts it; LoreHub refuses it.
+  for (const v of ["\"6\"", "5.0", "null", "true", "9999999999", "0x5"]) {
+    const [st, reason] = status(`config_version=${v}\n[a]\nx=1\n`);
+    assert.equal(st, "unsupported", v);
+    assert.match(reason!, /^current version: config_version on line 1 is .*, not a whole number LoreHub reads as a version$/, v);
+  }
+  // Positive: older then current, the last holds and the repeat is noted; under a section it is a setting.
+  const r = synthetic("config_version=5\n[a]\nx=1\n", "config_version=4\nconfig_version=5\n[a]\nx=1\n[b]\nconfig_version=9\n");
+  assert.deepEqual([r.status, r.after?.format, formatText(r)], ["ok", "5", ["[b] config_version: set to 9"]]);
+  assert.deepEqual(r.warnings, ["current version: 1 settings are assigned more than once; as Godot does, the last assignment is compared"]);
+
+  // An empty or blank tag leaves the section as it was.
+  const doc = readProject("[a]\nx=1\n[]\ny=2\n[ \t ]\nz=3\n[b]\nw=4\n");
+  assert.deepEqual([...doc.settings.keys()], ["a/x", "a/y", "a/z", "b/w"]);
+  assert.deepEqual(formatText(synthetic("[a]\nx=1\n[b]\ny=2\n", "[a]\nx=1\n[]\ny=2\n")), ["[a] y: set to 2", "[b] y: unset (was 2)"]);
+  // Before any section an empty tag keeps "no section": config_version is still the version.
+  assert.equal(status("[]\nconfig_version=6\n")[0], "unsupported");
+  assert.deepEqual([...readProject("[]\nconfig_version=5\nk=1\n").settings.keys()], ["config_version", "k"]);
+});
+
+// F179: where added autoloads and events go, and reorders with the same labels.
+test("F179: insertion positions, numbered labels and bounded order rows", async () => {
+  const al = (...names: string[]) => "[autoload]\n" + names.map(n => `${n}="*res://${n.toLowerCase()}.gd"`).join("\n") + "\n";
+  // A,B → A,New,B and A,B → A,B,New read differently; the rows rebuild the current order.
+  assert.deepEqual(formatText(synthetic(al("A", "B"), al("A", "New", "B"))), ["[autoload] New: added, res://new.gd (global variable), loaded after A"]);
+  assert.deepEqual(formatText(synthetic(al("A", "B"), al("A", "B", "New"))), ["[autoload] New: added, res://new.gd (global variable), loaded after B"]);
+  assert.deepEqual(formatText(synthetic(al("A", "B"), al("New", "A", "B"))), ["[autoload] New: added, res://new.gd (global variable), loaded first"]);
+  assert.deepEqual(formatText(synthetic(al("A"), al("N1", "N2", "A"))), [
+    "[autoload] N1: added, res://n1.gd (global variable), loaded first",
+    "[autoload] N2: added, res://n2.gd (global variable), loaded after N1",
+  ]);
+  // A removal moves nothing else: no order row.
+  assert.deepEqual(formatText(synthetic(al("A", "B", "C"), al("A", "C"))), ["[autoload] B: removed (was res://b.gd (global variable))"]);
+  // A reorder shows the run that moved, "…" for the ends that did not.
+  assert.deepEqual(formatText(synthetic(al("A", "B", "C", "D", "E"), al("A", "C", "B", "D", "E"))), ["[autoload] load order: …, B, C, … → …, C, B, …"]);
+
+  const ev = (code: number, echo = false) => `Object(InputEventKey,"device":-1,"physical_keycode":${code},"echo":${echo})`;
+  const act = (...e: string[]) => `[input]\nfire={\n"deadzone": 0.5,\n"events": [${e.join(", ")}]\n}\n`;
+  // An event inserted between two and one appended read differently.
+  assert.deepEqual(formatText(synthetic(act(ev(65), ev(66)), act(ev(65), ev(67), ev(66)))), ["[input] fire: event added: C (physical) (event 2 of 3)"]);
+  assert.deepEqual(formatText(synthetic(act(ev(65), ev(66)), act(ev(65), ev(66), ev(67)))), ["[input] fire: event added: C (physical) (event 3 of 3)"]);
+  // Different events with one label, swapped: numbered, never "A, A → A, A".
+  assert.deepEqual(formatText(synthetic(act(ev(65), ev(65, true)), act(ev(65, true), ev(65)))), [
+    "[input] fire: events reordered: A (physical) #1, A (physical) #2 → A (physical) #2, A (physical) #1; events with the same description are numbered to tell them apart",
+  ]);
+  // The same event twice is not a reorder.
+  assert.deepEqual(formatText(synthetic(act(ev(65), ev(65), ev(66)), act(ev(65), ev(65), ev(66)))), ["No changes"]);
+  assert.deepEqual(formatText(synthetic(act(ev(65), ev(66)), act(ev(66), ev(65)))), ["[input] fire: events reordered: A (physical), B (physical) → B (physical), A (physical)"]);
+
+  // Bounded: a long reorder is cut to 200 characters a side, and the record says so.
+  const codes = Array.from({ length: 60 }, (_, i) => 65 + (i % 26) + (i >= 26 ? 0x1000 : 0));
+  const reversed = [...codes].reverse();
+  const o = await godotHandler.diff(text(act(...codes.map(c => ev(c)))), text(act(...reversed.map(c => ev(c)))), "project.godot") as HandlerOutput & { records: ChangeRecord[]; result: { changes: { before: string; after: string }[] } };
+  assert.equal(o.records.length, 1);
+  assert.deepEqual([o.records[0].op, o.records[0].textCut, o.records[0].before?.cut], ["reordered", true, true]);
+  assert.ok(o.result.changes[0].before.length <= 201 && o.result.changes[0].after.length <= 201, "200 characters and the cut mark");
+  // A long autoload name before an added one: cut, and the record says so.
+  const long = "L".repeat(300);
+  const cutRow = await godotHandler.diff(text(al(long)), text(al(long, "New")), "project.godot") as HandlerOutput & { records: ChangeRecord[] };
+  assert.equal(cutRow.records[0].textCut, true);
+  assert.ok(cutRow.summary[0].endsWith("…"));
 });
