@@ -1,5 +1,11 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: owner merge decision for PR #58; then PR4b after observed merge and owner go.
+
+## PR #58 — Final G1.5 PR 4a re-review (2026-12-15 local)
+
+Main 16096ca unchanged; sole open PR #58 at 67d29e1402f5ffe6cb17b7d47c1b2d320353d680, three ahead/zero behind, mergeable on recheck. F178–F180 resolved at source and reported regression level; review pass, recommend owner merge exact reviewed head. No new blocking finding. Architecture/scope pass. G1.5 PR4a is review-complete, not merged or deployed.
+
+Next after observed #58 merge and explicit owner assignment: PR4b Unreal Config/*.ini only, per approved main design docs/design/replay-findings-bulk-plan.md §8/§11; reuse-first, pin Unreal config parsing semantics, engine-saved synthetic fixtures and bounded authorized local replay with aggregates only. Preserve separate handler/report contract, version/cache discipline, and architecture. PR4c Unity animation/controller then §10 evidence-led coverage remain separate. No deployment, production regeneration, merge or next assignment performed.
 
 ## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
 
