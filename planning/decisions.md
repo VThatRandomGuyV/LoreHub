@@ -1,5 +1,9 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: G1.5 PR4a.
+Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+
+## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
+
+PR #58 at 6fe1774, main 16096ca. Recommend processor version 8 and conservative older-report rejection for changed project.godot no_handler, additive id/kind grammar, case-insensitive exact basename at any depth, set/unset wording, aggregate-only read-only checker conditional on F180. Recommend engine-equivalent assignment/header behavior or explicit refusal (F178), order reporting sufficient to distinguish insertion positions and label collisions (F179). Godot 3 conversions/default values, override.cfg remain explicitly out of scope; do not imply runtime-equivalent older-version behavior. Owner approval separate. No deployment, production regeneration, formal GitHub approval, merge or next implementation authorization.
 
 ## PR #57 — Merge reconciliation (2026-12-14 local)
 

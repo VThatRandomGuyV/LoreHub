@@ -1,5 +1,17 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: G1.5 PR4a.
+Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+
+## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
+
+Main 16096ca12405144a23cd2261635261a2d2abea16 (#57 merged) unchanged; sole open #58 head 6fe1774cc190bd4c5120193a85e0a6f74d736682, one ahead/zero behind, mergeable, 43 files +1907/-49. Architecture/scope pass; request changes F178–F180 before owner merge. Prior planning 9310f98. No merge, formal GitHub approval, deployment, regeneration or next assignment performed.
+
+F178 (P2): project.ts:76–94 and files.ts:124–129 validate only final numeric config_version; 6 followed by 5 is accepted but pinned Godot _load_settings_text rejects immediately. parse.ts:153–207 also resets section on []/whitespace-only tag, whereas both pinned engines retain prior nonempty section. Verify each version header in order; honor empty tag behavior or conservatively refuse unsupported shapes; regression for both. Independently checked Godot 4.4-stable and 4.6.3 pinned 35e80b3 source at core/config/project_settings.cpp _load_settings_text.
+
+F179 (P2): project.ts:336–407 reports only order of kept events/autoloads. A,B → A,New,B and A,B → A,B,New produce indistinguishable addition rows, despite meaningful autoload initialization order; include bounded full before/after order or insertion position. Same issue for input event positions if claiming complete ordered comparison; distinct reordered events with identical display labels produce identical before/after strings without collision note. Preserve full identity for matching; use disambiguation or explicit limitation, cut flags and focused regressions. No engine default inference.
+
+F180 (P2 acceptance): scripts/g15/project-godot-check.ts:36–49, 95–111 matches display prefixes, so a row for 'fire fast' can satisfy changed 'fire'; pure autoload reorder has no changed textual value and is counted spurious, or unrelated autoload changes can satisfy order rows. Check exact setting identities (structured records where available, not ambiguous labels), handle independent ordered autoload comparisons and distinguish formatting-only/uncheckable from missing changes. Add synthetic negative/positive checks; report setting counts separately from row counts. Existing aggregate cannot establish general correctness.
+
+Author reports 1547 pass/46 environmental skips/0 fail full suite, root/web/node typecheck clean, 131 focused pass/1 skip, 134 web pure pass, 181 scratch revisions/724 successful jobs, 23 formerly no_handler now ok, 62 rows. No head Actions or combined statuses returned. Reviewer inspected source/patch/planning, independently checked pinned engine loader and isolated order/oracle counterexamples, did not execute repo tests/replays or verify private data. Author did not build web or visually verify; owner UI acceptance remains outstanding. Focused regressions, no routine full-suite repeat per D028/D030.
 
 ## PR #57 — Merge reconciliation (2026-12-14 local)
 

@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: G1.5 PR4a.
+Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+
+## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
+
+PR #58 at 6fe1774: F178–F180 open and block merge. Retain F059 timing risk and prior technical debt. Author reports 23/23 previously unhandled project files now ok, 62 rows, 181 scratch revisions, 724 jobs succeeded; evidence limited by coverage oracle and author-reported tests. No independent test/replay or browser execution; author did not build web or visually inspect. Godot defaults, 3→4 conversions, override.cfg and platform-specific event labels remain documented limitations; preserve bounded/cut display and distinguish missing semantics. No production regeneration/deployment verified.
 
 ## PR #57 — Merge reconciliation (2026-12-14 local)
 

@@ -1,5 +1,9 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: G1.5 PR4a.
+Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+
+## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
+
+Main 16096ca unchanged; sole open #58 head 6fe1774, one ahead/zero behind, mergeable. G1.5 PR4a architecture/scope pass, changes requested F178–F180 (engine header/section semantics, order coverage, oracle correctness). Fix on existing PR, focused regressions and re-review. Author reports 23/23 previously unsupported project files now compared in authorized scratch replay, not independently verified. No next implementation assignment, deployment or production regeneration. 4b/4c remain separate after observed merge and owner go.
 
 ## PR #57 — Merge reconciliation (2026-12-14 local)
 
