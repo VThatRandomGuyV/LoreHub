@@ -1,5 +1,9 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+
+## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
+
+Main 16096ca unchanged; #58 open at 6c42f81, two ahead/zero behind, mergeable. F178/F180 resolved; F179 residual blocks merge pending narrow indexing correction and focused regression/re-review. PR4b/4c remain separate, after observed merge and explicit owner assignment. No operational authorization.
 
 ## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
 
