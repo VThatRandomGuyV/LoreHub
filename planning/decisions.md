@@ -1,5 +1,9 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: owner merge decision for PR #58; then PR4b after observed merge and owner go.
+
+## PR #58 — Final G1.5 PR 4a re-review (2026-12-15 local)
+
+At 67d29e1402f5ffe6cb17b7d47c1b2d320353d680, F178–F180 resolved. Recommend owner accept previously disclosed choices: processor v8 with selective older-report invalidation, additive record grammar, exact case-insensitive project.godot basename at any depth, assignment/null behavior with explicit unsupported nonplain version refusal, set/unset and positional/numbered bounded order wording with cut flags, aggregate-only line-based oracle and focused tests. No new material decision in final correction; output and v8 contract preserved. Recommendations are not owner approval. Recommend owner merge exact reviewed head; no new implementation, deployment or production regeneration authorized. D028/D029/D030 unchanged.
 
 ## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
 
