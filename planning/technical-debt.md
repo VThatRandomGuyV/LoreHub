@@ -1,5 +1,9 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: owner merge decision for PR #58; then PR4b after observed merge and owner go.
+
+## PR #58 — Final G1.5 PR 4a re-review (2026-12-15 local)
+
+F178–F180 resolved at source and reported focused-regression level, including F179 quadratic autoload and same-label lookups. Retain earlier reported Godot defaults unknown, no 3→4 conversions or override.cfg, generic platform labels, whole-value fallback for unusual actions, approximate line oracle, no reorder cases in replay, one synthetic screenshot rather than owner UI acceptance. Collision-note label sets may still be computed once for omitted events when required by a kept row (linear). 116/119 jsdom tests reportedly fail with matchMedia absent on both main and prior head; separate baseline debt under D030, not independently reproduced; retain F059 timing risk. No latest full-suite/replay/build repeat per D028, no independent test, replay or browser execution, no head CI statuses returned. No production deployment/regeneration verified. No new blocking debt.
 
 ## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
 
