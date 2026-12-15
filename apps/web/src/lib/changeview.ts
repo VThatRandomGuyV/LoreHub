@@ -130,7 +130,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 /** Each handler's id grammar (report-store records.ts validates the same on the server). */
 const ID_GRAMMAR: Record<EngineHandler, RegExp> = {
   "unity-diff": /^-?[0-9]{1,20}$/,
-  "godot-diff": /^(?:file|resource|node:[^]+|sub:[^]+|ext:uid:[^]+|ext:path:[^]+|conn:[^]+)$/,
+  "godot-diff": /^(?:file|resource|section:[^]*|node:[^]+|sub:[^]+|ext:uid:[^]+|ext:path:[^]+|conn:[^]+|setting:[^]+)$/,
   "uasset-diff": /^(?:asset|blueprint|blackboard|defaults|package|(?:object|graph|node|variable|component|key|interface):[^]+)$/,
 };
 
@@ -157,6 +157,8 @@ export function chainOf(handler: EngineHandler, r: ProjectedRecord): string[] | 
 function categoryOf(handler: EngineHandler, id: string): { key: string; title: string | null; order: number } {
   if (handler === "godot-diff") {
     if (id === "file") return { key: "file", title: "File", order: 0 };
+    // project.godot (processor version 8): every section is a group of settings.
+    if (id.startsWith("section:")) return { key: "settings", title: "Settings", order: 0 };
     if (id.startsWith("node:")) return { key: "nodes", title: "Nodes", order: 1 };
     if (id.startsWith("conn:")) return { key: "connections", title: "Connections", order: 3 };
     return { key: "resources", title: "Resources", order: 2 };
@@ -422,11 +424,12 @@ const templatable = (v: RecordValue | undefined): v is RecordValue =>
  *   membership, placeholders or whole objects);
  * - godot-diff `node`, `sub_resource`, `resource`: a property of that node or resource (not the
  *   file header, external resources, connections or editable children), plus the group template;
+ *   `setting`: a project.godot setting of its section, or a key of an input action;
  * - uasset-diff `property`: a decoded property of the export in its object section.
  */
 const TEMPLATE_KINDS: Record<EngineHandler, ReadonlySet<string>> = {
   "unity-diff": new Set(["property"]),
-  "godot-diff": new Set(["node", "sub_resource", "resource", "group"]),
+  "godot-diff": new Set(["node", "sub_resource", "resource", "group", "setting"]),
   "uasset-diff": new Set(["property"]),
 };
 
@@ -453,6 +456,7 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     if (r.field.some(f => f.startsWith("@")) && !(r.op === "renamed" && r.field.length === 1 && r.field[0] === "@name")) return null;
   }
   const title = fieldTitle(r.field);
+  const setting = handler === "godot-diff" && r.kind === "setting";
   switch (r.op) {
     case "changed":
     case "renamed": {
@@ -464,10 +468,11 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     }
     case "added":
       if (r.before || !templatable(r.after)) return null;
-      return { title: `${title} added`, after: showValue(r.after) };
+      // A project setting that is not written has its default: "set" and "unset", as the original says.
+      return { title: `${title} ${setting ? "set" : "added"}`, after: showValue(r.after) };
     case "removed":
       if (r.after || !templatable(r.before)) return null;
-      return { title: `${title} removed`, before: showValue(r.before) };
+      return { title: `${title} ${setting ? "unset" : "removed"}`, before: showValue(r.before) };
     default:
       return null;
   }

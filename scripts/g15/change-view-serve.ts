@@ -7,13 +7,15 @@
  *
  * Runs the real LoreHub API (buildServer, development access, loopback only) serving the built web
  * app under its real Content-Security-Policy, over a temporary report store holding one processor
- * version 7 report built by the real handlers and the report generator's own steps
+ * version 8 report built by the real handlers and the report generator's own steps
  * (storedCommitReport, attachRecords). Its inputs are only committed test fixtures and synthetic
  * edits of them, plus a synthetic Unreal level package (as in packages/uasset-diff/test/generic.test.ts):
  * - Unity: a scene with property changes and the same scale change on several GameObjects (a fold),
  *   a Material colour, a prefab override removal (original text), a changed .meta sidecar, and one
  *   file whose records are left out (flat, with its reason);
- * - Godot: a scene with property, signal and instance changes;
+ * - Godot: a scene with property, signal and instance changes, and a project.godot (G1.5 PR 4a):
+ *   settings set and changed, an action key, an input event reorder, an autoload inserted between
+ *   two others, an autoload path and flag change and a load-order change;
  * - Unreal: a level with actors and components, compared generically (unverified classes);
  * - a small C# text file (opened by default) and a larger one (closed).
  * Lore is faked: repository "smoke" on server "local", one revision with recorded names and Git times.
@@ -132,6 +134,14 @@ await add("Assets/Prefabs/Crate.prefab", "unity-diff", unity("12-reorder", "Main
 await add("Assets/Scenes/Level2.unity", "unity-diff", unity("05-components", "Main.unity"), unity("06-instances", "Main.unity"));
 await add("Game/main.tscn", "godot-diff", godot("main-04-reorder.tscn"), godot("main-05-props-signal.tscn"));
 await add("Game/main-instances.tscn", "godot-diff", godot("main-05-props-signal.tscn"), godot("main-07-boss-override.tscn"));
+const project = (step: string) => fixture("godot-diff", `project/godot-4.6.3/project-${step}.godot`);
+let projectAfter = edit(project("48-settings"), /(Hud="\*res:\/\/hud\.gd"\r?\n)/, "$1Audio=\"res://audio.gd\"\n");
+projectAfter = edit(projectAfter, 'run/main_scene="res://level.tscn"', 'run/main_scene="res://menu.tscn"');
+projectAfter = edit(projectAfter, '"deadzone": 0.5', '"deadzone": 0.3');
+// The previous version keeps move_left's events in their earlier order (step 44), so the view shows a reorder.
+const MOVE_LEFT = /move_left=\{[\s\S]*?\n\}\r?\n/;
+const projectBefore = edit(project("46-autoload"), MOVE_LEFT, MOVE_LEFT.exec(Buffer.from(project("44-input-edit")).toString("utf8"))![0]);
+await add("Game/project.godot", "godot-diff", projectBefore, projectAfter);
 const uasset = uassetOutput();
 await add("Content/Maps/Demo_Map.umap", "uasset-diff", Buffer.from(level(false).bytes), Buffer.from(level(true).bytes), uasset);
 const cs = (n: number, changed: boolean) => Array.from({ length: n }, (_, i) => `    // line ${i + 1}${changed && i % 3 === 0 ? " (edited)" : ""}`).join("\n");

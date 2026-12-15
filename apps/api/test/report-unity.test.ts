@@ -138,7 +138,7 @@ describe("unity-diff in commit reports", () => {
   });
 
   test("the store's list of newly handled paths matches the Godot and Unity handlers", () => {
-    const paths = ["a.unity", "b/c.PREFAB", "d.asset", "e.mat", "a.tscn", "b.TRES", "a.unity.meta", "a.anim", "a.controller", "a.uasset", "a.umap", "a.scn", "a.cs", "a.assets"];
+    const paths = ["a.unity", "b/c.PREFAB", "d.asset", "e.mat", "a.tscn", "b.TRES", "project.godot", "g/project.godot", "a.unity.meta", "a.anim", "a.controller", "a.uasset", "a.umap", "a.scn", "a.cs", "a.assets"];
     for (const path of paths) {
       assert.equal(HANDLED_SINCE_COMPATIBLE.test(path), acceptsPath(path) || godotAccepts(path), path);
       assert.equal(unityHandler.accepts(path), acceptsPath(path), path);
@@ -148,10 +148,10 @@ describe("unity-diff in commit reports", () => {
   });
 });
 
-describe("processor versions 6 and 7: older reports", () => {
+describe("processor versions 6, 7 and 8: older reports", () => {
   test("versions 5, 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
-    assert.equal(PROCESSOR_VERSION, "7");
-    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["6", "5", "4", "3", "2"]);
+    assert.equal(PROCESSOR_VERSION, "8");
+    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["7", "6", "5", "4", "3", "2"]);
     const sorted = (files: ReturnType<typeof outcome>[]) => files.sort((a, b) => (a.path < b.path ? -1 : 1)); // stored reports list files in path order
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
 

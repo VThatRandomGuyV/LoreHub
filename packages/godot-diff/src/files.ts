@@ -6,14 +6,15 @@
 import type { ChangeRecord, Limitation } from "@lorehub/core";
 import { readFileSync } from "node:fs";
 import { compareDocuments, MAX_CHANGES, type Coverage, type GodotChange } from "./diff.ts";
-import { ModelError, readDocument, type GodotDocument } from "./model.ts";
+import { decodeText, ModelError, readDocument, type GodotDocument } from "./model.ts";
 import { ParseError } from "./parse.ts";
+import { acceptsProjectPath, compareProjects, readProject, type ProjectCoverage, type ProjectDocument } from "./project.ts";
 
 export type GodotDiffStatus = "ok" | "partial" | "unsupported" | "error";
 
 export interface SideInfo {
-  kind: "scene" | "resource";
-  /** The asset label: "PackedScene" for a scene, the resource type (or script class) for a resource. */
+  kind: "scene" | "resource" | "project";
+  /** The asset label: "PackedScene" for a scene, the resource type (or script class) for a resource, "ProjectSettings" for project.godot. */
   class: string;
   format: string;
   uid?: string;
@@ -42,6 +43,8 @@ export interface GodotDiffResult {
   /** For unsupported and error: why (side and reason). */
   reason?: string;
   coverage?: Coverage;
+  /** project.godot: how many settings each side has and how many are on both. */
+  projectCoverage?: ProjectCoverage;
 }
 
 export { MAX_CHANGES };
@@ -49,8 +52,8 @@ export { MAX_CHANGES };
 /** Exit codes for a command-line diff, as the Unreal differ's: 0 diffed, 1 error, 3 unsupported. */
 export const EXIT_CODES: Readonly<Record<GodotDiffStatus, number>> = { ok: 0, partial: 0, error: 1, unsupported: 3 };
 
-/** Whether a path is a Godot text scene or resource this differ takes. */
-export const acceptsPath = (path: string): boolean => /\.(tscn|tres)$/i.test(path);
+/** Whether a path is a Godot text scene or resource, or a project.godot (G1.5 PR 4a), this differ takes. */
+export const acceptsPath = (path: string): boolean => /\.(tscn|tres)$/i.test(path) || acceptsProjectPath(path);
 
 type Read = { doc: GodotDocument } | { fail: "unsupported" | "error"; reason: string };
 
@@ -116,7 +119,64 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, maxChanges = MA
   };
 }
 
-/** Diff two files on disk. A file that cannot be read is status "error". */
+type ReadProject = { doc: ProjectDocument } | { fail: "unsupported" | "error"; reason: string };
+
+function readProjectSide(bytes: Uint8Array, side: string): ReadProject {
+  try {
+    // A newer or unreadable config_version is refused by readProject (ModelError, unsupported).
+    return { doc: readProject(decodeText(bytes)) };
+  } catch (e) {
+    if (e instanceof ModelError) return { fail: e.kind === "unsupported" ? "unsupported" : "error", reason: `${side}: ${e.message}` };
+    if (e instanceof ParseError) return { fail: "error", reason: `${side}: malformed text: ${e.message}` };
+    if (e instanceof RangeError) return { fail: "error", reason: `${side}: too large or too deeply nested to read` };
+    return { fail: "error", reason: `${side}: could not be read` };
+  }
+}
+
+const projectInfo = (d: ProjectDocument): SideInfo => ({ kind: "project", class: "ProjectSettings", format: d.configVersion ?? "none" });
+
+/** Diff two versions of a project.godot (project.ts). */
+export function diffProjectBytes(before: Uint8Array, after: Uint8Array, maxChanges = MAX_CHANGES): GodotDiffResult {
+  const identical = before.length === after.length && before.every((b, i) => b === after[i]);
+  const a = readProjectSide(before, "previous version");
+  const b = readProjectSide(after, "current version");
+  if (!("doc" in a) || !("doc" in b)) {
+    const fails = [a, b].filter((r): r is Extract<ReadProject, { fail: string }> => "fail" in r);
+    return {
+      status: fails.some(f => f.fail === "unsupported") ? "unsupported" : "error", identical,
+      before: "doc" in a ? projectInfo(a.doc) : null,
+      after: "doc" in b ? projectInfo(b.doc) : null,
+      changes: [], warnings: [],
+      reason: fails.map(f => f.reason).join("; "),
+    };
+  }
+  let comparison;
+  try {
+    comparison = compareProjects(a.doc, b.doc, maxChanges);
+  } catch {
+    return { status: "error", identical, before: projectInfo(a.doc), after: projectInfo(b.doc), changes: [], warnings: [], reason: "the comparison failed" };
+  }
+  const partial = comparison.partialReasons.length > 0;
+  return {
+    status: partial ? "partial" : "ok",
+    identical,
+    before: projectInfo(a.doc),
+    after: projectInfo(b.doc),
+    changes: identical ? [] : comparison.changes,
+    ...(!identical && comparison.omitted > 0 && { omittedChanges: comparison.omitted }),
+    warnings: comparison.warnings,
+    ...(partial && { partialReasons: comparison.partialReasons, limitations: comparison.limitations }),
+    projectCoverage: comparison.coverage,
+    records: identical ? [] : comparison.records,
+  };
+}
+
+/** Diff two versions of any file this differ takes, chosen by its path. */
+export function diffPath(path: string, before: Uint8Array, after: Uint8Array, maxChanges = MAX_CHANGES): GodotDiffResult {
+  return acceptsProjectPath(path) ? diffProjectBytes(before, after, maxChanges) : diffBytes(before, after, maxChanges);
+}
+
+/** Diff two files on disk, by the second file's name. A file that cannot be read is status "error". */
 export function diffFiles(beforePath: string, afterPath: string): GodotDiffResult {
   let before: Uint8Array, after: Uint8Array;
   try {
@@ -125,7 +185,7 @@ export function diffFiles(beforePath: string, afterPath: string): GodotDiffResul
   } catch (e) {
     return { status: "error", identical: false, before: null, after: null, changes: [], warnings: [], reason: `could not read a file: ${(e as Error).message}` };
   }
-  return diffBytes(before, after);
+  return diffPath(afterPath, before, after);
 }
 
 /**
@@ -136,7 +196,12 @@ export function formatText(r: GodotDiffResult): string[] {
   if (r.status === "error") return [`Error: ${r.reason ?? "could not compare"}`];
   if (r.status === "unsupported") return [`Unsupported (${r.reason ?? "unknown"}): ${r.identical ? "files are identical" : "files differ, no readable diff"}`];
   const lines = r.changes.map(c => c.text);
-  if (!lines.length) lines.push(r.identical ? "No changes" : "No semantic changes (the bytes differ only in data LoreHub does not compare, such as load_steps)");
+  if (!lines.length) {
+    const project = r.before?.kind === "project";
+    lines.push(r.identical ? "No changes" : project
+      ? "No setting changes (the bytes differ only in comments, spacing, or the order of settings other than autoloads)"
+      : "No semantic changes (the bytes differ only in data LoreHub does not compare, such as load_steps)");
+  }
   if (r.status === "partial") lines.push(`Partial comparison: ${(r.partialReasons ?? []).join("; ")} (see warnings)`);
   return lines;
 }

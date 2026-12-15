@@ -54,6 +54,35 @@ export function parseDocument(text: string): Section[] {
   return new Reader(text).document();
 }
 
+/** One `key=value` line of a ConfigFile text (project.godot): `section` is "" before the first `[section]`. */
+export interface ConfigEntry {
+  section: string;
+  key: string;
+  value: Value;
+  /** 1-based line of the key. */
+  line: number;
+}
+
+/**
+ * Parse a Godot ConfigFile text as `ProjectSettings::_load_settings_text` reads project.godot
+ * (core/config/project_settings.cpp, through `VariantParser::parse_tag_assign_eof` with a simple
+ * tag; identical at 4.4-stable and 4.6.3-stable). Every assignment is returned in file order,
+ * repeats included; the caller decides what they mean. Differences from the engine, all of
+ * them refusals (ParseError), never a different reading: a key with no `=` or an empty key, which
+ * Godot skips without a word.
+ * - `[name]`: everything up to the first `]` not preceded by `\`, edges stripped (strip_edges); the
+ *   backslash stays in the name, as ProjectSettings keeps it. An empty name (`[]`, `[  ]`) leaves
+ *   the section as it was, as the engine does (`else if (!next_tag.name.is_empty())`).
+ * - a key: every character above U+0020 up to `=`; whitespace and line breaks inside it are
+ *   dropped, `;` starts a comment to the end of the line, and a quoted part is decoded as a string.
+ * - the value: Godot's Variant text, read by the same reader as `.tscn` / `.tres` values.
+ * `each` sees every assignment as soon as it is read, before the rest of the text: what it throws
+ * stops the reading there, as the engine stops at the first assignment it refuses.
+ */
+export function parseConfig(text: string, each?: (entry: ConfigEntry) => void): ConfigEntry[] {
+  return new Reader(text).config(each);
+}
+
 class Reader {
   private i = 0;
   private readonly s: string;
@@ -125,6 +154,63 @@ class Reader {
       if (!current) this.fail("a property before the first section", at);
       current.props.push({ key, value });
     }
+  }
+
+  /** A ConfigFile text (parseConfig). */
+  config(each?: (entry: ConfigEntry) => void): ConfigEntry[] {
+    const s = this.s;
+    const out: ConfigEntry[] = [];
+    let section = "";
+    for (;;) {
+      this.skip(true);
+      if (this.i >= s.length) return out;
+      if (s[this.i] === "[") {
+        const name = this.simpleTag();
+        if (name) section = name; // an empty tag keeps the section (_load_settings_text)
+        continue;
+      }
+      const start = this.i;
+      let key = "";
+      for (;;) {
+        if (this.i >= s.length) this.fail("a key without '=' at the end of the file", start);
+        const c = s[this.i];
+        if (c === ";") {
+          while (this.i < s.length && s[this.i] !== "\n") this.i++;
+        } else if (c === "=") {
+          this.i++;
+          break;
+        } else if (c === "\"") {
+          key = this.string(); // as Godot: the quoted part replaces what came before it
+        } else {
+          if (c.charCodeAt(0) > 32) key += c;
+          this.i++;
+        }
+      }
+      if (!key) this.fail("expected a key before '='", start);
+      const entry: ConfigEntry = { section, key, line: this.line(start), value: this.value(0) };
+      each?.(entry);
+      out.push(entry);
+    }
+  }
+
+  /** `[name]` as Godot reads a simple tag: up to the first `]` not escaped by `\`, edges stripped. */
+  private simpleTag(): string {
+    const s = this.s;
+    const start = this.i;
+    this.i++; // [
+    let name = "";
+    let escaping = false;
+    for (;;) {
+      if (this.i >= s.length) this.fail("unterminated section header", start);
+      const c = s[this.i++];
+      if (c === "]" && !escaping) break;
+      escaping = c === "\\" ? true : false;
+      name += c;
+    }
+    let a = 0, b = name.length;
+    while (a < b && name.charCodeAt(a) <= 32) a++;
+    while (b > a && name.charCodeAt(b - 1) <= 32) b--;
+    return name.slice(a, b);
   }
 
   private tag(): Section {

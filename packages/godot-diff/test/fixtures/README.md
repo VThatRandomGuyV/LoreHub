@@ -12,7 +12,7 @@ Official builds from the Godot GitHub releases, checked against the release's
 |---|---|
 | 4.6.3-stable | `4.6.3.stable.official.7d41c59c4` (`Godot_v4.6.3-stable_win64.exe.zip`) |
 | 4.5.2-stable | `4.5.2.stable.official.6ce3de25a` (`Godot_v4.5.2-stable_win64.exe.zip`) |
-| 4.4-stable | `4.4.stable.official.4c311cbee` (`Godot_v4.4-stable_win64.exe.zip`), tiles plan only |
+| 4.4-stable | `4.4.stable.official.4c311cbee` (`Godot_v4.4-stable_win64.exe.zip`), tiles and project plans only |
 
 ## How they were made
 
@@ -31,6 +31,8 @@ LOREHUB_OUT=<dir> LOREHUB_PLAN=instances godot --headless --editor --path .   # 
 LOREHUB_OUT=<dir> LOREHUB_PLAN=resave    godot --headless --editor --path .
 # tile maps (G1.5 PR 1): 4.6.3, then again with 4.4, each from a fresh copy
 LOREHUB_OUT=<dir> LOREHUB_PLAN=tiles     godot --headless --editor --path .
+# project settings (G1.5 PR 4a): 4.6.3 and 4.4, each from a fresh copy opened once before
+LOREHUB_OUT=<dir> LOREHUB_PLAN=project   godot --headless --editor --path .
 ```
 
 Ids and uids are random per run, so a new run gives different files with the same structure.
@@ -64,6 +66,24 @@ reloads the file with `CACHE_MODE_IGNORE` and writes the engine's own view of ev
 | `level-32-paint.tscn` | `32-paint`: two cells added, one erased, two changed (atlas; source and alternative) |
 | `level-33-clear-deco.tscn` | `33-clear-deco`: Deco's only cell erased |
 | `level-34-fill.tscn` | `34-fill`: a 6 × 10 block painted on Ground (60 cells, more than the 50 rows listed) |
+
+### Project settings (`project/`)
+
+`project/godot-4.4/` and `project/godot-4.6.3/` hold the `project` plan's saves of
+`project.godot`, each step changed through `ProjectSettings.set_setting` / `set_order` and saved
+with `ProjectSettings.save()`. Both versions write the same bytes except `config/features`.
+
+| Fixture | Step |
+|---|---|
+| `project-40-editor-save.godot` | `40-editor-save` (`41-resave` was identical) |
+| `project-42-main-scene.godot` | `run/main_scene` and `config/description` set |
+| `project-43-input.godot` | input actions `move_left` (A, Left) and `jump` (Space, joypad A) added |
+| `project-44-input-edit.godot` | `move_left`: deadzone 0.5 → 0.2, Left removed, left mouse added; `jump` removed; `save` (Ctrl+S) added |
+| `project-45-input-reorder.godot` | `move_left`'s two events swapped |
+| `project-46-autoload.godot` | autoloads `Game` (global) and `Hud` added |
+| `project-47-autoload-edit.godot` | `Hud` made global, `Game`'s script changed, the two swapped in load order |
+| `project-48-settings.godot` | `viewport_width`, its `.mobile` override, a `[layer_names]` entry and a colour set |
+| `project-49-settings-reset.godot` | `viewport_width` back to its default and the layer name cleared (both no longer written), the override changed |
 
 ### Derived by hand (from the editor files above)
 

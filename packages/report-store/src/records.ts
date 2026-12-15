@@ -74,8 +74,9 @@ const ID_GRAMMAR: Record<string, RegExp> = {
   // The fileID a document was matched on: a decimal integer.
   "unity-diff": /^-?[0-9]{1,20}$/,
   // The file itself, its [resource], a node path, a sub-resource id, an external resource by uid or
-  // path, a connection's identity.
-  "godot-diff": /^(?:file|resource|(?:node|sub|ext:uid|ext:path|conn):[\s\S]+)$/,
+  // path, a connection's identity; project.godot (version 8): a section by name ("" before the
+  // first section) and a setting by its full name.
+  "godot-diff": /^(?:file|resource|section:[\s\S]*|(?:node|sub|ext:uid|ext:path|conn|setting):[\s\S]+)$/,
   // The one of each kind in a file, an export path, or a matched entity's id.
   "uasset-diff": /^(?:asset|blueprint|blackboard|defaults|package|(?:object|graph|node|variable|component|key|interface):[\s\S]+)$/,
 };

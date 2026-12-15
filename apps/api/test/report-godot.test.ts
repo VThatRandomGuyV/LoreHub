@@ -9,7 +9,7 @@ import { buildCommitReport, type CommitReport, type FileChange } from "@lorehub/
 import { godotHandler, acceptsPath, MAX_CHANGES } from "@lorehub/godot-diff";
 import { uassetHandler } from "@lorehub/uasset-diff";
 import {
-  HANDLED_SINCE_COMPATIBLE, PROCESSING_MESSAGES, PROCESSOR_VERSION, handlerErrorSummary, validateStoredReport, type StoredReport,
+  HANDLED_SINCE_COMPATIBLE, PROCESSING_MESSAGES, PROCESSOR_VERSION, handlerErrorSummary, servableAsCurrent, validateRecords, validateStoredReport, type StoredReport,
 } from "@lorehub/report-store";
 import { HANDLERS } from "../../cli/src/report/handlers.ts";
 import { BASE, ID, KEY, REV, available, envelope, outcome, setup } from "./report-fixtures.ts";
@@ -108,7 +108,7 @@ describe("godot-diff in commit reports", () => {
   });
 
   test("the store's list of newly handled paths includes godot-diff's", () => {
-    for (const path of ["a.tscn", "b/c.TRES", "a.scn", "a.res", "a.gd", "project.godot", "a.tscn.import", "a.uasset"]) {
+    for (const path of ["a.tscn", "b/c.TRES", "a.scn", "a.res", "a.gd", "project.godot", "demo/project.godot", "myproject.godot", "project.godot.bak", "override.cfg", "a.tscn.import", "a.uasset"]) {
       assert.equal(HANDLED_SINCE_COMPATIBLE.test(path), acceptsPath(path), path); // none of these is a Unity path
       assert.equal(godotHandler.accepts(path), acceptsPath(path), path);
     }
@@ -131,5 +131,52 @@ describe("Godot files in older reports (the version 4 rule, kept by version 5)",
     // An added scene was never compared by any version: the report is still what the current version says.
     await publish(envelope(sorted([...unreal, outcome("levels/new.tscn", "added")]), { key: v3, generation: "3".repeat(32) }), v3);
     assert.equal(available(await lookup()).files.length, 3);
+  });
+});
+
+describe("project.godot (processor version 8, G1.5 PR 4a)", () => {
+  const project = (name: string) => fixture(`project/godot-4.6.3/project-${name}.godot`);
+
+  test("routed to godot-diff and stored as a semantic file whose records validate", async t => {
+    const report = await buildCommitReport({
+      source: { system: "lore", client: "@lore-vcs/sdk 0.15.0", access: "bare clone" },
+      repository: { id: ID, name: "game" },
+      revision: { id: REV, number: 2, parents: [BASE], base: BASE },
+      warnings: [],
+      changes: [
+        modified("project.godot", project("43-input"), project("44-input-edit")),
+        modified("tools/demo/project.godot", project("46-autoload"), project("47-autoload-edit")),
+      ],
+    }, HANDLERS);
+    const envelopeValue = stored(report);
+    assert.ok(validateStoredReport(envelopeValue, KEY).ok);
+    const { lookup, publish } = setup(t);
+    await publish(envelopeValue);
+    const found = available(await lookup());
+    const root = found.files.find(f => f.path === "project.godot")!;
+    assert.equal(root.handler, "godot-diff");
+    assert.deepEqual([root.semantic!.status, root.semantic!.eventCount, root.semantic!.assetClass], ["ok", 5, "ProjectSettings"]);
+    assert.equal(root.semantic!.summary[0], "[input] move_left: deadzone 0.5 → 0.2");
+    const demo = found.files.find(f => f.path === "tools/demo/project.godot")!;
+    assert.equal(demo.semantic!.summary.at(-1), "[autoload] load order: Game, Hud → Hud, Game");
+
+    // The records the handler offers pass the store's validation, new section ids included.
+    for (const [a, b] of [["43-input", "44-input-edit"], ["46-autoload", "47-autoload-edit"], ["47-autoload-edit", "48-settings"], ["48-settings", "49-settings-reset"]]) {
+      const out = await godotHandler.diff(project(a), project(b), "project.godot");
+      assert.ok(validateRecords(out.records, { handler: "godot-diff", output: { status: out.status, summary: out.summary, result: out.result } }), `${a} → ${b}`);
+    }
+  });
+
+  test("a version-7 or version-6 report is served unless it left a changed project.godot without a handler", () => {
+    const diffed = { path: "levels/main.tscn", processing: {} };
+    for (const version of ["7", "6"]) {
+      assert.equal(servableAsCurrent({ files: [diffed] }, version), true, version);
+      assert.equal(servableAsCurrent({ files: [diffed, { path: "project.godot", processing: { code: "no_handler" } }] }, version), false, version);
+      assert.equal(servableAsCurrent({ files: [diffed, { path: "game/project.godot", processing: { code: "no_handler" } }] }, version), false, version);
+      // Added or removed: no version compared it, so the report is what version 8 says.
+      assert.equal(servableAsCurrent({ files: [diffed, { path: "project.godot", processing: { code: "added" } }] }, version), true, version);
+      assert.equal(servableAsCurrent({ files: [diffed, { path: "myproject.godot", processing: { code: "no_handler" } }] }, version), true, version);
+    }
+    assert.equal(servableAsCurrent({ files: [{ path: "project.godot", processing: { code: "no_handler" } }] }, "5"), false);
   });
 });

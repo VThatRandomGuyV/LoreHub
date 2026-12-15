@@ -27,7 +27,9 @@ import { cellBox, decodeTiles, diffTiles, MAX_TILE_REASONS, showBox, showCell, t
 import { cut, equal, hasReference, identityText, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
-export type ChangeKind = "file" | "ext_resource" | "sub_resource" | "resource" | "node" | "group" | "connection" | "editable";
+/** project.godot (project.ts) adds `setting`, `input_action`, `input_event` and `autoload`. */
+export type ChangeKind = "file" | "ext_resource" | "sub_resource" | "resource" | "node" | "group" | "connection" | "editable"
+  | "setting" | "input_action" | "input_event" | "autoload";
 
 /**
  * One change. `text` is its summary line; `target`, `field`, `before` and `after` are bounded

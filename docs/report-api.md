@@ -193,7 +193,8 @@ How they are stored and sent:
   per change, `op` and `kind` equal to the change's, each row's text the change's (summary line
   i equals `changes[i].text` for `godot-diff` and `unity-diff`), each handler's `id` grammar
   (`unity-diff`: a decimal fileID; `godot-diff`: `file`, `resource`, `node:`, `sub:`,
-  `ext:uid:`, `ext:path:`, `conn:`; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
+  `ext:uid:`, `ext:path:`, `conn:`, and for `project.godot` (version 8) `section:` (possibly
+  empty after the colon) and `setting:`; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
   `defaults`, `package`, `object:`, `graph:`, `node:`, `variable:`, `component:`, `key:`,
   `interface:`), the bounds (8 segments, id 1,024 and label 200 characters, 16 field segments of
   200, 1,024 in all, values 200, 4 KiB a record, 1 MiB a file), the closed value types, and

@@ -307,7 +307,8 @@ test("F128: uid paths into instanced scenes are not resolved; entries they could
 test("handler output follows the shared engine-handler contract", () => {
   assert.equal(godotHandler.id, "godot-diff");
   assert.ok(godotHandler.accepts("levels/Main.tscn") && godotHandler.accepts("data/Stats.TRES"));
-  assert.ok(!godotHandler.accepts("enemy.scn") && !godotHandler.accepts("player.gd") && !godotHandler.accepts("project.godot"));
+  assert.ok(!godotHandler.accepts("enemy.scn") && !godotHandler.accepts("player.gd"));
+  assert.ok(godotHandler.accepts("project.godot"), "since processor version 8 (project.test.ts)");
   for (const [a, b] of [
     ["godot-4.6.3/main-04-reorder.tscn", "godot-4.6.3/main-05-props-signal.tscn"],
     ["godot-4.6.3/main-01.tscn", "derived/main-duplicate-ids.tscn"],
