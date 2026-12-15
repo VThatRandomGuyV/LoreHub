@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { ChangeRecord, HandlerOutput } from "@lorehub/core";
-import { acceptsPath, diffProjectBytes, eventLabel, formatText, godotHandler, parseConfig, ParseError, readProject } from "../src/index.ts";
+import { acceptsPath, compareProjects, diffProjectBytes, eventLabel, formatText, godotHandler, parseConfig, ParseError, readProject, type ProjectDocument } from "../src/index.ts";
 
 const fixture = (version: string, step: string) =>
   readFileSync(fileURLToPath(new URL(`./fixtures/project/godot-${version}/project-${step}.godot`, import.meta.url)));
@@ -301,4 +301,70 @@ test("F179: insertion positions, numbered labels and bounded order rows", async 
   const cutRow = await godotHandler.diff(text(al(long)), text(al(long, "New")), "project.godot") as HandlerOutput & { records: ChangeRecord[] };
   assert.equal(cutRow.records[0].textCut, true);
   assert.ok(cutRow.summary[0].endsWith("…"));
+});
+
+// F179 residual: no work per added autoload or per same-label event that grows with their number,
+// and nothing built for omitted rows. Bounds are counted, never timed.
+test("F179: bounded processing: one settings scan per comparison, map-numbered labels, exact omissions", () => {
+  /** A document whose settings count every full iteration. */
+  const counted = (text: string) => {
+    const doc = readProject(text);
+    let scans = 0;
+    class Counting<K, V> extends Map<K, V> {
+      override keys() { scans++; return super.keys(); }
+      override entries() { scans++; return super.entries(); }
+      override [Symbol.iterator]() { scans++; return super[Symbol.iterator](); }
+    }
+    const settings = new Counting(doc.settings);
+    scans = 0;
+    return { doc: { ...doc, settings } as ProjectDocument, scans: () => scans };
+  };
+  const al = (names: string[]) => "[autoload]\n" + names.map(n => `${n}="*res://${n}.gd"`).join("\n") + "\n";
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `L${i}`);
+  const scansFor = (n: number) => {
+    const before = readProject(al(["Base"])), after = counted(al(["Base", ...names(n)]));
+    const r = compareProjects(before, after.doc, 1000);
+    return { scans: after.scans(), rows: r.changes.map(c => c.text), omitted: r.omitted };
+  };
+  const small = scansFor(3), large = scansFor(5000);
+  // The current version's settings are scanned the same number of times for 3 and 5,000 additions.
+  assert.equal(large.scans, small.scans);
+  assert.ok(small.scans <= 3, `scans: ${small.scans}`);
+  // Unchanged output: each addition after its predecessor; the cap keeps the first 1,000 and counts the rest.
+  assert.deepEqual(small.rows, [
+    "[autoload] L0: added, res://L0.gd (global variable), loaded after Base",
+    "[autoload] L1: added, res://L1.gd (global variable), loaded after L0",
+    "[autoload] L2: added, res://L2.gd (global variable), loaded after L1",
+  ]);
+  assert.deepEqual([large.rows.length, large.rows[999], large.omitted], [1000, "[autoload] L999: added, res://L999.gd (global variable), loaded after L998", 4000]);
+
+  // Same-label events: 3,000 different events with one label, reversed. Numbered by first
+  // appearance, per label; the other label is not numbered.
+  const ev = (code: number, u: number) => `Object(InputEventKey,"device":-1,"physical_keycode":${code},"unicode":${u})`;
+  const act = (e: string[]) => `[input]\nfire={\n"deadzone": 0.5,\n"events": [${e.join(", ")}]\n}\n`;
+  const list = [...Array.from({ length: 3000 }, (_, i) => ev(65, i)), ev(66, 0)];
+  const rev = [...list.slice(0, 3000).reverse(), ev(66, 0)];
+  const [row] = formatText(synthetic(act(list), act(rev)));
+  assert.ok(row.startsWith("[input] fire: events reordered: A (physical) #1, A (physical) #2, A (physical) #3"), row);
+  assert.ok(row.includes(" → A (physical) #3000, A (physical) #2999, A (physical) #2998"), row);
+  assert.ok(!row.includes("B (physical)"), "the unchanged end is left out");
+  assert.ok(row.endsWith("; events with the same description are numbered to tell them apart"), row);
+});
+
+test("F179: a capped comparison keeps the uncapped rows' first part and counts the rest exactly", () => {
+  const ev = (code: number) => `Object(InputEventKey,"device":-1,"physical_keycode":${code})`;
+  const action = (name: string, codes: number[]) => `${name}={\n"deadzone": 0.5,\n"events": [${codes.map(ev).join(", ")}]\n}\n`;
+  const before = "[a]\nx=1\n[input]\n" + action("fire", [65, 66, 67]) + action("gone", [70]) + "[autoload]\nA=\"res://a.gd\"\nB=\"res://b.gd\"\n";
+  const after = "[a]\nx=2\n[input]\n" + action("fire", [67, 66, 68, 69]) + action("new", [71]) + "[autoload]\nB=\"res://b.gd\"\nN=\"*res://n.gd\"\nA=\"res://a2.gd\"\n";
+  const full = compareProjects(readProject(before), readProject(after), 1000);
+  assert.equal(full.omitted, 0);
+  const total = full.changes.length;
+  assert.equal(total, 10); // x; 1 removed and 2 added events, a reorder; the new and gone actions; N, A, the load order
+  for (let max = 0; max <= total; max++) {
+    const r = compareProjects(readProject(before), readProject(after), max);
+    assert.deepEqual(r.changes.map(c => c.text), full.changes.slice(0, max).map(c => c.text), `max ${max}`);
+    assert.deepEqual(r.records, full.records.slice(0, max), `max ${max}`);
+    assert.equal(r.omitted, total - max, `max ${max}`);
+    assert.deepEqual(r.limitations, total > max ? [{ code: "changes_truncated", count: total - max }] : []);
+  }
 });

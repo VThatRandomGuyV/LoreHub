@@ -236,8 +236,14 @@ class ProjectComparer {
     this.max = max;
   }
 
-  private get full(): boolean {
+  /** The change limit is reached: every further change is only counted (`omit`), never built. */
+  get full(): boolean {
     return this.changes.length >= this.max;
+  }
+
+  /** Count a change that is not kept, without building its text. */
+  omit(n = 1): void {
+    this.omitted += n;
   }
 
   /** `textCut`: a part of the text was already shortened (a name or list cut to fit). */
@@ -290,6 +296,15 @@ export function compareProjects(a: ProjectDocument, b: ProjectDocument, max: num
   for (const n of a.settings.keys()) if (!b.settings.has(n)) push(n);
   for (const s of sections) names.push(...bySection.get(s)!);
 
+  // Where each autoload loads in the current version: its predecessor, built once (F179).
+  const loadedAfter = new Map<string, string | null>();
+  let previousLoad: string | null = null;
+  for (const n of b.settings.keys()) {
+    if (!n.startsWith("autoload/")) continue;
+    loadedAfter.set(n, previousLoad);
+    previousLoad = n;
+  }
+
   let matched = 0;
   for (const name of names) {
     const x = a.settings.get(name)?.value, y = b.settings.get(name)?.value;
@@ -297,7 +312,7 @@ export function compareProjects(a: ProjectDocument, b: ProjectDocument, max: num
     if (x && y && equal(x, y, PLAIN)) continue;
     const { section, key } = sectionOf(name);
     if (section === "input" && compareAction(c, key, x, y)) continue;
-    if (section === "autoload" && compareAutoload(c, key, x, y, b)) continue;
+    if (section === "autoload" && compareAutoload(c, key, x, y, loadedAfter)) continue;
     const shownKey = cut(key, 200);
     const head = section ? `[${cut(section, 200)}]` : shownKey;
     c.value(head, section ? `${head} ${shownKey}: ` : `${shownKey}: `, [sectionSegment(section)], [key], x, y);
@@ -330,6 +345,10 @@ function compareAction(c: ProjectComparer, action: string, x: Value | undefined,
   const target = `[input] ${shown}`;
   const inputSection = sectionSegment("input");
   if (!ma || !mb) {
+    if (c.full) {
+      c.omit();
+      return true;
+    }
     const v = (ma ? x : y)!;
     const events = (ma ?? mb)!.get("events");
     const list = events?.t === "arr" ? listLabels(events.items) : "no events";
@@ -380,18 +399,19 @@ function orderTexts(ia: string[], ib: string[], la: string[], lb: string[]): { b
  */
 function distinctLabels(values: Value[], ids: string[]): { labels: string[]; numbered: boolean } {
   const plain = values.map(eventLabel);
-  const byLabel = new Map<string, string[]>();
+  // Per label, each distinct identity's number in order of first appearance.
+  const byLabel = new Map<string, Map<string, number>>();
   plain.forEach((l, i) => {
-    const seen = byLabel.get(l) ?? [];
-    if (!seen.includes(ids[i])) seen.push(ids[i]);
-    byLabel.set(l, seen);
+    let numbers = byLabel.get(l);
+    if (!numbers) byLabel.set(l, (numbers = new Map()));
+    if (!numbers.has(ids[i])) numbers.set(ids[i], numbers.size + 1);
   });
   let numbered = false;
   const labels = plain.map((l, i) => {
-    const seen = byLabel.get(l)!;
-    if (seen.length < 2) return l;
+    const numbers = byLabel.get(l)!;
+    if (numbers.size < 2) return l;
     numbered = true;
-    return `${l} #${seen.indexOf(ids[i]) + 1}`;
+    return `${l} #${numbers.get(ids[i])}`;
   });
   return { labels, numbered };
 }
@@ -419,22 +439,27 @@ function compareEvents(c: ProjectComparer, target: string, section: RecordSegmen
     const n = right.get(id) ?? 0;
     if (n > 0) { right.set(id, n - 1); keptB.push(i); } else added.push(i);
   });
-  const removedLabels = new Set(removed.map(i => eventLabel(a[i])));
-  const addedLabels = new Set(added.map(i => eventLabel(b[i])));
+  // Labels are built only for rows that are kept; the sets for the notes once, when first needed.
+  let removedSet: Set<string> | undefined, addedSet: Set<string> | undefined;
+  const removedLabels = () => (removedSet ??= new Set(removed.map(i => eventLabel(a[i]))));
+  const addedLabels = () => (addedSet ??= new Set(added.map(i => eventLabel(b[i]))));
   const field = fieldOf(["events"]);
   for (const i of removed) {
+    if (c.full) { c.omit(); continue; }
     const label = eventLabel(a[i]);
-    const same = addedLabels.has(label) ? "; an added event has the same description, so they differ in values not shown here" : "";
+    const same = addedLabels().has(label) ? "; an added event has the same description, so they differ in values not shown here" : "";
     c.add({ op: "removed", kind: "input_event", target, field: "events", before: label, text: `${target}: event removed: ${label} (was event ${i + 1} of ${a.length})${same}` }, { section, ...field, before: godotValue(a[i], NO_REFS) });
   }
   for (const i of added) {
+    if (c.full) { c.omit(); continue; }
     const label = eventLabel(b[i]);
-    const same = removedLabels.has(label) ? "; a removed event has the same description, so they differ in values not shown here" : "";
+    const same = removedLabels().has(label) ? "; a removed event has the same description, so they differ in values not shown here" : "";
     c.add({ op: "added", kind: "input_event", target, field: "events", after: label, text: `${target}: event added: ${label} (event ${i + 1} of ${b.length})${same}` }, { section, ...field, after: godotValue(b[i], NO_REFS) });
   }
   // The kept events in their previous order against their current order.
   const before = keptA.map(i => ia[i]), after = keptB.map(i => ib[i]);
   if (!before.some((id, i) => id !== after[i])) return;
+  if (c.full) return c.omit();
   const { labels, numbered } = distinctLabels([...keptA.map(i => a[i]), ...keptB.map(i => b[i])], [...before, ...after]);
   const o = orderTexts(before, after, labels.slice(0, before.length), labels.slice(before.length));
   const note = numbered ? "; events with the same description are numbered to tell them apart" : "";
@@ -447,9 +472,13 @@ function compareEvents(c: ProjectComparer, target: string, section: RecordSegmen
  * autoload, or first), so the current load order can be rebuilt from the rows. False: not an
  * autoload string on a side that has it.
  */
-function compareAutoload(c: ProjectComparer, name: string, x: Value | undefined, y: Value | undefined, current: ProjectDocument): boolean {
+function compareAutoload(c: ProjectComparer, name: string, x: Value | undefined, y: Value | undefined, loadedAfter: ReadonlyMap<string, string | null>): boolean {
   const pa = x && autoloadOf(x), pb = y && autoloadOf(y);
   if ((x && !pa) || (y && !pb)) return false;
+  if (c.full) {
+    c.omit(); // one row in every case below
+    return true;
+  }
   const shown = cut(name, 200);
   const target = `[autoload] ${shown}`;
   const rec = {
@@ -462,10 +491,9 @@ function compareAutoload(c: ProjectComparer, name: string, x: Value | undefined,
     if (pa.global !== pb.global) parts.push(`global variable ${pb.global ? "enabled" : "disabled"}`);
     c.add({ op: "changed", kind: "autoload", target, field: shown, before: shownText(x!), after: shownText(y!), text: `${target}: ${parts.join(", ")}` }, rec);
   } else if (pb) {
-    const order = loads(current);
-    const i = order.indexOf(`autoload/${name}`);
-    const [prev, prevCut] = i > 0 ? part(order[i - 1].slice("autoload/".length)) : ["", false];
-    const where = i > 0 ? `loaded after ${prev}` : "loaded first";
+    const before = loadedAfter.get(`autoload/${name}`) ?? null;
+    const [prev, prevCut] = before !== null ? part(before.slice("autoload/".length)) : ["", false];
+    const where = before !== null ? `loaded after ${prev}` : "loaded first";
     c.add({ op: "added", kind: "autoload", target, field: shown, after: shownText(y!), text: `${target}: added, ${showAutoload(pb)}, ${where}` }, rec, prevCut);
   } else if (pa) {
     c.add({ op: "removed", kind: "autoload", target, field: shown, before: shownText(x!), text: `${target}: removed (was ${showAutoload(pa)})` }, rec);
@@ -481,6 +509,7 @@ function autoloadOrder(c: ProjectComparer, a: ProjectDocument, b: ProjectDocumen
   const both = (d: ProjectDocument, o: ProjectDocument) => loads(d).filter(n => o.settings.has(n));
   const before = both(a, b), after = both(b, a);
   if (!before.some((n, i) => n !== after[i])) return;
+  if (c.full) return c.omit();
   const name = (n: string) => n.slice("autoload/".length);
   const o = orderTexts(before, after, before.map(name), after.map(name));
   c.add({ op: "reordered", kind: "autoload", target: "[autoload]", before: o.before, after: o.after, text: `[autoload] load order: ${o.before} → ${o.after}` },
