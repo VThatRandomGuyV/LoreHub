@@ -1,5 +1,9 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-14 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 corrections.
+Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: PR #58 narrow F179 correction.
+
+## PR #58 — Second G1.5 PR 4a review (2026-12-15 local)
+
+PR #58 head 6c42f81, main 16096ca: architecture and scope pass. F178/F180 resolved; F179 ordering semantics corrected, but repeated full autoload scans and same-label linear lookups must be replaced by precomputed maps. Keep the existing parser/handler/store/web boundaries, processor v8 and record contract. No architecture or infrastructure expansion.
 
 ## PR #58 — G1.5 PR 4a independent review (2026-12-14 local)
 
