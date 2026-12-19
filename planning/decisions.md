@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: owner merge decision for PR #58; then PR4b after observed merge and owner go.
+Last reviewed: 2026-12-19 local · Merged baseline: `981e662` (#58, observed). Next: G1.5 PR4b after owner go.
+
+## PR #58 — Merge reconciliation (2026-12-19 local)
+
+Observed #58 merged on 2026-12-15 as main 981e6620773ece483e4bdffad1798809eff8bda8, matching GitHub merge commit; reviewed head 67d29e1402f5ffe6cb17b7d47c1b2d320353d680. No open PRs. The connector-returned merged commit diff matches the reviewed PR diff exactly (48 files); full tree/binary identity was not independently verified. F178–F180 closed on observed merge. No deployment or production regeneration verified.
+
+Approved G1.5 4b/4c sequence unchanged. Owner requested next prompt; fresh-session PR4b handoff prepared without asserting implementation/deployment authorization beyond the owner sending it. No new material design choice. The recorded Lore 0.16.0 push-hook follow-up remains deferred.
 
 ## PR #58 — Final G1.5 PR 4a re-review (2026-12-15 local)
 
