@@ -201,13 +201,18 @@ Nothing regenerates them automatically.
   first.
 - **Version 10 (Unity animation clips and animator controllers, G1.5 PR 4c).** `unity-diff`
   ([unity-diff.md](unity-diff.md#animation-clips-and-animator-controllers)) also compares `.anim`
-  and `.controller` files: such a changed file, `no_handler` before, is now compared. A unity-diff
-  file whose asset class is an animation class (an `AnimationClip` or `AnimatorController`, or a
-  state, transition or blend tree, saved as `.asset`) is now compared curve by curve and state by
-  state instead of as whole lists. Nothing else changes. Versions 9 to 6 stay compatible for every
-  revision without such a file (8 to 6 keep their config and `project.godot` rules); versions 5 to 2
-  keep the rules above, plus the same two rules. Such a report is not served, and the page shows
-  that a report of another version exists. The new files count toward `maxHandledFiles`, as any
+  and `.controller` files: such a changed file, `no_handler` before, is now compared. Any Unity file
+  holding an animation object (a clip, controller, state, transition or blend tree), as its main
+  object or as a subasset of a `.asset`, prefab or scene, is now compared and checked curve by curve
+  and state by state instead of as whole lists. An older report records only the class of a file's
+  main object and its number of documents, so it cannot show that a file held no such subasset
+  (R60-1). A report of version 9 to 2 is therefore served as current only when each of its
+  unity-diff files is shown free of them: on each side one document of a recorded class that is not
+  an animation class (a scene, prefab or material is named by its extension, not its document), no
+  document, or a side that could not be read. A revision with a scene, prefab or multi-object
+  `.asset` change is not served: in the G1.4 Unity replay, 43 of 60 earlier reports. Versions 8 to
+  6 keep their config and `project.godot` rules and versions 5 to 2 the rules above. Such a report
+  stays on disk, is not served, and the page shows that a report of another version exists. The new files count toward `maxHandledFiles`, as any
   compared file does. Regenerate only the revisions you choose; the job and runner steps below
   apply: stop every version-9 runner and drain or cancel version-9 jobs first.
 

@@ -15,7 +15,7 @@ import type { ChangeRecord, RecordSegment, RecordValue } from "@lorehub/core";
 import { MAX_VALUE_TEXT } from "./limits.ts";
 import { GAME_OBJECT, type SideModel } from "./model.ts";
 import type { Doc, Node, Ref } from "./read.ts";
-import { get, render, showRef, showScalar } from "./values.ts";
+import { get, render, showRef, showRefBounded, showScalarBounded } from "./values.ts";
 
 /** Bounds shared with the stored-record validation (report-store records.ts). */
 export const RECORD_TEXT = 200;
@@ -83,12 +83,16 @@ const INT = /^-?[0-9]+$/;
 const FLOAT = /^-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
 const numeric = (t: string) => INT.test(t) || FLOAT.test(t);
 
-/** A scalar: exact when shown exactly as written (no quoting) and not cut. */
+/**
+ * A scalar: exact when shown exactly as written (no quoting) and not cut. A cut value keeps its
+ * ellipsis within RECORD_TEXT (R60-4): the store refuses a longer text, and with it every record
+ * of the file.
+ */
 export function scalarValue(text: string): RecordValue {
-  const shown = showScalar(text, MAX_VALUE_TEXT);
   const type = INT.test(text) ? "int" : FLOAT.test(text) ? "float" : "string";
-  if (text.length > RECORD_TEXT) return { type, text: shown, cut: true };
-  return shown === text ? { type, text, exact: true } : { type, text: shown };
+  const full = showScalarBounded(text, RECORD_TEXT);
+  if (!full.cut && full.text.length <= RECORD_TEXT) return full.text === text ? { type, text, exact: true } : { type, text: full.text };
+  return { type, text: showScalarBounded(text, RECORD_TEXT - 1).text, cut: true };
 }
 
 /** A section of one segment without an identity (never grouped). */
@@ -102,7 +106,9 @@ export function canonicalRef(r: Ref): string {
 
 /** A reference as the change shows it; exact only when that is its canonical form. */
 export function refValue(r: Ref, labels: SideModel | null): RecordValue {
-  const shown = showRef(r, labels, MAX_VALUE_TEXT);
+  const bounded = showRefBounded(r, labels, MAX_VALUE_TEXT);
+  // A cut label keeps its ellipsis within RECORD_TEXT (R60-4).
+  const shown = bounded.cut && bounded.text.length > RECORD_TEXT ? showRef(r, labels, RECORD_TEXT - 1) : bounded.text;
   const canonical = canonicalRef(r);
   if (canonical.length > RECORD_TEXT) return { type: "ref", text: shown.slice(0, RECORD_TEXT), cut: true };
   if (shown === canonical) return { type: "ref", text: canonical, exact: true };

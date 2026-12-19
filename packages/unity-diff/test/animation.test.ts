@@ -110,6 +110,65 @@ test("controller: an inserted transition names its position (order is priority);
   assert.deepEqual(lines(diffBytes(fx("13-transitions", CTL), swapped)), ["State Base Layer/Idle: m_Transitions order changed (moved Transition Base Layer/Idle → Base Layer/Sprint)"]);
 });
 
+test("R60-2: an entry inserted or removed before the end of a positional list shows whole slots, never a name's values", () => {
+  // Jump prepended to Speed and Crouch: no condition is said to have changed or been added.
+  const conditions = "  m_Conditions:\n  - m_ConditionMode: 3\n    m_ConditionEvent: Speed\n    m_EventTreshold: 0.2\n";
+  const jump = derive("13-transitions", CTL, conditions, "  m_Conditions:\n  - m_ConditionMode: 1\n    m_ConditionEvent: Jump\n    m_EventTreshold: 0\n" + conditions.slice("  m_Conditions:\n".length));
+  const t = "Transition Base Layer/Idle → Base Layer/Sprint: m_Conditions";
+  assert.deepEqual(lines(diffBytes(fx("13-transitions", CTL), jump)), [
+    `${t}[0] {m_ConditionMode: 3, m_ConditionEvent: Speed, m_EventTreshold: 0.2} → {m_ConditionMode: 1, m_ConditionEvent: Jump, m_EventTreshold: 0}`,
+    `${t}[1] {m_ConditionMode: 2, m_ConditionEvent: Crouch, m_EventTreshold: 0} → {m_ConditionMode: 3, m_ConditionEvent: Speed, m_EventTreshold: 0.2}`,
+    `${t} added [2] {m_ConditionMode: 2, m_ConditionEvent: Crouch, m_EventTreshold: 0}`,
+  ]);
+  // A repeated name in the longer list: an appended Speed bound may be a shifted one, so slots too.
+  const bound = derive("13-transitions", CTL, conditions, conditions + "  - m_ConditionMode: 4\n    m_ConditionEvent: Speed\n    m_EventTreshold: 5\n");
+  assert.ok(lines(diffBytes(fx("13-transitions", CTL), bound)).every(l => !l.includes("(Speed)") && !l.includes("(Crouch)")));
+  // The first layer removed: slot 0 shows the old and new layer whole, slot 1 is removed.
+  const s = str(fx("14-default-layer", CTL));
+  const base = s.slice(s.indexOf("  - serializedVersion: 5\n    m_Name: Base Layer"), s.indexOf("  - serializedVersion: 5\n    m_Name: Upper"));
+  const layers = lines(diffBytes(fx("14-default-layer", CTL), derive("14-default-layer", CTL, base, "")));
+  assert.equal(layers.length, 2);
+  assert.ok(layers[0]!.startsWith("Animator controller Player: m_AnimatorLayers[0] {serializedVersion: 5, m_Name: Base Layer,"), layers[0]);
+  assert.ok(layers[1]!.startsWith("Animator controller Player: m_AnimatorLayers removed [1] {serializedVersion: 5, m_Name: Upper,"), layers[1]);
+  // Unchanged: a threshold edit beside an entry appended at the end reads under the name (11 → 12, above).
+});
+
+test("R60-3: a curve without its key list is compared whole (partial); a vector curve's other fields are compared", () => {
+  // m_Curve removed on both sides of the position curve, m_PreInfinity changed: one whole-curve
+  // row and a typed partial cause, never an absent-to-absent row.
+  const noKeys = (pre: number) => {
+    const s = str(fx("02-key-value", CLIP));
+    const start = s.indexOf("      m_Curve:\n", s.indexOf("  m_PositionCurves:\n")), end = s.indexOf("      m_PreInfinity: 2\n", start);
+    return text(s.slice(0, start) + `      m_PreInfinity: ${pre}\n` + s.slice(end + "      m_PreInfinity: 2\n".length));
+  };
+  const r = diffBytes(noKeys(2), noKeys(1), { path: CLIP });
+  assert.equal(r.status, "partial");
+  assert.deepEqual(lines(r), ["AnimationClip Walk: m_PositionCurves Body curve {serializedVersion: 2, m_PreInfinity: 2, m_PostInfinity: 2, m_RotationOrder: 4} → {serializedVersion: 2, m_PreInfinity: 1, m_PostInfinity: 2, m_RotationOrder: 4}"]);
+  assert.ok(r.partialReasons!.some(p => p.startsWith("2 animation curves have no single list of keys")), String(r.partialReasons)); // one on each side
+  assert.deepEqual(r.limitations!.map(l => l.code), ["compared_as_whole"]);
+  assert.equal(diffBytes(noKeys(2), noKeys(2), { path: CLIP }).status, "partial");
+  // A vector curve is matched on its path; a classID written beside it is compared, not skipped.
+  const withClass = (id: number) => derive("02-key-value", CLIP, "      m_RotationOrder: 4\n    path: Body\n", `      m_RotationOrder: 4\n    path: Body\n    classID: ${id}\n`);
+  const cls = diffBytes(withClass(4), withClass(5), { path: CLIP });
+  assert.deepEqual([cls.status, lines(cls)], ["ok", ["AnimationClip Walk: m_PositionCurves Body classID 4 → 5"]]);
+});
+
+test("R60-5: a matched curve's key count, where it changed, before its key edits; counted against the row limit", () => {
+  const got = lines(diff("02-key-value", "03-keys", CLIP));
+  for (const [count, edit] of [
+    ["AnimationClip Walk: m_PositionCurves Body 3 keys → 4 keys", "AnimationClip Walk: m_PositionCurves Body added key at 0.25 (value {x: 0.75, y: 0.125, z: 0})"],
+    ["AnimationClip Walk: m_EditorCurves Body m_LocalPosition.y (classID 4) 3 keys → 2 keys", "AnimationClip Walk: m_EditorCurves Body m_LocalPosition.y (classID 4) removed key at 1 (value 0)"],
+  ]) assert.equal(got.indexOf(edit), got.indexOf(count!) + 1, count);
+  // The same count unchanged: no count row (02, a value edit).
+  assert.ok(lines(diff("01-resave", "02-key-value", CLIP)).every(l => !/ keys? → /.test(l)));
+  // 1,200 keys added: the count row and 999 added keys kept, 201 omitted, 1,201 in all.
+  const keys = (n: number) => Array.from({ length: n }, (_, i) => `      - serializedVersion: 3\n        time: ${i}\n        value: 1\n`).join("");
+  const clip = (n: number) => text(`%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!74 &7400000\nAnimationClip:\n  m_Name: Long\n  m_FloatCurves:\n  - serializedVersion: 2\n    curve:\n      serializedVersion: 2\n      m_Curve:\n${keys(n)}      m_PreInfinity: 2\n    attribute: m_Color.a\n    path: Body\n    classID: 212\n    script: {fileID: 0}\n`);
+  const r = diffBytes(clip(1), clip(1201));
+  assert.equal(r.changes[0]!.text, "AnimationClip Long: m_FloatCurves Body m_Color.a (classID 212) 1 key → 1201 keys");
+  assert.deepEqual([r.status, r.changes.length, r.omittedChanges], ["partial", 1000, 201]);
+});
+
 test("records: exact identities as field segments, sections by fileID, one per change", async () => {
   const o = (await unityHandler.diff(fx("01-resave", CLIP), fx("02-key-value", CLIP), CLIP)) as HandlerOutput & { records: ChangeRecord[] };
   assert.deepEqual(o.records[0], {

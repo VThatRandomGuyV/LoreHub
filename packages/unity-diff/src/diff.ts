@@ -369,9 +369,9 @@ class Comparer {
         case ANIMATION_CLIP:
           for (const list of CURVE_LISTS) {
             for (const curve of this.checkKeyed(d.body, list, curveSpec(list).key, at) ?? []) {
-              const c = get(curve, "curve")!;
-              const keys = c.k === "m" ? (c.dups?.has("m_Curve") ? undefined : get(c, "m_Curve")) : c;
-              if (keys !== undefined) this.checkList(keys, KEY_SPEC.key, at(list));
+              const keys = curveKeys(list, get(curve, "curve")!);
+              if (keys === undefined) this.partial.add("curveShape", at(list));
+              else this.checkList(keys, KEY_SPEC.key, at(list));
             }
           }
           this.checkKeyed(d.body, "m_Events", EVENT_SPEC.key, at);
@@ -572,7 +572,7 @@ class Comparer {
         this.props(a.body, b.body, target, "", { special: new Map([["m_SavedProperties", (x, y, p, s) => this.savedProperties(target, p, x, y, s)]]) });
         return;
       case ANIMATION_CLIP: {
-        const special = new Map<string, Handler>(CURVE_LISTS.map(list => [list, (x, y, p, s) => this.keyedList(target, p, x, y, s, curveSpec(list), (cx, cy, at, cs) => this.curve(target, at, cx, cy, cs))]));
+        const special = new Map<string, Handler>(CURVE_LISTS.map(list => [list, (x, y, p, s) => this.keyedList(target, p, x, y, s, curveSpec(list), (cx, cy, at, cs) => this.curve(list, target, at, cx, cy, cs))]));
         special.set("m_Events", (x, y, p, s) => this.keyedList(target, p, x, y, s, EVENT_SPEC));
         this.props(a.body, b.body, target, "", { special });
         return;
@@ -580,7 +580,7 @@ class Comparer {
       case ANIMATOR_CONTROLLER:
         this.props(a.body, b.body, target, "", { special: new Map<string, Handler>([
           ["m_AnimatorParameters", (x, y, p, s) => this.keyedList(target, p, x, y, s, PARAMETER_SPEC)],
-          ["m_AnimatorLayers", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_Name")],
+          ["m_AnimatorLayers", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_Name", true)],
         ]) });
         return;
       case ANIMATOR_STATE_MACHINE: {
@@ -597,10 +597,10 @@ class Comparer {
         return;
       case ANIMATOR_STATE_TRANSITION:
       case ANIMATOR_TRANSITION:
-        this.props(a.body, b.body, target, "", { special: new Map([["m_Conditions", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_ConditionEvent")]]) });
+        this.props(a.body, b.body, target, "", { special: new Map([["m_Conditions", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_ConditionEvent", true)]]) });
         return;
       case BLEND_TREE:
-        this.props(a.body, b.body, target, "", { special: new Map([["m_Childs", (x, y, p, s) => this.indexedList(target, p, x, y, s)]]) });
+        this.props(a.body, b.body, target, "", { special: new Map([["m_Childs", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_Motion", false)]]) });
         return;
       default:
         this.props(a.body, b.body, target, "", {});
@@ -890,38 +890,62 @@ class Comparer {
   }
 
   /**
-   * A matched curve: its own fields (`flags`, `serializedVersion`), the curve's fields
-   * (`m_PreInfinity`, `m_PostInfinity`, `m_RotationOrder`) and its keys, matched by time. An
-   * object reference curve's `curve` is the list of keys itself.
+   * A matched curve: its fields other than the ones it was matched on (`flags`,
+   * `serializedVersion`; a vector curve's `attribute`, `classID` or `script` when written), the
+   * curve's fields (`m_PreInfinity`, `m_PostInfinity`, `m_RotationOrder`), its key count when
+   * that changed, and its keys, matched by time. An object reference curve's `curve` is the list
+   * of keys itself. A curve not of that shape on either side (validate: `curveShape`) is compared
+   * whole (R60-3).
    */
-  private curve(target: Target, at: string, x: Mapping, y: Mapping, segs: readonly string[]): void {
-    this.props(x, y, target, `${at} `, { kind: "curve", skip: CURVE_IDENTITY }, segs);
+  private curve(list: string, target: Target, at: string, x: Mapping, y: Mapping, segs: readonly string[]): void {
+    this.props(x, y, target, `${at} `, { kind: "curve", skip: FLOAT_CURVES.includes(list) ? CURVE_IDENTITY : VECTOR_IDENTITY }, segs);
     const cx = get(x, "curve")!, cy = get(y, "curve")!;
     const keysAt = [...segs, "curve"];
-    if (cx.k === "m" && cy.k === "m" && !cx.flow && !cy.flow) {
-      this.props(cx, cy, target, `${at} `, { kind: "curve", skip: M_CURVE }, keysAt);
-      const kx = cx.dups?.has("m_Curve") ? undefined : get(cx, "m_Curve"), ky = cy.dups?.has("m_Curve") ? undefined : get(cy, "m_Curve");
-      if (kx !== undefined && ky !== undefined) this.keyedList(target, at, kx, ky, [...keysAt, "m_Curve"], KEY_SPEC);
-      else if (!cx.dups?.has("m_Curve") && !cy.dups?.has("m_Curve")) this.value(target, `${at} m_Curve`, kx, ky, [...keysAt, "m_Curve"], "key");
-    } else if (cx.k === "q" && cy.k === "q") this.keyedList(target, at, cx, cy, keysAt, KEY_SPEC);
-    else if (!equal(cx, cy)) this.nodeField(target, `${at} curve`, cx, cy, keysAt, "curve");
+    const kx = curveKeys(list, cx), ky = curveKeys(list, cy);
+    if (kx === undefined || ky === undefined) {
+      if (!equal(cx, cy)) this.nodeField(target, `${at} curve`, cx, cy, keysAt, "curve");
+      return;
+    }
+    const listAt = cx.k === "m" ? [...keysAt, "m_Curve"] : keysAt;
+    if (cx.k === "m" && cy.k === "m") this.props(cx, cy, target, `${at} `, { kind: "curve", skip: M_CURVE }, keysAt);
+    // The key count, where it changed (R60-5); the keys added and removed follow.
+    if (kx.items.length !== ky.items.length) {
+      const before = plural(kx.items.length, "key", "keys"), after = plural(ky.items.length, "key", "keys");
+      this.field("curve", target, at, () => before, () => after, { segs: listAt });
+    }
+    this.keyedList(target, at, kx, ky, listAt, KEY_SPEC);
   }
 
   /**
-   * A list Unity addresses by position (layers, conditions, blend tree children): entries compared
-   * position by position, key by key, then rows for the entries only one side has. Nothing is
-   * matched by content. `name`: a key whose value is shown beside the position (display only).
+   * A list Unity addresses by position, whose entries have no fileID or other identity: layers,
+   * transition conditions, blend-tree children. Entries are compared field by field, under their
+   * name, only when the correspondence is certain: at every position both sides have, the same
+   * `identity` field (a layer's name, a condition's parameter, a child's motion), and, when the
+   * lengths differ, no identity repeated in the longer list (so an entry added or removed at the
+   * end cannot hide a shift). Otherwise (an insertion or removal before the end, a replacement;
+   * R60-2) every position that differs is shown whole, old entry → new entry, and the positions
+   * past the shorter side as added or removed, under the position alone: no value is attributed
+   * to a name or entry that may not be the one that changed.
    */
-  private indexedList(target: Target, path: string, va: Node, vb: Node, segs: readonly string[], name?: string): void {
+  private indexedList(target: Target, path: string, va: Node, vb: Node, segs: readonly string[], identity: string, named: boolean): void {
     const la = indexedEntries(va), lb = indexedEntries(vb);
     if (!la || !lb) {
       if (!equal(va, vb)) this.nodeField(target, path, va, vb, segs, "entry");
       return;
     }
+    const same = (x: Mapping, y: Mapping) => {
+      const nx = get(x, identity), ny = get(y, identity);
+      return nx === undefined || ny === undefined ? nx === ny : equal(nx, ny);
+    };
+    const [short, long] = la.length <= lb.length ? [la, lb] : [lb, la];
+    const lm = long === la ? this.A : this.B;
+    const ids = long.map(e => { const n = get(e, identity); return n === undefined ? "" : render(n, lm); });
+    const certain = short.every((x, i) => (short === la ? same(x, lb[i]!) : same(la[i]!, x)))
+      && (la.length === lb.length || new Set(ids).size === ids.length);
     const spec: KeyedSpec = {
       kind: "entry", key: () => undefined, segs: () => [],
       label: (e, m) => {
-        const n = name === undefined ? undefined : get(e, name);
+        const n = named && certain ? get(e, identity) : undefined;
         return n === undefined ? "" : ` (${n.k === "s" ? showScalar(n.text) : render(n, m)})`;
       },
       describe: (e, m) => ` ${render(e, m)}`,
@@ -929,7 +953,9 @@ class Comparer {
     for (let i = 0; i < Math.max(la.length, lb.length); i++) {
       const x = la[i], y = lb[i], at = [...segs, `[${i}]`];
       if (x && y) {
-        if (!equal(x, y)) this.props(x, y, target, `${path}[${i}]${spec.label(y, this.B)} `, { kind: "entry" }, at);
+        if (equal(x, y)) continue;
+        if (certain) this.props(x, y, target, `${path}[${i}]${spec.label(y, this.B)} `, { kind: "entry" }, at);
+        else this.nodeField(target, `${path}[${i}]`, x, y, at, "entry");
       } else this.entryLine(y ? "added" : "removed", { ...spec, label: (e, m) => `[${i}]${spec.label(e, m)}` }, target, path, (y ?? x)!, y ? this.B : this.A, at);
     }
   }
@@ -1075,6 +1101,7 @@ const PARTIAL_TEXT: Readonly<Record<string, (n: number, ex: string) => string>> 
   animKeyed: (n, ex) => `${plural(n, "entry", "entries")} of animation lists (curves, keys, events, parameters, child states or child state machines) share an identity with another entry of the same list; entries with such identities were left out on both sides${ex}`,
   duplicateMembers: (n, ex) => `${plural(n, "ordered list has", "ordered lists have")} a repeated member; compared as ${n === 1 ? "a whole list" : "whole lists"}${ex}`,
   list: (n, ex) => `${plural(n, "list has", "lists have")} an unrecognized structure; compared as ${n === 1 ? "a whole value" : "whole values"}${ex}`,
+  curveShape: (n, ex) => `${plural(n, "animation curve has", "animation curves have")} no single list of keys where Unity writes one; compared as ${n === 1 ? "a whole value" : "whole values"}${ex}`,
 };
 const PARTIAL_ORDER = Object.keys(PARTIAL_TEXT);
 
@@ -1093,6 +1120,7 @@ export const PARTIAL_CODE: Readonly<Record<string, LimitationCode>> = {
   animKeyed: "duplicate_identity",
   duplicateMembers: "compared_as_whole",
   list: "compared_as_whole",
+  curveShape: "compared_as_whole",
 };
 export const PARTIAL_CAUSES: readonly string[] = PARTIAL_ORDER;
 
@@ -1118,6 +1146,8 @@ const VECTOR_CURVES = ["m_RotationCurves", "m_EulerCurves", "m_PositionCurves", 
 const CURVE_LISTS = [...FLOAT_CURVES, ...VECTOR_CURVES];
 /** A curve entry's identity keys and its keys, compared apart from its other fields. */
 const CURVE_IDENTITY = new Set(["path", "attribute", "classID", "script", "curve"]);
+/** A vector curve is matched on its path alone: its other fields, when written, are compared (R60-3). */
+const VECTOR_IDENTITY = new Set(["path", "curve"]);
 const M_CURVE = new Set(["m_Curve"]);
 const MACHINE_REF_LISTS = ["m_AnyStateTransitions", "m_EntryTransitions", "m_StateMachineBehaviours"];
 const STATE_REF_LISTS = ["m_Transitions", "m_StateMachineBehaviours"];
@@ -1161,6 +1191,18 @@ const curveSpecs = new Map<string, KeyedSpec>(CURVE_LISTS.map(list => {
   return [list, spec];
 }));
 const curveSpec = (list: string): KeyedSpec => curveSpecs.get(list)!;
+
+/**
+ * A curve's list of keys, when the curve has the shape Unity writes: for `m_PPtrCurves` the
+ * `curve` is that sequence; for the others a block mapping with one `m_Curve` sequence beside
+ * `m_PreInfinity`, `m_PostInfinity` and `m_RotationOrder`. Otherwise undefined (`curveShape`).
+ */
+function curveKeys(list: string, c: Node): Sequence | undefined {
+  if (list === "m_PPtrCurves") return c.k === "q" ? c : undefined;
+  if (c.k !== "m" || c.flow || c.dups?.has("m_Curve")) return undefined;
+  const keys = get(c, "m_Curve");
+  return keys?.k === "q" ? keys : undefined;
+}
 
 /** Keys of a curve, by their exact time: Unity keeps one key per time, in time order. */
 const KEY_SPEC: KeyedSpec = {

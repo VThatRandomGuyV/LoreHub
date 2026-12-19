@@ -181,11 +181,14 @@ describe("processor versions 6, 7 and 8: older reports", () => {
   });
 
   test("a version-5 report is not served where version 6 compares differently (G1.5 PR 1), from stored fields only", () => {
-    const out = (status: string, changes: object[]) => ({ status, summary: [], warnings: [], result: { identical: false, changes } });
-    const unityError = { path: "a.unity", processing: { code: "handler_error", handler: "unity-diff" } };
-    const unityPartialNone = { path: "a.prefab", processing: { handler: "unity-diff", output: out("partial", []) } };
-    const unityPartial = { path: "a.prefab", processing: { handler: "unity-diff", output: out("partial", [{ text: "x" }]) } };
-    const unityOk = { path: "a.unity", processing: { handler: "unity-diff", output: out("ok", []) } };
+    // One MonoBehaviour document on each side: version 10 excludes an animation object (R60-1), so
+    // these exercise the version-6 rules alone.
+    const one = { class: "MonoBehaviour Data", documents: 1 };
+    const out = (status: string, changes: object[]) => ({ status, summary: [], warnings: [], result: { identical: false, changes, before: one, after: one } });
+    const unityError = { path: "a.asset", processing: { code: "handler_error", handler: "unity-diff" } };
+    const unityPartialNone = { path: "b.asset", processing: { handler: "unity-diff", output: out("partial", []) } };
+    const unityPartial = { path: "c.asset", processing: { handler: "unity-diff", output: out("partial", [{ text: "x" }]) } };
+    const unityOk = { path: "d.asset", processing: { handler: "unity-diff", output: out("ok", []) } };
     const tiles = { path: "l.tscn", processing: { handler: "godot-diff", output: out("ok", [{ field: "position", text: "x" }, { field: "tile_map_data", text: "y" }]) } };
     const godotOk = { path: "l.tscn", processing: { handler: "godot-diff", output: out("ok", [{ field: "position", text: "x" }]) } };
     const godotOmitted = { path: "l.tscn", processing: { handler: "godot-diff", output: { ...out("partial", [{ field: "position", text: "x" }]), result: { identical: false, changes: [{ field: "position", text: "x" }], omittedChanges: 3 } } } };
@@ -198,6 +201,9 @@ describe("processor versions 6, 7 and 8: older reports", () => {
     for (const f of [unityPartial, unityOk, unityNestedWhole, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }, "5"), true, f.path);
     // Version 7 only adds limitations and records: a version-6 report with those same files is
     // what version 7 says (its records state is legacy), so it is served.
-    for (const f of [unityError, unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "6"), true, f.path);
+    for (const f of [unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "6"), true, f.path);
+    // A failed unity-diff file stores no result, so nothing excludes an animation object that
+    // version 10 compares differently (R60-1): not served, at any older version.
+    assert.equal(servableAsCurrent({ files: [godotOk, unityError] }, "6"), false);
   });
 });

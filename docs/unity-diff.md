@@ -294,17 +294,17 @@ saved as `.asset` is compared the same way. `before.class` / `after.class` is `A
 
 | Class | List | Identity of an entry | Rows (kind) |
 |---|---|---|---|
-| AnimationClip (74) | `m_FloatCurves`, `m_PPtrCurves`, `m_EditorCurves`, `m_EulerEditorCurves` | the curve's binding: `path`, `attribute`, `classID` and `script` (the fields of Unity's `EditorCurveBinding`) | curve added or removed with its key count, a curve field (`curve`); keys (`key`) |
-| | `m_RotationCurves`, `m_EulerCurves`, `m_PositionCurves`, `m_ScaleCurves` | `path` (one Transform curve per path) | as above |
+| AnimationClip (74) | `m_FloatCurves`, `m_PPtrCurves`, `m_EditorCurves`, `m_EulerEditorCurves` | the curve's binding: `path`, `attribute`, `classID` and `script` (the fields of Unity's `EditorCurveBinding`) | curve added or removed with its key count, a curve field, a matched curve's key count where it changed (`curve`); keys (`key`) |
+| | `m_RotationCurves`, `m_EulerCurves`, `m_PositionCurves`, `m_ScaleCurves` | `path` (one Transform curve per path); any other binding field written beside it is compared as a curve field | as above |
 | | a curve's keys (`m_Curve`, or the `curve` list of an object reference curve) | the key's exact `time` (Unity keeps one key per time, in time order) | key added or removed with its value, or a key field: `value`, `inSlope`, `outSlope`, `tangentMode`, `weightedMode`, `inWeight`, `outWeight` |
 | | `m_Events` | `time` and `functionName` | event added or removed with its parameters, or an event field (`event`) |
 | AnimatorController (91) | `m_AnimatorParameters` | `m_Name` (Unity keeps names unique; conditions name parameters) | parameter added or removed with its type, or a parameter field (`entry`) |
-| | `m_AnimatorLayers` | its position (Unity addresses layers by index) | `entry` |
+| | `m_AnimatorLayers` | its position (Unity addresses layers by index), under its `m_Name` when certain (below) | `entry` |
 | AnimatorStateMachine (1107) | `m_ChildStates`, `m_ChildStateMachines` | the fileID they reference (`m_State`, `m_StateMachine`) | membership and the graph position `m_Position` (`entry`) |
 | | `m_AnyStateTransitions`, `m_EntryTransitions`, `m_StateMachineBehaviours` | reference lists (as `m_Children`) | membership, with the position of each added member; order (`list`) |
 | AnimatorState (1102) | `m_Transitions`, `m_StateMachineBehaviours` | reference lists | as above: the order of transitions is their priority |
-| AnimatorStateTransition (1101), AnimatorTransition (1109) | `m_Conditions` | its position (conditions have no other identity) | `entry` |
-| BlendTree (206) | `m_Childs` | its position | `entry` |
+| AnimatorStateTransition (1101), AnimatorTransition (1109) | `m_Conditions` | its position (conditions have no other identity), under its parameter `m_ConditionEvent` when certain | `entry` |
+| BlendTree (206) | `m_Childs` | its position, checked by its `m_Motion` | `entry` |
 
 States, state machines, transitions and blend trees are documents, so they are matched by fileID
 like every other object. Their other fields, and every other field of these classes
@@ -312,8 +312,26 @@ like every other object. Their other fields, and every other field of these clas
 and so on), are compared as ordinary properties. Changed and reordered entries name what moved;
 added and removed entries are described, cut at 200 characters.
 
+**Positional lists** (layers, conditions, blend tree children; R60-2). An entry is compared field
+by field under its name only when the correspondence is certain: at every position both sides
+have, the same name (a layer's `m_Name`, a condition's `m_ConditionEvent`, a child's `m_Motion`),
+and, when the lengths differ, no name repeated in the longer list. So a threshold edit beside a
+condition appended at the end reads `m_Conditions[0] (Speed) m_EventTreshold 0.1 → 0.2`. Otherwise
+(an entry inserted or removed before the end, or replaced) each position that differs is shown
+whole, old entry → new entry, and positions past the shorter list as added or removed, under the
+position alone: prepending Jump to Speed and Crouch gives
+`m_Conditions[0] {… Speed …} → {… Jump …}`, `m_Conditions[1] {… Crouch …} → {… Speed …}` and
+`m_Conditions added [2] {… Crouch …}`, and no condition is said to have changed.
+
+**Key counts** (R60-5). A matched curve whose number of keys changed gets a row before its key
+edits, such as `m_PositionCurves Body 3 keys → 4 keys`; a key edit that keeps the count gives no
+count row. The row counts against the change limit like any other.
+
 A list not of the expected form on either side (an entry without its identity fields, a repeated
-key) is compared whole and the file is `partial` (`compared_as_whole`). Entries that share an
+key) is compared whole and the file is `partial` (`compared_as_whole`). So is a curve without one
+key list where Unity writes one (an `m_PPtrCurves` curve not a sequence, another curve without a
+single `m_Curve` sequence; R60-3): the whole curve is one row, every field kept, and the file is
+`partial` ("animation curves have no single list of keys"). Entries that share an
 identity on either side are left out on both sides, and the file is `partial`
 (`duplicate_identity`: "entries of animation lists … share an identity").
 
@@ -333,7 +351,8 @@ From the committed fixtures (Unity 6000.3.19f1):
 # 01-resave → 02-key-value (Walk.anim)
 AnimationClip Walk: m_FloatCurves Body/Sprite m_Color.a (classID 212) key at 0.5 value 0.5 → 0.25
 AnimationClip Walk: m_EditorCurves Body/Sprite m_Color.a (classID 212) key at 0.5 value 0.5 → 0.25
-# 02 → 03-keys (Walk.anim), first line
+# 02 → 03-keys (Walk.anim), first two lines
+AnimationClip Walk: m_PositionCurves Body 3 keys → 4 keys
 AnimationClip Walk: m_PositionCurves Body added key at 0.25 (value {x: 0.75, y: 0.125, z: 0})
 # 05 → 06-events (Walk.anim), first line
 AnimationClip Walk: m_Events Footstep at 0.5 floatParameter 1 → 2
@@ -364,6 +383,9 @@ script as `none` or `{fileID: N, guid: G, type: T}`), a parameter row
 `["m_AnimatorParameters", <name>, <field>]`, a child state row
 `["m_ChildStates", <reference>, …]`, a condition row `["m_Conditions", "[i]", <field>]`. The kinds
 are `curve`, `key`, `event` and `entry`, which the change view shows with their original text.
+A key count row is display only. A value longer than the store's 200-character record text (an
+event's `data`, for example) is kept as 199 characters and "…", marked `cut` (R60-4): the store
+refuses a longer text, and with it every record of the file.
 
 ### Reuse research
 
@@ -382,8 +404,8 @@ editor-saved fixtures.
 - `m_CompressedRotationCurves`, `m_StateMachineTransitions`, muscle clip data and
   `m_ClipBindingConstant` are compared as ordinary properties (whole lists).
 - Curve keys are matched by exact time text: a key moved in time is a removal and an addition.
-- Inserted layers, conditions and blend tree children show the later entries as changed
-  (compared by position, as Unity addresses them).
+- An entry inserted or removed before the end of a layer, condition or blend tree child list is
+  not matched to its old position: the positions that differ are shown whole (R60-2).
 - No cross-file resolution: motions, masks and object reference keys stay as guids.
 - `.overrideController`, `.mask`, `.playable` (Timeline) and humanoid (`.fbx`-imported) clips.
 
@@ -453,7 +475,7 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 | Nested-sequence rows | 50 per field, fewer near the change limit | One line counts the rest; not partial (rows the change limit leaves out are `omittedChanges`) |
 | Nested-sequence comparison | 10,000 leaf elements per side | Field not compared, `partial` |
 | `field not compared` reasons | 10 per file | One more reason counts the rest |
-| Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe) |
+| Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe); a cut record value or segment is at most 200 characters with its "…" |
 
 ### Measurements
 
