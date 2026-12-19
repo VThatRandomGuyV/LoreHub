@@ -1,5 +1,11 @@
 # LoreHub — Decision log
-Last reviewed: 2026-12-19 local · Merged baseline: `981e662` (#58, observed). Next: G1.5 PR4b after owner go.
+Reviewed 2026-12-19 · Main at `981e662` (#58 merged) · G1.5 PR4b open in [#59](https://github.com/VThatRandomGuyV/LoreHub/pull/59).
+
+## Core game CI/CD scope (2026-12-19)
+
+The owner requested [game builds and private playtesting](roadmap.md#track-b-for-game-builds-and-playtesting) in the plan and emphasized keeping the workload manageable for one developer. Use the three-week window to finish current work first. Preserve the G1.5 sequence and the separate Lore compatibility and hook work. General CI/CD remains outside the product scope.
+
+The proposed first step is a manual Godot build and gameplay check on one target, with a local last-known-good package. The engine choice, dates and later automation are recommendations. Adding this track does not authorize implementation, a new deployment topology, use of private game assets, merges or releases. D028–D030 remain in force.
 
 ## PR #58 — Merge reconciliation (2026-12-19 local)
 

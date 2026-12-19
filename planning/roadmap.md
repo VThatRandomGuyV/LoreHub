@@ -1,5 +1,40 @@
 # LoreHub — Living roadmap
-Last reviewed: 2026-12-19 local · Merged baseline: `981e662` (#58, observed). Next: G1.5 PR4b after owner go.
+Reviewed 2026-12-19 · Main at `981e662` (#58 merged) · G1.5 PR4b open in [#59](https://github.com/VThatRandomGuyV/LoreHub/pull/59).
+
+## Track B for game builds and playtesting
+
+Added 2026-12-19 at the owner's request. The goal is to let a teammate play a specific revision and see what changed since the last working build. Keep semantic review the priority. Core game CI/CD is optional and ends at private playtest delivery.
+
+### Three-week focus (2026-12-19 through 2027-01-08)
+
+One active task at a time. The dates are a planning window, with no release commitment.
+
+| Week | Priority | Stopping point |
+| --- | --- | --- |
+| Dec 19–25 | Finish the review and any necessary fixes for [#59](https://github.com/VThatRandomGuyV/LoreHub/pull/59) (G1.5 4b). Then take up 4c, Unity animation and controller diffs, after merge and assignment. | Stay within the [approved coverage plan](https://github.com/VThatRandomGuyV/LoreHub/blob/981e662/docs/design/replay-findings-bulk-plan.md#8-the-plan-four-prs). |
+| Dec 26–Jan 1 | Finish G1.5 and check one representative game revision end to end. If time remains, assess Lore 0.16 compatibility separately. | Record any incompatibility. Keep the hook implementation separate. |
+| Jan 2–8 | If earlier work is complete and the owner selects Track B, try the single Godot experiment below. | Stop with a working example or a documented blocker. Leave time for fixes and a short handoff. |
+
+If the earlier work takes the window, move Track B out. Keep the existing §10 coverage backlog in order. Decide the next assignment after G1.5. A build experiment does not require shipping the 0.16 hook.
+
+### First experiment (B0)
+
+Use one trusted synthetic Godot project, one pinned editor and matching export templates, one Linux desktop preset and one manual command. Start from a specific Lore revision in a disposable environment. Keep this outside the production stack.
+
+1. Verify the repository ID and full revision hash, check out the complete project and run the engine's import and validation steps.
+2. Export a standalone development build. Launch the exported game from a clean directory and check that the starting scene loads and the player spawns where expected.
+3. Record the revision, engine version, target, outcome and artifact checksum. Keep the passing package in a private local folder.
+4. Change the spawn point in a second revision. Confirm the diff describes the change, the new package fails its gameplay check and the original package still launches from the private folder. Record elapsed time, peak memory and disk use.
+
+**Stop here for the three-week window.** A passing build and a rejected regression demonstrate the value. No new web UI, scheduler or permanent build service is needed for B0.
+
+### Later, only if used
+
+- **B1 — Automatic checks.** On one opted-in branch, validate the selected revision with an isolated worker. Keep build results separate from semantic reports. Start with existing discovery and keep packaging manual.
+- **B2 — Private playtests.** Show the outcome, bounded failure log and authorized download on the revision page. Keep the last passing build available with a small storage cap. Consider automatic packaging on the main branch only when useful.
+- **Engine follow-ups.** Evaluate Unreal compilation, asset validation, cooking, packaging and a launch test next. Consider Unity batch builds and tests when a project needs them. Each is a separate decision.
+
+Keep generic workflows, arbitrary user scripts, runner fleets, platform matrices, scheduled builds, public hosting and storefront releases out of scope. See [architecture](architecture.md#game-build-isolation), [evidence](reviews.md#game-cicd-feasibility) and [open questions](technical-debt.md#open-questions-for-game-builds).
 
 ## PR #58 — Merge reconciliation (2026-12-19 local)
 

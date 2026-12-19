@@ -1,5 +1,16 @@
 # LoreHub — Working architecture
-Last reviewed: 2026-12-19 local · Merged baseline: `981e662` (#58, observed). Next: G1.5 PR4b after owner go.
+Reviewed 2026-12-19 · Main at `981e662` (#58 merged) · G1.5 PR4b open in [#59](https://github.com/VThatRandomGuyV/LoreHub/pull/59).
+
+## Game build isolation
+
+Proposed for [Track B](roadmap.md#track-b-for-game-builds-and-playtesting) on 2026-12-19. The supported single-host Compose deployment and fixed-purpose semantic runner stay unchanged.
+
+- A trusted checkout step verifies the server, repository ID and immutable revision and materializes all required files. The build runs in a clean, disposable workspace without Lore, API, administrator or publishing credentials. A fixed engine preset can still execute project code. Allow only explicitly trusted projects.
+- Identify builds by server, repository ID, revision, engine version, target, configuration and recipe version. A semantic processor upgrade must never trigger a rebuild. Record validation, export and gameplay results independently of the diff.
+- Start with manual execution and local files. If automated later, reuse discovery and job coordination where practical. Check enrollment separately, resolve the actual revision through Lore and keep polling for recovery. A hook can wake discovery. It cannot authorize execution.
+- Keep engine workloads, disk budgets and artifacts separate from the report worker and JSON store. Promote only the tested bytes after success. A failed or stale attempt must never replace a newer passing build. Any future download must enforce current access to the source repository.
+
+No new worker protocol, remote host support or storage service is approved by this proposal.
 
 ## PR #58 — Merge reconciliation (2026-12-19 local)
 

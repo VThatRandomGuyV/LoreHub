@@ -1,5 +1,13 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-19 local · Merged baseline: `981e662` (#58, observed). Next: G1.5 PR4b after owner go.
+Reviewed 2026-12-19 · Main at `981e662` (#58 merged) · G1.5 PR4b open in [#59](https://github.com/VThatRandomGuyV/LoreHub/pull/59).
+
+## Game CI/CD feasibility
+
+2026-12-19 · Planning assessment against main `981e662` and planning `7dd33c5`. [#59](https://github.com/VThatRandomGuyV/LoreHub/pull/59) was open at `2fe7afd` when checked. Its correction needs a separate review. No PR verdict or merge is recorded here.
+
+The [original G1.4 replay](https://github.com/VThatRandomGuyV/LoreHub/blob/981e662/docs/design/replay-findings-bulk-plan.md#41-report-outcomes) reported 53 successful Unreal report jobs, including 35 partial reports. A completed report says nothing about game startup.
+
+In a local synthetic Godot 4.8 experiment, two scenes both exported as data packs. LoreHub's core and Godot handler returned `ok` and correctly described the changed spawn position. Headless loading of the packs passed the original gameplay assertion and failed the modified one. Only the passing pack reached the local QA folder. This tested the diff and a local promotion rule. Live Lore checkout, standalone executables, web delivery, Unreal and Unity builds remain unverified. See [B0](roadmap.md#first-experiment-b0).
 
 ## PR #58 — Merge reconciliation (2026-12-19 local)
 

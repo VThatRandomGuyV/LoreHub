@@ -1,5 +1,13 @@
 # LoreHub — Technical debt
-Last reviewed: 2026-12-19 local · Merged baseline: `981e662` (#58, observed). Next: G1.5 PR4b after owner go.
+Reviewed 2026-12-19 · Main at `981e662` (#58 merged) · G1.5 PR4b open in [#59](https://github.com/VThatRandomGuyV/LoreHub/pull/59).
+
+## Open questions for game builds
+
+2026-12-19 · Questions for [Track B](roadmap.md#track-b-for-game-builds-and-playtesting). These do not block G1.5.
+
+- **B0** — Can a clean checkout of a pinned Lore revision produce a standalone build that runs without the source tree or editor? Measure time, peak memory, workspace size and package size before sizing any service. The initial Godot probe used data packs only.
+- **Before automation** — Prove that project code cannot access checkout or publishing credentials. Current Tier 1 Lore tokens can reach multiple repositories. A web grant alone cannot safely authorize a build.
+- **Before shared delivery** — Check access revocation, disk limits and preservation of the last passing artifact after a failure or out-of-order completion. Keep the experiment local until shared access is needed.
 
 ## PR #58 — Merge reconciliation (2026-12-19 local)
 
