@@ -1,5 +1,11 @@
 # LoreHub — Review log
-Last reviewed: 2026-12-15 local · Merged baseline: `16096ca` (#57, observed). Next: owner merge decision for PR #58; then PR4b after observed merge and owner go.
+Last reviewed: 2026-12-19 local · Merged baseline: `981e662` (#58, observed). Next: G1.5 PR4b after owner go.
+
+## PR #58 — Merge reconciliation (2026-12-19 local)
+
+Observed #58 merged on 2026-12-15 as main 981e6620773ece483e4bdffad1798809eff8bda8, matching GitHub merge commit; reviewed head 67d29e1402f5ffe6cb17b7d47c1b2d320353d680. No open PRs. The connector-returned merged commit diff matches the reviewed PR diff exactly (48 files); full tree/binary identity was not independently verified. F178–F180 closed on observed merge. No deployment or production regeneration verified.
+
+Owner asked for next prompt. PR4b Unreal Config/*.ini only under approved G1.5 design §8/§11, then PR4c separately. Reuse-first, pinned engine config semantics, synthetic engine-saved fixtures, focused correctness and contract tests, bounded previously authorized local Unreal replay with counts only, processor/version compatibility decisions reported. No independent new tests or review of PR4b, no implementation/merge/deployment action. Deferred Lore 0.16.0 push-hook design stays separate.
 
 ## PR #58 — Final G1.5 PR 4a re-review (2026-12-15 local)
 
