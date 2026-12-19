@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "9";
+export const PROCESSOR_VERSION = "10";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -49,8 +49,13 @@ export const PROCESSOR_VERSION = "9";
  *   exactly one outcome: a changed Unreal config file (CONFIG_INI_PATH), `no_handler` before, is
  *   now compared. Everything else is unchanged, so `servableAsCurrent` leaves out only the reports
  *   with such a file.
+ * - Version 10 (G1.5 PR 4c) has unity-diff compare animation clips and animator controllers
+ *   (docs/unity-diff.md). It changes two outcomes: a changed `.anim` / `.controller` file
+ *   (UNITY_ANIMATION_PATH), `no_handler` before, is now compared; and a unity-diff file whose asset
+ *   is one of those classes (UNITY_ANIMATION_CLASSES, such as a clip saved as `.asset`) is compared
+ *   curve by curve and state by state rather than as whole lists. Everything else is unchanged.
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["8", "7", "6", "5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["9", "8", "7", "6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -69,9 +74,30 @@ export const PROJECT_GODOT_PATH = /(?:^|\/)project\.godot$/i;
 /** The paths unreal-config-diff takes since version 9: `.ini` under a directory named `Config` (that case). */
 export const CONFIG_INI_PATH = /(?:^|\/)Config\/(?:[^/]+\/)*[^/]+\.[iI][nN][iI]$/;
 
-/** A file a version-9 handler compares that the given compatible version left `no_handler`. */
+/** The paths unity-diff takes since version 10: animation clips and animator controllers. */
+export const UNITY_ANIMATION_PATH = /\.(?:anim|controller)$/i;
+
+/**
+ * unity-diff asset classes (`before.class` / `after.class`) that version 10 compares by curve,
+ * key, event, parameter and state: a file's main object, or the label of a `.anim` / `.controller`.
+ */
+export const UNITY_ANIMATION_CLASSES: ReadonlySet<string> = new Set([
+  "AnimationClip", "AnimatorController", "BlendTree", "AnimatorState", "AnimatorStateMachine", "AnimatorStateTransition", "AnimatorTransition",
+]);
+
+/** A file a version-10 handler compares that the given compatible version left `no_handler`. */
 const newlyHandled = (f: CompatibleFile, version: string): boolean =>
-  f.processing.code === "no_handler" && (CONFIG_INI_PATH.test(f.path) || (version !== "8" && PROJECT_GODOT_PATH.test(f.path)));
+  f.processing.code === "no_handler" && (UNITY_ANIMATION_PATH.test(f.path) || (version !== "9" && CONFIG_INI_PATH.test(f.path))
+    || (version !== "9" && version !== "8" && PROJECT_GODOT_PATH.test(f.path)));
+
+/** A unity-diff result whose asset class version 10 compares by its animation structure. */
+function animationCompared(f: CompatibleFile): boolean {
+  if (f.processing.handler !== "unity-diff") return false;
+  const output = isRecord(f.processing.output) ? f.processing.output : undefined;
+  const result = output && isRecord(output.result) ? output.result : undefined;
+  const cls = (side: unknown) => (isRecord(side) && typeof side.class === "string" ? side.class : undefined);
+  return [cls(result?.before), cls(result?.after)].some(c => c !== undefined && UNITY_ANIMATION_CLASSES.has(c));
+}
 
 /** A stored file, as far as `servableAsCurrent` reads it. */
 export interface CompatibleFile {
@@ -80,8 +106,10 @@ export interface CompatibleFile {
 }
 
 /**
- * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. A
- * version-8 report does unless it left a changed Unreal config file `no_handler` (version 9
+ * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. No
+ * report of version 9 or older does when it left a changed `.anim` / `.controller` file
+ * `no_handler`, or has a unity-diff file of an animation class (version 10). Besides that, a
+ * version-9 report does. A version-8 report does unless it left a changed Unreal config file `no_handler` (version 9
  * compares it). A version-7 or version-6 report does unless it left such a file or a changed
  * `project.godot` `no_handler` (version 8 compares it; version 7 only added limitations and
  * records, which a version-6 report reads as absent). An older one does not when it has a file that:
@@ -101,10 +129,11 @@ export interface CompatibleFile {
  * automatically.
  */
 export function servableAsCurrent(report: { files: CompatibleFile[] }, version: string): boolean {
-  if (version === "8" || version === "7" || version === "6") return !report.files.some(f => newlyHandled(f, version));
+  if (["9", "8", "7", "6"].includes(version)) return !report.files.some(f => newlyHandled(f, version) || animationCompared(f));
   return !report.files.some(f => {
     const p = f.processing;
-    if (p.code === "no_handler") return HANDLED_SINCE_COMPATIBLE.test(f.path) || CONFIG_INI_PATH.test(f.path);
+    if (p.code === "no_handler") return HANDLED_SINCE_COMPATIBLE.test(f.path) || CONFIG_INI_PATH.test(f.path) || UNITY_ANIMATION_PATH.test(f.path);
+    if (animationCompared(f)) return true;
     const output = isRecord(p.output) ? p.output : undefined;
     const result = output && isRecord(output.result) ? output.result : undefined;
     const changes = result && Array.isArray(result.changes) ? (result.changes as unknown[]) : undefined;

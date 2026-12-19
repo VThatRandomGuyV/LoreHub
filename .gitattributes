@@ -12,3 +12,6 @@ lorehub text eol=lf
 
 # Engine-saved config fixtures keep the bytes the editor wrote (CRLF).
 packages/unreal-config-diff/test/fixtures/ue-*/** -text
+
+# Engine-saved Unity animation fixtures keep the bytes the editor wrote.
+packages/unity-diff/test/fixtures/unity-6000.3.19f1-anim/** -text

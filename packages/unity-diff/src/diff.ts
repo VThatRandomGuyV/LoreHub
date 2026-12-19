@@ -17,6 +17,7 @@ import {
   MAX_NESTED_ROWS, MAX_ORDER_CELLS, MAX_ORDER_MEMBERS, MAX_VALUE_TEXT,
 } from "./limits.ts";
 import {
+  ANIMATION_CLIP, ANIMATOR_CONTROLLER, ANIMATOR_STATE, ANIMATOR_STATE_MACHINE, ANIMATOR_STATE_TRANSITION, ANIMATOR_TRANSITION, BLEND_TREE,
   GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
 } from "./model.ts";
 import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
@@ -27,7 +28,8 @@ import {
 } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "membership" | "reordered";
-export type ChangeKind = "object" | "placeholder" | "property" | "override" | "set" | "list";
+/** `curve`, `key`, `event` and `entry`: animation clips and animator controllers (G1.5 PR 4c). */
+export type ChangeKind = "object" | "placeholder" | "property" | "override" | "set" | "list" | "curve" | "key" | "event" | "entry";
 
 /** One change. `text` is its summary line; the other texts are bounded display (F127), never matched. */
 export interface UnityChange {
@@ -105,6 +107,8 @@ interface PropOptions {
   special?: ReadonlyMap<string, Handler>;
   /** Keys not compared here. */
   skip?: ReadonlySet<string>;
+  /** The kind of the rows (default `property`). */
+  kind?: ChangeKind;
 }
 
 /** An object's label, built only when a line or a reason needs it (labels are display only). */
@@ -268,8 +272,8 @@ class Comparer {
     this.add({ op: "changed", kind, target, field, before: b, after: c, text: `${target}: ${field}${kind === "override" || kind === "set" ? ":" : ""} ${b} → ${c}`, rec });
   }
 
-  private nodeField(target: Target, field: string, a: Node | undefined, b: Node | undefined, segs: readonly string[]): void {
-    this.field("property", target, field, () => a && render(a, this.A), () => b && render(b, this.B),
+  private nodeField(target: Target, field: string, a: Node | undefined, b: Node | undefined, segs: readonly string[], kind: ChangeKind = "property"): void {
+    this.field(kind, target, field, () => a && render(a, this.A), () => b && render(b, this.B),
       { segs, before: () => nodeValue(a!, this.A), after: () => nodeValue(b!, this.B) });
   }
 
@@ -362,18 +366,75 @@ class Comparer {
         case MATERIAL:
           this.checkMaterial(d.body, at);
           break;
+        case ANIMATION_CLIP:
+          for (const list of CURVE_LISTS) {
+            for (const curve of this.checkKeyed(d.body, list, curveSpec(list).key, at) ?? []) {
+              const c = get(curve, "curve")!;
+              const keys = c.k === "m" ? (c.dups?.has("m_Curve") ? undefined : get(c, "m_Curve")) : c;
+              if (keys !== undefined) this.checkList(keys, KEY_SPEC.key, at(list));
+            }
+          }
+          this.checkKeyed(d.body, "m_Events", EVENT_SPEC.key, at);
+          break;
+        case ANIMATOR_CONTROLLER:
+          this.checkKeyed(d.body, "m_AnimatorParameters", PARAMETER_SPEC.key, at);
+          this.checkIndexed(d.body, "m_AnimatorLayers", at);
+          break;
+        case ANIMATOR_STATE_MACHINE:
+          this.checkKeyed(d.body, "m_ChildStates", CHILD_STATE_SPEC.key, at);
+          this.checkKeyed(d.body, "m_ChildStateMachines", CHILD_MACHINE_SPEC.key, at);
+          for (const key of MACHINE_REF_LISTS) this.checkOrder(d.body, key, refEntry, at, false);
+          break;
+        case ANIMATOR_STATE:
+          for (const key of STATE_REF_LISTS) this.checkOrder(d.body, key, refEntry, at, false);
+          break;
+        case ANIMATOR_STATE_TRANSITION:
+        case ANIMATOR_TRANSITION:
+          this.checkIndexed(d.body, "m_Conditions", at);
+          break;
+        case BLEND_TREE:
+          this.checkIndexed(d.body, "m_Childs", at);
+          break;
       }
     }
   }
 
   /**
-   * An ordered reference list, which Unity always writes. An absent list is missing, never taken
-   * to be an empty one.
+   * A keyed animation list (G1.5 PR 4c): not of the expected form, it is compared as a whole value
+   * (`list`); entries sharing an identity are left out on both sides (`animKeyed`). Returns the
+   * entries when the list is of the expected form. An absent list is not a problem here: it is
+   * compared as ordinary data.
    */
-  private checkOrder(body: Mapping, key: string, entry: (item: Node) => Ref | undefined, at: (path: string) => Lazy): void {
+  private checkKeyed(body: Mapping, key: string, keyOf: (item: Node) => string | undefined, at: (path: string) => Lazy): Mapping[] | undefined {
+    const v = body.dups?.has(key) ? undefined : get(body, key);
+    return v === undefined ? undefined : this.checkList(v, keyOf, at(key));
+  }
+
+  private checkList(v: Node, keyOf: (item: Node) => string | undefined, where: Lazy): Mapping[] | undefined {
+    const l = keyedEntries(v, keyOf);
+    if (!l) {
+      this.partial.add("list", where);
+      return undefined;
+    }
+    const n = repeatedCount(l.keys);
+    if (n) this.partial.add("animKeyed", where, n);
+    return l.items;
+  }
+
+  /** A list compared by position (layers, conditions, blend tree children): each entry a mapping. */
+  private checkIndexed(body: Mapping, key: string, at: (path: string) => Lazy): void {
+    const v = body.dups?.has(key) ? undefined : get(body, key);
+    if (v !== undefined && !indexedEntries(v)) this.partial.add("list", at(key));
+  }
+
+  /**
+   * An ordered reference list, which Unity always writes. An absent list is missing, never taken
+   * to be an empty one. `required` false (animator lists): an absent list is ordinary data.
+   */
+  private checkOrder(body: Mapping, key: string, entry: (item: Node) => Ref | undefined, at: (path: string) => Lazy, required = true): void {
     if (body.dups?.has(key)) return; // a repeated key: already a problem, and not compared
     const v = get(body, key);
-    if (v === undefined) return this.partial.add("missing", at(key));
+    if (v === undefined) return required ? this.partial.add("missing", at(key)) : undefined;
     const list = members(v, entry);
     if (!list) return this.partial.add("list", at(key));
     if (new Set(list.map(refKey)).size !== list.length) this.partial.add("duplicateMembers", at(key));
@@ -510,6 +571,37 @@ class Comparer {
       case MATERIAL:
         this.props(a.body, b.body, target, "", { special: new Map([["m_SavedProperties", (x, y, p, s) => this.savedProperties(target, p, x, y, s)]]) });
         return;
+      case ANIMATION_CLIP: {
+        const special = new Map<string, Handler>(CURVE_LISTS.map(list => [list, (x, y, p, s) => this.keyedList(target, p, x, y, s, curveSpec(list), (cx, cy, at, cs) => this.curve(target, at, cx, cy, cs))]));
+        special.set("m_Events", (x, y, p, s) => this.keyedList(target, p, x, y, s, EVENT_SPEC));
+        this.props(a.body, b.body, target, "", { special });
+        return;
+      }
+      case ANIMATOR_CONTROLLER:
+        this.props(a.body, b.body, target, "", { special: new Map<string, Handler>([
+          ["m_AnimatorParameters", (x, y, p, s) => this.keyedList(target, p, x, y, s, PARAMETER_SPEC)],
+          ["m_AnimatorLayers", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_Name")],
+        ]) });
+        return;
+      case ANIMATOR_STATE_MACHINE: {
+        const special = new Map<string, Handler>([
+          ["m_ChildStates", (x, y, p, s) => this.keyedList(target, p, x, y, s, CHILD_STATE_SPEC)],
+          ["m_ChildStateMachines", (x, y, p, s) => this.keyedList(target, p, x, y, s, CHILD_MACHINE_SPEC)],
+        ]);
+        for (const key of MACHINE_REF_LISTS) special.set(key, (x, y, p, s) => this.order(target, p, x, y, refEntry, s, true));
+        this.props(a.body, b.body, target, "", { special });
+        return;
+      }
+      case ANIMATOR_STATE:
+        this.props(a.body, b.body, target, "", { special: new Map<string, Handler>(STATE_REF_LISTS.map(key => [key, (x, y, p, s) => this.order(target, p, x, y, refEntry, s, true)])) });
+        return;
+      case ANIMATOR_STATE_TRANSITION:
+      case ANIMATOR_TRANSITION:
+        this.props(a.body, b.body, target, "", { special: new Map([["m_Conditions", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_ConditionEvent")]]) });
+        return;
+      case BLEND_TREE:
+        this.props(a.body, b.body, target, "", { special: new Map([["m_Childs", (x, y, p, s) => this.indexedList(target, p, x, y, s)]]) });
+        return;
       default:
         this.props(a.body, b.body, target, "", {});
     }
@@ -525,7 +617,7 @@ class Comparer {
       const at = [...segs, k];
       const special = o.special?.get(k);
       if (special && va !== undefined && vb !== undefined) special(va, vb, path, at);
-      else this.value(target, path, va, vb, at);
+      else this.value(target, path, va, vb, at, o.kind);
     };
     for (const [k, vb] of eb) visit(k, ea.get(k), vb);
     for (const [k, va] of ea) if (!eb.has(k)) visit(k, va, undefined);
@@ -539,10 +631,10 @@ class Comparer {
    * could read stay true under version 6 (F167). Version 5 failed every file with the compact
    * form, and those reports are not served as current (`servableAsCurrent`).
    */
-  private value(target: Target, path: string, va: Node | undefined, vb: Node | undefined, segs: readonly string[]): void {
+  private value(target: Target, path: string, va: Node | undefined, vb: Node | undefined, segs: readonly string[], kind: ChangeKind = "property"): void {
     if (va !== undefined && vb !== undefined) {
       if (va.k === "m" && vb.k === "m" && !va.flow && !vb.flow) {
-        this.props(va, vb, target, `${path}.`, {}, segs);
+        this.props(va, vb, target, `${path}.`, { kind }, segs);
         return;
       }
       if (equal(va, vb)) return;
@@ -551,7 +643,7 @@ class Comparer {
         return;
       }
     }
-    this.nodeField(target, path, va, vb, segs);
+    this.nodeField(target, path, va, vb, segs, kind);
   }
 
   // ---- Nested sequences (G1.5 D2) -------------------------------------------------------------
@@ -644,7 +736,11 @@ class Comparer {
 
   // ---- Ordered reference lists (9.6) ----------------------------------------------------------
 
-  private order(target: Target, path: string, va: Node, vb: Node, entry: (item: Node) => Ref | undefined, segs: readonly string[]): void {
+  /**
+   * `positions` (animator lists, whose order is evaluation priority): each added member is named
+   * with its position in the current list, so an insertion is told apart from an append.
+   */
+  private order(target: Target, path: string, va: Node, vb: Node, entry: (item: Node) => Ref | undefined, segs: readonly string[], positions = false): void {
     // A malformed list or a repeated member on either side (counted by validate): compared whole.
     const la = members(va, entry), lb = members(vb, entry);
     if (!la || !lb) {
@@ -664,7 +760,7 @@ class Comparer {
       if (this.full) this.omitted++;
       else {
         const parts: string[] = [];
-        if (added.length) parts.push(`added ${this.names(added, this.B)}`);
+        if (added.length) parts.push(`added ${positions ? this.positioned(lb, kb, sa) : this.names(added, this.B)}`);
         if (removed.length) parts.push(`removed ${this.names(removed, this.A)}`);
         const text = parts.join("; ");
         this.add({ op: "membership", kind: "list", target, field: path, text: `${target}: ${path} ${text}`, rec });
@@ -685,6 +781,18 @@ class Comparer {
     const byKey = new Map(lb.map((r, i) => [kb[i], r]));
     const moved = movedMembers(ca, cb).map(k => byKey.get(k)!);
     this.add({ op: "reordered", kind: "list", target, field: path, text: `${target}: ${path} order changed (moved ${this.names(moved, this.B)})`, rec });
+  }
+
+  /** The members of `list` not in `before`, each with its position: `X (1 of 2)`. */
+  private positioned(list: Ref[], keys: string[], before: ReadonlySet<string>): string {
+    const shown: string[] = [];
+    let more = 0;
+    list.forEach((r, i) => {
+      if (before.has(keys[i])) return;
+      if (shown.length < MAX_NAMED_MEMBERS) shown.push(`${showRef(r, this.B)} (${i + 1} of ${list.length})`);
+      else more++;
+    });
+    return shown.join(", ") + (more > 0 ? ` and ${more} more` : "");
   }
 
   private names(refs: Ref[], m: SideModel): string {
@@ -718,6 +826,112 @@ class Comparer {
     const at = (k: string) => cut(`${path}.${cut(k, MAX_KEY_TEXT)}`, MAX_FIELD_TEXT);
     for (const [k, v] of mb) this.value(target, at(k), ma.get(k), v, [...segs, k]);
     for (const [k, w] of ma) if (!mb.has(k)) this.value(target, at(k), w, undefined, [...segs, k]);
+  }
+
+  // ---- Animation (G1.5 PR 4c) -----------------------------------------------------------------
+
+  /**
+   * A list whose entries have an identity (KeyedSpec): entries matched by it, then rows for
+   * entries added and removed, and one row when the order of the entries on both sides changed.
+   * A list not of the expected form on either side is compared whole; an identity repeated on
+   * either side leaves its entries out on both (both counted by validate). A matched pair is
+   * compared by `compare`, else key by key, with rows of the spec's kind.
+   */
+  private keyedList(target: Target, path: string, va: Node, vb: Node, segs: readonly string[], spec: KeyedSpec,
+    compare?: (x: Mapping, y: Mapping, at: string, segs: readonly string[]) => void): void {
+    const la = keyedEntries(va, spec.key), lb = keyedEntries(vb, spec.key);
+    if (!la || !lb) {
+      if (!equal(va, vb)) this.nodeField(target, path, va, vb, segs, spec.kind);
+      return;
+    }
+    const repeated = repeatedKeys([la.keys, lb.keys]);
+    const ma = new Map<string, Mapping>(), mb = new Map<string, Mapping>();
+    la.keys.forEach((k, i) => repeated.has(k) || ma.set(k, la.items[i]));
+    lb.keys.forEach((k, i) => repeated.has(k) || mb.set(k, lb.items[i]));
+    const entrySegs = (e: Mapping) => [...segs, ...spec.segs(e)];
+    for (const [k, y] of mb) {
+      const x = ma.get(k);
+      if (!x) this.entryLine("added", spec, target, path, y, this.B, entrySegs(y));
+      else if (!equal(x, y)) {
+        const at = `${path} ${spec.label(y, this.B)}`;
+        if (compare) compare(x, y, at, entrySegs(y));
+        else this.props(x, y, target, `${at} `, { kind: spec.kind }, entrySegs(y));
+      }
+    }
+    for (const [k, x] of ma) if (!mb.has(k)) this.entryLine("removed", spec, target, path, x, this.A, entrySegs(x));
+    const ca = [...ma.keys()].filter(k => mb.has(k)), cb = [...mb.keys()].filter(k => ma.has(k));
+    if (ca.every((k, i) => k === cb[i])) return;
+    const rec: RecordInfo = { field: segs, values: {} };
+    if (this.full) {
+      this.omitted++;
+      return;
+    }
+    if (this.orderMembers + ca.length > MAX_ORDER_MEMBERS) {
+      this.unnamedOrders++;
+      this.add({ op: "reordered", kind: "list", target, field: path, text: `${target}: ${path} order changed`, rec });
+      return;
+    }
+    this.orderMembers += ca.length;
+    const moved = movedMembers(ca, cb);
+    const shown = moved.slice(0, MAX_NAMED_MEMBERS).map(k => spec.label(mb.get(k)!, this.B));
+    const more = moved.length - shown.length;
+    this.add({ op: "reordered", kind: "list", target, field: path, text: `${target}: ${path} order changed (moved ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""})`, rec });
+  }
+
+  /** An entry added or removed: its label and what it was; display values only. */
+  private entryLine(op: "added" | "removed", spec: KeyedSpec, target: Target, path: string, e: Mapping, m: SideModel, segs: readonly string[]): void {
+    if (this.full) {
+      this.omitted++;
+      return;
+    }
+    const member = `${spec.label(e, m)}${spec.describe ? spec.describe(e, m) : ""}`;
+    const v = shownValue(member);
+    this.add({ op, kind: spec.kind, target, field: path, [op === "added" ? "after" : "before"]: member, text: `${target}: ${path} ${op} ${member}`, rec: { field: segs, values: op === "added" ? { after: v } : { before: v } } });
+  }
+
+  /**
+   * A matched curve: its own fields (`flags`, `serializedVersion`), the curve's fields
+   * (`m_PreInfinity`, `m_PostInfinity`, `m_RotationOrder`) and its keys, matched by time. An
+   * object reference curve's `curve` is the list of keys itself.
+   */
+  private curve(target: Target, at: string, x: Mapping, y: Mapping, segs: readonly string[]): void {
+    this.props(x, y, target, `${at} `, { kind: "curve", skip: CURVE_IDENTITY }, segs);
+    const cx = get(x, "curve")!, cy = get(y, "curve")!;
+    const keysAt = [...segs, "curve"];
+    if (cx.k === "m" && cy.k === "m" && !cx.flow && !cy.flow) {
+      this.props(cx, cy, target, `${at} `, { kind: "curve", skip: M_CURVE }, keysAt);
+      const kx = cx.dups?.has("m_Curve") ? undefined : get(cx, "m_Curve"), ky = cy.dups?.has("m_Curve") ? undefined : get(cy, "m_Curve");
+      if (kx !== undefined && ky !== undefined) this.keyedList(target, at, kx, ky, [...keysAt, "m_Curve"], KEY_SPEC);
+      else if (!cx.dups?.has("m_Curve") && !cy.dups?.has("m_Curve")) this.value(target, `${at} m_Curve`, kx, ky, [...keysAt, "m_Curve"], "key");
+    } else if (cx.k === "q" && cy.k === "q") this.keyedList(target, at, cx, cy, keysAt, KEY_SPEC);
+    else if (!equal(cx, cy)) this.nodeField(target, `${at} curve`, cx, cy, keysAt, "curve");
+  }
+
+  /**
+   * A list Unity addresses by position (layers, conditions, blend tree children): entries compared
+   * position by position, key by key, then rows for the entries only one side has. Nothing is
+   * matched by content. `name`: a key whose value is shown beside the position (display only).
+   */
+  private indexedList(target: Target, path: string, va: Node, vb: Node, segs: readonly string[], name?: string): void {
+    const la = indexedEntries(va), lb = indexedEntries(vb);
+    if (!la || !lb) {
+      if (!equal(va, vb)) this.nodeField(target, path, va, vb, segs, "entry");
+      return;
+    }
+    const spec: KeyedSpec = {
+      kind: "entry", key: () => undefined, segs: () => [],
+      label: (e, m) => {
+        const n = name === undefined ? undefined : get(e, name);
+        return n === undefined ? "" : ` (${n.k === "s" ? showScalar(n.text) : render(n, m)})`;
+      },
+      describe: (e, m) => ` ${render(e, m)}`,
+    };
+    for (let i = 0; i < Math.max(la.length, lb.length); i++) {
+      const x = la[i], y = lb[i], at = [...segs, `[${i}]`];
+      if (x && y) {
+        if (!equal(x, y)) this.props(x, y, target, `${path}[${i}]${spec.label(y, this.B)} `, { kind: "entry" }, at);
+      } else this.entryLine(y ? "added" : "removed", { ...spec, label: (e, m) => `[${i}]${spec.label(e, m)}` }, target, path, (y ?? x)!, y ? this.B : this.A, at);
+    }
   }
 
   // ---- Prefab instances (9.5) -----------------------------------------------------------------
@@ -858,6 +1072,7 @@ const PARTIAL_TEXT: Readonly<Record<string, (n: number, ex: string) => string>> 
   oneSidedSet: (n, ex) => `${plural(n, "added or removed set is", "added or removed sets are")} present on one side only and ${n === 1 ? "was" : "were"} not compared${ex}`,
   field: (n, ex) => `${plural(n, "unrecognized field", "unrecognized fields")} in modelled structures ${n === 1 ? "was" : "were"} compared as ordinary data${ex}`,
   keyed: (n, ex) => `${plural(n, "entry", "entries")} of overrides, sets or Material property lists share a key with another entry of the same list; entries with such keys were left out on both sides${ex}`,
+  animKeyed: (n, ex) => `${plural(n, "entry", "entries")} of animation lists (curves, keys, events, parameters, child states or child state machines) share an identity with another entry of the same list; entries with such identities were left out on both sides${ex}`,
   duplicateMembers: (n, ex) => `${plural(n, "ordered list has", "ordered lists have")} a repeated member; compared as ${n === 1 ? "a whole list" : "whole lists"}${ex}`,
   list: (n, ex) => `${plural(n, "list has", "lists have")} an unrecognized structure; compared as ${n === 1 ? "a whole value" : "whole values"}${ex}`,
 };
@@ -875,10 +1090,156 @@ export const PARTIAL_CODE: Readonly<Record<string, LimitationCode>> = {
   oneSidedSet: "field_not_compared",
   field: "compared_as_whole",
   keyed: "duplicate_identity",
+  animKeyed: "duplicate_identity",
   duplicateMembers: "compared_as_whole",
   list: "compared_as_whole",
 };
 export const PARTIAL_CAUSES: readonly string[] = PARTIAL_ORDER;
+
+// ---- Animation lists (G1.5 PR 4c; docs/unity-diff.md, "Animation clips and animator controllers") --
+
+/** A list whose entries have an identity: how it is found, shown and recorded. */
+interface KeyedSpec {
+  kind: ChangeKind;
+  /** The entry's exact identity; undefined when the entry is not of the expected form. */
+  key: (item: Node) => string | undefined;
+  /** The entry as rows name it (display only). */
+  label: (item: Mapping, m: SideModel) => string;
+  /** The entry's identity as exact record segments. */
+  segs: (item: Mapping) => string[];
+  /** What an added or removed entry was, after its label (display only). */
+  describe?: (item: Mapping, m: SideModel) => string;
+}
+
+/** An AnimationClip's curve lists: each binding (path, attribute, class, script) has one curve. */
+const FLOAT_CURVES = ["m_FloatCurves", "m_PPtrCurves", "m_EditorCurves", "m_EulerEditorCurves"];
+/** Curve lists of Transform vectors and quaternions: one curve per path. */
+const VECTOR_CURVES = ["m_RotationCurves", "m_EulerCurves", "m_PositionCurves", "m_ScaleCurves"];
+const CURVE_LISTS = [...FLOAT_CURVES, ...VECTOR_CURVES];
+/** A curve entry's identity keys and its keys, compared apart from its other fields. */
+const CURVE_IDENTITY = new Set(["path", "attribute", "classID", "script", "curve"]);
+const M_CURVE = new Set(["m_Curve"]);
+const MACHINE_REF_LISTS = ["m_AnyStateTransitions", "m_EntryTransitions", "m_StateMachineBehaviours"];
+const STATE_REF_LISTS = ["m_Transitions", "m_StateMachineBehaviours"];
+/** AnimatorControllerParameterType (Unity scripting reference). */
+const PARAMETER_TYPES: Readonly<Record<string, string>> = { 1: "Float", 3: "Int", 4: "Bool", 9: "Trigger" };
+
+/** A mapping entry of a list: one written once, without a repeated key or a malformed reference. */
+const entry = (item: Node): Mapping | undefined => (item.k === "m" && !item.dups && !item.malformedRef ? item : undefined);
+const scalarOf = (m: Mapping, key: string): string | undefined => {
+  const v = get(m, key);
+  return v?.k === "s" ? v.text : undefined;
+};
+const pathText = (path: string) => (path === "" ? "(root)" : showScalar(path));
+
+const curveSpecs = new Map<string, KeyedSpec>(CURVE_LISTS.map(list => {
+  const float = FLOAT_CURVES.includes(list);
+  const spec: KeyedSpec = {
+    kind: "curve",
+    key: item => {
+      const e = entry(item);
+      const path = e && scalarOf(e, "path");
+      if (!e || path === undefined || get(e, "curve") === undefined) return undefined;
+      if (!float) return tupleKey([path]);
+      const attribute = scalarOf(e, "attribute"), classID = scalarOf(e, "classID"), script = get(e, "script");
+      return attribute === undefined || classID === undefined || script?.k !== "r" ? undefined : tupleKey([path, attribute, classID, refKey(script)]);
+    },
+    label: (e, m) => {
+      const path = pathText(scalarOf(e, "path")!);
+      if (!float) return path;
+      const script = get(e, "script") as Ref;
+      const shown = script.fileID === "0" && script.guid === undefined ? "" : `, script ${showRef(script, m)}`;
+      return `${path} ${showScalar(scalarOf(e, "attribute")!)} (classID ${showScalar(scalarOf(e, "classID")!)}${shown})`;
+    },
+    segs: e => (float ? [scalarOf(e, "path")!, scalarOf(e, "attribute")!, scalarOf(e, "classID")!, canonicalRef(get(e, "script") as Ref)] : [scalarOf(e, "path")!]),
+    describe: e => {
+      const c = get(e, "curve")!;
+      const keys = c.k === "q" ? c : c.k === "m" ? get(c, "m_Curve") : undefined;
+      return keys?.k === "q" ? ` (${plural(keys.items.length, "key", "keys")})` : "";
+    },
+  };
+  return [list, spec];
+}));
+const curveSpec = (list: string): KeyedSpec => curveSpecs.get(list)!;
+
+/** Keys of a curve, by their exact time: Unity keeps one key per time, in time order. */
+const KEY_SPEC: KeyedSpec = {
+  kind: "key",
+  key: item => {
+    const e = entry(item);
+    return e && scalarOf(e, "time");
+  },
+  label: e => `key at ${showScalar(scalarOf(e, "time")!)}`,
+  segs: e => [scalarOf(e, "time")!],
+  describe: (e, m) => {
+    const v = get(e, "value");
+    return v === undefined ? "" : ` (value ${render(v, m)})`;
+  },
+};
+
+/** Events, by their time and function name. */
+const EVENT_SPEC: KeyedSpec = {
+  kind: "event",
+  key: item => {
+    const e = entry(item);
+    const time = e && scalarOf(e, "time"), fn = e && scalarOf(e, "functionName");
+    return time === undefined || fn === undefined ? undefined : tupleKey([time, fn]);
+  },
+  label: e => `${showScalar(scalarOf(e, "functionName")!)} at ${showScalar(scalarOf(e, "time")!)}`,
+  segs: e => [scalarOf(e, "time")!, scalarOf(e, "functionName")!],
+  describe: (e, m) => {
+    const rest = e.keys.map((k, i) => (k === "time" || k === "functionName" ? undefined : `${cut(k, MAX_KEY_TEXT)}: ${render(e.values[i], m)}`)).filter(Boolean);
+    return rest.length ? ` (${cut(rest.join(", "), MAX_VALUE_TEXT)})` : "";
+  },
+};
+
+/** Controller parameters, by name: Unity keeps names unique, and conditions name parameters. */
+const PARAMETER_SPEC: KeyedSpec = {
+  kind: "entry",
+  key: item => {
+    const e = entry(item);
+    return e && scalarOf(e, "m_Name");
+  },
+  label: e => showScalar(scalarOf(e, "m_Name")!),
+  segs: e => [scalarOf(e, "m_Name")!],
+  describe: e => {
+    const t = scalarOf(e, "m_Type");
+    return t === undefined ? "" : ` (${PARAMETER_TYPES[t] ?? `type ${showScalar(t)}`})`;
+  },
+};
+
+/** A state machine's child states and machines, by the fileID they reference (9.3). */
+const childSpec = (key: string): KeyedSpec => ({
+  kind: "entry",
+  key: item => {
+    const e = entry(item);
+    const r = e && get(e, key);
+    return r?.k === "r" && isLocal(r) ? refKey(r) : undefined;
+  },
+  label: (e, m) => showRef(get(e, key) as Ref, m),
+  segs: e => [canonicalRef(get(e, key) as Ref)],
+});
+const CHILD_STATE_SPEC = childSpec("m_State");
+const CHILD_MACHINE_SPEC = childSpec("m_StateMachine");
+
+/** A keyed list's entries and their identities, in order; undefined when it is not of the expected form. */
+function keyedEntries(v: Node, keyOf: (item: Node) => string | undefined): { keys: string[]; items: Mapping[] } | undefined {
+  if (v.k !== "q") return undefined;
+  const keys: string[] = [], items: Mapping[] = [];
+  for (const item of v.items) {
+    const k = keyOf(item);
+    if (k === undefined) return undefined;
+    keys.push(k);
+    items.push(item as Mapping);
+  }
+  return { keys, items };
+}
+
+/** A list compared by position: undefined unless every entry is a mapping (`entry`). */
+function indexedEntries(v: Node): Mapping[] | undefined {
+  if (v.k !== "q") return undefined;
+  return v.items.every(i => entry(i) !== undefined) ? (v.items as Mapping[]) : undefined;
+}
 
 /** Members of an ordered reference list, or undefined when an entry is not of the expected form. */
 function members(v: Node, entry: (item: Node) => Ref | undefined): Ref[] | undefined {

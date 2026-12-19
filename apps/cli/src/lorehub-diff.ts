@@ -1,12 +1,12 @@
 /**
  * lorehub-diff: readable diffs of Unreal .uasset files and config .ini files, Godot .tscn / .tres /
- * project.godot files and Unity .unity / .prefab / .asset / .mat files (text serialization).
+ * project.godot files and Unity .unity / .prefab / .asset / .mat / .anim / .controller files (text serialization).
  *
  *   lorehub-diff [--json] <before> <after>   one line per change, or the differ's result as JSON
  *   lorehub-diff snapshot <file.uasset>      the normalized snapshot as JSON (Unreal only)
  *
  * The differ is chosen by the second file's name: .tscn / .tres / project.godot go to godot-diff,
- * .unity / .prefab / .asset / .mat to unity-diff, .ini to unreal-config-diff (read as an Unreal config file
+ * .unity / .prefab / .asset / .mat / .anim / .controller to unity-diff, .ini to unreal-config-diff (read as an Unreal config file
  * wherever it is), everything else to uasset-diff.
  *
  * Exit codes: 0 diffed (status ok or partial), 1 a file could not be read or decoded, 2 usage,

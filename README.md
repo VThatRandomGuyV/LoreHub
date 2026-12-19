@@ -10,7 +10,7 @@ An npm workspaces monorepo:
 | `packages/core` | Shared contracts: file changes, the file handler interface, the commit report. |
 | `packages/uasset-diff` | The `.uasset` differ. Standalone: no editor, no Lore, no network. |
 | `packages/godot-diff` | The Godot `.tscn` / `.tres` differ ([docs/godot-diff.md](docs/godot-diff.md)). Standalone, like the `.uasset` differ. |
-| `packages/unity-diff` | The Unity text-serialized `.unity` / `.prefab` / `.asset` / `.mat` differ ([docs/unity-diff.md](docs/unity-diff.md)). Standalone, like the others. |
+| `packages/unity-diff` | The Unity text-serialized `.unity` / `.prefab` / `.asset` / `.mat` / `.anim` / `.controller` differ ([docs/unity-diff.md](docs/unity-diff.md)). Standalone, like the others. |
 | `packages/unreal-config-diff` | The Unreal config file (`Config/*.ini`) differ ([docs/unreal-config-diff.md](docs/unreal-config-diff.md)). Standalone, like the others. |
 | `packages/lore-client` | Reads a Lore revision's changed files through Epic's official Lore SDK. |
 | `packages/git-import` | Imports one Git branch's first-parent history into a new Lore repository (`lorehub-git-import`, [docs/git-import.md](docs/git-import.md)). |
@@ -56,8 +56,8 @@ Node removed: Branch [1408,480] (EventGraph, 3 links)
 
 Godot text scenes and resources (`.tscn`, `.tres`) go to the Godot differ:
 `npm run diff -- before.tscn after.tscn`. See [docs/godot-diff.md](docs/godot-diff.md).
-Unity scenes, prefabs, assets and materials saved as text (`.unity`, `.prefab`, `.asset`,
-`.mat`) go to the Unity differ: `npm run diff -- before.unity after.unity`. Only Unity
+Unity scenes, prefabs, assets, materials, animation clips and animator controllers saved as text
+(`.unity`, `.prefab`, `.asset`, `.mat`, `.anim`, `.controller`) go to the Unity differ: `npm run diff -- before.unity after.unity`. Only Unity
 6000.3.19f1 files were verified; see [docs/unity-diff.md](docs/unity-diff.md).
 Unreal config files (`.ini`) go to the config differ: `npm run diff -- before.ini after.ini`.
 See [docs/unreal-config-diff.md](docs/unreal-config-diff.md).

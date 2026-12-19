@@ -59,8 +59,8 @@ export { MAX_CHANGES };
 /** Exit codes for a command-line diff, as the other differs': 0 diffed, 1 error, 3 unsupported. */
 export const EXIT_CODES: Readonly<Record<UnityDiffStatus, number>> = { ok: 0, partial: 0, error: 1, unsupported: 3 };
 
-/** Whether a path is a Unity file this differ takes: scenes, prefabs, assets and materials. */
-export const acceptsPath = (path: string): boolean => /\.(unity|prefab|asset|mat)$/i.test(path);
+/** Whether a path is a Unity file this differ takes: scenes, prefabs, assets, materials, and (processor version 10) animation clips and animator controllers. */
+export const acceptsPath = (path: string): boolean => /\.(unity|prefab|asset|mat|anim|controller)$/i.test(path);
 
 type Side = { read: ReadResult } | { fail: "unsupported" | "error"; reason: string };
 

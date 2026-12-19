@@ -7,7 +7,7 @@ answers stop. Design notes and the snapshot schema are in
 
 This page covers Unreal `.uasset` files. `lorehub-diff` sends Godot `.tscn` / `.tres` and
 `project.godot` files to the Godot differ ([godot-diff.md](godot-diff.md)) and Unity `.unity` / `.prefab` / `.asset` /
-`.mat` files to the Unity differ ([unity-diff.md](unity-diff.md)), and `.ini` files to the Unreal
+`.mat` / `.anim` / `.controller` files to the Unity differ ([unity-diff.md](unity-diff.md)), and `.ini` files to the Unreal
 config differ ([unreal-config-diff.md](unreal-config-diff.md)), each with its own formats and
 limits.
 

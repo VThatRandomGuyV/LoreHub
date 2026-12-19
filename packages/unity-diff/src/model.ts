@@ -18,12 +18,34 @@ export const MONO_BEHAVIOUR = "114";
 export const MATERIAL = "21";
 export const PREFAB_INSTANCE = "1001";
 export const SCENE_ROOTS = "1660057539";
+// Animation (G1.5 PR 4c; docs/unity-diff.md, "Animation clips and animator controllers").
+export const ANIMATION_CLIP = "74";
+export const ANIMATOR_CONTROLLER = "91";
+export const BLEND_TREE = "206";
+export const ANIMATOR_STATE_TRANSITION = "1101";
+export const ANIMATOR_STATE = "1102";
+export const ANIMATOR_STATE_MACHINE = "1107";
+export const ANIMATOR_TRANSITION = "1109";
 
 /** The type line each modelled class must have (9.5.1). */
 export const MODELLED_TYPES: ReadonlyMap<string, string> = new Map([
   [GAME_OBJECT, "GameObject"], [TRANSFORM, "Transform"], [RECT_TRANSFORM, "RectTransform"], [MONO_BEHAVIOUR, "MonoBehaviour"],
   [MATERIAL, "Material"], [PREFAB_INSTANCE, "PrefabInstance"], [SCENE_ROOTS, "SceneRoots"],
+  [ANIMATION_CLIP, "AnimationClip"], [ANIMATOR_CONTROLLER, "AnimatorController"], [BLEND_TREE, "BlendTree"],
+  [ANIMATOR_STATE_TRANSITION, "AnimatorStateTransition"], [ANIMATOR_STATE, "AnimatorState"],
+  [ANIMATOR_STATE_MACHINE, "AnimatorStateMachine"], [ANIMATOR_TRANSITION, "AnimatorTransition"],
 ]);
+
+/**
+ * Who contains whom in an animator controller, from the containers' own lists (display only):
+ * a state's and a child machine's machine (`m_ChildStates`, `m_ChildStateMachines`), and a
+ * transition's source (a state's `m_Transitions`, a machine's `m_AnyStateTransitions`,
+ * `m_EntryTransitions`). An object listed by more than one container has no entry (null).
+ */
+interface AnimIndex {
+  machineOf: Map<string, Doc | null>;
+  sourceOf: Map<string, { doc: Doc; what: "state" | "any" | "entry" } | null>;
+}
 
 /** Engine fields that precede a MonoBehaviour's script fields in every format (legacy detection only). */
 const ENGINE_HEADER = new Set([
@@ -53,6 +75,9 @@ export function isLegacy(docs: readonly Doc[]): boolean {
 }
 
 const isTransform = (d: Doc) => d.classId === TRANSFORM || d.classId === RECT_TRANSFORM;
+
+/** Animator classes with their own labels (`animatorLabel`). */
+const ANIMATOR_LABELS = new Set([ANIMATOR_CONTROLLER, BLEND_TREE, ANIMATOR_STATE_TRANSITION, ANIMATOR_STATE, ANIMATOR_STATE_MACHINE, ANIMATOR_TRANSITION]);
 
 function localRef(v: Node | undefined): Ref | undefined {
   return v !== undefined && v.k === "r" && v.guid === undefined && v.fileID !== "0" ? v : undefined;
@@ -85,6 +110,7 @@ export class SideModel implements Labels {
   /** Paths by document; null: the path failed, and every path through it fails too. */
   private readonly paths = new Map<Doc, PathMemo | null>();
   private readonly transforms = new Map<Doc, Doc | null>();
+  private anim: AnimIndex | undefined;
 
   constructor(read: ReadResult) {
     this.docs = read.docs;
@@ -115,6 +141,7 @@ export class SideModel implements Labels {
     let label: string;
     if (d.stripped) label = this.placeholderLabel(d);
     else if (d.classId === GAME_OBJECT || d.classId === PREFAB_INSTANCE) label = this.path(d) ?? `&${d.fileId}`;
+    else if (ANIMATOR_LABELS.has(d.classId) && d.type === MODELLED_TYPES.get(d.classId)) label = cut(this.animatorLabel(d), MAX_VALUE_TEXT);
     else {
       const go = localRef(get(d.body, "m_GameObject"));
       if (go) label = cutTail(`${this.goLabel(go.fileID)}/${this.typeName(d)}`, MAX_VALUE_TEXT);
@@ -294,11 +321,106 @@ export class SideModel implements Labels {
     return text;
   }
 
+  // ---- Animator controllers (display only) ----------------------------------------------------
+
+  private animIndex(): AnimIndex {
+    if (this.anim) return this.anim;
+    const index: AnimIndex = { machineOf: new Map(), sourceOf: new Map() };
+    const set = <T>(map: Map<string, T | null>, id: string, value: T) => map.set(id, map.has(id) ? null : value);
+    const refs = (body: Mapping, key: string, item: (n: Node) => Node | undefined = n => n): string[] => {
+      const list = body.dups?.has(key) ? undefined : get(body, key);
+      const out: string[] = [];
+      if (list?.k === "q") for (const n of list.items) {
+        const r = localRef(item(n));
+        if (r) out.push(r.fileID);
+      }
+      return out;
+    };
+    const child = (key: string) => (n: Node) => (n.k === "m" ? get(n, key) : undefined);
+    for (const d of this.docs) {
+      if (d.stripped || this.dupIds.has(d.fileId)) continue;
+      if (d.classId === ANIMATOR_STATE_MACHINE) {
+        for (const id of refs(d.body, "m_ChildStates", child("m_State"))) set(index.machineOf, id, d);
+        for (const id of refs(d.body, "m_ChildStateMachines", child("m_StateMachine"))) set(index.machineOf, id, d);
+        for (const id of refs(d.body, "m_AnyStateTransitions")) set(index.sourceOf, id, { doc: d, what: "any" });
+        for (const id of refs(d.body, "m_EntryTransitions")) set(index.sourceOf, id, { doc: d, what: "entry" });
+      } else if (d.classId === ANIMATOR_STATE) {
+        for (const id of refs(d.body, "m_Transitions")) set(index.sourceOf, id, { doc: d, what: "state" });
+      }
+    }
+    return (this.anim = index);
+  }
+
+  /**
+   * A machine's path: its containing machines' names and its own, from the top (`Base Layer/Air`).
+   * A machine listed twice, a cycle or a chain over MAX_HIERARCHY_DEPTH ends the path at the
+   * name reached so far, marked `…/`.
+   */
+  private machinePath(machine: Doc): string {
+    const names: string[] = [];
+    const seen = new Set<Doc>();
+    let cur: Doc | null | undefined = machine;
+    let complete = true;
+    while (cur) {
+      if (seen.has(cur) || names.length >= MAX_HIERARCHY_DEPTH) {
+        complete = false;
+        break;
+      }
+      seen.add(cur);
+      names.push(scalarText(get(cur.body, "m_Name")) ?? `&${cur.fileId}`);
+      const up: Doc | null | undefined = this.animIndex().machineOf.get(cur.fileId);
+      if (up === null) complete = false;
+      cur = up;
+    }
+    const text = names.reverse().join("/");
+    return cutTail(complete ? text : `…/${text}`, MAX_VALUE_TEXT);
+  }
+
+  /** A state's or machine's place: `Base Layer/Idle`, or its name alone when it is in no machine. */
+  private animPlace(d: Doc): string {
+    if (d.classId === ANIMATOR_STATE_MACHINE) return this.machinePath(d);
+    const name = scalarText(get(d.body, "m_Name")) ?? `&${d.fileId}`;
+    const machine = this.animIndex().machineOf.get(d.fileId);
+    return cutTail(machine ? `${this.machinePath(machine)}/${name}` : machine === null ? `…/${name}` : name, MAX_VALUE_TEXT);
+  }
+
+  /** A transition's destination: a state, a machine, the exit, or `?`. */
+  private animDestination(d: Doc): string {
+    const place = (key: string) => {
+      const r = d.body.dups?.has(key) ? undefined : localRef(get(d.body, key));
+      const t = r && this.byId.get(r.fileID);
+      return t && (t.classId === ANIMATOR_STATE || t.classId === ANIMATOR_STATE_MACHINE) ? this.animPlace(t) : undefined;
+    };
+    return place("m_DstState") ?? place("m_DstStateMachine") ?? (scalarText(get(d.body, "m_IsExit")) === "1" ? "Exit" : "?");
+  }
+
+  /**
+   * Labels of animator objects: `State Base Layer/Idle`, `State machine Base Layer/Air`,
+   * `Transition Base Layer/Idle → Base Layer/Run` (`Any State →`, `Entry →`, `? →` when the
+   * source is not one known container), `Blend tree Locomotion`, and the controller by its name.
+   */
+  private animatorLabel(d: Doc): string {
+    const name = scalarText(get(d.body, "m_Name"));
+    switch (d.classId) {
+      case ANIMATOR_STATE: return `State ${this.animPlace(d)}`;
+      case ANIMATOR_STATE_MACHINE: return `State machine ${this.animPlace(d)}`;
+      case BLEND_TREE: return name ? `Blend tree ${name}` : "Blend tree";
+      case ANIMATOR_CONTROLLER: return name ? `Animator controller ${name}` : "Animator controller";
+      default: {
+        const src = this.animIndex().sourceOf.get(d.fileId);
+        const from = !src ? "?" : src.what === "state" ? this.animPlace(src.doc) : `${src.what === "any" ? "Any State" : "Entry"} (${this.animPlace(src.doc)})`;
+        return `Transition ${from} → ${this.animDestination(d)}`;
+      }
+    }
+  }
+
   /** The asset label of a whole file (`before.class` / `after.class`). */
   assetClass(path: string | undefined): string {
     const ext = path?.toLowerCase().match(/\.([a-z]+)$/)?.[1];
     if (ext === "unity") return "Scene";
     if (ext === "mat") return "Material";
+    if (ext === "anim") return "AnimationClip";
+    if (ext === "controller") return "AnimatorController";
     if (ext === "prefab") {
       const variant = this.docs.some(d => {
         if (d.classId !== PREFAB_INSTANCE || d.stripped) return false;

@@ -7,12 +7,14 @@
  *
  * Runs the real LoreHub API (buildServer, development access, loopback only) serving the built web
  * app under its real Content-Security-Policy, over a temporary report store holding one processor
- * version 9 report built by the real handlers and the report generator's own steps
+ * version 10 report built by the real handlers and the report generator's own steps
  * (storedCommitReport, attachRecords). Its inputs are only committed test fixtures and synthetic
  * edits of them, plus a synthetic Unreal level package (as in packages/uasset-diff/test/generic.test.ts):
  * - Unity: a scene with property changes and the same scale change on several GameObjects (a fold),
  *   a Material colour, a prefab override removal (original text), a changed .meta sidecar, and one
  *   file whose records are left out (flat, with its reason);
+ * - Unity animation (G1.5 PR 4c): an engine-saved clip pair (keys added, removed and changed) and a
+ *   controller pair (states renamed, added and removed, a transition edited and inserted first);
  * - Godot: a scene with property, signal and instance changes, and a project.godot (G1.5 PR 4a):
  *   settings set and changed, an action key, an input event reorder, an autoload inserted between
  *   two others, an autoload path and flag change and a load-order change;
@@ -138,6 +140,10 @@ await add("Assets/Scenes/Main.unity.meta", null, meta, edit(meta, /\n$/, "\n  us
 await add("Assets/Materials/Red.mat", "unity-diff", unity("03-reparent", "Red.mat"), unity("04-props", "Red.mat"));
 await add("Assets/Prefabs/Crate.prefab", "unity-diff", unity("12-reorder", "Main.unity"), unity("13-revert-rename-instance", "Main.unity"));
 await add("Assets/Scenes/Level2.unity", "unity-diff", unity("05-components", "Main.unity"), unity("06-instances", "Main.unity"));
+// Animation clips and controllers (processor version 10).
+const anim = (step: string, file: string) => fixture("unity-diff", `unity-6000.3.19f1-anim/${step}/${file}`);
+await add("Assets/Animations/Walk.anim", "unity-diff", anim("02-key-value", "Walk.anim"), anim("03-keys", "Walk.anim"));
+await add("Assets/Animations/Player.controller", "unity-diff", anim("10-state-edit", "Player.controller"), anim("13-transitions", "Player.controller"));
 await add("Game/main.tscn", "godot-diff", godot("main-04-reorder.tscn"), godot("main-05-props-signal.tscn"));
 await add("Game/main-instances.tscn", "godot-diff", godot("main-05-props-signal.tscn"), godot("main-07-boss-override.tscn"));
 const project = (step: string) => fixture("godot-diff", `project/godot-4.6.3/project-${step}.godot`);

@@ -199,6 +199,17 @@ Nothing regenerates them automatically.
   `maxHandledFiles`, as any compared file does. Regenerate only the revisions you choose; the job
   and runner steps below apply: stop every version-8 runner and drain or cancel version-8 jobs
   first.
+- **Version 10 (Unity animation clips and animator controllers, G1.5 PR 4c).** `unity-diff`
+  ([unity-diff.md](unity-diff.md#animation-clips-and-animator-controllers)) also compares `.anim`
+  and `.controller` files: such a changed file, `no_handler` before, is now compared. A unity-diff
+  file whose asset class is an animation class (an `AnimationClip` or `AnimatorController`, or a
+  state, transition or blend tree, saved as `.asset`) is now compared curve by curve and state by
+  state instead of as whole lists. Nothing else changes. Versions 9 to 6 stay compatible for every
+  revision without such a file (8 to 6 keep their config and `project.godot` rules); versions 5 to 2
+  keep the rules above, plus the same two rules. Such a report is not served, and the page shows
+  that a report of another version exists. The new files count toward `maxHandledFiles`, as any
+  compared file does. Regenerate only the revisions you choose; the job and runner steps below
+  apply: stop every version-9 runner and drain or cancel version-9 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:
