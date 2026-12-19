@@ -26,8 +26,16 @@ export const MAX_CHANGES = 1000;
 export const MAX_LCS_CELLS = 1_000_000;
 /** The longest value or name shown in a row; record text is at most RECORD_TEXT. */
 export const MAX_VALUE_TEXT = 200;
+/**
+ * The most UTF-8 bytes the kept rows take as JSON, once in the result and once in the summary.
+ * Every string in a row is cut (text MAX_CHANGE_TEXT, the rest MAX_VALUE_TEXT), but a thousand long
+ * rows with escaped characters could still take much of the 16 MiB stored-report limit: rows past
+ * this budget are counted, as rows past MAX_CHANGES are. Records are budgeted by the generator.
+ */
+export const MAX_RESULT_BYTES = 2 * 1024 * 1024;
 const MAX_CHANGE_TEXT = 1000;
 const RECORD_TEXT = 200;
+const UTF8 = new TextEncoder();
 const MAX_ID = 1024;
 
 export type ChangeOp = "added" | "removed" | "changed" | "reordered";
@@ -112,13 +120,19 @@ class Comparer {
   readonly changes: ConfigChange[] = [];
   readonly records: ChangeRecord[] = [];
   omitted = 0;
+  /** Why rows stopped being kept, once they did. */
+  stopped: "rows" | "bytes" | undefined;
+  private bytes = 0;
   private readonly max: number;
-  constructor(max: number) {
+  private readonly maxBytes: number;
+  constructor(max: number, maxBytes: number) {
     this.max = max;
+    this.maxBytes = maxBytes;
   }
 
   get full(): boolean {
-    return this.changes.length >= this.max;
+    if (!this.stopped && this.changes.length >= this.max) this.stopped = "rows";
+    return this.stopped !== undefined;
   }
 
   add(change: ConfigChange, r: Omit<ChangeRecord, "op" | "kind">, textCut = false): void {
@@ -128,6 +142,15 @@ class Comparer {
     }
     const text = change.text;
     change.text = cut(text, MAX_CHANGE_TEXT);
+    change.target = cut(change.target, MAX_VALUE_TEXT);
+    change.field = cut(change.field, MAX_VALUE_TEXT);
+    const bytes = UTF8.encode(JSON.stringify(change)).length + UTF8.encode(JSON.stringify(change.text)).length;
+    if (this.bytes + bytes > this.maxBytes) {
+      this.stopped = "bytes";
+      this.omitted++;
+      return;
+    }
+    this.bytes += bytes;
     this.changes.push(change);
     const record: ChangeRecord = { op: change.op, kind: change.kind, ...r };
     if (textCut || change.text !== text) record.textCut = true;
@@ -251,8 +274,8 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
 const countKeys = (d: ConfigDocument) => [...d.sections.values()].reduce((n, s) => n + s.keys.size, 0);
 
 /** Compare two config files. Bounded by `max` rows; the rest are counted. */
-export function compareConfigs(a: ConfigDocument, b: ConfigDocument, max = MAX_CHANGES): ConfigComparison {
-  const c = new Comparer(max);
+export function compareConfigs(a: ConfigDocument, b: ConfigDocument, max = MAX_CHANGES, maxBytes = MAX_RESULT_BYTES): ConfigComparison {
+  const c = new Comparer(max, maxBytes);
   let matchedSections = 0, matchedKeys = 0;
   // Sections in the current version's order, then those only in the previous one; keys likewise.
   const ids = [...b.sections.keys(), ...[...a.sections.keys()].filter(id => !b.sections.has(id))];
@@ -271,12 +294,19 @@ export function compareConfigs(a: ConfigDocument, b: ConfigDocument, max = MAX_C
   const partialReasons: string[] = [];
   const limitations: Limitation[] = [];
   if (c.omitted > 0) {
-    partialReasons.push(`${c.omitted} more change${c.omitted === 1 ? "" : "s"} not listed (over the limit of ${max})`);
+    const limit = c.stopped === "bytes" ? `${maxBytes} bytes of change text` : `${max}`;
+    partialReasons.push(`${c.omitted} more change${c.omitted === 1 ? "" : "s"} not listed (over the limit of ${limit})`);
     limitations.push({ code: "changes_truncated", count: Math.min(c.omitted, 1_000_000) });
   }
   const warnings: string[] = [];
   const raw = a.rawValues + b.rawValues;
   if (raw > 0) warnings.push(`${raw} quoted value${raw === 1 ? " has" : "s have"} a numeric escape and ${raw === 1 ? "is" : "are"} compared as written`);
+  for (const [side, d] of [["previous version", a], ["current version", b]] as const) {
+    const at = d.continuedComments;
+    if (!at.length) continue;
+    const lines = at.length === 1 ? `the comment on line ${at[0]} continues` : `comments on lines ${at.slice(0, 5).join(", ")}${at.length > 5 ? ` and ${at.length - 5} more` : ""} continue`;
+    warnings.push(`${side}: ${lines} onto the next line (a trailing \\ or an unclosed {): the engine reads the joined lines as part of the comment, so settings written there are not read`);
+  }
   return {
     changes: c.changes, records: c.records, omitted: c.omitted, warnings, partialReasons, limitations,
     coverage: {

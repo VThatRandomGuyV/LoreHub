@@ -461,8 +461,10 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     // original wording says what they mean. A rename is the one exception.
     if (r.field.some(f => f.startsWith("@")) && !(r.op === "renamed" && r.field.length === 1 && r.field[0] === "@name")) return null;
   }
-  // An empty config value reads as nothing in a template; the original text quotes it.
-  if (handler === "unreal-config-diff" && (r.before?.text === "" || r.after?.text === "")) return null;
+  // An empty config value reads as nothing in a template, and one with white space at an edge as
+  // the same value without it; the original text quotes both.
+  const quoted = (v: RecordValue | undefined) => v !== undefined && (v.text === "" || /^\s|\s$/.test(v.text));
+  if (handler === "unreal-config-diff" && (quoted(r.before) || quoted(r.after))) return null;
   const title = fieldTitle(r.field);
   const setting = handler === "godot-diff" && r.kind === "setting";
   // A config file is one layer: a line it no longer has leaves the value to other files or the code.

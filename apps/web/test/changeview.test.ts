@@ -9,6 +9,7 @@ import {
   type FileView, type Group, type PlanLine,
 } from "../src/lib/changeview.ts";
 import { colourOf, showValue } from "../src/lib/valueformat.ts";
+import { showSpaces, visibleName } from "../src/lib/text.ts";
 import { diffed, event } from "./report-data.ts";
 
 const seg = (id: string | undefined, label: string, cut = false): RecordSegment => ({ label, ...(id !== undefined && { id }), ...(cut && { cut: true }) });
@@ -140,6 +141,25 @@ test("Unreal config files (processor version 9): sections of settings; array com
   // One layer of the hierarchy: a removed line does not say what value applies now.
   assert.equal(wording("unreal-config-diff", items[2]!)!.title, "EditorStartupMap no longer set in this file");
   assert.equal(wording("unreal-config-diff", items[3]!), null, "an empty value keeps the quoted original");
+});
+
+test("values that differ only in white space read apart (review P2)", () => {
+  // What a browser shows of a text node in a cell: runs of ASCII white space as one space, none at
+  // the edges. A no-break space is not collapsed.
+  const html = (s: string) => s.replace(/[\t\n\f\r ]+/g, " ").trim();
+  const cell = (v: { text: string } | undefined) => html(showSpaces(visibleName(v!.text)));
+  const maps = seg("section:s", "[S]");
+  const setting = (before: string, after: string) => rec("changed", "setting", [maps], { field: ["K"], before: exact("string", before), after: exact("string", after) });
+  for (const [before, after] of [["a b", "a  b"], ["a b", `a${String.fromCharCode(0xa0)}b`], ["a b", "a\tb"], ["a  b", "a   b"]]) {
+    const w = wording("unreal-config-diff", setting(before!, after!))!;
+    assert.notEqual(cell(w.before), cell(w.after), JSON.stringify([before, after]));
+  }
+  // White space at an edge: the original text, which quotes the value ("K: a → \" a\"").
+  assert.equal(wording("unreal-config-diff", setting("a", " a")), null);
+  assert.equal(wording("unreal-config-diff", setting("a ", "a")), null);
+  // The original text keeps its runs too; other handlers' wording is unchanged.
+  assert.notEqual(html(showSpaces("[S] K: a b → a  b")), html(showSpaces("[S] K: a b → a b")));
+  assert.ok(wording("godot-diff", rec("changed", "setting", [maps], { field: ["k"], before: exact("string", "\"a\""), after: exact("string", "\" a\"") })));
 });
 
 test("Unreal: Level → actor → component from object paths; Blueprint rows keep their grouping", () => {

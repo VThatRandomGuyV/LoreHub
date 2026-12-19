@@ -17,8 +17,8 @@
  *   settings set and changed, an action key, an input event reorder, an autoload inserted between
  *   two others, an autoload path and flag change and a load-order change;
  * - Unreal config files (G1.5 PR 4b): an engine-saved DefaultEditor.ini pair (an array element
- *   changed) and a synthetic DefaultEngine.ini (a setting changed, one no longer set, one set, an
- *   array element added);
+ *   changed) and a synthetic DefaultEngine.ini (a setting changed, one changed only in its spacing,
+ *   one no longer set, one set, an array element added);
  * - Unreal: a level with actors and components, compared generically (unverified classes);
  * - a small C# text file (opened by default) and a larger one (closed).
  * Lore is faked: repository "smoke" on server "local", one revision with recorded names and Git times.
@@ -150,9 +150,10 @@ const projectBefore = edit(project("46-autoload"), MOVE_LEFT, MOVE_LEFT.exec(Buf
 await add("Game/project.godot", "godot-diff", projectBefore, projectAfter);
 const config = (step: string) => fixture("unreal-config-diff", `ue-5.8/default-editor-${step}.ini`);
 await add("Config/DefaultEditor.ini", "unreal-config-diff", config("02-add"), config("03-recolor"));
-const engineIni = (map: string, startup: boolean, rhi: boolean, redirects: number) => text([
+const engineIni = (map: string, startup: boolean, rhi: boolean, redirects: number, gap: string) => text([
   "[/Script/EngineSettings.GameMapsSettings]",
   `GameDefaultMap=/Game/Maps/${map}.${map}`,
+  `LocalMapOptions="?Name=Lobby${gap}Hall"`,
   ...(startup ? ["EditorStartupMap=/Game/Maps/Menu.Menu"] : []),
   "",
   "[/Script/Engine.Engine]",
@@ -162,7 +163,7 @@ const engineIni = (map: string, startup: boolean, rhi: boolean, redirects: numbe
   ...(rhi ? ["DefaultGraphicsRHI=DefaultGraphicsRHI_DX12"] : []),
   "",
 ].join("\r\n"));
-await add("Config/DefaultEngine.ini", "unreal-config-diff", engineIni("Menu", true, false, 1), engineIni("Arena", false, true, 2));
+await add("Config/DefaultEngine.ini", "unreal-config-diff", engineIni("Menu", true, false, 1, " "), engineIni("Arena", false, true, 2, "  "));
 const uasset = uassetOutput();
 await add("Content/Maps/Demo_Map.umap", "uasset-diff", Buffer.from(level(false).bytes), Buffer.from(level(true).bytes), uasset);
 const cs = (n: number, changed: boolean) => Array.from({ length: n }, (_, i) => `    // line ${i + 1}${changed && i % 3 === 0 ? " (edited)" : ""}`).join("\n");

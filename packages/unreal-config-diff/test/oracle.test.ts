@@ -35,3 +35,11 @@ test("a key with no record is missing, a record for an unchanged key is spurious
   const spurious = [{ op: "changed", kind: "setting", section: [{ id: "section:s", label: "[S]" }], field: ["B"] }];
   assert.deepEqual(run(a, b, spurious), { ...emptyCoverage(), changedKeys: 2, spurious: 1, missing: 1, uncheckable: 1, records: 1 });
 });
+
+test("an empty key is read, not a crash; a line a comment may take in is uncheckable", () => {
+  // Review P3: `=value` has an empty key, and no command character.
+  assert.deepEqual(run("[S]\n=1\n", "[S]\n=2\n"), { ...emptyCoverage(), changedKeys: 1, matched: 1, records: 1 });
+  // The engine reads `A=…` as part of the comment above it (a trailing backslash): no row for A.
+  const a = "[S]\n; note \\\nA=1\nB=1\n", b = "[S]\n; note \\\nA=2\nB=2\n";
+  assert.deepEqual(run(a, b), { ...emptyCoverage(), changedKeys: 2, matched: 1, uncheckable: 1, records: 1 });
+});

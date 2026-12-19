@@ -81,9 +81,38 @@ Per section and key, the two command lists are compared in file order, value by 
   likewise.
 
 Values are shown as written, quoted (JSON) when empty, with edge spaces, control characters or a
-leading quote. Values and names are cut at 200 characters in a row (`textCut` on the record), and a
-row at 1,000. At most 1,000 rows a file (`MAX_CHANGES`); the rest are counted (`omittedChanges`)
-and the file is partial with `changes_truncated`.
+leading quote. Values and names are cut at 200 characters in a row (`textCut` on the record) and in
+the row's `target`, `field`, `before` and `after`, and a row's text at 1,000. At most 1,000 rows a
+file (`MAX_CHANGES`), and at most 2 MiB of rows (`MAX_RESULT_BYTES`: the rows as UTF-8 JSON, in the
+result and in the summary), so one file can't take much of the 16 MiB stored-report limit; the rest
+are counted (`omittedChanges`) and the file is partial with `changes_truncated`. Records are
+budgeted by the report generator.
+
+### Comments that continue
+
+The engine reads a line in full, joining the next lines on a trailing `\` or an unclosed `{`, and
+only then sees the `;` that makes it a comment (`FillFileFromBuffer` doesn't pass
+`SwallowSemicolonComments`; `ParseLineExtended` counts braces in `//` comment text too). So a
+comment ending in `\`, or with an unclosed `{`, takes in the lines after it, and settings written
+there are not read:
+
+```ini
+; A comment ending in a backslash \
+Homepage=not read
+; A comment with an unclosed {brace
+Description=not read
+}
+CopyrightNotice=kept // a trailing comment with an unclosed {brace
+LicensingTerms=not read
+}
+```
+
+This was confirmed by Unreal Engine 5.8.4 reading that file
+(`test/fixtures/ue-5.8/comment-continuation.ini`, with what the engine loaded beside it). LoreHub
+reads the same, so it shows no change for such lines, as the engine sees none. It warns instead,
+per version, naming the comments' lines: `current version: the comment on line 3 continues onto the
+next line (a trailing \ or an unclosed {): the engine reads the joined lines as part of the comment,
+so settings written there are not read`.
 
 ## Records
 
@@ -95,6 +124,11 @@ One record per row (processor version 7 contract):
   complete and decoded;
 - kind `entry` (op `added`, `removed`, `reordered`): the command as display text (`+value`), never
   exact.
+
+White space in a value is significant. The change view keeps runs of spaces and leading spaces, and
+shows other space characters and tabs as `‹U+XXXX›`, so `a b` and `a  b` read apart. A value that
+is empty or has white space at an edge is not worded: its row keeps the original text, which quotes
+the value.
 
 The change view groups rows by section under one **Settings** category. Settings are worded
 ("GameDefaultMap", "EditorStartupMap no longer set in this file"); array commands keep their
@@ -127,5 +161,9 @@ So the reader is a small TypeScript emulation of the pinned engine functions abo
 
 ## Fixtures
 
-`packages/unreal-config-diff/test/fixtures`: `DefaultEditor.ini` as Unreal Engine 5.8.4 wrote it
-after each of six edits (see that folder's README). Everything else is synthetic, in the tests.
+`packages/unreal-config-diff/test/fixtures` (see that folder's README):
+- `DefaultEditor.ini` as Unreal Engine 5.8.4 wrote it after each of six edits;
+- a hand-written `DefaultGame.ini` with comments that continue, and the settings Unreal Engine
+  5.8.4 loaded from it.
+
+Everything else is synthetic, in the tests.

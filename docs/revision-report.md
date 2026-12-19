@@ -377,7 +377,10 @@ A diff can still run past 150 ms:
 Everything from the repository is shown as plain text. Invisible and
 direction-changing characters are written out as `‹U+XXXX›`, in events, names,
 warnings and also in diff lines. A diff with direction-changing characters gets
-a warning.
+a warning. In the change view, values and change lines also keep runs of spaces
+and leading spaces (HTML would collapse them), and show tabs and other space
+characters as `‹U+XXXX›`, so values that differ only in white space read apart
+(`showSpaces`).
 
 ## Measurements
 

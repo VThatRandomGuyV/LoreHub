@@ -1,0 +1,11 @@
+{
+  "CompanyDistinguishedName": "read-before-the-comments",
+  "CompanyName": "read-after-the-closing-brace",
+  "CopyrightNotice": "kept",
+  "Description": "",
+  "Homepage": "",
+  "LicensingTerms": "",
+  "PrivacyPolicy": "read-at-the-end",
+  "ProjectVersion": "2.5.0.0",
+  "SupportContact": "read-after-the-backslash-comment"
+}

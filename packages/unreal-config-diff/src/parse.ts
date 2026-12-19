@@ -69,6 +69,12 @@ export interface ConfigDocument {
   skipped: number;
   /** Quoted values kept as written (a numeric escape). */
   rawValues: number;
+  /**
+   * The first line of each comment that continues onto later lines (a trailing `\` or an
+   * unclosed `{`): the engine reads the lines it joins as part of the comment, so settings
+   * written there are not read.
+   */
+  continuedComments: number[];
 }
 
 export class ConfigError extends Error {
@@ -122,8 +128,8 @@ function breakLength(t: string, i: number): number {
 }
 
 /** One logical line from `pos` (`ParseLineExtended` with the flags FillFileFromBuffer passes). */
-function readLine(t: string, pos: number): { line: string; next: number; breaks: number } {
-  let i = pos, quoted = false, ignore = false, depth = 0, breaks = 0;
+function readLine(t: string, pos: number): { line: string; next: number; breaks: number; joins: number; commentJoins: number } {
+  let i = pos, quoted = false, ignore = false, depth = 0, breaks = 0, joins = 0, commentJoins = 0;
   let out = "";
   while (i < t.length && (!isBreak(t[i]) || depth > 0)) {
     if (!quoted && t[i] === "/" && t[i + 1] === "/") ignore = true;
@@ -133,6 +139,8 @@ function readLine(t: string, pos: number): { line: string; next: number; breaks:
       // An allowed line break (inside braces, or after a backslash) becomes one space.
       out += " ";
       breaks++;
+      joins++;
+      if (ignore) commentJoins++;
       i += n > 0 ? n : 1 + escaped;
     } else if (!quoted && t[i] === "{") {
       depth++;
@@ -154,7 +162,7 @@ function readLine(t: string, pos: number): { line: string; next: number; breaks:
     i += n;
     breaks++;
   }
-  return { line: out, next: i, breaks };
+  return { line: out, next: i, breaks, joins, commentJoins };
 }
 
 const OCT = /^[0-7]$/;
@@ -211,6 +219,7 @@ export function parseConfig(text: string): ConfigDocument {
   const sections = new Map<string, ConfigSection>();
   let current: ConfigSection | undefined;
   let commands = 0, skipped = 0, rawValues = 0;
+  const continuedComments: number[] = [];
   let pos = 0, lineNo = 1;
   while (pos < text.length) {
     for (let n = breakLength(text, pos); n > 0; n = breakLength(text, pos)) {
@@ -223,6 +232,8 @@ export function parseConfig(text: string): ConfigDocument {
     pos = r.next;
     lineNo += r.breaks;
     const line = trimEnd(r.line);
+    // A `;` line is a comment as a whole (checked after reading); `//` from where it starts.
+    if (line[0] === ";" ? r.joins > 0 : r.commentJoins > 0) continuedComments.push(start);
     if (line.length >= 2 && line[0] === "[" && line[line.length - 1] === "]") {
       const name = line.slice(1, -1);
       const id = fold(name);
@@ -251,7 +262,7 @@ export function parseConfig(text: string): ConfigDocument {
     entry.commands.push({ op, value, ...(raw && { raw }), line: start });
     commands++;
   }
-  return { sections, commands, skipped, rawValues };
+  return { sections, commands, skipped, rawValues, continuedComments };
 }
 
 /** Decode and read a config file. Throws ConfigError. */

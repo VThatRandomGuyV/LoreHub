@@ -66,6 +66,25 @@ export function visibleMessage(message: string): string {
   return message.replace(INVISIBLE_KEEP_LINES, codePoint);
 }
 
+// Characters that read as one space or a gap besides U+0020: the tab, no-break, Ogham, en to hair,
+// narrow no-break, medium mathematical and ideographic spaces.
+const OTHER_SPACES = charClass([[0x09, 0x09], [0xa0, 0xa0], [0x1680, 0x1680], [0x2000, 0x200a], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000]], "g");
+const NO_BREAK_SPACE = String.fromCharCode(0xa0);
+
+/**
+ * Text whose spaces mean something (a value, a change line), for an element that collapses white
+ * space as HTML does: other space characters and tabs as ‹U+XXXX›, and the spaces HTML would drop
+ * (leading ones, and a run's second and later) as no-break spaces, so "a  b" and "a b", or
+ * " a" and "a", read apart. Line breaks are left as they are. Apply after visibleName or
+ * visibleMessage: a no-break space in the text is then already ‹U+00A0›.
+ */
+export function showSpaces(text: string): string {
+  return text
+    .replace(OTHER_SPACES, codePoint)
+    .replace(/^ +/, m => NO_BREAK_SPACE.repeat(m.length))
+    .replace(/ {2,}/g, m => ` ${NO_BREAK_SPACE.repeat(m.length - 1)}`);
+}
+
 /** The first line of a message, for lists. */
 export function firstLine(message: string): string {
   const i = message.search(/\r|\n/);

@@ -29,3 +29,13 @@ ends the editor wrote (`.gitattributes`: `-text`).
 
 The script also copies the saved layer (`Saved/Config/WindowsEditor/Editor.ini`); it is not kept
 here, as the tests use the default layer.
+
+## Comments that continue (read back from the engine)
+
+`ue-5.8/comment-continuation.ini` is hand-written (CRLF), as a `DefaultGame.ini` of General Project
+Settings: comments ending in `\` or with an unclosed `{`, between settings. To see what the engine
+reads, it was copied to the generator project's `Config/DefaultGame.ini` and
+`generator/read-settings.py` was run the same way as `generate.py`. That script writes the settings'
+string properties as Unreal Engine 5.8.4 loaded them: `ue-5.8/comment-continuation.engine.json`.
+An empty string is the property's default, meaning the engine found no line for it. The test checks
+that LoreHub reads exactly the keys and values the engine loaded.

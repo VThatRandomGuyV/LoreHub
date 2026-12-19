@@ -6,7 +6,7 @@ import { matchRoutes } from "react-router";
 import { assertLoopbackHost, loopbackApiOrigin } from "../dev-loopback.ts";
 import { formatSize, shortHash } from "../src/lib/format.ts";
 import { baseName, isValidPath, parentPath, pathSegments, routes } from "../src/lib/routes.ts";
-import { decodeText, firstLine, hasBidiControls, splitLines, visibleMessage, visibleName } from "../src/lib/text.ts";
+import { decodeText, firstLine, hasBidiControls, showSpaces, splitLines, visibleMessage, visibleName } from "../src/lib/text.ts";
 
 const h = "ab".repeat(32);
 const ch = (n: number) => String.fromCharCode(n);
@@ -102,4 +102,13 @@ test("dev and preview servers bind loopback only; the proxy targets a loopback A
   for (const bad of ["http://192.0.2.5:4300", "https://127.0.0.1:4300", "http://127.0.0.1:4300/api", "http://user:pw@127.0.0.1:4300", "http://127.0.0.1.example.com:4300", "nonsense"]) {
     assert.throws(() => loopbackApiOrigin(bad), /LOREHUB_API_URL/, bad);
   }
+});
+
+test("showSpaces: spaces HTML would drop are kept, other spaces and tabs are named", () => {
+  const nb = String.fromCharCode(0xa0);
+  assert.equal(showSpaces("a  b"), `a ${nb}b`);
+  assert.equal(showSpaces("  a"), `${nb}${nb}a`);
+  assert.equal(showSpaces("a b"), "a b", "a single inner space is untouched");
+  assert.equal(showSpaces(`a${nb}b${String.fromCharCode(0x3000)}c\td`), "a‹U+00A0›b‹U+3000›c‹U+0009›d");
+  assert.equal(showSpaces(visibleMessage("line 1\nline 2")), "line 1\nline 2", "line breaks are left to the caller");
 });

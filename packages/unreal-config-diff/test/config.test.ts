@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { acceptsPath, configHandler, diffBytes, formatText, MAX_LCS_CELLS, parseConfig } from "../src/index.ts";
+import { acceptsPath, configHandler, diffBytes, formatText, MAX_LCS_CELLS, MAX_RESULT_BYTES, MAX_VALUE_TEXT, parseConfig, readConfig } from "../src/index.ts";
 
 const fixture = (step: string) => readFileSync(fileURLToPath(new URL(`./fixtures/ue-5.8/default-editor-${step}.ini`, import.meta.url)));
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -137,6 +137,54 @@ test("the change limit makes the result partial with changes_truncated, and coun
   assert.equal(r.omittedChanges, 2);
   assert.deepEqual(r.limitations, [{ code: "changes_truncated", count: 2 }]);
   assert.match(formatText(r).at(-1)!, /^Partial comparison: 2 more changes not listed/);
+});
+
+test("output is bounded: names are cut in every field, and rows past the byte budget are counted", async () => {
+  // Review P1: a 20,000-character section name and 1,000 changed settings (27 KB) made 20.5 MB of
+  // handler output, over the 16 MiB stored-report limit, because target held the whole name.
+  const settings = (v: string) => Array.from({ length: 1000 }, (_, i) => `K${i}=${v}`).join("\n");
+  const name = "S".repeat(20_000);
+  const out = await configHandler.diff(enc(`[${name}]\n${settings("1")}\n`), enc(`[${name}]\n${settings("2")}\n`), "Config/DefaultGame.ini");
+  const result = out.result as { changes: { target: string; field: string }[] };
+  assert.equal(out.status, "ok");
+  assert.equal(result.changes.length, 1000);
+  assert.ok(result.changes.every(c => c.target.length <= MAX_VALUE_TEXT && c.field.length <= MAX_VALUE_TEXT));
+  assert.ok(new TextEncoder().encode(JSON.stringify(out)).length < 2 * 1024 * 1024);
+
+  // Every string is cut, but escaped characters still grow in JSON: kept rows stay in the budget.
+  const long = (v: string) => Array.from({ length: 1000 }, (_, i) => `K${i}${"\u0001".repeat(195)}=${v}`).join("\n");
+  const r = diffBytes(enc(`[S]\n${long("1")}\n`), enc(`[S]\n${long("2")}\n`));
+  const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+  assert.equal(r.status, "partial");
+  assert.equal(r.changes.length + r.omittedChanges!, 1000);
+  assert.ok(r.changes.length > 0 && bytes(r.changes) + bytes(formatText(r)) <= MAX_RESULT_BYTES + 1024);
+  assert.match(r.partialReasons![0]!, /not listed \(over the limit of 2097152 bytes of change text\)$/);
+  assert.deepEqual(r.limitations, [{ code: "changes_truncated", count: r.omittedChanges }]);
+});
+
+test("a comment ending in a backslash or with an unclosed brace takes in the next lines, as UE 5.8.4 reads them", () => {
+  // The engine read this file back (fixtures/generator/read-settings.py): the settings on the lines a
+  // comment joins are not set. LoreHub reads the same keys and warns about the joining comments.
+  const at = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/ue-5.8/${name}`, import.meta.url)));
+  const ini = at("comment-continuation.ini");
+  const engine = JSON.parse(at("comment-continuation.engine.json").toString()) as Record<string, string>;
+  const doc = readConfig(ini);
+  const read = Object.fromEntries([...doc.sections.values()].flatMap(s => [...s.keys.values()].map(k => [k.name, k.commands.map(c => c.value)])));
+  // An empty string is the property's default: the engine found no line for it.
+  assert.deepEqual(read, Object.fromEntries(Object.entries(engine).filter(([, v]) => v !== "").map(([k, v]) => [k, [v]])));
+  assert.deepEqual(Object.keys(engine).filter(k => engine[k] === "").sort(), ["Description", "Homepage", "LicensingTerms"]);
+  assert.deepEqual(doc.continuedComments, [3, 6, 10]);
+
+  // Closing the comments sets what they held: three settings, and the warning names the lines.
+  const fixed = enc(new TextDecoder().decode(ini).replace("backslash \\", "backslash").replaceAll("{brace", "brace"));
+  const r = diffBytes(ini, fixed);
+  assert.deepEqual(formatText(r), [
+    `[/Script/EngineSettings.GeneralProjectSettings] Homepage: set to joined-to-the-backslash-comment`,
+    `[/Script/EngineSettings.GeneralProjectSettings] Description: set to inside-the-brace-comment`,
+    `[/Script/EngineSettings.GeneralProjectSettings] LicensingTerms: set to inside-the-trailing-comment`,
+  ]);
+  assert.deepEqual(r.warnings, ["previous version: comments on lines 3, 6, 10 continue onto the next line (a trailing \\ or an unclosed {): the engine reads the joined lines as part of the comment, so settings written there are not read"]);
+  assert.equal(r.status, "ok");
 });
 
 test("encodings and unreadable files", () => {
