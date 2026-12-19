@@ -194,7 +194,8 @@ How they are stored and sent:
   i equals `changes[i].text` for `godot-diff` and `unity-diff`), each handler's `id` grammar
   (`unity-diff`: a decimal fileID; `godot-diff`: `file`, `resource`, `node:`, `sub:`,
   `ext:uid:`, `ext:path:`, `conn:`, and for `project.godot` (version 8) `section:` (possibly
-  empty after the colon) and `setting:`; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
+  empty after the colon) and `setting:`; `unreal-config-diff` (version 9): `section:` with the
+  section name, ASCII letters in lower case, possibly empty after the colon; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
   `defaults`, `package`, `object:`, `graph:`, `node:`, `variable:`, `component:`, `key:`,
   `interface:`), the bounds (8 segments, id 1,024 and label 200 characters, 16 field segments of
   200, 1,024 in all, values 200, 4 KiB a record, 1 MiB a file), the closed value types, and

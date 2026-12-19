@@ -188,6 +188,17 @@ Nothing regenerates them automatically.
   counts toward `maxHandledFiles`, as any compared file does. Regenerate only the revisions you
   choose; the job and runner steps below apply: stop every version-7 runner and drain or cancel
   version-7 jobs first.
+- **Version 9 (Unreal config files, G1.5 PR 4b).** A new handler, `unreal-config-diff`
+  ([unreal-config-diff.md](unreal-config-diff.md)), compares `.ini` files under a directory named
+  `Config` (`Config/DefaultEngine.ini`, `Config/Windows/…`, `Plugins/X/Config/…`,
+  `Saved/Config/…`): such a changed file, `no_handler` before, is now compared. Nothing else
+  changes. Versions 8, 7 and 6 stay compatible for every revision without such a file left
+  `no_handler` (7 and 6 keep the `project.godot` rule); versions 5 to 2 keep the rules above, plus
+  the same config rule. A report with a changed config file left `no_handler` is not served, and
+  the page shows that a report of another version exists. The new files count toward
+  `maxHandledFiles`, as any compared file does. Regenerate only the revisions you choose; the job
+  and runner steps below apply: stop every version-8 runner and drain or cancel version-8 jobs
+  first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

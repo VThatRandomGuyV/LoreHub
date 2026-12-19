@@ -72,7 +72,7 @@ function changes(): FileChange[] {
 
 describe("unity-diff in commit reports", () => {
   test("the handler is registered, and reports show changed, identical, partial, unsupported and failed files truthfully", async t => {
-    assert.deepEqual(HANDLERS.map(h => h.id), ["uasset-diff", "godot-diff", "unity-diff"]);
+    assert.deepEqual(HANDLERS.map(h => h.id), ["uasset-diff", "godot-diff", "unity-diff", "unreal-config-diff"]);
     const report = await build(changes());
     const envelopeValue = stored(report);
     const checked = validateStoredReport(envelopeValue, KEY); // what the generator requires before publishing
@@ -122,7 +122,7 @@ describe("unity-diff in commit reports", () => {
   test("the worker's handlers without graph views compare Unity files the same way", async () => {
     const off = reportHandlers(false);
     assert.deepEqual(off.map(h => h.id), HANDLERS.map(h => h.id));
-    assert.equal(off.at(-1), unityHandler);
+    assert.ok(off.includes(unityHandler));
     assert.deepEqual(stored(await build(changes(), off)).report, stored(await build(changes())).report);
   });
 
@@ -150,8 +150,8 @@ describe("unity-diff in commit reports", () => {
 
 describe("processor versions 6, 7 and 8: older reports", () => {
   test("versions 5, 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
-    assert.equal(PROCESSOR_VERSION, "8");
-    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["7", "6", "5", "4", "3", "2"]);
+    assert.equal(PROCESSOR_VERSION, "9");
+    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["8", "7", "6", "5", "4", "3", "2"]);
     const sorted = (files: ReturnType<typeof outcome>[]) => files.sort((a, b) => (a.path < b.path ? -1 : 1)); // stored reports list files in path order
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
 

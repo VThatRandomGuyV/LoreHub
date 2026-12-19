@@ -16,7 +16,7 @@ const exact = (type: RecordValue["type"], text: string): RecordValue => ({ type,
 const rec = (op: string, kind: string, section: RecordSegment[], extra: Partial<ProjectedRecord> = {}): ProjectedRecord => ({ op, kind, section, ...extra });
 
 /** A unity-diff or godot-diff file whose rows are summary lines with the given records (all stored). */
-function engineFile(handler: "unity-diff" | "godot-diff", rows: Array<[string, ProjectedRecord | null]>, s: Partial<SemanticDiff> = {}): ReportFile {
+function engineFile(handler: "unity-diff" | "godot-diff" | "unreal-config-diff", rows: Array<[string, ProjectedRecord | null]>, s: Partial<SemanticDiff> = {}): ReportFile {
   const items = rows.map(([, r]) => r);
   const shown = items.findIndex(r => r === null);
   const prefix = (shown < 0 ? items : items.slice(0, shown)) as ProjectedRecord[];
@@ -117,6 +117,29 @@ test("Godot project.godot (processor version 8): sections of settings, an input 
   assert.equal(wording("godot-diff", f.semantic!.records!.items[2]!), null);
   assert.equal(wording("godot-diff", f.semantic!.records!.items[3]!), null);
   assert.equal(wording("godot-diff", rec("changed", "autoload", [seg("section:autoload", "[autoload]")], { field: ["Game"], before: exact("string", "\"res://a.gd\""), after: exact("string", "\"res://b.gd\"") })), null, "autoload rows keep their own wording");
+});
+
+test("Unreal config files (processor version 9): sections of settings; array commands keep their original text", () => {
+  const maps = seg("section:/script/enginesettings.gamemapssettings", "[/Script/EngineSettings.GameMapsSettings]");
+  const engine = seg("section:/script/engine.engine", "[/Script/Engine.Engine]");
+  const f = engineFile("unreal-config-diff", [
+    ["[/Script/EngineSettings.GameMapsSettings] GameDefaultMap: /Game/A.A → /Game/B.B", rec("changed", "setting", [maps], { field: ["GameDefaultMap"], before: exact("string", "/Game/A.A"), after: exact("string", "/Game/B.B") })],
+    ["[/Script/Engine.Engine] added +ActiveGameNameRedirects=(OldGameName=\"A\") (entry 2 of 2)", rec("added", "entry", [engine], { field: ["ActiveGameNameRedirects"], after: { type: "other", text: "+(OldGameName=\"A\")" } })],
+    ["[/Script/EngineSettings.GameMapsSettings] EditorStartupMap: no longer set in this file (was /Game/A.A)", rec("removed", "setting", [maps], { field: ["EditorStartupMap"], before: exact("string", "/Game/A.A") })],
+    ["[/Script/EngineSettings.GameMapsSettings] TransitionMap: set to \"\"", rec("added", "setting", [maps], { field: ["TransitionMap"], after: exact("string", "") })],
+  ]);
+  const v = view(f);
+  assert.deepEqual(v.categories.map(c => [c.title, c.total]), [["Settings", 4]]);
+  assert.deepEqual(labels(v.categories[0]!.groups), [
+    ["[/Script/EngineSettings.GameMapsSettings]", [0, 2, 3], []],
+    ["[/Script/Engine.Engine]", [1], []],
+  ]);
+  const items = f.semantic!.records!.items;
+  assert.equal(wording("unreal-config-diff", items[0]!)!.title, "GameDefaultMap");
+  assert.equal(wording("unreal-config-diff", items[1]!), null, "an array command keeps its text");
+  // One layer of the hierarchy: a removed line does not say what value applies now.
+  assert.equal(wording("unreal-config-diff", items[2]!)!.title, "EditorStartupMap no longer set in this file");
+  assert.equal(wording("unreal-config-diff", items[3]!), null, "an empty value keeps the quoted original");
 });
 
 test("Unreal: Level → actor → component from object paths; Blueprint rows keep their grouping", () => {

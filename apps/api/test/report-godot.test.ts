@@ -35,7 +35,7 @@ function stored(report: CommitReport): StoredReport {
 
 describe("godot-diff in commit reports", () => {
   test("the handler is registered, and reports show changed, identical, partial, unsupported and failed files truthfully", async t => {
-    assert.deepEqual(HANDLERS.map(h => h.id), ["uasset-diff", "godot-diff", "unity-diff"]);
+    assert.deepEqual(HANDLERS.map(h => h.id), ["uasset-diff", "godot-diff", "unity-diff", "unreal-config-diff"]);
     const scene = fixture("godot-4.6.3/main-01.tscn");
     const report = await buildCommitReport({
       source: { system: "lore", client: "@lore-vcs/sdk 0.15.0", access: "bare clone" },

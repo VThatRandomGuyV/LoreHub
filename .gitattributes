@@ -9,3 +9,6 @@ compose.yaml text eol=lf
 deploy/** text eol=lf
 scripts/ops/** text eol=lf
 lorehub text eol=lf
+
+# Engine-saved config fixtures keep the bytes the editor wrote (CRLF).
+packages/unreal-config-diff/test/fixtures/ue-*/** -text

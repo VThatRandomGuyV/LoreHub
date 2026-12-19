@@ -253,10 +253,11 @@ function validateFiles(files: unknown[], status: "ok" | "partial", malformedOutp
 
 /**
  * The engine handlers whose `result` LoreHub reads (docs/design/engine-support-proposal.md,
- * section 3), all three registered with the generator (apps/cli/src/report/handlers.ts).
+ * section 3) and unreal-config-diff (G1.5 PR 4b), all registered with the generator
+ * (apps/cli/src/report/handlers.ts).
  * Recognizing an id says nothing about which files or engine versions that handler supports.
  */
-export const SEMANTIC_HANDLERS: ReadonlySet<string> = new Set(["uasset-diff", "godot-diff", "unity-diff"]);
+export const SEMANTIC_HANDLERS: ReadonlySet<string> = new Set(["uasset-diff", "godot-diff", "unity-diff", "unreal-config-diff"]);
 
 /** Whether stored output of `handler` carries a validated SemanticResult. */
 export const isSemanticHandler = (handler: string | undefined): boolean => handler !== undefined && SEMANTIC_HANDLERS.has(handler);

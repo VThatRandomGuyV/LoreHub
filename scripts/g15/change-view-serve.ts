@@ -7,7 +7,7 @@
  *
  * Runs the real LoreHub API (buildServer, development access, loopback only) serving the built web
  * app under its real Content-Security-Policy, over a temporary report store holding one processor
- * version 8 report built by the real handlers and the report generator's own steps
+ * version 9 report built by the real handlers and the report generator's own steps
  * (storedCommitReport, attachRecords). Its inputs are only committed test fixtures and synthetic
  * edits of them, plus a synthetic Unreal level package (as in packages/uasset-diff/test/generic.test.ts):
  * - Unity: a scene with property changes and the same scale change on several GameObjects (a fold),
@@ -16,6 +16,9 @@
  * - Godot: a scene with property, signal and instance changes, and a project.godot (G1.5 PR 4a):
  *   settings set and changed, an action key, an input event reorder, an autoload inserted between
  *   two others, an autoload path and flag change and a load-order change;
+ * - Unreal config files (G1.5 PR 4b): an engine-saved DefaultEditor.ini pair (an array element
+ *   changed) and a synthetic DefaultEngine.ini (a setting changed, one no longer set, one set, an
+ *   array element added);
  * - Unreal: a level with actors and components, compared generically (unverified classes);
  * - a small C# text file (opened by default) and a larger one (closed).
  * Lore is faked: repository "smoke" on server "local", one revision with recorded names and Git times.
@@ -30,6 +33,7 @@ import { PROCESSOR_VERSION, ReportStore, STORED_REPORT_SCHEMA, publishReport, ty
 import { serverKey } from "../../packages/lore-client/src/index.ts";
 import { unityHandler } from "../../packages/unity-diff/src/index.ts";
 import { godotHandler } from "../../packages/godot-diff/src/index.ts";
+import { configHandler } from "../../packages/unreal-config-diff/src/index.ts";
 import { compareSnapshots, formatText } from "../../packages/uasset-diff/src/files.ts";
 import { buildSnapshot } from "../../packages/uasset-diff/src/snapshot.ts";
 import { eventRecord } from "../../packages/uasset-diff/src/records.ts";
@@ -115,13 +119,15 @@ function uassetOutput(): HandlerOutput {
 
 const blobs = new Map<string, Buffer>();
 const files: FileReport[] = [];
-async function add(path: string, handler: "unity-diff" | "godot-diff" | "uasset-diff" | null, before: Uint8Array, after: Uint8Array, output?: HandlerOutput) {
+async function add(path: string, handler: "unity-diff" | "godot-diff" | "uasset-diff" | "unreal-config-diff" | null, before: Uint8Array, after: Uint8Array, output?: HandlerOutput) {
   blobs.set(`${BASE}:${path}`, Buffer.from(before));
   blobs.set(`${REV}:${path}`, Buffer.from(after));
   const sides = { before: { path, contentId: `b-${files.length}` }, after: { path, contentId: `a-${files.length}` } };
   if (handler === null) { files.push({ path, kind: "modified", contentChanged: true, ...sides, processing: { status: "unsupported", code: "no_handler" } } as FileReport); return; }
   const out = output
-    ?? (handler === "unity-diff" ? await unityHandler.diff(before, after, path) : await godotHandler.diff(before, after, path)) as HandlerOutput;
+    ?? (handler === "unity-diff" ? await unityHandler.diff(before, after, path)
+      : handler === "unreal-config-diff" ? await configHandler.diff(before, after, path)
+      : await godotHandler.diff(before, after, path)) as HandlerOutput;
   files.push({ path, kind: "modified", contentChanged: true, ...sides, processing: { status: "diffed", handler, output: out } } as FileReport);
 }
 
@@ -142,6 +148,21 @@ projectAfter = edit(projectAfter, '"deadzone": 0.5', '"deadzone": 0.3');
 const MOVE_LEFT = /move_left=\{[\s\S]*?\n\}\r?\n/;
 const projectBefore = edit(project("46-autoload"), MOVE_LEFT, MOVE_LEFT.exec(Buffer.from(project("44-input-edit")).toString("utf8"))![0]);
 await add("Game/project.godot", "godot-diff", projectBefore, projectAfter);
+const config = (step: string) => fixture("unreal-config-diff", `ue-5.8/default-editor-${step}.ini`);
+await add("Config/DefaultEditor.ini", "unreal-config-diff", config("02-add"), config("03-recolor"));
+const engineIni = (map: string, startup: boolean, rhi: boolean, redirects: number) => text([
+  "[/Script/EngineSettings.GameMapsSettings]",
+  `GameDefaultMap=/Game/Maps/${map}.${map}`,
+  ...(startup ? ["EditorStartupMap=/Game/Maps/Menu.Menu"] : []),
+  "",
+  "[/Script/Engine.Engine]",
+  ...["Old", "Older"].slice(0, redirects).map(n => `+ActiveGameNameRedirects=(OldGameName=\"/Script/${n}Game\",NewGameName=\"/Script/Game\")`),
+  "",
+  "[/Script/WindowsTargetPlatform.WindowsTargetSettings]",
+  ...(rhi ? ["DefaultGraphicsRHI=DefaultGraphicsRHI_DX12"] : []),
+  "",
+].join("\r\n"));
+await add("Config/DefaultEngine.ini", "unreal-config-diff", engineIni("Menu", true, false, 1), engineIni("Arena", false, true, 2));
 const uasset = uassetOutput();
 await add("Content/Maps/Demo_Map.umap", "uasset-diff", Buffer.from(level(false).bytes), Buffer.from(level(true).bytes), uasset);
 const cs = (n: number, changed: boolean) => Array.from({ length: n }, (_, i) => `    // line ${i + 1}${changed && i % 3 === 0 ? " (edited)" : ""}`).join("\n");
@@ -163,7 +184,7 @@ const worker: CommitReport = {
 const key = { server: serverKey(SERVERS[0]!.url), repositoryId: ID, revision: REV, processorVersion: PROCESSOR_VERSION };
 const e1: StoredReport = {
   schema: STORED_REPORT_SCHEMA, key, generation: GENERATION,
-  processor: { version: PROCESSOR_VERSION, handlers: ["unity-diff", "godot-diff", "uasset-diff"], client: "smoke" },
+  processor: { version: PROCESSOR_VERSION, handlers: ["unity-diff", "godot-diff", "uasset-diff", "unreal-config-diff"], client: "smoke" },
   limits: { maxHandledFiles: 500, maxFileBytes: 67108864, timeoutMs: 600000, heapMiB: 1024 },
   generatedAt: Date.now(), durationMs: 0,
   report: storedCommitReport(worker),
