@@ -214,7 +214,8 @@ repository and are handled as untrusted data:
 - **Invisible characters made visible.** Control, zero-width and
   bidirectional characters in names, paths, branch names and messages are
   shown as `‹U+XXXX›` (`visibleName`, `visibleMessage`), so a name can't
-  disguise itself.
+  disguise itself. The change view's values and change lines also keep the
+  spaces HTML would collapse and name tabs and other spaces (`showSpaces`).
 - **Bidi warning.** File content isn't altered. A file or README that
   contains bidirectional control characters gets a warning above it.
 - **Text or binary.** A file is shown as text only if it has no NUL byte and

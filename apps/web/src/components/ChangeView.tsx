@@ -14,7 +14,7 @@ import {
   type EngineHandler, type PlanLine, type Worded,
 } from "../lib/changeview.ts";
 import { eventCountsNotice, graphsNotSent, opMarker, plural } from "../lib/report.ts";
-import { visibleMessage, visibleName } from "../lib/text.ts";
+import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
 import { swatchFill, type ShownValue } from "../lib/valueformat.ts";
 import { Notes, ROWS } from "./SemanticDetails.tsx";
 
@@ -126,7 +126,7 @@ function Value({ value, side }: { value: ShownValue | undefined; side: "before" 
           <rect x="0.5" y="0.5" width="11" height="11" rx="2" fill={swatchFill(value.rgba)} stroke="currentColor" strokeOpacity="0.3" />
         </svg>
       )}
-      {visibleName(value.text)}
+      {showSpaces(visibleName(value.text))}
       {value.cut && <span className="ml-1 font-sans text-xs text-muted">(shortened)</span>}
     </td>
   );
@@ -136,7 +136,7 @@ function Value({ value, side }: { value: ShownValue | undefined; side: "before" 
 function Original({ text, cut }: { text: string; cut: boolean }) {
   return (
     <div className="mt-0.5 font-mono text-xs break-words text-muted">
-      {visibleMessage(text)}{cut && <span className="ml-1 font-sans">(text shortened)</span>}
+      {showSpaces(visibleMessage(text))}{cut && <span className="ml-1 font-sans">(text shortened)</span>}
     </div>
   );
 }
@@ -153,7 +153,7 @@ function ChangeRow({ line }: { line: Extract<PlanLine, { t: "row" }> }) {
         <Marker op={op} />
         <td colSpan={3} className={`py-1 pr-3 font-mono break-words ${indent}`}>
           {/* The original text names its object already. */}
-          {visibleMessage(row.text)}<Shortened cut={cut} />
+          {showSpaces(visibleMessage(row.text))}<Shortened cut={cut} />
         </td>
       </tr>
     );
@@ -199,7 +199,7 @@ function FoldRow({ line }: { line: Extract<PlanLine, { t: "fold" }> }) {
         <tr key={m.row.index} className="bg-canvas">
           <td />
           <td colSpan={3} className={`py-0.5 pr-3 font-mono text-xs break-words ${INDENT[Math.min(depth + 1, INDENT.length - 1)]}`}>
-            <span className="text-muted">{m.where.map(visibleName).join(" › ")}: </span>{visibleMessage(m.row.text)}<Shortened cut={m.cut} />
+            <span className="text-muted">{m.where.map(visibleName).join(" › ")}: </span>{showSpaces(visibleMessage(m.row.text))}<Shortened cut={m.cut} />
           </td>
         </tr>
       ))}

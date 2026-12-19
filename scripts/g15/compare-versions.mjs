@@ -14,7 +14,7 @@ if (!dir) {
   console.error("usage: node scripts/g15/compare-versions.mjs <repository report directory> [old] [new]");
   process.exit(2);
 }
-const ENGINE = new Set(["unity-diff", "godot-diff", "uasset-diff"]);
+const ENGINE = new Set(["unity-diff", "godot-diff", "uasset-diff", "unreal-config-diff"]);
 const outcome = p => (p.status === "diffed" ? p.output?.status : p.code) ?? "unknown";
 const reasonKind = r => (r.startsWith("field not compared: ") ? "field not compared" : r.startsWith("tile data not decoded: ") ? "tile data not decoded" : "other");
 const add = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };

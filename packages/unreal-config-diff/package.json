@@ -1,0 +1,14 @@
+{
+  "name": "@lorehub/unreal-config-diff",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Readable, structured diffs of Unreal Engine config files (Config/*.ini), read as the engine reads one hierarchy layer. Standalone: no editor, no VCS.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@lorehub/core": "0.0.0"
+  }
+}

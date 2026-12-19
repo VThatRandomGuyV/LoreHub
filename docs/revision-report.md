@@ -218,9 +218,10 @@ revision metadata or Git commit id is shown.
 ![Unreal level compared generically](images/change-view-unreal.png)
 ![Godot scene: Nodes, Resources and Connections](images/change-view-godot.png)
 ![Godot project.godot: one Settings group, by section](images/change-view-godot-project.png)
+![Unreal config files: one Settings group, by section; array commands keep their text](images/change-view-unreal-config.png)
 
 **Screenshots and checks.** `scripts/g15/change-view-serve.ts` serves a synthetic
-processor-8 report (committed fixtures and synthetic edits, real handlers, real
+processor-9 report (committed fixtures and synthetic edits, real handlers, real
 API and CSP) for screenshots. `scripts/g15/change-view-check.ts` reads a running
 API's reports for a list of revisions and prints aggregate counts only: files by
 mode and reason, rows placed against `eventCount`, folds, reworded rows, signals,
@@ -376,7 +377,10 @@ A diff can still run past 150 ms:
 Everything from the repository is shown as plain text. Invisible and
 direction-changing characters are written out as `‹U+XXXX›`, in events, names,
 warnings and also in diff lines. A diff with direction-changing characters gets
-a warning.
+a warning. In the change view, values and change lines also keep runs of spaces
+and leading spaces (HTML would collapse them), and show tabs and other space
+characters as `‹U+XXXX›`, so values that differ only in white space read apart
+(`showSpaces`).
 
 ## Measurements
 

@@ -27,8 +27,8 @@ import type { ProjectedRecord, RecordValue, ReportFile, SemanticDiff, SemanticEv
 import { groupEventList, plural } from "./report.ts";
 import { showValue, type ShownValue } from "./valueformat.ts";
 
-export type EngineHandler = "unity-diff" | "godot-diff" | "uasset-diff";
-export const ENGINE_HANDLERS: ReadonlySet<string> = new Set<EngineHandler>(["unity-diff", "godot-diff", "uasset-diff"]);
+export type EngineHandler = "unity-diff" | "godot-diff" | "uasset-diff" | "unreal-config-diff";
+export const ENGINE_HANDLERS: ReadonlySet<string> = new Set<EngineHandler>(["unity-diff", "godot-diff", "uasset-diff", "unreal-config-diff"]);
 export const isEngineHandler = (h: string | null): h is EngineHandler => h !== null && ENGINE_HANDLERS.has(h);
 
 /** Property rows that fold into one, across the file: at least this many. Two alike rows stay in their sections. */
@@ -132,6 +132,7 @@ const ID_GRAMMAR: Record<EngineHandler, RegExp> = {
   "unity-diff": /^-?[0-9]{1,20}$/,
   "godot-diff": /^(?:file|resource|section:[^]*|node:[^]+|sub:[^]+|ext:uid:[^]+|ext:path:[^]+|conn:[^]+|setting:[^]+)$/,
   "uasset-diff": /^(?:asset|blueprint|blackboard|defaults|package|(?:object|graph|node|variable|component|key|interface):[^]+)$/,
+  "unreal-config-diff": /^section:[^]*$/,
 };
 
 export const validId = (handler: EngineHandler, id: string): boolean =>
@@ -164,6 +165,8 @@ function categoryOf(handler: EngineHandler, id: string): { key: string; title: s
     return { key: "resources", title: "Resources", order: 2 };
   }
   if (handler === "uasset-diff") return { key: "objects", title: "Objects", order: 0 };
+  // Unreal config files (processor version 9): every section is a group of settings.
+  if (handler === "unreal-config-diff") return { key: "settings", title: "Settings", order: 0 };
   return { key: "objects", title: null, order: 0 };
 }
 
@@ -425,12 +428,15 @@ const templatable = (v: RecordValue | undefined): v is RecordValue =>
  * - godot-diff `node`, `sub_resource`, `resource`: a property of that node or resource (not the
  *   file header, external resources, connections or editable children), plus the group template;
  *   `setting`: a project.godot setting of its section, or a key of an input action;
- * - uasset-diff `property`: a decoded property of the export in its object section.
+ * - uasset-diff `property`: a decoded property of the export in its object section;
+ * - unreal-config-diff `setting`: a key of one plain line in its section (array commands keep their
+ *   original text, which names the command).
  */
 const TEMPLATE_KINDS: Record<EngineHandler, ReadonlySet<string>> = {
   "unity-diff": new Set(["property"]),
   "godot-diff": new Set(["node", "sub_resource", "resource", "group", "setting"]),
   "uasset-diff": new Set(["property"]),
+  "unreal-config-diff": new Set(["setting"]),
 };
 
 /**
@@ -455,8 +461,14 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     // original wording says what they mean. A rename is the one exception.
     if (r.field.some(f => f.startsWith("@")) && !(r.op === "renamed" && r.field.length === 1 && r.field[0] === "@name")) return null;
   }
+  // An empty config value reads as nothing in a template, and one with white space at an edge as
+  // the same value without it; the original text quotes both.
+  const quoted = (v: RecordValue | undefined) => v !== undefined && (v.text === "" || /^\s|\s$/.test(v.text));
+  if (handler === "unreal-config-diff" && (quoted(r.before) || quoted(r.after))) return null;
   const title = fieldTitle(r.field);
   const setting = handler === "godot-diff" && r.kind === "setting";
+  // A config file is one layer: a line it no longer has leaves the value to other files or the code.
+  const layer = handler === "unreal-config-diff";
   switch (r.op) {
     case "changed":
     case "renamed": {
@@ -469,10 +481,10 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     case "added":
       if (r.before || !templatable(r.after)) return null;
       // A project setting that is not written has its default: "set" and "unset", as the original says.
-      return { title: `${title} ${setting ? "set" : "added"}`, after: showValue(r.after) };
+      return { title: `${title} ${setting || layer ? "set" : "added"}`, after: showValue(r.after) };
     case "removed":
       if (r.after || !templatable(r.before)) return null;
-      return { title: `${title} ${setting ? "unset" : "removed"}`, before: showValue(r.before) };
+      return { title: `${title} ${layer ? "no longer set in this file" : setting ? "unset" : "removed"}`, before: showValue(r.before) };
     default:
       return null;
   }

@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "8";
+export const PROCESSOR_VERSION = "9";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -45,14 +45,19 @@ export const PROCESSOR_VERSION = "8";
  * - Version 8 (G1.5 PR 4a) has godot-diff compare `project.godot`. It changes exactly one
  *   outcome: a changed `project.godot`, `no_handler` before, is now compared. Everything else is
  *   unchanged, so `servableAsCurrent` leaves out only the reports with such a file.
+ * - Version 9 (G1.5 PR 4b) registers unreal-config-diff (docs/unreal-config-diff.md). It changes
+ *   exactly one outcome: a changed Unreal config file (CONFIG_INI_PATH), `no_handler` before, is
+ *   now compared. Everything else is unchanged, so `servableAsCurrent` leaves out only the reports
+ *   with such a file.
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["7", "6", "5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["8", "7", "6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
- * (since version 4) and `project.godot` (since version 8, PROJECT_GODOT_PATH), and unity-diff's
+ * (since version 4) and `project.godot` (since version 8, PROJECT_GODOT_PATH), unity-diff's
  * `.unity` / `.prefab` / `.asset` / `.mat` (since version 5); tests keep them in step with the
- * handlers. Not imported from the differs: the store does not depend on parsers. A version-4
+ * handlers. unreal-config-diff's paths (since version 9) are CONFIG_INI_PATH, apart because the
+ * directory name is matched with its case. Not imported from the differs: the store does not depend on parsers. A version-4
  * report never has a `.tscn` / `.tres` `no_handler`, so that half only ever excludes version-3
  * and version-2 reports.
  */
@@ -60,6 +65,13 @@ export const HANDLED_SINCE_COMPATIBLE = /(?:\.(?:tscn|tres|unity|prefab|asset|ma
 
 /** The path godot-diff takes since version 8. */
 export const PROJECT_GODOT_PATH = /(?:^|\/)project\.godot$/i;
+
+/** The paths unreal-config-diff takes since version 9: `.ini` under a directory named `Config` (that case). */
+export const CONFIG_INI_PATH = /(?:^|\/)Config\/(?:[^/]+\/)*[^/]+\.[iI][nN][iI]$/;
+
+/** A file a version-9 handler compares that the given compatible version left `no_handler`. */
+const newlyHandled = (f: CompatibleFile, version: string): boolean =>
+  f.processing.code === "no_handler" && (CONFIG_INI_PATH.test(f.path) || (version !== "8" && PROJECT_GODOT_PATH.test(f.path)));
 
 /** A stored file, as far as `servableAsCurrent` reads it. */
 export interface CompatibleFile {
@@ -69,9 +81,10 @@ export interface CompatibleFile {
 
 /**
  * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. A
- * version-7 or version-6 report does unless it left a changed `project.godot` `no_handler`
- * (version 8 compares it; version 7 only added limitations and records, which a version-6 report
- * reads as absent). An older one does not when it has a file that:
+ * version-8 report does unless it left a changed Unreal config file `no_handler` (version 9
+ * compares it). A version-7 or version-6 report does unless it left such a file or a changed
+ * `project.godot` `no_handler` (version 8 compares it; version 7 only added limitations and
+ * records, which a version-6 report reads as absent). An older one does not when it has a file that:
  * - it left `no_handler`, and a newer handler now takes (versions 4 and 5);
  * - unity-diff failed (`handler_error`): version 6 reads quoted values closed at column 0 and
  *   nested sequences, which failed whole files before;
@@ -88,10 +101,10 @@ export interface CompatibleFile {
  * automatically.
  */
 export function servableAsCurrent(report: { files: CompatibleFile[] }, version: string): boolean {
-  if (version === "7" || version === "6") return !report.files.some(f => f.processing.code === "no_handler" && PROJECT_GODOT_PATH.test(f.path));
+  if (version === "8" || version === "7" || version === "6") return !report.files.some(f => newlyHandled(f, version));
   return !report.files.some(f => {
     const p = f.processing;
-    if (p.code === "no_handler") return HANDLED_SINCE_COMPATIBLE.test(f.path);
+    if (p.code === "no_handler") return HANDLED_SINCE_COMPATIBLE.test(f.path) || CONFIG_INI_PATH.test(f.path);
     const output = isRecord(p.output) ? p.output : undefined;
     const result = output && isRecord(output.result) ? output.result : undefined;
     const changes = result && Array.isArray(result.changes) ? (result.changes as unknown[]) : undefined;

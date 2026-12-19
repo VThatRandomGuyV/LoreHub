@@ -29,7 +29,7 @@ describe("criterion 14: missing and available", () => {
 
     const { lookup, store, publish } = setup(t);
     assert.deepEqual(await lookup(), missing);
-    for (const v of ["1", "10", "9"]) await publish(envelope(), { ...KEY, processorVersion: v });
+    for (const v of ["1", "11", "10"]) await publish(envelope(), { ...KEY, processorVersion: v });
     const dir = revisionDir(store.root);
     // "55.JSON": a mis-cased name, numbered clear of the current and compatible versions (on a
     // case-insensitive file system, "<current>.JSON" would be the current version's report).
@@ -37,7 +37,7 @@ describe("criterion 14: missing and available", () => {
     // Directories, numbered clear of the current version.
     mkdirSync(join(dir, "17.json"));
     linkDir(join(dir, "17.json"), join(dir, "18.json"));
-    assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: ["10", "9", "1"] }, "only regular files named <version>.json, highest first");
+    assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: ["11", "10", "1"] }, "only regular files named <version>.json, highest first");
   });
 
   test("a lookup never creates the store; a store created after startup is found", async t => {
