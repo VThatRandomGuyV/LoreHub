@@ -6,8 +6,8 @@
 // section id and the key, both with ASCII letters folded, never by row text.
 //
 // It is a coverage check, not a proof of semantics: a line the engine reads differently (a `//`
-// comment after a value, `{ }` or a backslash joining lines, quoted values, a line after a comment
-// that continues onto it) makes a disagreement "uncheckable" rather than missing or spurious.
+// comment after a value, `{ }` or a backslash joining lines, quoted values, a line after a comment or
+// a setting that continues onto it) makes a disagreement "uncheckable" rather than missing or spurious.
 
 export interface Coverage {
   /** Keys whose lines differ between the versions. */
@@ -36,19 +36,18 @@ const OPS = "+-.!@*^";
 export function plainKeys(text: string): Map<string, { lines: string[]; unusual: boolean }> {
   const keys = new Map<string, { lines: string[]; unusual: boolean }>();
   let section: string | undefined;
-  // After a comment ending in `\` (one line) or with `{` (until a `}`), the engine may read the next
-  // lines as part of the comment: keys there are unusual.
+  // After any line ending in `\` (one line) or with an unclosed `{` (until a `}`), the engine may read
+  // the next lines as part of it: a comment line, or a setting with a `//` comment after its value
+  // (the engine joins every line, not only comment lines). Keys there are unusual.
   let joined: "line" | "brace" | undefined;
   for (const raw of text.split(/\r\n|\r|\n/)) {
     const t = raw.trim();
-    const afterComment = joined !== undefined;
+    const afterJoin = joined !== undefined;
     if (joined === "line" || (joined === "brace" && t.includes("}"))) joined = undefined;
     if (!t) continue;
-    if (t.startsWith(";") || t.startsWith("//")) {
-      if (t.split("{").length > t.split("}").length) joined = "brace";
-      else if (t.endsWith("\\")) joined ??= "line";
-      continue;
-    }
+    if (t.split("{").length > t.split("}").length) joined = "brace";
+    else if (t.endsWith("\\")) joined ??= "line";
+    if (t.startsWith(";") || t.startsWith("//")) continue;
     if (t.startsWith("[") && t.endsWith("]")) {
       section = fold(t.slice(1, -1));
       continue;
@@ -64,7 +63,7 @@ export function plainKeys(text: string): Map<string, { lines: string[]; unusual:
     let k = keys.get(id);
     if (!k) keys.set(id, k = { lines: [], unusual: false });
     k.lines.push(op + value);
-    if (afterComment || /\/\/|[{}"]|\\$/.test(value) || raw !== raw.trimStart()) k.unusual = true;
+    if (afterJoin || /\/\/|[{}"]|\\$/.test(value) || raw !== raw.trimStart()) k.unusual = true;
   }
   return keys;
 }
