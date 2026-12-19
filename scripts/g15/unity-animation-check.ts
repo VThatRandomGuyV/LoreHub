@@ -4,7 +4,11 @@
 // and cut texts, and checks that their stored records validate. With --api, it also runs the coverage
 // oracle of unity-animation-oracle.ts, which does not use LoreHub's reader: both versions of each
 // file are fetched through the API, split into documents, curves and events by plain lines, and the
-// stored records are matched to the changed units by exact identity.
+// stored records are matched to the changed units by exact identity. That is coverage. The direct
+// value check (checkValues) then compares each exact changed value with the value written at the
+// same place in each raw version. Both run on the stored records and, apart, on the records the
+// current unity-diff computes from the same two versions (`current`), so a report stored by an
+// earlier build is not taken for this one's output.
 //
 // It prints aggregate counts only: no paths, names, values or messages, so it can run against a
 // private replay and its output can be shared. Read-only: it only reads the store and sends GETs.
@@ -14,7 +18,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { UNITY_ANIMATION_PATH, validateRecords } from "../../packages/report-store/src/index.ts";
-import { checkFile, emptyCoverage, type Coverage } from "./unity-animation-oracle.ts";
+import { unityHandler } from "../../packages/unity-diff/src/index.ts";
+import { checkFile, checkValues, emptyCoverage, emptyValueCheck, type Coverage } from "./unity-animation-oracle.ts";
 
 const opt = (name: string) => {
   const i = process.argv.indexOf(name);
@@ -35,6 +40,8 @@ const out = {
   filesWithNoRows: 0, warnings: 0, partialReasons: 0, limitations: {} as Record<string, number>, recordsTextCut: 0,
   records: {} as Record<string, number>,
   coverage: api ? { filesChecked: 0, filesWithoutValidRecords: 0, fetchFailures: 0, omittedChanges: 0, ...emptyCoverage() } as Coverage & { filesChecked: number; filesWithoutValidRecords: number; fetchFailures: number; omittedChanges: number } : null,
+  values: api ? emptyValueCheck() : null,
+  current: api ? { statuses: {} as Record<string, number>, rows: 0, coverage: emptyCoverage(), values: emptyValueCheck() } : null,
 };
 
 for (const rev of readdirSync(store).sort()) {
@@ -83,6 +90,13 @@ for (const rev of readdirSync(store).sort()) {
       out.coverage.filesChecked++;
       checkFile(a, b, records, out.coverage, !o.result.omittedChanges);
       out.coverage.omittedChanges += o.result.omittedChanges ?? 0;
+      checkValues(a, b, records, out.values!);
+      const now = unityHandler.diff(new TextEncoder().encode(a), new TextEncoder().encode(b), f.path);
+      const result = now.result as { changes: unknown[]; omittedChanges?: number };
+      add(out.current!.statuses, now.status);
+      out.current!.rows += result.changes.length;
+      checkFile(a, b, now.records ?? [], out.current!.coverage, !result.omittedChanges);
+      checkValues(a, b, now.records ?? [], out.current!.values);
     }
   }
 }

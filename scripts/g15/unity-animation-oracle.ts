@@ -159,3 +159,133 @@ export function checkFile(before: string, after: string, records: RecordLike[], 
     else cov.missing++;
   }
 }
+
+// ---- Direct value check (R60 follow-up) -----------------------------------------------------
+//
+// Coverage above only says a changed unit was named. This checks the values themselves: for each
+// `changed` record whose before and after are both exact, the value written at the same place in
+// each raw version, found by plain lines (the document by its fileID; a curve by its path,
+// attribute and classID lines; a key by its `time` line; an event by its time and functionName
+// lines; a top-level property of a document), must be the record's text. Records it cannot place
+// exactly are counted as not checked, never as agreeing.
+
+export interface ValueCheck {
+  /** Exact `changed` records compared against both raw versions. */
+  checked: number;
+  /** Both sides' raw values equal the record's before and after text. */
+  agree: number;
+  /** A raw value differs from the record's. */
+  disagree: number;
+  /** Exact `changed` records whose place the plain lines could not find exactly once on each side. */
+  notFound: number;
+  /** Records not checked: not `changed`, a side not exact, or a field shape not handled here. */
+  skipped: number;
+}
+
+export const emptyValueCheck = (): ValueCheck => ({ checked: 0, agree: 0, disagree: 0, notFound: 0, skipped: 0 });
+
+interface ValueRecord extends RecordLike { op?: string; before?: { text?: string; exact?: boolean }; after?: { text?: string; exact?: boolean } }
+
+/** The lines of the document with this fileID, or undefined when not exactly one. */
+function docLines(text: string, id: string): string[] | undefined {
+  const lines = text.split(/\r\n|\r|\n/);
+  const starts = lines.flatMap((l, i) => (new RegExp(`^--- !u!\\d+ &${id}(?: |$)`).test(l) ? [i] : []));
+  if (starts.length !== 1) return undefined;
+  const end = lines.findIndex((l, i) => i > starts[0]! && l.startsWith("--- "));
+  return lines.slice(starts[0]!, end < 0 ? undefined : end);
+}
+
+/** Sequence items under `lines` whose dash is at `indent`: each item's lines. */
+function items(lines: string[], indent: number): string[][] {
+  const out: string[][] = [];
+  const dash = " ".repeat(indent) + "- ";
+  for (const l of lines) {
+    if (l.startsWith(dash)) out.push([l]);
+    else if (out.length && (l.startsWith(" ".repeat(indent + 2)) || l.trim() === "")) out[out.length - 1]!.push(l);
+    else if (out.length && !l.startsWith(" ".repeat(indent + 1))) break;
+  }
+  return out;
+}
+
+/** An item's own field (at the item's field indent), as a plain scalar, or undefined. */
+function itemField(item: string[], indent: number, key: string): string | undefined {
+  const re = new RegExp(`^ {${indent}}(?:- | {2})${key}: ?(.*)$`);
+  const hits = item.flatMap(l => (l.match(re) ? [l.match(re)![1]!] : []));
+  if (hits.length !== 1) return undefined;
+  const s = scalar(hits[0]!);
+  return s.unusual ? undefined : s.text;
+}
+
+/** The raw value a record names on one side, or undefined when it cannot be placed exactly. */
+function rawValue(text: string, r: ValueRecord): string | undefined {
+  const id = r.section?.[0]?.id, f = r.field ?? [];
+  if (id === undefined || r.fieldCut || r.section!.length !== 1) return undefined;
+  const doc = docLines(text, id);
+  if (!doc) return undefined;
+  const block = (key: string) => {
+    const at = doc.findIndex(l => l === `  ${key}:`);
+    return at < 0 || doc.filter(l => l === `  ${key}:`).length !== 1 ? undefined : doc.slice(at + 1);
+  };
+  if (CURVE_LISTS.has(f[0]!)) {
+    const vector = VECTOR_LISTS.has(f[0]!), n = vector ? 1 : 4;
+    // [list, path(, attribute, classID, script), "curve", ("m_Curve",) time, field]
+    const rest = f.slice(1 + n);
+    if (rest[0] !== "curve") return undefined;
+    const keyPath = rest[1] === "m_Curve" ? rest.slice(2) : rest.slice(1);
+    if (keyPath.length !== 2) return undefined;
+    const list = block(f[0]!);
+    if (!list) return undefined;
+    const curves = items(list, 2).filter(c => itemField(c, 2, "path") === f[1] && (vector || (itemField(c, 2, "attribute") === f[2] && itemField(c, 2, "classID") === f[3])));
+    if (curves.length !== 1) return undefined;
+    const keyIndent = rest[1] === "m_Curve" ? 6 : 4;
+    const keys = items(curves[0]!, keyIndent).filter(k => itemField(k, keyIndent, "time") === keyPath[0]);
+    return keys.length === 1 ? itemField(keys[0]!, keyIndent, keyPath[1]!) : undefined;
+  }
+  if (f[0] === "m_Events") {
+    if (f.length !== 4) return undefined;
+    const list = block("m_Events");
+    const events = list && items(list, 2).filter(e => itemField(e, 2, "time") === f[1] && itemField(e, 2, "functionName") === f[2]);
+    return events?.length === 1 ? itemField(events[0]!, 2, f[3]!) : undefined;
+  }
+  if (f.length === 2 || f.length === 3) {
+    const lines = block(f[0]!);
+    if (!lines) return undefined;
+    if (f.length === 2) {
+      // A setting of a top-level mapping (m_AnimationClipSettings.m_LoopTime).
+      const own = lines.slice(0, (i => (i < 0 ? undefined : i))(lines.findIndex(l => !l.startsWith("    "))));
+      const hits = own.flatMap(l => (l.startsWith(`    ${f[1]}: `) ? [l.slice(f[1]!.length + 6)] : []));
+      const v = hits.length === 1 ? scalar(hits[0]!) : undefined;
+      return v && !v.unusual ? v.text : undefined;
+    }
+    // An entry of a top-level list: by position ("[i]"), by the state or machine it references
+    // ("{fileID: N}"), or by its name (a parameter); then its own field.
+    const all = items(lines, 2);
+    const index = f[1]!.match(/^\[(\d+)\]$/);
+    const ref = f[1]!.startsWith("{fileID: ");
+    const hit = index ? (all[Number(index[1])] ? [all[Number(index[1])]!] : []) : all.filter(e => (ref ? itemField(e, 2, "m_State") === f[1] || itemField(e, 2, "m_StateMachine") === f[1] : itemField(e, 2, "m_Name") === f[1]));
+    return hit.length === 1 ? itemField(hit[0]!, 2, f[2]!) : undefined;
+  }
+  if (f.length !== 1) return undefined;
+  const hits = doc.flatMap(l => (l.startsWith(`  ${f[0]}: `) || l === `  ${f[0]}:` ? [l.slice(f[0]!.length + 4)] : []));
+  if (hits.length !== 1) return undefined;
+  const s = scalar(hits[0]!);
+  return s.unusual ? undefined : s.text;
+}
+
+/** Count one file pair's records into `vc`. */
+export function checkValues(before: string, after: string, records: ValueRecord[], vc: ValueCheck): void {
+  for (const r of records) {
+    if (r.op !== "changed" || !r.before?.exact || !r.after?.exact) {
+      vc.skipped++;
+      continue;
+    }
+    const a = rawValue(before, r), b = rawValue(after, r);
+    if (a === undefined || b === undefined) {
+      vc.notFound++;
+      continue;
+    }
+    vc.checked++;
+    if (a === r.before.text && b === r.after.text) vc.agree++;
+    else vc.disagree++;
+  }
+}

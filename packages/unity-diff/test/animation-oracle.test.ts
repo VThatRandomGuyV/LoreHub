@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { checkFile, emptyCoverage } from "../../../scripts/g15/unity-animation-oracle.ts";
+import { checkFile, checkValues, emptyCoverage, emptyValueCheck } from "../../../scripts/g15/unity-animation-oracle.ts";
 import { diffBytes } from "../src/index.ts";
 
 const fx = (step: string, file: string) => readFileSync(fileURLToPath(new URL(`./fixtures/unity-6000.3.19f1-anim/${step}/${file}`, import.meta.url)), "utf8");
@@ -43,4 +43,25 @@ test("a changed unit no record names is missing; a record for an unchanged one i
   const c = emptyCoverage();
   checkFile(fx("09-parameters", "Player.controller"), fx("10-state-edit", "Player.controller"), [], c);
   assert.deepEqual([c.changedUnits, c.missing], [1, 1]);
+});
+
+test("value check: every exact changed value the differ stores is the value written in each raw version; a wrong one is caught", () => {
+  const total = emptyValueCheck();
+  for (const file of ["Walk.anim", "Player.controller"]) {
+    for (let i = 1; i < STEPS.length; i++) {
+      const a = fx(STEPS[i - 1]!, file), b = fx(STEPS[i]!, file);
+      const vc = emptyValueCheck();
+      checkValues(a, b, diffBytes(enc(a), enc(b)).records!, vc);
+      assert.equal(vc.disagree, 0, `${file} ${STEPS[i]}`);
+      for (const k of Object.keys(total) as (keyof typeof total)[]) total[k] += vc[k];
+    }
+  }
+  assert.ok(total.checked >= 20 && total.agree === total.checked, JSON.stringify(total));
+  // The substitution the coverage check alone does not see (review of 0c330a1): swapped values.
+  const a = fx("01-resave", "Walk.anim"), b = fx("02-key-value", "Walk.anim");
+  const records = diffBytes(enc(a), enc(b)).records!;
+  const wrong = records.map(r => ({ ...r, before: r.after, after: r.before }));
+  const vc = emptyValueCheck();
+  checkValues(a, b, wrong, vc);
+  assert.deepEqual([vc.checked, vc.disagree], [records.length, records.length]);
 });
