@@ -124,6 +124,94 @@ are not fully compared. Each box inside starts collapsed and carries a
 text diffs are never loaded automatically. Every file is still listed in the
 tree, counted, openable and keeps its warnings.
 
+## File types and compact headers (PR #63)
+
+Each changed file is shown by its type first, in the changed-file tree and in its
+header, sidecars included. One classifier decides it (`classifyFile` in
+`src/lib/filetypes.ts`), so a later type filter can use the same answer. A type
+says what kind of file it is, never what its change means. Whether a file is
+generated or local is a separate flag (`src/lib/generated.ts`).
+
+**How a type is decided**, first rule that applies:
+
+1. **Engine metadata** by extension: `.meta`, `.import`, `.uid`.
+2. **Fixed paths**: `project.godot`, Unity `ProjectSettings/*.asset` and
+   `ProjectSettings/ProjectVersion.txt`, `Packages/manifest.json` and
+   `packages-lock.json`.
+3. **The asset class of the matched report entry**, only for containers whose
+   extension says nothing (`.uasset` from `uasset-diff`, `.tres` and `.res` from
+   `godot-diff`), and only when the whole class is on a short list
+   (`UNREAL_CLASSES`, `GODOT_CLASSES`). A shortened, unknown or Blueprint-generated
+   class (`…_C`) is no evidence. Unity `.asset` files are never refined: the
+   class unity-diff reports names only the file's first object (PR #60 review,
+   R60-1).
+4. **The extension** (`BY_EXTENSION`, case-insensitive).
+5. **The handler** that compared it, when the extension is unknown.
+6. **Other.**
+
+It needs nothing but the path, so every file has a type before the report
+arrives and when the report is missing, invalid or partial. A matched report can
+only refine an Unreal package or a Godot resource. Names are never read for
+meaning: `BP_Enemy.uasset` stays a generic Unreal asset until its report says
+`Blueprint`. No request or file read is made for a type.
+
+| Category | Icon (Octicons) | Examples (label) |
+|---|---|---|
+| Scenes and levels | `GlobeIcon` | `.unity`, `.tscn`, `.scn` (Scene); `.umap`, class `World` (Level) |
+| Prefabs and Blueprints | `PackageIcon` | `.prefab` (Prefab); class `Blueprint`, `WidgetBlueprint`, `AnimBlueprint` |
+| Scripts and code | `FileCodeIcon` | `.cs`, `.gd`, `.cpp`, `.h`, `.py` … (Code) |
+| Animation | `PlayIcon` | `.anim` (Animation), `.controller` (Animator); class `AnimSequence`, `AnimMontage`; Godot `Animation`, `SpriteFrames` |
+| Materials and shaders | `PaintbrushIcon` | `.mat` (Material), `.shader`, `.gdshader`, `.hlsl` (Shader); class `Material`, `MaterialInstanceConstant` |
+| Models | `DiamondIcon` | `.fbx`, `.blend`, `.gltf`, `.obj` (Model); class `StaticMesh`, `SkeletalMesh` |
+| Textures and images | `ImageIcon` | `.png`, `.psd`, `.svg` (Image); class `Texture2D` |
+| Audio | `UnmuteIcon` | `.wav`, `.ogg` (Audio); class `SoundWave`, `SoundCue` |
+| Configuration and settings | `GearIcon` | `.ini`, `.cfg` (Config), `project.godot`, `ProjectSettings/` (Settings), `.uproject` (Project) |
+| Data and resources | `DatabaseIcon` | `.tres`, `.res` (Resource), `.json`, `.csv` (Data); class `DataTable`, `BlackboardData` |
+| Engine metadata | `TagIcon` (muted) | `.meta`, `.import`, `.uid` (Metadata) |
+| Generic Unity assets | `FileBadgeIcon` | `.asset` (Unity asset) |
+| Generic Unreal assets | `FileBadgeIcon` | `.uasset` without a listed class (Unreal asset) |
+| Other | `FileIcon` | `.md`, `.txt` (Text), fonts, anything else (File) |
+
+**Change status** is secondary (`STATUS` in `src/components/FileType.tsx`): a
+modification is a grey `DiffModifiedIcon`, named by a tooltip and screen-reader
+text only. An addition (`DiffAddedIcon`, green), removal (`DiffRemovedIcon`,
+red), move (`DiffRenamedIcon`) and copy (`CopyIcon`) also show their word.
+Moves and copies keep `old → new`. Yellow is left for warnings such as
+Incomplete.
+
+**The tree** leads each file with its type icon, named by a hidden label, and ends
+it with its semantic change count and status icon, named together ("Modified, 14
+semantic changes").
+
+**A header** reads: type icon, path (folder muted, file name bold; the link's
+title and text are the full path), then the type label, the status and a short
+summary, then the existing labels and buttons. The summary is:
+
+- for a compared file with changes, `semanticHeadline` (`src/lib/headline.ts`):
+  "3 nodes added, 5 properties changed, 2 other changes", or the total ("4
+  changes") when the evidence doesn't support named counts. It replaces the old
+  "N changes" label; every other outcome (not compared, failed, no changes, not
+  in the report …) keeps its label, and Incomplete and Generic comparison stay
+  beside it;
+- for a text file, "+24 −8" once its text diff has loaded, with the page or on a
+  click (`onTotals` in `TextDiff.tsx`). Nothing is fetched for the header, so a
+  text diff that hasn't loaded shows no totals;
+- "No semantic diff" (the full outcome as its tooltip) in place of the long "Not
+  compared: no semantic diff for this file type" label, and no label that only
+  repeats the status ("Added", "Removed", "Moved from …, content unchanged").
+
+**Named counts** come from typed records only, and only when the comparison is
+complete or only generic, the stored report kept every change, the response
+sent every row and every row has a valid record. A part that names a thing counts
+distinct identities: a full, uncut id chain, plus the uncut field for a property,
+setting or curve. The nouns are few: nodes (Godot), objects (Unity, Unreal
+object chains), curves (Unity clips), settings (`project.godot`, Unreal config)
+and properties (changed fields, but not Godot's `@groups`, `@flags` and the
+like). Up to three parts are named; every other row, and every row without a full
+identity, is counted in "N other changes", so the parts add up to the rows.
+Missing evidence never reads as zero: an incomplete file shows its total and its
+Incomplete label.
+
 ## The details come first
 
 - **The revision's details** decide which files changed. They come first and
@@ -175,9 +263,11 @@ The headline, "N changes in M files", counts only the changes of entries matched
 to this revision's changed paths, and only files that have any; unmatched and
 disagreeing entries never count (`usedChanges`). With none it reads "No semantic
 changes listed". The coverage line under it still counts every entry of the report.
-A compared file's own label is its count ("3 changes"); a partial comparison with
-no change reads "0 changes listed", never "No changes". Completeness is a
-separate signal (see [The change view](#the-change-view-g15)).
+A compared file's header says what it found: named counts where the records
+support them, otherwise its count ("3 changes"); see
+[File types and compact headers](#file-types-and-compact-headers-pr-63). A partial
+comparison with no change reads "0 changes listed", never "No changes".
+Completeness is a separate signal (see [The change view](#the-change-view-g15)).
 
 Unity, Godot and Unreal files are shown by the change view below. For other
 handlers, the first three changes and warnings are on the page right away. "Show
@@ -626,6 +716,8 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `src/components/TextDiff.tsx` | Reading the two versions, showing the diff |
 | `src/lib/summary.ts`, `src/components/RevisionSummary.tsx` | The revision summary: buckets, highlights, coverage |
 | `src/lib/generated.ts` | Generated and local files by path |
+| `src/lib/filetypes.ts`, `src/components/FileType.tsx` | PR #63: file types, their icons, change status marks |
+| `src/lib/headline.ts` | PR #63: the header's change summary and named counts |
 | `src/pages/Revision.tsx` | The page |
 
 | Test | Covers |
@@ -634,6 +726,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records |
 | `test/unified.test.ts` | PR #62: previous above new from typed records only, the changed part (numbers, vectors, references), context lines and duplicate names, labels and clashes, summary lines, Raw facts |
 | `test/summary.test.ts` | Generated and local classes and their evidence, source look-alikes, the summary's buckets, order, bounds, counts and coverage |
+| `test/filetypes.test.ts` | PR #63: each category from the path, names not read for meaning, exact asset classes and their handlers, independence from generated files; named counts of distinct identities, other changes, fallback to the total |
 | `test/signals.test.ts` | G1.5: completeness and confidence, commit signals, recorded names, Git and Lore times, sidecars, text headlines |
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
 | `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |
@@ -656,6 +749,12 @@ Almost all of a lookup is the repository list that every lookup asks for.
   and diff lines inside them are limited.
 - **Blackboard or Blueprint.** If the API left the asset class out, the page
   decides by the kinds of events it got.
+- **File types are by extension and path.** A file with an unusual extension is
+  Other, a generic Unity asset is never refined, and a generic Unreal asset is
+  refined only from a matched report with a listed class.
+- **Named counts cover a few kinds.** Blueprint graphs, keyframes, overrides, list
+  entries and connections are "other changes" in the header; the change view
+  below still lists each.
 - **Added and removed graphs** share one "Graphs" group, because the API sends
   no graph id with such an event.
 - **Windows only.** Chrome was used on Windows. See the PR for what ran on

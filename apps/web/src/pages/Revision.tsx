@@ -10,7 +10,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Button, CounterLabel, Label, LinkButton, SegmentedControl, TreeView } from "@primer/react";
-import { FileAddedIcon, FileDiffIcon, FileMovedIcon, FileRemovedIcon, FoldIcon, UnfoldIcon, type Icon } from "@primer/octicons-react";
+import { FoldIcon, UnfoldIcon } from "@primer/octicons-react";
 import type { ChangeKind, ChangedPath, ReportFile, RevisionDetail, SemanticDiff } from "@lorehub/api-types";
 import { CodeIcon, ChevronIcon } from "../components/Icons.tsx";
 import { RepoHeader } from "../components/Layout.tsx";
@@ -20,13 +20,16 @@ import { RevisionSummaryBox, type SummaryReportState } from "../components/Revis
 import { ReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
 import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading } from "../components/States.tsx";
-import { AutoTextDiff, TextDiffToggle } from "../components/TextDiff.tsx";
+import { AutoTextDiff, TextDiffToggle, type TextTotals } from "../components/TextDiff.tsx";
+import { FileTypeIcon, STATUS, StatusMark, typeTitle } from "../components/FileType.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { shortHash } from "../lib/format.ts";
 import { isEngineHandler } from "../lib/changeview.ts";
 import { AUTO_TEXT_DIFFS, mayBeText, sidecarOwners } from "../lib/sidecars.ts";
 import { fileTree, type TreeNode } from "../lib/filetree.ts";
 import { classifyPaths, GENERATED_WORD, type Generated } from "../lib/generated.ts";
+import { classifyFile, type FileType } from "../lib/filetypes.ts";
+import { semanticHeadline } from "../lib/headline.ts";
 import { summarize, type RevisionSummary } from "../lib/summary.ts";
 import { listedUnderFilter, revealPlan } from "../lib/reveal.ts";
 import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteReasons, incompleteText, outcome, plural, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
@@ -34,13 +37,6 @@ import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
 import { useEntry, useIdentityAgreement, useReport, useRevision } from "../queries.ts";
 
-const KINDS: Record<ChangeKind, { letter: string; word: string; badge: string; icon: Icon; tone: string }> = {
-  added: { letter: "A", word: "Added", badge: "border-add/30 bg-add-soft text-add", icon: FileAddedIcon, tone: "text-add" },
-  modified: { letter: "M", word: "Modified", badge: "border-chg/30 bg-chg-soft text-chg", icon: FileDiffIcon, tone: "text-chg" },
-  moved: { letter: "R", word: "Moved", badge: "border-mov/30 bg-mov-soft text-mov", icon: FileMovedIcon, tone: "text-mov" },
-  copied: { letter: "C", word: "Copied", badge: "border-teal-600/30 bg-teal-50 text-teal-700", icon: FileMovedIcon, tone: "text-teal-700" },
-  removed: { letter: "D", word: "Removed", badge: "border-del/30 bg-del-soft text-del", icon: FileRemovedIcon, tone: "text-del" },
-};
 const ORDER: ChangeKind[] = ["added", "modified", "moved", "copied", "removed"];
 
 /** Unreal packages are binary: a line diff of them says nothing. */
@@ -109,7 +105,11 @@ export function RevisionPage() {
  * index of the asset it is a sidecar of (shown inside that asset's box), or -1. `autoText`: its
  * text diff loads with the page.
  */
-interface Row { change: ChangedPath; key: string; id: string; file: ReportFile | null; owner: number; autoText: boolean; generated: Generated | null; movedInto: Generated | null }
+interface Row {
+  change: ChangedPath; key: string; id: string; file: ReportFile | null; owner: number; autoText: boolean; generated: Generated | null; movedInto: Generated | null;
+  /** Its file type (lib/filetypes.ts), from its path and, once matched, its report entry. */
+  type: FileType;
+}
 
 const events = (r: Row) => (r.file?.semantic ? changesFound(r.file.semantic) : 0);
 
@@ -137,7 +137,8 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
       const text = generated === null && !BINARY.test(change.path) && mayBeText(change.path) && textDiffSides(change, d.base, d.revision) !== null && !(file && hasDetails(file));
       const autoText = text && auto < AUTO_TEXT_DIFFS;
       if (autoText) auto++;
-      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText, generated, movedInto };
+      const type = classifyFile(change.path, file && { handler: file.handler, assetClass: file.semantic?.assetClass ?? null });
+      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText, generated, movedInto, type };
     });
   }, [d.changes, d.base, d.revision, available, classes]);
   /** In the generated group: a generated or local file, or a sidecar drawn inside one. */
@@ -249,10 +250,10 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
   for (const r of listed) if (nested(r)) { const o = rows[r.owner]!; sidecars.set(o, [...(sidecars.get(o) ?? []), r]); }
   const box = (r: Row) => (
     <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled} mode={mode}
-      open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText} generated={r.generated} movedInto={r.movedInto}>
+      open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText} generated={r.generated} movedInto={r.movedInto} type={r.type}>
       {(sidecars.get(r) ?? []).map(c => (
         <ChangeBox key={c.key} id={c.id} server={server} repo={repo} branch={branch} detail={d} change={c.change} reconciled={reconciled} mode={mode}
-          open={!closed.has(c.key)} onToggle={() => toggle(c.key)} autoText={c.autoText} generated={c.generated} movedInto={c.movedInto} sidecar />
+          open={!closed.has(c.key)} onToggle={() => toggle(c.key)} autoText={c.autoText} generated={c.generated} movedInto={c.movedInto} type={c.type} sidecar />
       ))}
     </ChangeBox>
   );
@@ -262,7 +263,7 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 id="changed-paths" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span>Showing <strong>{d.changes.length} changed {d.changes.length === 1 ? "file" : "files"}</strong></span>
-          {counts.map(c => <span key={c.kind} className="text-muted">{c.n} {KINDS[c.kind].word.toLowerCase()}</span>)}
+          {counts.map(c => <span key={c.kind} className="text-muted">{c.n} {STATUS[c.kind].word.toLowerCase()}</span>)}
           {generated.files > 0 && <span className="text-muted">· {generated.files} generated or local</span>}
           <span className="text-muted">
             {d.base ? <>· compared with <span className="font-mono" title={d.base}>{shortHash(d.base)}</span> (first parent)</> : "· the first revision's own changes"}
@@ -367,15 +368,24 @@ function FileTreeNodes({ nodes, onOpen }: { nodes: TreeNode<Row>[]; onOpen: (r: 
   ));
 }
 
+/**
+ * One file in the tree: its type icon first (named by a hidden label), then its name, then its
+ * semantic change count and change status (named together by a hidden label).
+ */
 function FileTreeItem({ row, name, onOpen }: { row: Row; name: string; onOpen: (r: Row) => void }) {
-  const kind = KINDS[row.change.kind];
-  const KindIcon = kind.icon;
+  const status = STATUS[row.change.kind];
+  const StatusIcon = status.icon;
   const n = events(row);
   return (
     <TreeView.Item id={`tree-f:${row.key}`} onSelect={() => onOpen(row)}>
-      <TreeView.LeadingVisual><KindIcon className={kind.tone} aria-label={kind.word} /></TreeView.LeadingVisual>
-      <span title={visibleName(row.change.path)}>{visibleName(name)}</span>
-      {n > 0 && <TreeView.TrailingVisual><CounterLabel aria-label={`${n} semantic changes`}>{n}</CounterLabel></TreeView.TrailingVisual>}
+      <TreeView.LeadingVisual label={row.type.label}><FileTypeIcon type={row.type} /></TreeView.LeadingVisual>
+      <span title={`${visibleName(row.change.path)} · ${typeTitle(row.type)} · ${status.word}`}>{visibleName(name)}</span>
+      <TreeView.TrailingVisual label={`${status.word}${n > 0 ? `, ${plural(n, "semantic change")}` : ""}`}>
+        <span aria-hidden="true" className="inline-flex items-center gap-1.5">
+          {n > 0 && <CounterLabel>{n}</CounterLabel>}
+          <StatusIcon size={14} className={status.tone} />
+        </span>
+      </TreeView.TrailingVisual>
     </TreeView.Item>
   );
 }
@@ -404,17 +414,18 @@ function GraphViewsNote({ views, events, link, bordered }: { views: NonNullable<
  * semantic changes and the text diff. `children`: the boxes of its sidecar files, drawn inside it
  * (`sidecar` marks such a box: no gap, no sticky header).
  */
-function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode, open, onToggle, autoText, generated, movedInto = null, sidecar = false, children }: {
+function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode, open, onToggle, autoText, generated, movedInto = null, type, sidecar = false, children }: {
   id: string; server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined; mode: ViewMode;
-  open: boolean; onToggle: () => void; autoText: boolean; generated: Generated | null; movedInto?: Generated | null; sidecar?: boolean; children?: ReactNode;
+  open: boolean; onToggle: () => void; autoText: boolean; generated: Generated | null; movedInto?: Generated | null; type: FileType; sidecar?: boolean; children?: ReactNode;
 }) {
+  // Line totals of a text diff once it has loaded (with the page or on a click): never fetched for the header.
+  const [totals, setTotals] = useState<TextTotals | null>(null);
   // A removed path exists only in the base revision; everything else in this one.
   const at = change.kind === "removed" ? detail.base : detail.revision;
   const label = visibleName(change.path);
   const relocated = change.kind === "moved" || change.kind === "copied";
   const available = reconciled?.state === "available" ? reconciled : null;
   const entry = available?.entry(change);
-  const kind = KINDS[change.kind];
   const matched = available && entry?.state === "matched" ? entry.file : null;
   const label2 = matched ? outcome(matched) : entry?.state === "absent" ? ABSENT : entry?.state === "disagrees" ? DISAGREES : null;
   const details = matched !== null && hasDetails(matched);
@@ -428,6 +439,16 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
   const signals = matched ? fileSignals(matched) : null;
   const notes = matched?.semantic && details ? matched.semantic.warnings.length : 0;
   const sidecars = Array.isArray(children) ? children.length : children ? 1 : 0;
+  // The change summary takes the place of an outcome that only counts changes; any other outcome
+  // (not compared, failed, no changes …) keeps its label. No semantic diff for the type is a quiet note.
+  const headline = matched && label2?.tone === "changes" ? semanticHeadline(matched) : null;
+  const quiet = matched?.code === "no_handler";
+  // "Added", "Removed" and "Moved from …, content unchanged" only repeat the status and old path beside the name.
+  const restates = matched?.code === "added" || matched?.code === "removed" || (matched?.code === "unchanged" && relocated);
+  const slash = change.path.lastIndexOf("/");
+  const folder = visibleName(change.path.slice(0, slash + 1));
+  const fileName = visibleName(change.path.slice(slash + 1));
+  const name = <>{folder && <span className="text-muted">{folder}</span>}<span className="font-semibold">{fileName}</span></>;
   return (
     // Focusable from script only: the summary and the tree move the focus here.
     <li id={id} tabIndex={-1} className={`${sidecar ? "scroll-mt-2 border-t border-line" : "mb-4 scroll-mt-2 rounded-md border border-line"} focus-visible:outline-2 focus-visible:outline-offset-2`}>
@@ -437,21 +458,38 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
             <ChevronIcon open={open} />
           </button>
         ) : <span className="w-5" />}
-        <span title={kind.word} className={`inline-flex h-5 w-5 items-center justify-center rounded border font-mono text-[11px] font-semibold ${kind.badge}`}>
-          <span aria-hidden="true">{kind.letter}</span><span className="sr-only">{kind.word}</span>
+        {/* The type icon stays beside the path when a long path wraps. */}
+        <span className="flex min-w-0 items-start gap-2">
+          <span title={typeTitle(type)} className="inline-flex pt-0.5"><FileTypeIcon type={type} /></span>
+          <span className="min-w-0 font-mono text-[13px] break-all">
+            {change.previousPath !== undefined && relocated && (
+              <><span className="text-muted">{visibleName(change.previousPath)}</span> <span className="text-muted">→</span>{" "}</>
+            )}
+            {at ? <Link to={routes.blob(server, repo, at, change.path, branch)} title={label} className="text-fg hover:text-link hover:underline">{name}</Link> : <span title={label}>{name}</span>}
+          </span>
         </span>
-        <span className="min-w-0 font-mono text-[13px] break-all">
-          {change.previousPath !== undefined && relocated && (
-            <><span className="text-muted">{visibleName(change.previousPath)}</span> <span className="text-muted">→</span>{" "}</>
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted">
+          <span title={typeTitle(type)}>{type.label}</span>
+          <span aria-hidden="true">·</span>
+          <StatusMark kind={change.kind} />
+          {relocated && <><span aria-hidden="true">·</span><span>{change.contentChanged ? "content changed" : "content unchanged"}</span></>}
+          {/* A modification's mark is an icon alone, which already sets the summary apart. */}
+          {(headline || totals) && change.kind !== "modified" && <span aria-hidden="true">·</span>}
+          {headline && <span className="text-fg">{headline}</span>}
+          {totals && (
+            <span title={`Text diff: ${plural(totals.added, "line")} added, ${plural(totals.removed, "line")} removed`} className="font-mono">
+              <span aria-hidden="true"><span className="text-add">+{totals.added.toLocaleString("en-US")}</span> <span className="text-del">−{totals.removed.toLocaleString("en-US")}</span></span>
+              <span className="sr-only">text diff: {plural(totals.added, "line")} added, {plural(totals.removed, "line")} removed</span>
+            </span>
           )}
-          {at ? <Link to={routes.blob(server, repo, at, change.path, branch)} className="text-fg hover:text-link hover:underline">{label}</Link> : <span>{label}</span>}
-          {relocated && <span className="ml-2 font-sans text-xs text-muted">{change.contentChanged ? "content changed" : "content unchanged"}</span>}
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-2">
           {sidecar && <span className="text-xs text-muted">sidecar file</span>}
           {generated && <Label variant="secondary" title={generated.reason}>{GENERATED_WORD[generated.kind]}</Label>}
           {movedInto && <Label variant="attention" title={movedInto.reason}>Moved from source into a {GENERATED_WORD[movedInto.kind].toLowerCase()} folder</Label>}
-          {label2 && <OutcomeLabel value={label2} />}
+          {label2 && !headline && !restates && (quiet
+            ? <span className="text-xs text-muted" title={visibleName(label2.text)}>No semantic diff</span>
+            : <OutcomeLabel value={label2} />)}
           {signals?.completeness?.state === "incomplete" && <Label variant="attention" title={incompleteText(signals.completeness)}>Incomplete</Label>}
           {signals?.generic && <Label variant="secondary" title="Compared generically: this class is not yet on the verified list. Nothing is known to be missing.">Generic comparison</Label>}
           {notes > 0 && <span className="text-xs text-muted">{plural(notes, "note")}</span>}
@@ -468,8 +506,8 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
         {textDiff && (
           <div className={`px-3 py-2 empty:hidden ${details ? "border-t border-line" : ""}`}>
             {autoText
-              ? <AutoTextDiff server={server} repo={repo} branch={branch} repositoryId={detail.repositoryId} label={label} change={change} base={detail.base} revision={detail.revision} />
-              : <TextDiffToggle server={server} repo={repo} branch={branch} repositoryId={detail.repositoryId} label={label} change={change} base={detail.base} revision={detail.revision} />}
+              ? <AutoTextDiff server={server} repo={repo} branch={branch} repositoryId={detail.repositoryId} label={label} change={change} base={detail.base} revision={detail.revision} onTotals={setTotals} />
+              : <TextDiffToggle server={server} repo={repo} branch={branch} repositoryId={detail.repositoryId} label={label} change={change} base={detail.base} revision={detail.revision} onTotals={setTotals} />}
           </div>
         )}
       </div>
