@@ -256,7 +256,7 @@ test("whole objects fold only among sibling leaves: a new GameObject keeps its c
 
 test("plain wording comes from complete records only; otherwise the original text", () => {
   const changed = rec("changed", "property", [go("1", "P")], { field: ["m_Speed"], before: exact("float", "2"), after: exact("float", "4") });
-  assert.deepEqual(wording("unity-diff", changed), { title: "m_Speed", before: showValue(changed.before!), after: showValue(changed.after!) });
+  assert.deepEqual(wording("unity-diff", changed), { title: "m_Speed", label: "Speed", field: "m_Speed", before: showValue(changed.before!), after: showValue(changed.after!) });
   assert.equal(wording("unity-diff", { ...changed, field: ["m_Materials", "[0]", "m_Color"] })!.title, "m_Materials[0].m_Color");
   assert.equal(wording("godot-diff", rec("added", "node", [seg("node:A", "A")], { field: ["position"], after: exact("vector", "Vector2(1, 2)") }))!.title, "position added");
   assert.equal(wording("godot-diff", rec("renamed", "node", [seg("node:A", "A")], { field: ["@name"], before: exact("string", "A"), after: exact("string", "B") }))!.title, "Renamed");

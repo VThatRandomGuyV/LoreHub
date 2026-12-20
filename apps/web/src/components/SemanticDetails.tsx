@@ -43,12 +43,13 @@ export function OutcomeLabel({ value }: { value: Outcome }) {
   return <span data-tone={value.tone} className={`inline-block rounded-full border px-2 py-px font-sans text-xs font-medium break-words ${TONES[value.tone]}`}>{visibleName(value.text)}</span>;
 }
 
-/** Row and gutter colours per marker, like a diff; the marker and a screen-reader word carry the meaning. */
+/**
+ * Row and gutter colours per marker, like GitHub's diff: added green, removed red, anything else
+ * neutral (PR #62: no yellow per row). The marker and a screen-reader word carry the meaning.
+ */
 export const ROWS: Record<string, { row: string; gutter: string }> = {
-  "+": { row: "bg-add-soft", gutter: "bg-add-bg text-add" },
-  "−": { row: "bg-del-soft", gutter: "bg-del-bg text-del" },
-  "~": { row: "bg-canvas", gutter: "bg-chg-soft text-chg" },
-  "→": { row: "bg-canvas", gutter: "bg-mov-soft text-mov" },
+  "+": { row: "bg-add-soft", gutter: "bg-add-num text-fg" },
+  "−": { row: "bg-del-soft", gutter: "bg-del-num text-fg" },
 };
 
 export function EventRow({ event }: { event: SemanticEvent }) {

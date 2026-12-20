@@ -7,7 +7,7 @@
  * adds summaries to the changed paths it agrees with (lib/report.ts). The changed paths never
  * wait for it, and text diffs don't depend on it.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Button, CounterLabel, Label, LinkButton, SegmentedControl, TreeView } from "@primer/react";
 import { FileAddedIcon, FileDiffIcon, FileMovedIcon, FileRemovedIcon, FoldIcon, UnfoldIcon, type Icon } from "@primer/octicons-react";
@@ -15,7 +15,7 @@ import type { ChangeKind, ChangedPath, ReportFile, RevisionDetail, SemanticDiff 
 import { CodeIcon, ChevronIcon } from "../components/Icons.tsx";
 import { RepoHeader } from "../components/Layout.tsx";
 import { Byline } from "../components/Byline.tsx";
-import { ChangeView } from "../components/ChangeView.tsx";
+import { ChangeView, type ViewMode } from "../components/ChangeView.tsx";
 import { RevisionSummaryBox, type SummaryReportState } from "../components/RevisionSummary.tsx";
 import { ReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
@@ -220,6 +220,24 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
 }) {
   const available = reconciled?.state === "available" ? reconciled : null;
   const withChanges = rows.filter(r => events(r) > 0).length;
+  // Readable or Raw semantic rows (PR #62): for this visit only, like the filter. Switching keeps
+  // which boxes are open, "Show all" in each, and the box at the top of the screen where it was.
+  const [mode, setMode] = useState<ViewMode>("readable");
+  const anchor = useRef<{ id: string; top: number } | null>(null);
+  const engineViews = available !== null && rows.some(r => r.file !== null && isEngineHandler(r.file.handler) && hasDetails(r.file));
+  const switchMode = (next: ViewMode) => {
+    if (next === mode) return;
+    const boxes = [...document.querySelectorAll<HTMLElement>("li[id^='change-']")];
+    const top = boxes.find(b => b.getBoundingClientRect().bottom > 0);
+    anchor.current = top ? { id: top.id, top: top.getBoundingClientRect().top } : null;
+    setMode(next);
+  };
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    anchor.current = null;
+    const el = a && document.getElementById(a.id);
+    if (a && el) window.scrollBy(0, el.getBoundingClientRect().top - a.top);
+  }, [mode]);
   const listed = rows.filter(r => listedUnderFilter(events(r), onlyChanges));
   // Sidecars are drawn inside their asset's box; one whose asset is filtered out is drawn on its own.
   const listedKeys = new Set(listed.map(r => r.key));
@@ -230,10 +248,10 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
   const sidecars = new Map<Row, Row[]>();
   for (const r of listed) if (nested(r)) { const o = rows[r.owner]!; sidecars.set(o, [...(sidecars.get(o) ?? []), r]); }
   const box = (r: Row) => (
-    <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled}
+    <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled} mode={mode}
       open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText} generated={r.generated} movedInto={r.movedInto}>
       {(sidecars.get(r) ?? []).map(c => (
-        <ChangeBox key={c.key} id={c.id} server={server} repo={repo} branch={branch} detail={d} change={c.change} reconciled={reconciled}
+        <ChangeBox key={c.key} id={c.id} server={server} repo={repo} branch={branch} detail={d} change={c.change} reconciled={reconciled} mode={mode}
           open={!closed.has(c.key)} onToggle={() => toggle(c.key)} autoText={c.autoText} generated={c.generated} movedInto={c.movedInto} sidecar />
       ))}
     </ChangeBox>
@@ -257,6 +275,15 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
                 <SegmentedControl.Button selected={!onlyChanges}>{`All files (${rows.length})`}</SegmentedControl.Button>
                 <SegmentedControl.Button selected={onlyChanges}>{`With semantic changes (${withChanges})`}</SegmentedControl.Button>
               </SegmentedControl>
+            )}
+            {engineViews && (
+              <span className="flex items-center gap-2">
+                <span id="semantic-view-label" className="text-xs text-muted">Semantic changes</span>
+                <SegmentedControl aria-labelledby="semantic-view-label" size="small" onChange={i => switchMode(i === 1 ? "raw" : "readable")}>
+                  <SegmentedControl.Button selected={mode === "readable"}>Readable</SegmentedControl.Button>
+                  <SegmentedControl.Button selected={mode === "raw"}>Raw</SegmentedControl.Button>
+                </SegmentedControl>
+              </span>
             )}
             <Button size="small" leadingVisual={FoldIcon} onClick={() => setClosed(new Set(rows.map(r => r.key)))}>Collapse all</Button>
             <Button size="small" leadingVisual={UnfoldIcon} onClick={() => setClosed(new Set())}>Expand all</Button>
@@ -377,8 +404,8 @@ function GraphViewsNote({ views, events, link, bordered }: { views: NonNullable<
  * semantic changes and the text diff. `children`: the boxes of its sidecar files, drawn inside it
  * (`sidecar` marks such a box: no gap, no sticky header).
  */
-function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open, onToggle, autoText, generated, movedInto = null, sidecar = false, children }: {
-  id: string; server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined;
+function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode, open, onToggle, autoText, generated, movedInto = null, sidecar = false, children }: {
+  id: string; server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined; mode: ViewMode;
   open: boolean; onToggle: () => void; autoText: boolean; generated: Generated | null; movedInto?: Generated | null; sidecar?: boolean; children?: ReactNode;
 }) {
   // A removed path exists only in the base revision; everything else in this one.
@@ -435,7 +462,7 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open,
       {/* Keyed by generation: a replaced report starts closed. */}
       <div hidden={!open}>
         {details && (isEngineHandler(matched!.handler)
-          ? <ChangeView key={available!.report.generation} file={matched!} label={label} />
+          ? <ChangeView key={available!.report.generation} file={matched!} label={label} mode={mode} />
           : <FileChanges key={available!.report.generation} file={matched!} label={label} />)}
         {views !== undefined && <GraphViewsNote views={views} events={matched!.semantic!.eventCount} link={graphs} bordered={details} />}
         {textDiff && (

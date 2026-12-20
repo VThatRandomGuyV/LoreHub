@@ -9,10 +9,9 @@
 import type { MouseEvent, ReactNode } from "react";
 import { Label } from "@primer/react";
 import { GAP_WORDING, type FileRef, type Highlight, type Listed, type RevisionSummary } from "../lib/summary.ts";
-import { opMarker, plural } from "../lib/report.ts";
-import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
-import { swatchFill, type ShownValue } from "../lib/valueformat.ts";
-import { ROWS } from "./SemanticDetails.tsx";
+import { plural } from "../lib/report.ts";
+import { visibleName } from "../lib/text.ts";
+import { ContextRow, DiffRegion, GapRow, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
 
 export type SummaryReportState = "loading" | "available" | "missing" | "invalid" | "error";
 
@@ -57,42 +56,31 @@ function Names({ list, onOpen, label, moves = false }: { list: Listed; onOpen: (
   );
 }
 
-function Swatch({ value }: { value: ShownValue }) {
-  if (!value.rgba) return null;
+/**
+ * A file's highlights as a small unified diff (PR #62), drawn like the change view: a context line
+ * per object (once for a run of highlights on it), the previous value above the new one, and a row
+ * that keeps its original text on one line.
+ */
+function Highlights({ list, label }: { list: Highlight[]; label: string }) {
+  const rows: ReactNode[] = [];
+  let last: string | null = null;
+  list.forEach((h, i) => {
+    const where = JSON.stringify(h.where);
+    if (h.where.length > 0 && where !== last) {
+      rows.push(<ContextRow key={`c${i}`} path={h.where.map((label, j) => ({ label, cut: h.whereCut && j === h.where.length - 1 }))} />);
+    } else if (h.where.length === 0 && last !== null) {
+      // A row that names its object itself, or a repeated change: not part of the object above.
+      rows.push(<GapRow key={`g${i}`} />);
+    }
+    last = h.where.length > 0 ? where : null;
+    if (h.values.length > 0) h.values.forEach(v => rows.push(<ValueRow key={`v${i}${v.side}`} line={v} paired={h.values.length === 2} />));
+    else rows.push(<TextRow key={`t${i}`} op={h.op} text={h.title} cut={h.cut} />);
+    if (h.objects !== undefined) rows.push(<PlainRow key={`o${i}`}><span className="font-sans text-xs text-muted">on {plural(h.objects, "object")}</span></PlainRow>);
+  });
   return (
-    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12" className="mr-1 inline-block align-[-1px]">
-      <rect x="0.5" y="0.5" width="11" height="11" rx="2" fill={swatchFill(value.rgba)} stroke="currentColor" strokeOpacity="0.3" />
-    </svg>
-  );
-}
-
-const ValueText = ({ value }: { value: ShownValue }) => (
-  <span className="rounded bg-subtle px-1 font-mono" title={visibleName(value.exact)}>
-    <Swatch value={value} />{showSpaces(visibleName(value.text))}{value.cut && <span className="ml-1 font-sans text-xs text-muted">(shortened)</span>}
-  </span>
-);
-
-function HighlightLine({ h }: { h: Highlight }) {
-  const { marker, word } = opMarker(h.op);
-  const tone = ROWS[marker] ?? { gutter: "bg-subtle text-muted" };
-  return (
-    <li className="flex items-start gap-2 py-0.5">
-      <span className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono text-xs select-none ${tone.gutter}`}>
-        <span aria-hidden="true">{marker}</span><span className="sr-only">{visibleName(word)}</span>
-      </span>
-      <span className="min-w-0 break-words">
-        {h.where.length > 0 && <span className="mr-1.5 font-mono text-muted">{h.where.map(visibleName).join(" › ")}{h.whereCut && " (name shortened)"} ›</span>}
-        {h.original
-          ? <span className="font-mono">{showSpaces(visibleMessage(h.title))}{h.cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}</span>
-          : <span className="font-mono">{visibleName(h.title)}</span>}
-        {h.objects !== undefined && <span className="text-muted"> on {plural(h.objects, "object")}</span>}
-        {(h.before || h.after) && <span className="ml-2 whitespace-normal">
-          {h.before && <ValueText value={h.before} />}
-          {h.before && h.after && <span className="mx-1 text-muted" aria-label="changed to">→</span>}
-          {h.after && <ValueText value={h.after} />}
-        </span>}
-      </span>
-    </li>
+    <div className="mt-1 overflow-hidden rounded-md border border-line">
+      <DiffRegion compact label={label}>{rows}</DiffRegion>
+    </div>
   );
 }
 
@@ -152,10 +140,8 @@ export function RevisionSummaryBox({ summary: s, report, reasons, onOpen, onOpen
                   <span className="text-muted">{plural(f.found, "change")}{f.notStored > 0 && ` (${f.notStored.toLocaleString("en-US")} not stored)`}</span>
                   {f.incomplete && <Label variant="attention" size="small">Incomplete</Label>}
                 </p>
-                <ul className="mt-0.5 pl-1">
-                  {f.highlights.map((h, i) => <HighlightLine key={i} h={h} />)}
-                </ul>
-                {f.more > 0 && <p className="pl-7 text-xs text-muted"><FileLink file={f} onOpen={onOpen}>{plural(f.more, "more change")} in this file</FileLink></p>}
+                <Highlights list={f.highlights} label={`Main changes in ${visibleName(f.path)}`} />
+                {f.more > 0 && <p className="mt-0.5 text-xs text-muted"><FileLink file={f} onOpen={onOpen}>{plural(f.more, "more change")} in this file</FileLink></p>}
               </li>
             ))}
           </ul>

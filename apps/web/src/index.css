@@ -40,6 +40,11 @@
   --color-mov: var(--fgColor-done);
   --color-mov-soft: var(--bgColor-done-muted);
   --color-hunk: var(--diffBlob-hunkLine-bgColor);
+  /* GitHub's unified diff (PR #62): the gutter of an added or removed line, and the changed part of its value. */
+  --color-add-num: var(--diffBlob-additionNum-bgColor);
+  --color-add-word: var(--diffBlob-additionWord-bgColor);
+  --color-del-num: var(--diffBlob-deletionNum-bgColor);
+  --color-del-word: var(--diffBlob-deletionWord-bgColor);
   --color-warn-bg: var(--bgColor-attention-muted);
   --color-warn-line: var(--borderColor-attention-muted);
   --color-warn: var(--fgColor-default);

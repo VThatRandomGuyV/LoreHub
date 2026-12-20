@@ -25,7 +25,7 @@ const row = (path: string) => screen.getByRole("link", { name: path }).closest("
 async function open(path: string): Promise<HTMLElement> {
   await screen.findByRole("link", { name: path });
   const r = row(path);
-  fireEvent.click(within(r).getByRole("button", { name: /Show text diff/ }));
+  fireEvent.click(within(r).getByRole("button", { name: /Show source text diff/ }));
   await waitFor(() => expect(r.textContent).not.toContain("Reading both versions"));
   return r;
 }
@@ -85,7 +85,7 @@ describe("fetching", () => {
     fake.setDetail("game", rev, { changes: [{ path: "a.txt", kind: "modified", contentChanged: true }] });
     renderApp(fake, `/s/game/revision/${rev}`);
     await screen.findByRole("link", { name: "a.txt" });
-    expect(screen.queryByRole("button", { name: /Show text diff/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Show source text diff/ })).toBeNull();
   });
 
   test("a version that can't be read: the error, 'Try again' where it can help, and links to both", async () => {
@@ -104,7 +104,7 @@ describe("fetching", () => {
     const third = fake.commit("game", "main", { "a.txt": "3\n" });
     await app.go(`/s/game/revision/${third}`);
     await waitFor(() => expect(row("a.txt")).not.toBeNull());
-    expect(within(row("a.txt")).getByRole("button", { name: /Show text diff/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(row("a.txt")).getByRole("button", { name: /Show source text diff/ }).getAttribute("aria-expanded")).toBe("false");
     expect(blobs(fake).some(c => c.includes(third))).toBe(false);
     expect(base).not.toBe(third);
   });
@@ -226,7 +226,7 @@ describe("repository identity", () => {
     renderApp(fake, page);
     await screen.findByRole("link", { name: "a.txt" });
     const held = fake.hold(url => url.pathname.includes(`/blob/${rev}`));
-    fireEvent.click(within(row("a.txt")).getByRole("button", { name: /Show text diff/ }));
+    fireEvent.click(within(row("a.txt")).getByRole("button", { name: /Show source text diff/ }));
     await settle();
     fake.recreate("game");
     held.release();
@@ -244,7 +244,7 @@ describe("repository identity", () => {
       services.queryClient.setQueryData(services.q.blob("s", "game", at, "a.txt").queryKey, { repositoryId: at === base ? OLD_ID : NEW_ID, bytes: new TextEncoder().encode(text) });
     }
     // At every commit: not even for a moment before the conflict replaces the page.
-    fireEvent.click(within(row("a.txt")).getByRole("button", { name: /Show text diff/ }));
+    fireEvent.click(within(row("a.txt")).getByRole("button", { name: /Show source text diff/ }));
     await screen.findByText("The repository changed while you were browsing");
     expect(commits).toBeGreaterThan(0);
     expect(diffShown).toBe(false);

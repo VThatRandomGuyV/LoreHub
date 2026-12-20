@@ -143,7 +143,7 @@ describe("replacement (design 16.2, A38.4, A38.5)", () => {
     expect(within(p).getByTitle(`Generation ${gen(1)}`)).not.toBeNull();
     const r = row("a.txt");
     expect(within(r).getByText("1 change")).not.toBeNull();
-    fireEvent.click(within(r).getByRole("button", { name: /Show text diff/ }));
+    fireEvent.click(within(r).getByRole("button", { name: /Show source text diff/ }));
     await waitFor(() => expect(r.textContent).not.toContain("Reading both versions"));
     expect(within(r).getByRole("button", { name: /Hide text diff/ })).not.toBeNull();
 

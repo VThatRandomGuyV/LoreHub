@@ -18,6 +18,7 @@ import { changesFound, fileSignals } from "./report.ts";
 import { mayBeText } from "./sidecars.ts";
 import type { Generated } from "./generated.ts";
 import type { ShownValue } from "./valueformat.ts";
+import { foldText, valueLines, type ValueLine } from "./unified.ts";
 
 /** Files with changes listed with their rows. */
 export const SUMMARY_FILES = 6;
@@ -88,6 +89,8 @@ export interface Highlight {
   cut: boolean;
   before?: ShownValue;
   after?: ShownValue;
+  /** The unified diff lines of a worded highlight (lib/unified.ts valueLines); empty when `title` is all there is. */
+  values: ValueLine[];
   /** A repeated change: the number of objects. */
   objects?: number;
 }
@@ -171,23 +174,23 @@ function highlightOf(line: PlanLine): Highlight | null {
       if (line.words) {
         const segs = r?.section ?? [];
         return {
-          op, where: segs.map(s => s.label), whereCut: segs.some(s => s.cut === true), title: line.words.title, original: false, cut: false,
+          op, where: segs.map(s => s.label), whereCut: segs.some(s => s.cut === true), title: line.words.title, original: false, cut: false, values: valueLines(line.words),
           ...(line.words.before && { before: line.words.before }), ...(line.words.after && { after: line.words.after }),
         };
       }
-      return { op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut };
+      return { op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut, values: [] };
     }
     case "event":
-      return { op: line.row.event!.op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut };
+      return { op: line.row.event!.op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut, values: [] };
     case "fold": {
       const r = line.fold.rows[0]!.record!;
       if (line.words) {
         return {
-          op: r.op, where: [], whereCut: false, title: line.words.title, original: false, cut: false, objects: line.fold.rows.length,
+          op: r.op, where: [], whereCut: false, title: line.words.title, original: false, cut: false, objects: line.fold.rows.length, values: valueLines(line.words),
           ...(line.words.before && { before: line.words.before }), ...(line.words.after && { after: line.words.after }),
         };
       }
-      return { op: r.op, where: [], whereCut: false, title: `${r.kind.replace(/_/g, " ")} ${r.op}`, original: false, cut: false, objects: line.fold.rows.length };
+      return { op: r.op, where: [], whereCut: false, title: foldText(r), original: false, cut: false, objects: line.fold.rows.length, values: [] };
     }
     default:
       return null;
@@ -211,7 +214,7 @@ export function fileHighlights(file: ReportFile, limit = SUMMARY_ROWS): { highli
     const ordered = lines.map((l, i) => ({ l, i })).sort((a, b) => RANK(a.l) - RANK(b.l) || a.i - b.i).slice(0, limit);
     picked = ordered.flatMap(({ l }) => { const h = highlightOf(l); return h ? [{ h, rows: lineRows(l) }] : []; });
   } else {
-    picked = s.events.slice(0, limit).map(e => ({ h: { op: e.op, where: [], whereCut: false, title: e.text, original: true, cut: false }, rows: 1 }));
+    picked = s.events.slice(0, limit).map(e => ({ h: { op: e.op, where: [], whereCut: false, title: e.text, original: true, cut: false, values: [] }, rows: 1 }));
   }
   const covered = picked.reduce((n, p) => n + p.rows, 0);
   return { highlights: picked.map(p => p.h), more: Math.max(0, found - covered) };

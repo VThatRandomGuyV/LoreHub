@@ -32,15 +32,17 @@
  * - Unreal: a level with actors and components, compared generically (unverified classes);
  * - a small C# text file (opened by default) and a larger one (closed).
  * Lore is faked: repository "smoke" on server "local", five revisions with recorded names and Git times.
- * Prints each revision page's URL, then serves until killed.
+ * Its file tree at a revision holds only the files the rig made for it (the Code tab browses those).
+ * Prints the history, Code tab and each revision page's URL, then serves until killed.
  */
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CommitReport, FileReport, HandlerOutput } from "../../packages/core/src/index.ts";
 import { PROCESSOR_VERSION, ReportStore, STORED_REPORT_SCHEMA, publishReport, type StoredReport } from "../../packages/report-store/src/index.ts";
-import { serverKey } from "../../packages/lore-client/src/index.ts";
+import { BrowseError, serverKey, type TreeListing } from "../../packages/lore-client/src/index.ts";
 import { unityHandler } from "../../packages/unity-diff/src/index.ts";
 import { godotHandler } from "../../packages/godot-diff/src/index.ts";
 import { configHandler } from "../../packages/unreal-config-diff/src/index.ts";
@@ -315,7 +317,32 @@ const details = new Map(scenarios.map((sc, i) => [sc.rev, {
   gitDates: { authored: { seconds: authored, offset: "+0100" }, committed: { seconds: authored + 3600, offset: "+0000" } },
   repositoryId: ID, base: sc.base, changes: [...sc.files.map(f => f.path), ...(sc.detailsOnly ?? [])].sort().map(path => { const f = sc.files.find(x => x.path === path); return { path, kind: f?.kind ?? "modified" as const, contentChanged: true }; }), warnings: [], incomplete: false,
 }]));
-const notFound = () => Object.assign(new Error("not in the smoke repository"), { code: "path_not_found" });
+// The API maps only BrowseError codes to statuses; any other error is an unexpected 500 (PR #62:
+// the Code tab failed that way). The real browser's own errors, nothing looser.
+const notFound = () => new BrowseError("path_not_found", "path not found in this revision");
+
+/**
+ * A folder of the fake repository: the files the rig holds at that revision (each scenario's
+ * sides), never a full project. Same answers as the real browser: a missing path is
+ * path_not_found, a file is not_a_directory.
+ */
+function fakeTree(rev: string, path: string): TreeListing {
+  const prefix = path === "" ? "" : `${path}/`;
+  const files = [...blobs.keys()].filter(k => k.startsWith(`${rev}:`)).map(k => k.slice(rev.length + 1));
+  if (path !== "" && files.includes(path)) throw new BrowseError("not_a_directory", "path is not a directory");
+  const entries = new Map<string, TreeListing["entries"][number]>();
+  for (const f of files) {
+    if (!f.startsWith(prefix)) continue;
+    const rest = f.slice(prefix.length);
+    const slash = rest.indexOf("/");
+    const name = slash < 0 ? rest : rest.slice(0, slash);
+    const full = prefix + name;
+    if (slash < 0) entries.set(name, { name, path: full, kind: "file", size: blobs.get(`${rev}:${f}`)!.length, contentId: createHash("sha256").update(blobs.get(`${rev}:${f}`)!).digest("hex") });
+    else if (!entries.has(name)) entries.set(name, { name, path: full, kind: "directory", size: 0, contentId: createHash("sha256").update(full).digest("hex") });
+  }
+  if (path !== "" && entries.size === 0) throw notFound();
+  return { repositoryId: ID, revision: rev, path, entries: [...entries.values()].sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "directory" ? -1 : 1)) };
+}
 const browser = {
   stats: () => ({ running: 0, queued: 0, timedOutStillRunning: 0 }),
   repositories: async (server: string) => [{ server, name: "smoke", id: ID }],
@@ -324,7 +351,7 @@ const browser = {
   resolveBranch: async () => ({ repositoryId: ID, branch: "main", revision: REV }),
   history: async () => ({ repositoryId: ID, anchor: REV, revisions: [...details.values()], nextCursor: null }),
   revision: async (_s: string, _n: string, rev: string) => { const d = details.get(rev); if (!d) throw notFound(); return d; },
-  tree: async () => { throw notFound(); },
+  tree: async (_s: string, _n: string, rev: string, path: string) => fakeTree(rev, path),
   blob: async (_s: string, _n: string, rev: string, path: string) => {
     const bytes = blobs.get(`${rev}:${path}`);
     if (!bytes) throw notFound();
@@ -338,4 +365,5 @@ const web = loadWebApp(resolve("apps/web/dist"));
 const app = buildServer({ access, browser, servers: SERVERS, port: PORT, reports, web });
 await app.listen({ host: "127.0.0.1", port: PORT });
 const origin = `http://127.0.0.1:${PORT}`;
-console.log(JSON.stringify({ origin, history: `${origin}/local/smoke/history/main`, revisions: built.map(b => ({ message: b.sc.message, url: `${origin}/local/smoke/revision/${b.sc.rev}`, files: b.outcome.files })) }));
+// /history follows the default branch; /history/<rev> takes a full revision hash, never a branch name.
+console.log(JSON.stringify({ origin, history: `${origin}/local/smoke/history`, code: `${origin}/local/smoke`, revisions: built.map(b => ({ message: b.sc.message, url: `${origin}/local/smoke/revision/${b.sc.rev}`, files: b.outcome.files })) }));
