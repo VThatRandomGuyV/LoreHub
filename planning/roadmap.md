@@ -8,7 +8,7 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 [PR #62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged. The [owner walkthrough](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) found the unified view improved but mixed revisions still hard to scan.
 
-1. **Review usability.** Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
+1. **Review usability.** Start with [file types and compact headers](#file-types-and-compact-headers) in the next web PR (expected #63). Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
@@ -20,9 +20,9 @@ Unity animation clips and controllers shipped on [main](https://github.com/VThat
 
 ### Review sequence
 
-1. **Walk through the current UI now.** Use the authorized disposable environment. Follow a mixed revision from push to automatic report to the affected asset. Include a noisy example and an incomplete comparison. Record where a reader can find the affected object, old and new values, and gaps in coverage. Keep push-to-ready time separate from reading time. Document the biggest obstacles and recommend a small first batch. End with findings before implementing changes.
-2. **Recheck during the first UI improvements.** Once assigned, address the highest-impact problems and repeat the same examples. Show before and after evidence, including what still takes effort to understand. Give the owner a short way to open the examples without revealing the expected answers.
-3. **Owner tests the app afterward.** The owner opens the app and uses the revised flow independently. If it works for them, the differ UI is ready for v1. Otherwise use their feedback to target the remaining problems.
+1. **Baseline complete.** The #61 and #62 walkthroughs exposed two problems. Generated files buried source edits, and the yellow modification letter made different kinds of files look alike. See the [owner feedback](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views).
+2. **Repeat the examples.** Compare the same mixed, noisy and incomplete revisions after each relevant change. Can a reviewer locate a scene, script, config or animation without opening unrelated files? Can they find a script among hundreds of Godot signal changes and see where coverage is limited? Record what still slows them down. Separate push-to-ready latency from reading time.
+3. **Owner walkthrough.** Give the owner a short way to open the examples without revealing the answers. Check whether they can find the affected object and explain the old and new values in roughly 30 seconds. Once the owner accepts browser review, proceed to MCP. Keep optional polish off the critical path.
 4. **Revisit after game CI/CD if needed.** Check how build status, failures and playtest downloads fit with the existing revision page. Make a further UI pass only if the combined workflow needs one.
 
 ### Finish the differ in the web UI
@@ -62,10 +62,25 @@ Preserve the [approved §10 order](https://github.com/VThatRandomGuyV/LoreHub/bl
 
 ## Review improvements
 
-**Immediate targets after #62.** Help reviewers locate a scene, script, config or animation in a mixed revision. Evaluate type icons and filters with counts before changing grouping or default expansion. Use a generic asset category when the evidence is ambiguous. On a noisy Godot revision, check that a script edit remains easy to find among hundreds of signal changes. Keep repeated edits inspectable with accurate counts and visible warnings. Avoid requiring every presentation improvement before MCP.
+### File types and compact headers
 
+**Next assignment · expected PR #63 · web only.** Make a mixed game revision easy to scan before opening a file. Use one shared classifier for the changed-file tree and file headers, including sidecars. Keep the existing folder order, expansion defaults and Readable/Raw views.
 
-Pick the smallest change that addresses an observed review problem. Start with a readable summary and the most confusing example from the walkthrough.
+- Lead with a type icon using the installed Primer Octicons. Give the type a text equivalent and a visible compact label in the header. Make modification neutral and secondary. Keep addition, removal, move and copy distinguishable, including for keyboard and screen-reader users. Preserve old paths, warnings and coverage independently of colour.
+- Use path, extension, existing handler and reliable structured asset class from a matched report. Work before reports arrive and when missing or incomplete. Never infer gameplay intent from naming prefixes or parse display sentences. Avoid extra requests, blob reads and changes to parsers, processor, API or storage.
+- Distinguish scenes/levels, prefabs/Blueprints, scripts/code, animation, materials/shaders, models, textures/images, audio, configuration/settings, data/resources and engine metadata. Treat Godot `.tscn` as a scene. Keep ambiguous `.asset` and `.uasset` generic to Unity and Unreal respectively. Fall back to Other for unknown files. Generated/local remains a separate flag.
+- Keep collapsed headers compact. Show existing text line totals or short, supported semantic counts. Count the unit named, distinguish partial evidence and fall back to a generic total or status when needed. Never imply zero changes from missing data. Keep complete paths accessible at narrow widths.
+- Check a small representative fixture and compare the same mixed revision before and after on desktop and at 390 px. Include a missing report, ambiguous assets and visible incomplete coverage. Follow D028/D030 and record what was actually verified.
+
+### Finding files and tracking review
+
+**Next candidate · expected PR #64.** Add filename, path and extension search with type filters and counts in a compact overview. Keep the desktop file tree visible while scrolling. Synchronize tree, list, summary navigation and generated/sidecar visibility. Preserve warnings and hidden counts, show active filters and provide a clear reset. Check the noisy Godot example. Evaluate optional grouping by type alongside the default folder view only after trying icons and filters. Avoid guessing gameplay importance.
+
+**Conditional follow-up · possible PR #65.** If the walkthrough still shows excessive scrolling or lost progress, consider bounded automatic expansion for small diffs, previews for large changes and visit-scoped Viewed checkboxes with progress and Hide viewed. Preserve explicit expand/collapse controls. Require a separate assignment for each follow-up.
+
+### Other review improvements
+
+Use the smallest change that addresses an observed review problem. Reference resolution remains a priority where opaque IDs prevent understanding a change.
 
 | Priority | Improvement | Acceptance |
 | --- | --- | --- |
