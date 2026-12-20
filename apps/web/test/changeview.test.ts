@@ -717,3 +717,48 @@ test("Readable nests an object's parts even when there are many of them, without
   assert.deepEqual(outline(lines), ["# Objects added or removed · 13", `0 [${parts.map((_, i) => i + 1).join(",")}]`]);
   assert.ok(lines.every(l => l.t !== "fold"), "a nested part is never in a fold too");
 });
+
+test("Readable keeps same-named nested objects and their parts apart by id, in the preview too, and adds nothing for unique names (PR #66 F1)", () => {
+  const f = engineFile("unity-diff", [
+    ["Cube: added (GameObject)", rec("added", "object", [go("30", "Cube")])],
+    ["Cube/Transform: added", rec("added", "object", [go("30", "Cube"), seg("31", "Transform")])],
+    ["Box: added (GameObject)", rec("added", "object", [go("10", "Box")])],
+    ["Box/Transform: added", rec("added", "object", [go("10", "Box"), seg("11", "Transform")])],
+    ["Box: added (GameObject)", rec("added", "object", [go("20", "Box")])],
+    ["Box/Transform: added", rec("added", "object", [go("20", "Box"), seg("21", "Transform")])],
+    // Two parts of one object that read the same: told apart when expanded.
+    ["Lamp: added (GameObject)", rec("added", "object", [go("40", "Lamp")])],
+    ["Lamp/Bulb: added", rec("added", "object", [go("40", "Lamp"), go("41", "Bulb")])],
+    ["Lamp/Bulb: added", rec("added", "object", [go("40", "Lamp"), go("42", "Bulb")])],
+  ]);
+  const { lines } = grouped(f);
+  assert.deepEqual(outline(lines), ["# Objects added or removed · 9", "0 [1]", "2 [3]", "4 [5]", "6 [7,8]"]);
+  const contexts = (items: ReturnType<typeof readableItems>) => items.filter(i => i.t === "context").map(i => (i.t === "context" ? [i.path.map(p => p.label).join(" › "), i.id ?? null] : null));
+  const memberIds = (items: ReturnType<typeof readableItems>) => items.flatMap(i => (i.t === "line" && i.line.t === "nest" ? [i.memberIds ?? null] : []));
+  const items = readableItems(lines);
+  // The plain view names both boxes and both transforms by id: so does Readable.
+  assert.deepEqual(contexts(readableItems(planOf(view(f), f.semantic!))).filter(c => c?.[1] !== null), [["Box", "10"], ["Box › Transform", "11"], ["Box", "20"], ["Box › Transform", "21"], ["Lamp › Bulb", "41"], ["Lamp › Bulb", "42"]]);
+  // Cube is unique and first: no context line. Lamp is unique but follows a box's context line: one without an id ends it.
+  assert.deepEqual(contexts(items), [["Box", "10"], ["Box", "20"], ["Lamp", null]]);
+  assert.deepEqual(memberIds(items), [null, ["11"], ["21"], ["41", "42"]]);
+  // The preview's first part keeps the ids the whole plan needs.
+  const first = previewOf(lines, 2);
+  assert.deepEqual(outline(first.lines), ["# Objects added or removed · 9", "0 [1]", "2 [3]"]);
+  const firstItems = readableItems(first.lines, lines);
+  assert.deepEqual([contexts(firstItems), memberIds(firstItems)], [[["Box", "10"]], [null, ["11"]]]);
+});
+
+test("Readable never nests below, or nests, a chain a cut whole-object row also has (PR #66 F2)", () => {
+  const f = engineFile("unity-diff", [
+    // An addition and a cut removal on one id: the child's parent is not proven.
+    ["Box: added (GameObject)", rec("added", "object", [go("10", "Box")])],
+    ["Box: removed…", rec("removed", "object", [go("10", "Box")], { rowCut: true })],
+    ["Box/Collider: added", rec("added", "object", [go("10", "Box"), seg("11", "Collider")])],
+    // A child whose chain a cut row shares: it is not nested either.
+    ["Door: added (GameObject)", rec("added", "object", [go("20", "Door")])],
+    ["Door/Light: added", rec("added", "object", [go("20", "Door"), seg("21", "Light")])],
+    ["Door/Light: removed…", rec("removed", "object", [go("20", "Door"), seg("21", "Light")], { textCut: true })],
+  ]);
+  const { v } = grouped(f);
+  assert.equal(v.nested.size, 0, "ambiguous parents and children stay apart");
+});

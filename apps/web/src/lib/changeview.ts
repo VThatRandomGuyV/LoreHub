@@ -349,22 +349,29 @@ export function buildFileView(file: ReportFile, options: ViewOptions = {}): File
   folds.sort((a, b) => a.rows[0]!.index - b.rows[0]!.index);
 
   // Nesting (Readable): a whole object added or removed goes below the highest object of its id
-  // chain that has its own row with the same op. Only complete ids prove that; a chain two rows
-  // share proves nothing, so those rows stay apart (and never take others in).
+  // chain that has its own row with the same op. Only complete ids prove that; a chain two
+  // whole-object rows share proves nothing, so those rows stay apart (and never take others in).
+  // Uniqueness counts every whole-object row on a chain before eligibility: cut and editor-only
+  // ones too (PR #66 F2).
   const nested = new Map<number, Collapsed>();
   const nestedRows = new Set<Row>();
   if (grouped) {
-    const byChain = new Map<string, Placed[]>();
-    for (const p of placed) {
-      if (folded.has(p.row) || !entityFoldable(p.row.record!)) continue;
-      const k = JSON.stringify(p.chain);
-      byChain.set(k, [...(byChain.get(k) ?? []), p]);
+    const competing = new Map<string, number>();
+    for (const row of rows) {
+      const chain = row.record && wholeObject(row.record) ? chainOf(handler, row.record) : null;
+      if (chain) competing.set(JSON.stringify(chain), (competing.get(JSON.stringify(chain)) ?? 0) + 1);
     }
-    const sole = (k: string) => { const list = byChain.get(k); return list?.length === 1 ? list[0]! : undefined; };
+    const byChain = new Map<string, Placed>();
+    for (const p of placed) if (wholeObject(p.row.record!)) byChain.set(JSON.stringify(p.chain), p);
+    /** The chain's one whole-object row, when no other competes with it and it can be nested or take others in. */
+    const sole = (k: string) => {
+      const p = byChain.get(k);
+      return p && competing.get(k) === 1 && !folded.has(p.row) && entityFoldable(p.row.record!) ? p : undefined;
+    };
     const members = new Map<Placed, Placed[]>();
-    for (const list of byChain.values()) {
-      if (list.length !== 1) continue;
-      const p = list[0]!;
+    for (const k of byChain.keys()) {
+      const p = sole(k);
+      if (!p) continue;
       for (let d = 1; d < p.chain.length; d++) {
         const top = sole(JSON.stringify(p.chain.slice(0, d)));
         if (top && top.row.record!.op === p.row.record!.op) {

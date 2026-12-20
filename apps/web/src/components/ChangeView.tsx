@@ -94,30 +94,31 @@ function ReadableLines({ lines, all = lines }: { lines: PlanLine[]; all?: PlanLi
           case "category": return <CategoryRow key={i.key} text={i.text} count={i.count} {...(i.title !== undefined && { title: i.title })} />;
           case "context": return <ContextRow key={i.key} path={i.path} {...(i.id !== undefined && { id: i.id })} />;
           case "gap": return <GapRow key={i.key} />;
-          case "line": return <ReadableLine key={i.key} line={i.line} />;
+          case "line": return <ReadableLine key={i.key} line={i.line} {...(i.memberIds !== undefined && { memberIds: i.memberIds })} />;
         }
       })}
     </>
   );
 }
 
-function ReadableLine({ line }: { line: Exclude<PlanLine, { t: "heading" }> }) {
+function ReadableLine({ line, memberIds }: { line: Exclude<PlanLine, { t: "heading" }>; memberIds?: Array<string | null> }) {
   switch (line.t) {
     case "row":
     case "event":
       if (!line.words) return <TextRow op={line.row.record?.op ?? line.row.event?.op ?? ""} text={line.row.text} cut={line.cut} />;
       return <WordedLines words={line.words} />;
     case "fold": return <ReadableFold line={line} />;
-    case "nest": return <ReadableNest line={line} />;
+    case "nest": return <ReadableNest line={line} {...(memberIds !== undefined && { ids: memberIds })} />;
     case "undecoded": return <ReadableUndecoded line={line} />;
   }
 }
 
 /**
  * A whole object added or removed, in its original wording, with how many objects inside it were
- * added or removed with it; on request, each of those in its original wording.
+ * added or removed with it; on request, each of those in its original wording, with its id when
+ * another object of the file reads the same (`ids`, from readableItems).
  */
-function ReadableNest({ line }: { line: Extract<PlanLine, { t: "nest" }> }) {
+function ReadableNest({ line, ids }: { line: Extract<PlanLine, { t: "nest" }>; ids?: Array<string | null> }) {
   const [open, setOpen] = useState(false);
   const op = line.row.record!.op;
   const n = line.members.length;
@@ -132,7 +133,11 @@ function ReadableNest({ line }: { line: Extract<PlanLine, { t: "nest" }> }) {
   return (
     <>
       <TextRow op={op} text={line.row.text} cut={line.cut} trailing={trailing} />
-      {open && line.members.map(m => <TextRow key={m.row.index} op={m.row.record!.op} text={m.row.text} cut={m.cut} />)}
+      {open && line.members.map((m, i) => {
+        const id = ids?.[i] ?? null;
+        const trailing = id === null ? undefined : <span className="ml-2 font-sans text-[11px] text-muted" title="Another object in this file has the same name">id {visibleName(id)}</span>;
+        return <TextRow key={m.row.index} op={m.row.record!.op} text={m.row.text} cut={m.cut} {...(trailing && { trailing })} />;
+      })}
     </>
   );
 }
