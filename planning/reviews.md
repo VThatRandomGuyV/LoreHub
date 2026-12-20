@@ -8,7 +8,13 @@ December 20, 2026 · [main at 1ece9a8](https://github.com/VThatRandomGuyV/LoreHu
 
 ### PR 65 — Revision page cleanup
 
-**December 20, 2026 · Request changes** on [#65](https://github.com/VThatRandomGuyV/LoreHub/pull/65) at [9564353](https://github.com/VThatRandomGuyV/LoreHub/commit/956435391c287daf8e5e384ca0a8427b59872365) against 1ece9a8. Web only. The author reports owner feedback from the three real game jam histories.
+**December 20, 2026 · Recommend merge** at [8a76811](https://github.com/VThatRandomGuyV/LoreHub/commit/8a768118a86d56a08b1a00fe1ea8f753a236695c) against 1ece9a8. Open, awaiting owner approval.
+
+- **F1 and F2 resolved.** Explicit Godot attribute maps exclude inherited names. Blueprint context headings now retain the node ID when labels collide, including in previews. Repeated headings get distinct React keys.
+- **Independent verification.** Both new regression tests failed against 9564353 and passed at 8a76811. All 38 changeview and unified tests passed locally on Node 24.24.0. Reviewed the complete four-file correction. No independent web build or browser run.
+- **[Author verification](https://github.com/VThatRandomGuyV/LoreHub/pull/65#issuecomment-7883035876).** 185 tests passed on Node 22.23.5, typecheck and build passed, no duplicate item keys across 616 engine-compared files, and no JS errors in the browser walkthrough. Component suite deferred under T016.
+
+**First review · Changes requested** on [#65](https://github.com/VThatRandomGuyV/LoreHub/pull/65) at [9564353](https://github.com/VThatRandomGuyV/LoreHub/commit/956435391c287daf8e5e384ca0a8427b59872365) against 1ece9a8. Web only. The author reports owner feedback from the three real game jam histories.
 
 - **F1 · Blocking.** [Godot attribute lookup](https://github.com/VThatRandomGuyV/LoreHub/blob/956435391c287daf8e5e384ca0a8427b59872365/apps/web/src/lib/changeview.ts#L540) accepts inherited properties. A changed node field named `constructor` gives `visibleName` a function and throws. Restrict the lookup to own header attributes and verify ordinary properties still render.
 - **F2 · Fix in this pass.** [Event context](https://github.com/VThatRandomGuyV/LoreHub/blob/956435391c287daf8e5e384ca0a8427b59872365/apps/web/src/lib/unified.ts#L198) drops the ID needed to distinguish two Delay nodes in one graph. Carry the matching section ID into ambiguous headings. Give each context occurrence a unique React key while retaining stable identity for comparison. Verify n1, n2, n1 and the preview boundary.
