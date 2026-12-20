@@ -116,7 +116,7 @@ row count and limitations. With no report, it still lists the changed paths.
 | Argument | |
 |---|---|
 | `path` | Only files whose path contains this text (case-insensitive). |
-| `files_limit` | 0–500, default 50. |
+| `files_limit` | 0–500, default 50. `0` returns the overview alone: no file list and no cursor. |
 
 ### `get_semantic_diff`
 
@@ -161,7 +161,7 @@ a validation message, before anything is read. Every other refusal is JSON,
 
 | Code | Meaning |
 |---|---|
-| `bad_request` | Arguments that conflict (for example `revision` with a range), or a cursor that is refused. |
+| `bad_request` | Arguments that conflict (for example `revision` with a range, or a `from_revision` newer than `to_revision`), or a cursor that is refused. |
 | `path_not_found` | `get_file_diff`: the path isn't one of the revision's changes. |
 | `report_replaced` | The report was regenerated between two pages of `get_revision` or `get_semantic_diff`: start again. |
 | `busy` | Too many tool calls at once; try again shortly. |
@@ -179,11 +179,12 @@ search service.
 
 ### Filters
 
-Filters combine with AND; at least one is required.
+Filters combine with AND; at least one is required. `path` and `engine` select files; the other
+filters are tested on each row of a selected file.
 
 | Argument | Matches |
 |---|---|
-| `query` | Case-insensitive substring of a row's text, operation, kind, object labels and ids, property path, before/after values or graph name. A query that names the file's path is one file-level match. |
+| `query` | Case-insensitive substring of a row's text, operation, kind, object labels and ids, property path, before/after values or graph name, **or** of the row's file path (see below). |
 | `path` | Case-insensitive substring of the file's path or previous path. |
 | `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. |
 | `property` | Case-insensitive substring of the property path (fields joined with `.`). |
@@ -191,7 +192,30 @@ Filters combine with AND; at least one is required.
 | `kind` | Exact change kind: `property`, `node`, `connection`, `variable`, `setting`, … |
 | `engine` | `unity`, `godot` or `unreal`: only files of that engine's handlers. |
 
-With only `path` and/or `engine`, each matching file is one match (with its coverage and row count).
+How matches are counted:
+
+- Only `path` and/or `engine`: each selected file is one `file` match, with its coverage and row count.
+- `query` with no `object`, `property`, `operation` or `kind`: a file whose path contains the
+  query is one `path` match (its rows aren't listed: every one of them would match); in other files,
+  each row containing the query is a match.
+- With `object`, `property`, `operation` or `kind`: only rows match, and each must pass all of
+  them. A `query` is then satisfied by the row's fields or by its file's path. For example,
+  `query: "player.tscn", property: "size"` finds the size rows of `Player.tscn`, and nothing when
+  no row of it has a size property.
+
+**Rows the evidence can't decide.** A row is *undetermined* when a filter needs a field the row's
+evidence doesn't have, or has only shortened:
+
+- `no_record`: the report has no structured record for the row (its text is all there is), so
+  `property` can't be tested, nor `object`, `operation` or `kind` without the event fields an
+  Unreal row carries;
+- `cut`: the field the filter looks at (property path, object label, a value or the row text for
+  `query`) was shortened, and the text may be in the part left out.
+
+An undetermined row is neither a match nor a non-match. It is counted in `rowsUndetermined` and
+reported on its file in `partlySearched`, and a search with no matches over such rows answers
+`no_matches_partial`. A filter that the row definitely fails (for example `operation: "removed"`
+on a row whose operation is `changed`) decides it whatever the other filters can't.
 
 ### Range
 
@@ -199,10 +223,24 @@ With only `path` and/or `engine`, each matching file is one match (with its cove
 |---|---|
 | `revision` | That one revision. Not combined with the others. |
 | `to_revision` | The newest revision of the range. Default: the head of `branch`. |
-| `from_revision` | The oldest revision of the range, included (by hash or number). |
-| `last_revisions` | Revisions counting back from `to_revision`, 1–1000. Default 20 when `from_revision` isn't given. |
+| `from_revision` | The oldest revision of the range, included (by hash or number). It must not be newer than `to_revision` (`bad_request`), and a hash must exist (`revision_not_found`). |
+| `last_revisions` | Revisions counting back from `to_revision`, 1–1000. Default 20 when `from_revision` isn't given. With `from_revision`, the range ends at whichever comes first. |
 
 The history is pinned when the first call starts: revisions pushed later never shift the pages.
+
+When the range ends (the last page), `rangeEnded` says how and `rangeComplete` whether that is
+what was asked:
+
+| `rangeEnded` | `rangeComplete` | Meaning |
+|---|---|---|
+| `from_revision` | true | `from_revision` was reached and searched. |
+| `revision_count` | true | `last_revisions` (or the default 20) revisions were searched. |
+| `first_revision` | true | The history's first revision was searched (no `from_revision`). |
+| `from_revision_not_reached` | false | The search went past where `from_revision` would be (or reached the first revision) without meeting it: it isn't on this branch's history. |
+| `range_limit` | false | The range limit (`searchRangeRevisions`, 1000) ended the search before `from_revision`, or before the requested `last_revisions`. |
+
+Both are `null` while `next_cursor` is present. A search with no matches over a range that didn't
+end as asked answers `no_matches_partial`.
 
 ### Answer
 
@@ -212,12 +250,14 @@ The history is pinned when the first call starts: revisions pushed later never s
   "revisions": [                    // newest first; only revisions with matches
     { "revision": "…", "number": 42, "base": "…", "timestamp": "…", "author": "…", "message": "…", "link": "https://…",
       "files": [ { "entry": 3, "path": "…", "change": "modified", "handler": "godot-diff", "coverage": "complete", "rows": 18,
-                   "match": "rows", "rows_matched": [ { "row": 7, "op": "changed", "kind": "property", "object": "…", "property": "…", "before": "…", "after": "…" } ] } ] }
+                   "match": "rows",                // or "file" / "path" (see Filters)
+                   "rows_matched": [ { "row": 7, "op": "changed", "kind": "property", "object": "…", "property": "…", "before": "…", "after": "…" } ] } ] }
   ],
   "matchesReturned": 1,
   "coverage": { … },
   "stopped": null,                 // or match_limit, answer_size, revision_limit, row_limit, report_bytes, busy
-  "rangeEnded": "revision_count",  // when the range was fully searched: from_revision, revision_count or first_revision
+  "rangeEnded": "revision_count",  // how the range ended, on its last page (see Range)
+  "rangeComplete": true,           // whether it ended as asked
   "moreHistory": true,             // whether older history exists beyond what was searched
   "next_cursor": null              // present while the range isn't finished
 }
@@ -228,22 +268,23 @@ The history is pinned when the first call starts: revisions pushed later never s
 | `outcome` | Meaning |
 |---|---|
 | `matches` | At least one match is in this answer. |
-| `no_matches_complete` | Nothing matched, and every searched report was complete. |
-| `no_matches_partial` | Nothing matched, but some evidence was partial, unsupported, missing or limited (see `coverage`). This is **not** proof that nothing changed. |
+| `no_matches_complete` | Nothing matched: every searched report was complete, every row was decided, and the range ended as asked. |
+| `no_matches_partial` | Nothing matched, but some evidence was partial, unsupported, missing, limited or undetermined (see `coverage`), or the range didn't end as asked (see `rangeEnded`). This is **not** proof that nothing changed. |
 | `no_matches_stopped` | Nothing matched so far; a limit stopped the call. Continue with `next_cursor`. |
 | `evidence_unavailable` | No report could be searched (all missing or invalid). |
 
 The answer never claims a total match count: `matchesReturned` counts this answer only, and a
 search over a range is finished only when `next_cursor` is absent.
 
-`coverage` counts what this call examined: `revisionsExamined`, `reportsSearched`,
+`coverage` counts what this call examined (a file continued from the previous call is counted, and
+its gaps listed, again): `revisionsExamined`, `reportsSearched`,
 `reportsMissing`, `reportsInvalid`, `reportsIncomplete`, `filesSearched`, `filesPartial`,
 `filesWithoutSemanticRows` (by reason: `not_compared`, `unsupported`, `limited`, `error`,
-`partial_empty`), `rowsExamined`, `rowsWithoutRecords`, `rowsNotSearched` (rows the projection
+`partial_empty`), `rowsExamined`, `rowsWithoutRecords`, `rowsUndetermined` (see Filters), `rowsNotSearched` (rows the projection
 left out), `changesNotStored` (changes the handler found but didn't store), and two lists:
 
 - `unsearched`: revisions whose report is missing or invalid (`{revision, number, reason}`, up to 20; the rest counted in `unsearchedNotListed`).
-- `partlySearched`: revisions with at least one file that wasn't fully searched, with up to 5 such files each (path, coverage, code, rows not searched). Up to 20 revisions; the rest counted.
+- `partlySearched`: revisions with at least one file that wasn't fully searched, with up to 5 such files each (path, coverage, code, rows not searched, changes not stored, and `rowsUndetermined` by reason). Up to 20 revisions; the rest counted.
 
 ### Pagination and cursors
 
@@ -251,6 +292,13 @@ A call stops at the first of: `limit` matches (1–100, default 25), the answer 
 per-call revision, row and report-byte limits. Its `next_cursor` resumes exactly where it stopped,
 inside a revision and file if need be. If a report was regenerated between calls, that revision
 is searched again from its start.
+
+Every page makes progress. The per-call limits are checked between revisions, so each call
+searches at least one revision. The first match of an answer is always returned: if it alone is
+larger than the answer budget (a very long path, for example), it is returned in a compact form
+(paths and texts cut to 120 characters and marked in `cut`; rows marked `compact`, without
+`ids`), and the cursor moves past it. `get_semantic_diff`, with the shortened path (without its
+final `…`) as its `path` filter, returns the full rows and path.
 
 Cursors are signed by the API process (HMAC-SHA256) and bound to the tool, server, repository id
 and all other arguments. A cursor is refused (`bad_request`) if any argument changes, if it was

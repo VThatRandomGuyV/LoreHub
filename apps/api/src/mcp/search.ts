@@ -7,9 +7,12 @@
  * Every call stops at the first limit it reaches and says which, with a cursor at the exact
  * position (revision, file entry, row) to continue from. Counts describe this call only.
  */
-import type { HistoryPage, ReportLookup, RevisionSummary } from "@lorehub/api-types";
+import type { HistoryPage, ReportFile, ReportLookup, RevisionSummary } from "@lorehub/api-types";
 import { BrowseError } from "@lorehub/lore-client";
-import { cut, fileCoverage, fileOut, fileSelected, hasRowFilters, pathNamesQuery, rowMatches, rowOut, rowsOf, type FileOut, type Filters, type RowOut } from "./evidence.ts";
+import {
+  compactFileOut, compactRowOut, cut, fileCoverage, fileOut, fileSelected, hasFieldFilters, pathNamesQuery, rowOut, rowsOf, rowVerdict,
+  type FileCoverage, type FileOut, type Filters, type RowOut, type UndeterminedReason,
+} from "./evidence.ts";
 
 export interface SearchSource {
   /** A page of the pinned history starting at `start` (included), newest first. */
@@ -45,14 +48,39 @@ export interface SearchPosition {
   remaining: number;
 }
 
-/** Where the range ends besides `remaining`: after the revision with this hash, or at this number. */
-export interface RangeEnd { hash: string | null; number: number | null }
+/**
+ * Where the range ends besides `remaining`: `from_revision`, as a hash and/or its number. With a
+ * hash, `number` is that revision's own number, so the scan knows when it has gone past it.
+ */
+export interface RangeEnd {
+  hash: string | null;
+  number: number | null;
+  /** Running out of `remaining` cuts the request short (the configured range limit), rather than ending it as asked. */
+  countIsLimit: boolean;
+}
+
+/**
+ * How the range ended:
+ * - `from_revision`: from_revision was reached and examined;
+ * - `revision_count`: the requested (or default) number of revisions was examined;
+ * - `first_revision`: the history's first revision was examined (no from_revision was given);
+ * - `from_revision_not_reached`: the scan went past where from_revision would be, or reached the
+ *   first revision, without meeting it (it is not on this history): the request was not completed;
+ * - `range_limit`: the configured range limit ended the scan before from_revision (or before the
+ *   requested count): the request was cut short.
+ */
+export type RangeEnded = "from_revision" | "revision_count" | "first_revision" | "from_revision_not_reached" | "range_limit";
+const COMPLETE_ENDS: ReadonlySet<RangeEnded> = new Set(["from_revision", "revision_count", "first_revision"]);
 
 export type StopReason = "match_limit" | "answer_size" | "revision_limit" | "row_limit" | "report_bytes" | "busy";
 
 export interface FileMatch extends FileOut {
-  /** `file`: the file itself matched (path filters only, or `query` names its path). `rows`: rows matched. */
-  match: "file" | "rows";
+  /**
+   * `file`: only `path`/`engine` were given and the file passed them. `path`: `query` (with no
+   * object, property, operation or kind filter) names the file's path; its rows are not listed.
+   * `rows`: these rows matched every filter.
+   */
+  match: "file" | "path" | "rows";
   rows_matched?: RowOut[];
 }
 
@@ -74,10 +102,18 @@ export interface Unsearched { revision: string; number: number; reason: string }
 export interface PartlySearched {
   revision: string;
   number: number;
-  files: { path: string; coverage: string; code?: string; rowsNotSearched?: number; changesNotStored?: number }[];
+  files: {
+    path: string; coverage: FileCoverage; code?: string; rowsNotSearched?: number; changesNotStored?: number;
+    /** Rows the filters could not decide, by why (see Verdict): neither matches nor non-matches. */
+    rowsUndetermined?: Partial<Record<UndeterminedReason, number>>;
+  }[];
   filesNotListed?: number;
 }
 
+/**
+ * What this call examined. A file continued from the previous call (a cursor inside its rows) is
+ * counted, and its gaps listed, again in this call.
+ */
 export interface SearchCoverage {
   revisionsExamined: number;
   /** Revisions whose report was available and searched. */
@@ -92,8 +128,13 @@ export interface SearchCoverage {
   /** Files compared partly (some changes may be missing from their rows). */
   filesPartial: number;
   rowsExamined: number;
-  /** Rows searched by their text only: the report has no structured record for them. */
+  /** Rows sent without a structured record (only their text and event fields are known). */
   rowsWithoutRecords: number;
+  /**
+   * Rows the filters could not decide: a filter needs a field the row's evidence doesn't have
+   * (no record) or has only shortened. They are not matches and not evidence of no change.
+   */
+  rowsUndetermined: number;
   /** Rows stored for the selected files but not in the projected report (its response limit): not searched. */
   rowsNotSearched: number;
   /** Changes the handlers found but did not store (their per-file limits): not searchable. */
@@ -101,7 +142,7 @@ export interface SearchCoverage {
   /** Revisions examined without a usable report (first 20). */
   unsearched: Unsearched[];
   unsearchedNotListed?: number;
-  /** Searched revisions where some selected file was not compared completely, or its rows were not all searchable (first 20). */
+  /** Searched revisions where some selected file was not compared completely, its rows were not all searchable, or some rows were undetermined (first 20). */
   partlySearched: PartlySearched[];
   partlySearchedNotListed?: number;
 }
@@ -109,9 +150,9 @@ export interface SearchCoverage {
 export type Outcome =
   /** Matches were found (more may exist: see `stopped` and `moreHistory`). */
   | "matches"
-  /** No matches, every examined revision had a report and every selected file was compared completely. */
+  /** No matches; every examined revision had a report, every selected file was compared completely, every row was decided, and the range ended as asked. */
   | "no_matches_complete"
-  /** No matches in what could be searched, but some evidence was missing, partial or unsupported. */
+  /** No matches in what could be searched, but some evidence was missing, partial, unsupported or undetermined, or the range was not completed (`rangeEnded`). */
   | "no_matches_partial"
   /** No matches yet; a processing limit stopped the call before the range ended (continue with the cursor). */
   | "no_matches_stopped"
@@ -125,8 +166,10 @@ export interface SearchAnswer {
   coverage: SearchCoverage;
   /** Why this call stopped before its range ended, or null when it ended its range. */
   stopped: StopReason | null;
-  /** How the range ended, when it did. */
-  rangeEnded: "from_revision" | "revision_count" | "first_revision" | null;
+  /** How the range ended, when it did (null while `next` remains). */
+  rangeEnded: RangeEnded | null;
+  /** Whether the range ended as asked: true, false (from_revision not reached, or cut by the range limit), or null while `next` remains. */
+  rangeComplete: boolean | null;
   /** Revisions of the range not examined yet: continue with `next`. */
   moreHistory: boolean;
   /** Where to continue (null: nothing left). */
@@ -150,23 +193,34 @@ function revisionHeader(summary: RevisionSummary, base: string | null, link: str
   };
 }
 
-/** Runs one call of the search from `start`. */
+/**
+ * Runs one call of the search from `start`.
+ *
+ * Filters (all AND): `path` and `engine` select files. Without object, property, operation or kind,
+ * a `query` that names a selected file's path makes the file one `path` match; otherwise each row
+ * must pass every row filter, and `query` is satisfied by the row's fields or by its file's path.
+ *
+ * Oversized matches: the first match of an answer is always returned, shortened to a bounded
+ * compact form when it alone exceeds the answer budget, so every call that stops for the answer's
+ * size has returned at least one match and its cursor is past it.
+ */
 export async function searchChanges(source: SearchSource, filters: Filters, start: SearchPosition, end: RangeEnd, limits: SearchLimits): Promise<SearchAnswer> {
-  const rowFilters = hasRowFilters(filters);
+  const fieldFilters = hasFieldFilters(filters);
   const coverage: SearchCoverage = {
     revisionsExamined: 0, reportsSearched: 0, reportsMissing: 0, reportsInvalid: 0, reportsIncomplete: 0, filesSearched: 0,
     filesWithoutSemanticRows: { not_compared: 0, unsupported: 0, limited: 0, error: 0, partial_empty: 0 }, filesPartial: 0,
-    rowsExamined: 0, rowsWithoutRecords: 0, rowsNotSearched: 0, changesNotStored: 0, unsearched: [], partlySearched: [],
+    rowsExamined: 0, rowsWithoutRecords: 0, rowsUndetermined: 0, rowsNotSearched: 0, changesNotStored: 0, unsearched: [], partlySearched: [],
   };
   const revisions: RevisionMatch[] = [];
   let matches = 0, answerBytes = 0, reportBytes = 0;
   let stopped: StopReason | null = null;
-  let rangeEnded: SearchAnswer["rangeEnded"] = null;
+  let rangeEnded: RangeEnded | null = null;
   let next: SearchPosition | null = null;
   const unsearched = (summary: RevisionSummary, reason: string) => {
     if (coverage.unsearched.length < MAX_UNSEARCHED_LISTED) coverage.unsearched.push({ revision: summary.revision, number: summary.number, reason });
     else coverage.unsearchedNotListed = (coverage.unsearchedNotListed ?? 0) + 1;
   };
+  const fromGiven = end.hash !== null || end.number !== null;
 
   let cursor: string | null = start.revision;
   let remaining = start.remaining;
@@ -179,7 +233,8 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
       const summary = page.revisions[p]!;
       const following = page.revisions[p + 1]?.revision ?? page.nextCursor;
       const here = (entry: number, row: number, generation: string | null): SearchPosition => ({ revision: summary.revision, entry, row, generation, remaining });
-      if (end.number !== null && summary.number < end.number) { rangeEnded = "from_revision"; remaining = 0; break scan; }
+      // Past where from_revision would be without having met it: it is not on this history.
+      if (end.number !== null && summary.number < end.number) { rangeEnded = "from_revision_not_reached"; remaining = 0; break scan; }
       // Limits checked between revisions only, so one revision is never split by them.
       if (coverage.revisionsExamined >= limits.maxRevisions) { stopped = "revision_limit"; next = here(0, -1, null); break scan; }
       if (coverage.rowsExamined >= limits.maxRows) { stopped = "row_limit"; next = here(0, -1, null); break scan; }
@@ -210,85 +265,110 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
         let incomplete = report.limited;
         let partly: PartlySearched | null = null;
         let header: RevisionMatch | null = null;
+
         /** Adds a file-level match (`row` null) or a row match; false when the answer is full. */
-        const add = (meta: FileOut, row: RowOut | null): boolean => {
+        const add = (meta: FileOut, row: RowOut | null, match: FileMatch["match"]): boolean => {
+          if (matches >= limits.maxMatches) return false;
           const fresh = header === null ? { ...revisionHeader(summary, report.base, source.link(summary.revision)), files: [] as FileMatch[] } : null;
           const last = header?.files[header.files.length - 1];
           const target = last !== undefined && last.entry === meta.entry ? last : null;
-          const cost = (row ? jsonBytes(row) + 1 : 0) + (target ? 0 : jsonBytes(meta) + 24) + (fresh ? jsonBytes(fresh) + 1 : 0);
-          if (matches >= limits.maxMatches || answerBytes + cost > limits.maxAnswerBytes) return false;
+          const costOf = (m: FileOut, r: RowOut | null) => (r ? jsonBytes(r) + 1 : 0) + (target ? 0 : jsonBytes(m) + 24) + (fresh ? jsonBytes(fresh) + 1 : 0);
+          let cost = costOf(meta, row);
+          if (answerBytes + cost > limits.maxAnswerBytes) {
+            if (matches > 0) return false;
+            // The answer's first match: returned compact rather than never (bounded by its cuts).
+            meta = compactFileOut(meta);
+            row = row && compactRowOut(row);
+            cost = costOf(meta, row);
+          }
           answerBytes += cost;
           matches++;
           if (fresh) { header = fresh; revisions.push(fresh); }
           let holder = target;
-          if (!holder) { holder = { ...meta, match: row ? "rows" : "file" }; header!.files.push(holder); }
+          if (!holder) { holder = { ...meta, match }; header!.files.push(holder); }
           if (row) (holder.rows_matched ??= []).push(row);
           return true;
+        };
+
+        /** Records a selected file's evidence gaps on this revision's `partlySearched` entry. */
+        const noteGaps = (file: ReportFile, cov: FileCoverage, meta: FileOut, undetermined: Partial<Record<UndeterminedReason, number>>) => {
+          const undecided = (undetermined.no_record ?? 0) + (undetermined.cut ?? 0);
+          if (cov === "complete" && !meta.rowsNotSent && !meta.changesNotStored && undecided === 0) return;
+          incomplete = true;
+          if (partly === null) {
+            partly = { revision: summary.revision, number: summary.number, files: [] };
+            if (coverage.partlySearched.length < MAX_UNSEARCHED_LISTED) coverage.partlySearched.push(partly);
+            else coverage.partlySearchedNotListed = (coverage.partlySearchedNotListed ?? 0) + 1;
+          }
+          if (partly.files.length >= MAX_PARTLY_FILES_LISTED) { partly.filesNotListed = (partly.filesNotListed ?? 0) + 1; return; }
+          partly.files.push({
+            path: cut(file.path, 300), coverage: cov, ...(meta.code !== undefined && { code: meta.code }),
+            ...(meta.rowsNotSent && { rowsNotSearched: meta.rowsNotSent }), ...(meta.changesNotStored && { changesNotStored: meta.changesNotStored }),
+            ...(undecided > 0 && { rowsUndetermined: undetermined }),
+          });
         };
 
         for (let e = from.entry; e < report.files.length; e++) {
           const file = report.files[e]!;
           if (!fileSelected(file, filters)) continue;
-          let rowStart = e === from.entry ? from.row : -1;
+          const startRow = e === from.entry ? from.row : -1;
           const meta = fileOut(file, e);
           const cov = fileCoverage(file);
-          if (rowStart === -1) {
-            coverage.filesSearched++;
-            if (cov === "partial") coverage.filesPartial++;
-            const rowsSent = rowsOf(file).length;
-            if (cov !== "complete" && cov !== "partial") coverage.filesWithoutSemanticRows[cov]++;
-            else if (cov === "partial" && rowsSent === 0) coverage.filesWithoutSemanticRows.partial_empty++;
-            coverage.rowsNotSearched += meta.rowsNotSent ?? 0;
-            coverage.changesNotStored += meta.changesNotStored ?? 0;
-            if (cov !== "complete" || meta.rowsNotSent || meta.changesNotStored) {
-              incomplete = true;
-              if (partly === null) {
-                partly = { revision: summary.revision, number: summary.number, files: [] };
-                if (coverage.partlySearched.length < MAX_UNSEARCHED_LISTED) coverage.partlySearched.push(partly);
-                else coverage.partlySearchedNotListed = (coverage.partlySearchedNotListed ?? 0) + 1;
-              }
-              if (partly.files.length < MAX_PARTLY_FILES_LISTED) {
-                partly.files.push({
-                  path: cut(file.path, 300), coverage: cov, ...(meta.code !== undefined && { code: meta.code }),
-                  ...(meta.rowsNotSent && { rowsNotSearched: meta.rowsNotSent }), ...(meta.changesNotStored && { changesNotStored: meta.changesNotStored }),
-                });
-              } else {
-                partly.filesNotListed = (partly.filesNotListed ?? 0) + 1;
-              }
-            }
-            if (!rowFilters || pathNamesQuery(file, filters)) {
-              if (!add(meta, null)) { stopped = matches >= limits.maxMatches ? "match_limit" : "answer_size"; next = here(e, -1, report.generation); break scan; }
-            }
-            rowStart = 0;
-          }
-          if (!rowFilters) continue;
+          const undetermined: Partial<Record<UndeterminedReason, number>> = {};
+          // Counted in every call that examines the file, so a continued file keeps its gaps.
+          coverage.filesSearched++;
+          if (cov === "partial") coverage.filesPartial++;
           const rows = rowsOf(file);
-          for (let i = rowStart; i < rows.length; i++) {
+          if (cov !== "complete" && cov !== "partial") coverage.filesWithoutSemanticRows[cov]++;
+          else if (cov === "partial" && rows.length === 0) coverage.filesWithoutSemanticRows.partial_empty++;
+          coverage.rowsNotSearched += meta.rowsNotSent ?? 0;
+          coverage.changesNotStored += meta.changesNotStored ?? 0;
+
+          const queryOnPath = pathNamesQuery(file, filters);
+          if (!fieldFilters && (filters.query === undefined || queryOnPath)) {
+            // A file-level match: path/engine only, or a query that names the path.
+            if (startRow === -1 && !add(meta, null, filters.query === undefined ? "file" : "path")) {
+              noteGaps(file, cov, meta, undetermined);
+              stopped = matches >= limits.maxMatches ? "match_limit" : "answer_size"; next = here(e, -1, report.generation); break scan;
+            }
+            noteGaps(file, cov, meta, undetermined);
+            continue;
+          }
+          for (let i = Math.max(startRow, 0); i < rows.length; i++) {
             const row = rows[i]!;
+            const verdict = rowVerdict(row, filters, queryOnPath);
+            if (verdict.verdict === "match" && !add(meta, rowOut(row), "rows")) {
+              noteGaps(file, cov, meta, undetermined);
+              stopped = matches >= limits.maxMatches ? "match_limit" : "answer_size"; next = here(e, i, report.generation); break scan;
+            }
             coverage.rowsExamined++;
             if (!row.record) coverage.rowsWithoutRecords++;
-            if (!rowMatches(row, filters)) continue;
-            if (!add(meta, rowOut(row))) { stopped = matches >= limits.maxMatches ? "match_limit" : "answer_size"; next = here(e, i, report.generation); break scan; }
+            if (verdict.verdict === "undetermined") {
+              undetermined[verdict.reason] = (undetermined[verdict.reason] ?? 0) + 1;
+              coverage.rowsUndetermined++;
+            }
           }
+          noteGaps(file, cov, meta, undetermined);
         }
         if (incomplete) coverage.reportsIncomplete++;
       }
 
       remaining--;
-      if (end.hash !== null && summary.revision === end.hash) { rangeEnded = "from_revision"; remaining = 0; break scan; }
-      if (end.number !== null && summary.number === end.number) { rangeEnded = "from_revision"; remaining = 0; break scan; }
-      if (remaining === 0) { rangeEnded = "revision_count"; break scan; }
-      if (following === null) { rangeEnded = "first_revision"; remaining = 0; break scan; }
+      const reachedFrom = end.hash !== null ? summary.revision === end.hash : end.number !== null && summary.number === end.number;
+      if (reachedFrom) { rangeEnded = "from_revision"; remaining = 0; break scan; }
+      if (remaining === 0) { rangeEnded = end.countIsLimit ? "range_limit" : "revision_count"; break scan; }
+      if (following === null) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break scan; }
       cursor = following;
     }
-    if (page.revisions.length === 0) { rangeEnded = "first_revision"; remaining = 0; break; }
+    if (page.revisions.length === 0) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break; }
   }
 
   const moreHistory = next !== null;
+  const rangeComplete = rangeEnded === null ? null : COMPLETE_ENDS.has(rangeEnded);
   const incompleteEvidence = coverage.reportsMissing + coverage.reportsInvalid > 0 || coverage.reportsIncomplete > 0;
   const outcome: Outcome = matches > 0 ? "matches"
     : coverage.reportsSearched === 0 && coverage.revisionsExamined > 0 ? "evidence_unavailable"
       : stopped !== null ? "no_matches_stopped"
-        : incompleteEvidence ? "no_matches_partial" : "no_matches_complete";
-  return { outcome, revisions, matchesReturned: matches, coverage, stopped, rangeEnded, moreHistory, next };
+        : incompleteEvidence || rangeComplete === false ? "no_matches_partial" : "no_matches_complete";
+  return { outcome, revisions, matchesReturned: matches, coverage, stopped, rangeEnded, rangeComplete, moreHistory, next };
 }

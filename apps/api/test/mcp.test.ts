@@ -101,7 +101,21 @@ test("across revisions: newest first, exact values, the revision without a repor
   // A range by numbers, and a file tracked by path alone (one file-level match per revision, supported or not).
   const range = await callTool(app, "search_changes", { repository: "game", path: "scenes/main.tscn", from_revision: "3", to_revision: "7" });
   assert.deepEqual(numbers(range.data), [7, 5, 4, 3]);
-  assert.equal(range.data.rangeEnded, "from_revision");
+  assert.deepEqual([range.data.rangeEnded, range.data.rangeComplete], ["from_revision", true]);
+  const byHash = await callTool(app, "search_changes", { repository: "game", path: "scenes/main.tscn", from_revision: hashOf(3), to_revision: "7" });
+  assert.deepEqual([numbers(byHash.data), byHash.data.rangeEnded, byHash.data.rangeComplete], [[7, 5, 4, 3], "from_revision", true]);
+  // Review F4: a reversed range, or a from_revision that doesn't exist, is refused, not searched as empty.
+  const reversed = await callTool(app, "search_changes", { repository: "game", path: "scenes/main.tscn", from_revision: "7", to_revision: "3" });
+  assert.equal(reversed.data.error.code, "bad_request");
+  const unknown = await callTool(app, "search_changes", { repository: "game", path: "scenes/main.tscn", from_revision: "ab".repeat(32) });
+  assert.equal(unknown.data.error.code, "revision_not_found");
+
+  // Review F1: a query naming the path satisfies the query only; the other filters still apply to each row.
+  const none = await callTool(app, "search_changes", { repository: "game", query: "main.tscn", property: "nonexistent", last_revisions: 8 });
+  assert.deepEqual([none.data.matchesReturned, none.data.revisions], [0, []]);
+  const pathAndProperty = await callTool(app, "search_changes", { repository: "game", query: "main.tscn", property: "size", operation: "changed", last_revisions: 8 });
+  assert.deepEqual(numbers(pathAndProperty.data), [8, 5]);
+  assert.ok(pathAndProperty.data.revisions.every((r: any) => r.files.every((f: any) => f.match === "rows")));
   const script = await callTool(app, "search_changes", { repository: "game", path: "player.gd", last_revisions: 8 });
   assert.deepEqual(script.data.revisions.map((r: any) => [r.number, r.files[0].change, r.files[0].coverage]), [[4, "modified", "unsupported"], [1, "added", "not_compared"]]);
 });
@@ -171,6 +185,9 @@ test("get_file_diff: text for an unhandled script, binary skipped, partial seman
   assert.equal((await callTool(app, "get_file_diff", { repository: "game", revision: "4", path: "scenes/nope.tscn" })).data.error.code, "path_not_found");
   const noReport = await callTool(app, "get_revision", { repository: "game", revision: String(MISSING_REPORT) });
   assert.deepEqual([noReport.data.report.state, noReport.data.files.map((f: { path: string }) => f.path)], ["missing", ["scenes/main.tscn"]]);
+  // Review F3: files_limit 0 is the overview alone, with no cursor to repeat.
+  const overview = await callTool(app, "get_revision", { repository: "game", revision: "5", files_limit: 0 });
+  assert.deepEqual([overview.data.files, overview.data.next_cursor, overview.data.filesTotal > 1], [[], null, true]);
 });
 
 test("invalid arguments are refused before anything is read", async t => {

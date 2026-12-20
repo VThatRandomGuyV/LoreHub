@@ -47,9 +47,9 @@ export interface Filters {
   engine?: Engine;
 }
 
-/** Filters that look inside rows; without any, a matching file is one file-level match. */
-export const hasRowFilters = (f: Filters): boolean =>
-  f.query !== undefined || f.object !== undefined || f.property !== undefined || f.operation !== undefined || f.kind !== undefined;
+/** Filters only a row's structured fields can satisfy (`query` can also be satisfied by the file's path). */
+export const hasFieldFilters = (f: Filters): boolean =>
+  f.object !== undefined || f.property !== undefined || f.operation !== undefined || f.kind !== undefined;
 
 const has = (text: string | undefined | null, needle: string): boolean => text != null && text.toLowerCase().includes(needle);
 
@@ -73,18 +73,48 @@ function rowFields(row: Row): (string | undefined)[] {
   ];
 }
 
-/** Whether a row passes the row filters (all given ones). */
-export function rowMatches(row: Row, f: Filters): boolean {
+/**
+ * Why a row's evidence can't decide a filter: `no_record` (the field the filter needs is not in
+ * the report: the row is text only) or `cut` (that field was shortened, so a substring may be in
+ * the part left out).
+ */
+export type UndeterminedReason = "no_record" | "cut";
+
+/** A row against the row filters: a match, a definite non-match, or undetermined (and why). */
+export type Verdict = { verdict: "match" } | { verdict: "no" } | { verdict: "undetermined"; reason: UndeterminedReason };
+
+type Test = true | false | UndeterminedReason;
+
+/**
+ * Tests a row against every given row filter (AND). One definite failure makes it a non-match;
+ * otherwise a filter the row's evidence can't decide makes it undetermined, never a non-match.
+ * `queryOnPath`: the file's path already satisfies `query` for every row of the file.
+ */
+export function rowVerdict(row: Row, f: Filters, queryOnPath: boolean): Verdict {
   const e = row.event, r = row.record;
-  if (f.query !== undefined && !rowFields(row).some(t => has(t, f.query!))) return false;
+  const tests: Test[] = [];
+  if (f.query !== undefined && !queryOnPath) {
+    const found = rowFields(row).some(t => has(t, f.query!));
+    const shortened = r !== null && (r.rowCut || r.textCut || r.fieldCut || r.section.some(s => s.cut) || r.before?.cut || r.after?.cut);
+    tests.push(found ? true : shortened ? "cut" : false);
+  }
   if (f.object !== undefined) {
     const objects = [...(r?.section.flatMap(s => [s.label, s.id]) ?? []), e?.name, e?.graph?.name];
-    if (!objects.some(t => has(t, f.object!))) return false;
+    tests.push(objects.some(t => has(t, f.object!)) ? true
+      : r === null && e === null ? "no_record"
+        : r?.section.some(s => s.cut) ? "cut" : false);
   }
-  if (f.property !== undefined && !(r?.field && (has(r.field.join("."), f.property)))) return false;
-  if (f.operation !== undefined && (r?.op ?? e?.op)?.toLowerCase() !== f.operation) return false;
-  if (f.kind !== undefined && (r?.kind ?? e?.kind)?.toLowerCase() !== f.kind) return false;
-  return true;
+  if (f.property !== undefined) {
+    tests.push(r === null ? "no_record"
+      : r.field !== undefined && has(r.field.join("."), f.property) ? true
+        : r.fieldCut ? "cut" : false);
+  }
+  const exact = (value: string | undefined, wanted: string): Test => (value === undefined ? "no_record" : value.toLowerCase() === wanted);
+  if (f.operation !== undefined) tests.push(exact(r?.op ?? e?.op, f.operation));
+  if (f.kind !== undefined) tests.push(exact(r?.kind ?? e?.kind, f.kind));
+  if (tests.includes(false)) return { verdict: "no" };
+  const reason = tests.find((t): t is UndeterminedReason => t !== true);
+  return reason === undefined ? { verdict: "match" } : { verdict: "undetermined", reason };
 }
 
 // ---------------------------------------------------------------- what is returned
@@ -104,10 +134,12 @@ export interface RowOut {
   after?: ValueOut;
   graph?: string;
   text: string;
-  /** What was shortened: `text` (this answer or the handler cut the row text), `values`, `object`, `property`. */
+  /** What was shortened: `text` (this answer or the handler cut the row text), `values`, `object`, `property`, `graph`. */
   cut?: string[];
   /** The row has no structured record in the report: only `text` (and event fields) are known. */
   noRecord?: true;
+  /** Shortened further to fit the answer (oversized-match policy): get_semantic_diff returns the row whole. */
+  compact?: true;
 }
 
 const value = (v: RecordValue | undefined, cuts: Set<string>): ValueOut | undefined => {
@@ -192,6 +224,45 @@ export interface FileOut {
   changesNotStored?: number;
   /** Rows sent without a structured record. */
   rowsWithoutRecords?: number;
+  /** `path`: the path (or previous path) was shortened to fit the answer; get_semantic_diff's `path` filter takes the shortened text. */
+  cut?: string[];
+}
+
+/** Characters of each text field of a compact match. */
+export const COMPACT_CHARS = 120;
+
+/**
+ * A file entry shortened so that one match always fits an answer (the oversized-match policy):
+ * paths cut to COMPACT_CHARS and marked. Every other field is already bounded.
+ */
+export function compactFileOut(meta: FileOut): FileOut {
+  const path = cut(meta.path, COMPACT_CHARS), previousPath = meta.previousPath === undefined ? undefined : cut(meta.previousPath, COMPACT_CHARS);
+  const shortened = path !== meta.path || previousPath !== meta.previousPath;
+  return { ...meta, path, ...(previousPath !== undefined && { previousPath }), ...(shortened && { cut: ["path"] }) };
+}
+
+/** A row shortened the same way: every text cut to COMPACT_CHARS, ids left out, marked `compact`. */
+export function compactRowOut(row: RowOut): RowOut {
+  const cuts = new Set(row.cut ?? []);
+  const short = (text: string, what: string) => {
+    const c = cut(text, COMPACT_CHARS);
+    if (c !== text) cuts.add(what);
+    return c;
+  };
+  const shortValue = (v: ValueOut | undefined): ValueOut | undefined => {
+    if (!v) return undefined;
+    const text = short(v.text, "values");
+    return { type: v.type, text, ...((v.cut || text !== v.text) && { cut: true as const }) };
+  };
+  const { ids: _ids, ...rest } = row;
+  const out: RowOut = { ...rest, text: short(row.text, "text"), compact: true };
+  if (row.object !== undefined) out.object = short(row.object, "object");
+  if (row.property !== undefined) out.property = short(row.property, "property");
+  if (row.graph !== undefined) out.graph = short(row.graph, "graph");
+  if (row.before) out.before = shortValue(row.before);
+  if (row.after) out.after = shortValue(row.after);
+  if (cuts.size > 0) out.cut = [...cuts];
+  return out;
 }
 
 /** A file entry, compact: identity, coverage and counts, no rows. */
