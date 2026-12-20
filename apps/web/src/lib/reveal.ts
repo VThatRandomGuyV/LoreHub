@@ -39,3 +39,16 @@ export function revealPlan(rows: ReadonlyArray<RevealRow>, index: number, listed
     clearFilter: !listed(index),
   };
 }
+
+/** A navigation the page has asked for: the element to bring into view, numbered so a repeat goes again. */
+export interface PendingTarget { id: string; n: number }
+
+/**
+ * Whether the page carries out a pending navigation now (PR #64 review, F1). Opening a file can
+ * switch filters off, and the list draws the filters a render later (a deferred value), so the
+ * destination may not be on the page yet when the navigation is asked for. It is carried out on
+ * the first commit where the list shows the filters as set (`caughtUp`) and the destination is on
+ * the page and visible (`mounted`), and only once (`done` is the number of the last one carried out).
+ */
+export const navigationReady = (target: PendingTarget | null, done: number, caughtUp: boolean, mounted: boolean): boolean =>
+  target !== null && target.n !== done && caughtUp && mounted;

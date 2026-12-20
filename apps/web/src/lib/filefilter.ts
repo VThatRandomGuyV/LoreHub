@@ -157,3 +157,14 @@ export function toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   if (!next.delete(value)) next.add(value);
   return next;
 }
+
+/**
+ * Changes found and files not fully compared among the rows given: the generated group's header
+ * counts the files it lists, so its numbers agree with the filters (PR #64 review, F2). The summary
+ * keeps the revision-wide numbers.
+ */
+export function tally(rows: ReadonlyArray<Pick<FilterRow, "coverage" | "changes">>): { changes: number; gaps: number } {
+  let changes = 0, gaps = 0;
+  for (const r of rows) { changes += r.changes; if (r.coverage !== null) gaps++; }
+  return { changes, gaps };
+}

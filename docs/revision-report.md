@@ -248,9 +248,11 @@ hidden and by which filters, and offers *Clear filters*; an empty result says so
 with the same reset. Escape clears the search.
 
 **What the filters never do.** They don't read names for meaning, rank files or
-guess what matters in a game. They only hide boxes: the summary, the report
-panel, warnings, the generated group's counts and every file's labels are
-unchanged, and the folder order stays the default.
+guess what matters in a game. They only hide boxes: the summary (with its
+revision-wide counts and warnings), the report panel, warnings and every file's
+labels are unchanged, and the folder order stays the default. The generated
+group's header counts the files it lists, so its changes and "not fully
+compared" agree with the filters.
 
 **Reports that come and go.** Search and types need only the paths, so they work
 before the report arrives and when it is missing or unusable. Coverage and "With
@@ -270,7 +272,9 @@ point at a hidden one: opening it switches off exactly the filters that hide it,
 keeps the others, says so, and offers *Restore filters*. *Show them* on the
 summary's generated line does the same for the whole group, and the summary's
 coverage list has *Show only the files not fully compared*, which sets the
-coverage toggles and clears the rest.
+coverage toggles and clears the rest. The list draws the filters a render later
+than they are set, so the page scrolls to and focuses the destination once, on
+the first render where it is on the page and visible (`navigationReady`).
 
 **Sidecars.** A sidecar is listed by its own path and type. When both it and its
 asset are listed it is drawn inside the asset's box, as before; when only the

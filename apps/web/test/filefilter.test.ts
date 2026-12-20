@@ -3,7 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classifyFile } from "../src/lib/filetypes.ts";
-import { coverageGroup, filterCounts, filtersActive, hiddenBy, isListed, matchesQuery, NO_FILTERS, parseQuery, toggled, without, type FilterRow, type Filters } from "../src/lib/filefilter.ts";
+import { coverageGroup, filterCounts, filtersActive, hiddenBy, isListed, matchesQuery, NO_FILTERS, parseQuery, tally, toggled, without, type FilterRow, type Filters } from "../src/lib/filefilter.ts";
+import { fileTree, treeFolderId, type TreeNode } from "../src/lib/filetree.ts";
+import { navigationReady } from "../src/lib/reveal.ts";
 import { formattingOnly } from "../src/lib/sidecars.ts";
 import { diffText } from "../src/lib/textdiff.ts";
 
@@ -121,4 +123,39 @@ test("R63-1: a diff of line endings or a byte order mark alone names what change
   // A real text change keeps its line totals.
   const text = diffText(bytes("a\nb\n"), bytes("a\nc\n"));
   assert.equal(text.kind === "diff" && formattingOnly(text), null);
+});
+
+test("F1: a navigation waits for the list to show the filters and the destination, then runs once", () => {
+  const target = { id: "change-200", n: 3 };
+  // Asked for while the deferred list still shows the old filters, or before the box is on the page.
+  assert.equal(navigationReady(target, 2, false, false), false);
+  assert.equal(navigationReady(target, 2, false, true), false);
+  assert.equal(navigationReady(target, 2, true, false), false);
+  // The first commit with both.
+  assert.equal(navigationReady(target, 2, true, true), true);
+  // Never again for the same request; a new request (the same file clicked again) goes again.
+  assert.equal(navigationReady(target, 3, true, true), false);
+  assert.equal(navigationReady({ id: "change-200", n: 4 }, 3, true, true), true);
+  assert.equal(navigationReady(null, 0, true, true), false);
+});
+
+test("F2: the generated group counts only the generated files the filters list", () => {
+  const rows = [
+    row(".godot/a.ctex", { coverage: "failed" }), row(".godot/b.ctex", { coverage: "not_compared" }),
+    row(".godot/c.cfg", { changes: 4 }), row("Saved/x.ini", { changes: 2, coverage: "incomplete" }),
+  ];
+  assert.deepEqual(tally(rows), { changes: 6, gaps: 3 });
+  const listed = filterCounts(rows, f({ query: ".ctex" })).listed;
+  assert.deepEqual(tally(rows.filter((_, i) => listed[i])), { changes: 0, gaps: 2 });
+  assert.deepEqual(tally([]), { changes: 0, gaps: 0 });
+});
+
+test("F3: a folder in both the source and the generated tree has two ids", () => {
+  const folders = (nodes: TreeNode<string>[], scope: "source" | "generated"): string[] =>
+    nodes.flatMap(n => (n.kind === "folder" ? [treeFolderId(scope, n.path), ...folders(n.children, scope)] : []));
+  const source = folders(fileTree(["Game/main.gd", "Game/ui/hud.gd"], p => p), "source");
+  const generated = folders(fileTree(["Game/Saved/Logs/a.log", "Game/ui/cache.bin"], p => p), "generated");
+  const all = [...source, ...generated];
+  assert.equal(new Set(all).size, all.length);
+  assert.ok(source.includes("tree-source-d:Game") && generated.includes("tree-generated-d:Game"));
 });

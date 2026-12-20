@@ -26,13 +26,13 @@ import { isRevisionHash } from "../lib/api.ts";
 import { shortHash } from "../lib/format.ts";
 import { isEngineHandler } from "../lib/changeview.ts";
 import { AUTO_TEXT_DIFFS, mayBeText, sidecarOwners } from "../lib/sidecars.ts";
-import { fileTree, type TreeNode } from "../lib/filetree.ts";
+import { fileTree, treeFolderId, type TreeNode } from "../lib/filetree.ts";
 import { classifyPaths, GENERATED_WORD, type Generated } from "../lib/generated.ts";
 import { classifyFile, type FileType } from "../lib/filetypes.ts";
 import { semanticHeadline } from "../lib/headline.ts";
 import { gapOf, summarize, type RevisionSummary } from "../lib/summary.ts";
-import { revealPlan } from "../lib/reveal.ts";
-import { coverageGroup, filterCounts, filtersActive, hiddenBy, NO_FILTERS, without, type CoverageGroup, type FilterCounts, type FilterRow, type Filters } from "../lib/filefilter.ts";
+import { navigationReady, revealPlan, type PendingTarget } from "../lib/reveal.ts";
+import { coverageGroup, filterCounts, filtersActive, hiddenBy, NO_FILTERS, tally, without, type CoverageGroup, type FilterCounts, type FilterRow, type Filters } from "../lib/filefilter.ts";
 import { FileFilters, type FilterNotice } from "../components/FileFilters.tsx";
 import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteReasons, incompleteText, outcome, plural, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
@@ -169,14 +169,18 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
   // Generated and local files start collapsed, in a group that starts closed.
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set(rows.filter(inGenerated).map(r => r.key)));
   const [generatedOpen, setGeneratedOpen] = useState(false);
-  const [target, setTarget] = useState<{ id: string; n: number } | null>(null);
-  useEffect(() => {
-    if (!target) return;
-    const el = document.getElementById(target.id);
-    if (!el) return;
-    el.scrollIntoView({ block: "start" });
-    el.focus({ preventScroll: true });
-  }, [target]);
+  // A navigation from the summary or the tree (lib/reveal.ts navigationReady): checked after every
+  // commit, carried out on the first one where the list shows the current filters and the
+  // destination is on the page and visible, then never again (PR #64 review, F1).
+  const [target, setTarget] = useState<PendingTarget | null>(null);
+  const navigated = useRef(0);
+  useLayoutEffect(() => {
+    const el = target && document.getElementById(target.id);
+    if (!navigationReady(target, navigated.current, shownFilters === filters, el !== null && el.offsetParent !== null)) return;
+    navigated.current = target!.n;
+    el!.scrollIntoView({ block: "start" });
+    el!.focus({ preventScroll: true });
+  });
 
   const toggle = (key: string) => setClosed(c => { const n = new Set(c); if (!n.delete(key)) n.add(key); return n; });
   /** Switches filters off to show something, keeping what they were so the reviewer can restore them. */
@@ -346,7 +350,8 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
                 <>
                   {sourceShown.length > 0 && <ul>{sourceShown.map(box)}</ul>}
                   {generatedShown.length > 0 && (
-                    <GeneratedGroup open={generatedOpen} onToggle={() => setGeneratedOpen(!generatedOpen)} files={generatedShown.length} generated={generated} filtered={active}>
+                    <GeneratedGroup open={generatedOpen} onToggle={() => setGeneratedOpen(!generatedOpen)} files={generatedShown.length}
+                      counts={tally(rows.flatMap((r, i) => (listing.listed[i] && inGenerated(r) ? [{ coverage: r.coverage, changes: events(r) }] : [])))}>
                       {generatedShown.map(box)}
                     </GeneratedGroup>
                   )}
@@ -420,13 +425,13 @@ function ChangedTree({ listed, inGenerated, generatedOpen, setGeneratedOpen, cur
         ? <p className="px-3 py-2 text-sm text-muted">No file matches.</p>
         : (
           <TreeView aria-label="Changed files" truncate>
-            <FileTreeNodes nodes={tree} current={current} onOpen={onOpen} />
+            <FileTreeNodes nodes={tree} scope="source" current={current} onOpen={onOpen} />
             {generated.length > 0 && (
               <TreeView.Item id="tree-generated" expanded={generatedOpen} onExpandedChange={setGeneratedOpen}>
                 <TreeView.LeadingVisual><TreeView.DirectoryIcon /></TreeView.LeadingVisual>
                 <span className="italic">Generated or local files</span>
                 <TreeView.TrailingVisual label={plural(generated.length, "file")}><CounterLabel aria-hidden="true">{generated.length}</CounterLabel></TreeView.TrailingVisual>
-                <TreeView.SubTree><FileTreeNodes nodes={generatedTree} current={current} onOpen={onOpen} /></TreeView.SubTree>
+                <TreeView.SubTree><FileTreeNodes nodes={generatedTree} scope="generated" current={current} onOpen={onOpen} /></TreeView.SubTree>
               </TreeView.Item>
             )}
           </TreeView>
@@ -440,8 +445,9 @@ function ChangedTree({ listed, inGenerated, generatedOpen, setGeneratedOpen, cur
  * whose header keeps the counts and any incomplete comparison visible while it is closed. Opening
  * it shows each file's box, collapsed, as any other.
  */
-function GeneratedGroup({ open, onToggle, files, generated, filtered, children }: {
-  open: boolean; onToggle: () => void; files: number; generated: RevisionSummary["generated"]; filtered: boolean; children: ReactNode;
+function GeneratedGroup({ open, onToggle, files, counts, children }: {
+  /** `counts`: changes and files not fully compared among the generated files listed (lib/filefilter.ts tally). */
+  open: boolean; onToggle: () => void; files: number; counts: { changes: number; gaps: number }; children: ReactNode;
 }) {
   return (
     <section id="generated-files" tabIndex={-1} aria-labelledby="generated-files-title" className="mb-4 scroll-mt-2 rounded-md border border-dashed border-line focus-visible:outline-2 focus-visible:outline-offset-2">
@@ -451,8 +457,8 @@ function GeneratedGroup({ open, onToggle, files, generated, filtered, children }
           <ChevronIcon open={open} className="text-muted" />
           <span className="font-semibold">Generated or local files</span>
           <CounterLabel>{files}</CounterLabel>
-          {!filtered && generated.changes > 0 && <span className="text-muted">{plural(generated.changes, "change")}</span>}
-          {generated.gaps > 0 && <Label variant="attention">{plural(generated.gaps, "file")} not fully compared</Label>}
+          {counts.changes > 0 && <span className="text-muted">{plural(counts.changes, "change")}</span>}
+          {counts.gaps > 0 && <Label variant="attention">{plural(counts.gaps, "file")} not fully compared</Label>}
           <span className="basis-full pl-6 text-xs font-normal text-muted">
             Editor caches and per-machine files, recognised by their folder (such as Unity Library, Unreal Saved, Godot .godot). Each is still listed and can be opened.
           </span>
@@ -465,12 +471,12 @@ function GeneratedGroup({ open, onToggle, files, generated, filtered, children }
   );
 }
 
-function FileTreeNodes({ nodes, current, onOpen }: { nodes: TreeNode<Row>[]; current: string | null; onOpen: (r: Row) => void }): ReactNode {
+function FileTreeNodes({ nodes, scope, current, onOpen }: { nodes: TreeNode<Row>[]; scope: "source" | "generated"; current: string | null; onOpen: (r: Row) => void }): ReactNode {
   return nodes.map(n => n.kind === "folder" ? (
-    <TreeView.Item key={`d:${n.path}`} id={`tree-d:${n.path}`} defaultExpanded>
+    <TreeView.Item key={`d:${n.path}`} id={treeFolderId(scope, n.path)} defaultExpanded>
       <TreeView.LeadingVisual><TreeView.DirectoryIcon /></TreeView.LeadingVisual>
       {visibleName(n.name)}
-      <TreeView.SubTree><FileTreeNodes nodes={n.children} current={current} onOpen={onOpen} /></TreeView.SubTree>
+      <TreeView.SubTree><FileTreeNodes nodes={n.children} scope={scope} current={current} onOpen={onOpen} /></TreeView.SubTree>
     </TreeView.Item>
   ) : (
     <FileTreeItem key={`f:${n.item.key}`} row={n.item} name={n.name} current={n.item.id === current} onOpen={onOpen} />
