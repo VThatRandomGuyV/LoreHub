@@ -4,7 +4,17 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 19, 2026 · [main at 994fb46](https://github.com/VThatRandomGuyV/LoreHub/commit/994fb4638104e279ad33297025269d277a395c79) · processor 10 · [#60](https://github.com/VThatRandomGuyV/LoreHub/pull/60) merged. No open PRs at last check. The [walkthrough](roadmap.md#review-sequence) is next.
+December 19, 2026 · [main at 994fb46](https://github.com/VThatRandomGuyV/LoreHub/commit/994fb4638104e279ad33297025269d277a395c79) · processor 10 · [#60](https://github.com/VThatRandomGuyV/LoreHub/pull/60) merged. [PR #61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) remains open.
+
+### PR 61 — Revision summary and generated files
+
+**Request changes** at [1cc10b6](https://github.com/VThatRandomGuyV/LoreHub/commit/1cc10b65e638ae268342a260bac5453f78233397). The baseline walkthrough found that path ordering buried gameplay changes on noisy revisions. The author reports improved visibility on the repeat walkthrough, with Godot connection churn still difficult. Reading times are estimates. Owner testing remains pending.
+
+1. A move from `Assets/Main.unity` to `Library/Main.unity` alone reports zero source files and no moves. Preserve source visibility when a move takes a file out of source. Distinguish copies.
+2. With `project.godot` and `Config/DefaultControls.ini`, a changed `Saved/Player.gd` is treated as Unreal local data. Avoid inferring a conflicting engine from weak evidence.
+3. With the semantic filter active, a zero-event sidecar linked from coverage stays hidden if its owner has events. Use the target row's actual filter eligibility before scrolling and focusing.
+
+Independent Linux Node 24 run passed all 11 summary tests and reproduced the first two cases with the PR functions. The third follows from the render predicates. The author reports 148 passing web Node tests, typecheck, web build and browser checks. No independent browser run or private replay.
 
 ### PR 60 — Unity animation clips and controllers
 
