@@ -320,6 +320,25 @@ export function commitSignals(r: Extract<Reconciled, { state: "available" }>, ch
 /** Whether anything compared or meant to be compared is missing: the commit then reads "Incomplete". */
 export const commitIncomplete = (s: CommitSignals): boolean => s.incomplete + s.failed + s.notCompared + s.unsupported > 0;
 
+/**
+ * Why a revision's semantic account is incomplete, one phrase each, or [] when nothing is known to
+ * be missing. Typed evidence only: per-file signals, the details' own completeness, a report that
+ * doesn't match the details, and a response the API had to shorten.
+ */
+export function incompleteReasons(r: Extract<Reconciled, { state: "available" }>, detail: RevisionDetail): string[] {
+  const signals = commitSignals(r, detail.changes);
+  const mismatched = r.unmatched.length + r.disagreeing.length + r.absent.length > 0;
+  return [
+    signals.incomplete > 0 ? `${plural(signals.incomplete, "file was", "files were")} compared incompletely` : null,
+    signals.failed > 0 ? `${plural(signals.failed, "file")} could not be read` : null,
+    signals.unsupported > 0 ? `${plural(signals.unsupported, "file has", "files have")} an asset type the reader does not support` : null,
+    signals.notCompared > 0 ? `${plural(signals.notCompared, "file was", "files were")} not compared (limits or unreadable content)` : null,
+    detail.incomplete ? "some changed entries could not be classified" : null,
+    mismatched ? "the report and this revision's details don't fully match" : null,
+    r.report.limited ? "the report was too long to send whole, so some details are left out or shortened" : null,
+  ].filter((x): x is string => x !== null);
+}
+
 /** Some changed file was not, or not completely, compared: a short list of changes proves nothing. */
 export const coverageIncomplete = (r: RevisionReport): boolean =>
   r.status === "partial" || r.coverage.partial + r.coverage.unsupported + r.coverage.error + r.coverage.limited > 0;

@@ -6,10 +6,17 @@
  *   node --experimental-strip-types --no-warnings scripts/g15/change-view-serve.ts [--port 4318]
  *
  * Runs the real LoreHub API (buildServer, development access, loopback only) serving the built web
- * app under its real Content-Security-Policy, over a temporary report store holding one processor
- * version 10 report built by the real handlers and the report generator's own steps
+ * app under its real Content-Security-Policy, over a temporary report store holding processor
+ * version 10 reports built by the real handlers and the report generator's own steps
  * (storedCommitReport, attachRecords). Its inputs are only committed test fixtures and synthetic
- * edits of them, plus a synthetic Unreal level package (as in packages/uasset-diff/test/generic.test.ts):
+ * edits of them, plus a synthetic Unreal level package (as in packages/uasset-diff/test/generic.test.ts).
+ *
+ * Revisions 2 to 4 (UI improvement 1: the revision summary and generated files) are a noisy Unreal
+ * revision (Saved/, Intermediate/, DerivedDataCache/ beside a level, a config edit, code and an added
+ * and a removed asset), an incomplete Unity revision (a duplicate identity, a file that fails to
+ * parse, one over the size limit; Library/ and UserSettings/ beside ProjectSettings/ and Packages/)
+ * and a Godot revision whose scene sorts last (behind .godot/, scripts and the game's own Library/
+ * and Saved/ folders, which stay source). Revision 1, the mixed one, holds:
  * - Unity: a scene with property changes and the same scale change on several GameObjects (a fold),
  *   a Material colour, a prefab override removal (original text), a changed .meta sidecar, and one
  *   file whose records are left out (flat, with its reason);
@@ -23,8 +30,8 @@
  *   one no longer set, one set, an array element added);
  * - Unreal: a level with actors and components, compared generically (unverified classes);
  * - a small C# text file (opened by default) and a larger one (closed).
- * Lore is faked: repository "smoke" on server "local", one revision with recorded names and Git times.
- * Prints the revision page's URL, then serves until killed.
+ * Lore is faked: repository "smoke" on server "local", four revisions with recorded names and Git times.
+ * Prints each revision page's URL, then serves until killed.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -120,19 +127,43 @@ function uassetOutput(): HandlerOutput {
 // ── files ──────────────────────────────────────────────────────────────────
 
 const blobs = new Map<string, Buffer>();
-const files: FileReport[] = [];
-async function add(path: string, handler: "unity-diff" | "godot-diff" | "uasset-diff" | "unreal-config-diff" | null, before: Uint8Array, after: Uint8Array, output?: HandlerOutput) {
-  blobs.set(`${BASE}:${path}`, Buffer.from(before));
-  blobs.set(`${REV}:${path}`, Buffer.from(after));
+interface Scenario { rev: string; base: string; number: number; message: string; files: FileReport[] }
+const scenarios: Scenario[] = [];
+let files: FileReport[] = [];
+let REV_NOW = REV, BASE_NOW = BASE;
+type Handler = "unity-diff" | "godot-diff" | "uasset-diff" | "unreal-config-diff" | null;
+async function add(path: string, handler: Handler, before: Uint8Array, after: Uint8Array, output?: HandlerOutput) {
+  blobs.set(`${BASE_NOW}:${path}`, Buffer.from(before));
+  blobs.set(`${REV_NOW}:${path}`, Buffer.from(after));
   const sides = { before: { path, contentId: `b-${files.length}` }, after: { path, contentId: `a-${files.length}` } };
   if (handler === null) { files.push({ path, kind: "modified", contentChanged: true, ...sides, processing: { status: "unsupported", code: "no_handler" } } as FileReport); return; }
   const out = output
     ?? (handler === "unity-diff" ? await unityHandler.diff(before, after, path)
       : handler === "unreal-config-diff" ? await configHandler.diff(before, after, path)
       : await godotHandler.diff(before, after, path)) as HandlerOutput;
-  files.push({ path, kind: "modified", contentChanged: true, ...sides, processing: { status: "diffed", handler, output: out } } as FileReport);
+  // As core's processChange: a handler's error or unsupported result is not a comparison.
+  const processing = out.status === "error" ? { status: "error", code: "handler_error", handler, reason: out.summary[0] ?? "handler reported error", output: out }
+    : out.status === "unsupported" ? { status: "unsupported", code: "handler_unsupported", handler, reason: out.summary[0] ?? "handler reported unsupported", output: out }
+    : { status: "diffed", handler, output: out };
+  files.push({ path, kind: "modified", contentChanged: true, ...sides, processing } as FileReport);
 }
+/** An added or removed file: nothing to compare. */
+function addSide(path: string, kind: "added" | "removed", bytes: Uint8Array) {
+  blobs.set(`${kind === "added" ? REV_NOW : BASE_NOW}:${path}`, Buffer.from(bytes));
+  const side = { path, contentId: `${kind}-${files.length}` };
+  files.push({ path, kind, contentChanged: true, ...(kind === "added" ? { after: side } : { before: side }), processing: { status: "skipped", code: kind } } as FileReport);
+}
+/** A modified file the report did not compare, with the given code. */
+function addCoded(path: string, status: "error" | "unsupported", code: "size_limit" | "no_handler", before: Uint8Array, after: Uint8Array) {
+  blobs.set(`${BASE_NOW}:${path}`, Buffer.from(before));
+  blobs.set(`${REV_NOW}:${path}`, Buffer.from(after));
+  files.push({ path, kind: "modified", contentChanged: true, before: { path }, after: { path }, processing: { status, code, ...(code !== "no_handler" && { handler: "unity-diff" }) } } as FileReport);
+}
+function begin(rev: string, base: string, number: number, message: string) { REV_NOW = rev; BASE_NOW = base; files = []; scenarios.push({ rev, base, number, message, files }); }
+function finish() { files.sort((x, y) => (x.path < y.path ? -1 : 1)); scenarios[scenarios.length - 1]!.files = files; }
 
+// ── scenario 1: the mixed revision (unchanged since G1.5 PR 4c) ──
+begin(REV, BASE, 7, "Synthetic change view revision");
 const SCALE = /m_LocalScale: \{x: 1, y: 1, z: 1\}/g;
 await add("Assets/Scenes/Main.unity", "unity-diff", unity("03-reparent", "Main.unity"), edit(unity("04-props", "Main.unity"), SCALE, "m_LocalScale: {x: 2, y: 2, z: 2}"));
 const meta = unity("04-props", "Main.unity.meta");
@@ -175,46 +206,102 @@ await add("Content/Maps/Demo_Map.umap", "uasset-diff", Buffer.from(level(false).
 const cs = (n: number, changed: boolean) => Array.from({ length: n }, (_, i) => `    // line ${i + 1}${changed && i % 3 === 0 ? " (edited)" : ""}`).join("\n");
 await add("Assets/Scripts/Player.cs", null, text(`class Player {\n${cs(6, false)}\n    float speed = 4f;\n}\n`), text(`class Player {\n${cs(6, false)}\n    float speed = 6f;\n    float jump = 2f;\n}\n`));
 await add("Assets/Scripts/Spawner.cs", null, text(`class Spawner {\n${cs(80, false)}\n}\n`), text(`class Spawner {\n${cs(80, true)}\n}\n`));
-files.sort((x, y) => (x.path < y.path ? -1 : 1));
+finish();
 // One file whose records are left out: the change view keeps the original rows and says why.
 const withoutRecords = files.find(f => f.path === "Assets/Scenes/Level2.unity")!;
 delete (withoutRecords.processing as { output?: HandlerOutput }).output!.records;
 
-const worker: CommitReport = {
-  schema: "lorehub.commit-report/v1",
-  source: { system: "lore", client: "smoke", access: "bare clone", server: SERVERS[0]!.url },
-  repository: { id: ID, name: "smoke", defaultBranch: "main", url: `${SERVERS[0]!.url}/smoke` },
-  revision: { id: REV, number: 7, parents: [BASE], base: BASE },
-  status: files.some(f => f.processing.status === "diffed" && f.processing.output?.status !== "ok") ? "partial" : "ok",
-  files, warnings: [],
-} as CommitReport;
-const key = { server: serverKey(SERVERS[0]!.url), repositoryId: ID, revision: REV, processorVersion: PROCESSOR_VERSION };
-const e1: StoredReport = {
-  schema: STORED_REPORT_SCHEMA, key, generation: GENERATION,
-  processor: { version: PROCESSOR_VERSION, handlers: ["unity-diff", "godot-diff", "uasset-diff", "unreal-config-diff"], client: "smoke" },
-  limits: { maxHandledFiles: 500, maxFileBytes: 67108864, timeoutMs: 600000, heapMiB: 1024 },
-  generatedAt: Date.now(), durationMs: 0,
-  report: storedCommitReport(worker),
-} as StoredReport;
-const outcome = attachRecords(e1, worker, 16 * 1024 * 1024, []);
-if (outcome.kind !== "records") throw new Error(`no records stored: ${outcome.reason}`);
+// ── scenario 2: a noisy Unreal revision (UI improvement 1) ──
+// Unreal's per-machine Saved/ and cache folders change beside one level edit, a project config
+// edit (source), code, and an added and a removed asset.
+begin("e".repeat(64), "1".repeat(64), 8, "Synthetic noisy Unreal revision");
+await add("Content/Maps/Demo_Map.umap", "uasset-diff", Buffer.from(level(false).bytes), Buffer.from(level(true).bytes), uassetOutput());
+await add("Config/DefaultEngine.ini", "unreal-config-diff", engineIni("Menu", true, false, 1, " "), engineIni("Arena", true, false, 1, " "));
+addSide("Content/Blueprints/BP_Enemy.uasset", "added", text("synthetic package bytes"));
+addSide("Content/Legacy/OldCrate.uasset", "removed", text("synthetic package bytes"));
+const perUser = (v: boolean) => text(["[/Script/UnrealEd.EditorPerProjectUserSettings]", ...Array.from({ length: 1200 }, (_, i) => `bSetting${i}=${v ? "True" : "False"}`), ""].join("\r\n"));
+await add("Saved/Config/WindowsEditor/EditorPerProjectUserSettings.ini", "unreal-config-diff", perUser(false), perUser(true));
+await add("Saved/Logs/Demo.log", null, text("LogInit: started\n"), text("LogInit: started\nLogInit: synthetic line\n"));
+await add("Intermediate/CachedAssetRegistry.bin", null, text("\u0000cache 1"), text("\u0000cache 2"));
+await add("DerivedDataCache/Synthetic.udd", null, text("\u0000ddc 1"), text("\u0000ddc 2"));
+await add("Source/Demo/DemoGameMode.cpp", null, text("int Lives = 3;\n"), text("int Lives = 5;\n"));
+finish();
+
+// ── scenario 3: an incomplete Unity revision with project settings (UI improvement 1) ──
+// A scene whose new version repeats one document (a bad merge: duplicate identity), a prefab that
+// no longer parses, a scene over the size limit; Unity's Library and UserSettings change beside
+// ProjectSettings and Packages, which are source.
+begin("b".repeat(64), "2".repeat(64), 9, "Synthetic incomplete Unity revision");
+const mainAfter = Buffer.from(unity("04-props", "Main.unity")).toString("utf8");
+const dupDoc = mainAfter.slice(mainAfter.indexOf("--- !u!65 &240908507"), mainAfter.indexOf("--- !u!4 &240908508"));
+await add("Assets/Scenes/Main.unity", "unity-diff", unity("03-reparent", "Main.unity"), text(mainAfter + dupDoc));
+await add("Assets/Prefabs/Crate.prefab", "unity-diff", unity("04-props", "Crate.prefab"), text("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &1\nGameObject:\n  m_Name: [\n"));
+addCoded("Assets/Scenes/Huge.unity", "error", "size_limit", text("synthetic"), text("synthetic, larger"));
+await add("Assets/Materials/Red.mat", "unity-diff", unity("03-reparent", "Red.mat"), unity("04-props", "Red.mat"));
+await add("ProjectSettings/ProjectVersion.txt", null, text("m_EditorVersion: 6000.3.18f1\n"), text("m_EditorVersion: 6000.3.19f1\n"));
+await add("Packages/manifest.json", null, text('{ "dependencies": { "com.unity.inputsystem": "1.11.0" } }\n'), text('{ "dependencies": { "com.unity.inputsystem": "1.12.0" } }\n'));
+await add("Library/ArtifactDB", null, text("\u0000artifacts 1"), text("\u0000artifacts 2"));
+await add("UserSettings/EditorUserSettings.asset", null, text("RecentlyUsedSceneGuid-0: a\n"), text("RecentlyUsedSceneGuid-0: b\n"));
+finish();
+
+// ── scenario 4: a Godot revision whose gameplay scene sorts last (UI improvement 1) ──
+// The editor cache (.godot/), scripts, project settings, an export preset and an icon with its
+// .import sidecar change first in path order. Library/ and Saved/ here are the game's own folders
+// (no Unity or Unreal project in sight), so they stay source.
+begin("a".repeat(64), "3".repeat(64), 10, "Synthetic Godot revision with the scene last");
+await add(".godot/uid_cache.bin", null, text("\u0000uids 1"), text("\u0000uids 2"));
+await add(".godot/editor/filesystem_cache10", null, text("res://a 1\n"), text("res://a 2\n"));
+await add(".godot/imported/icon.svg-1234.ctex", null, text("\u0000tex 1"), text("\u0000tex 2"));
+await add("Library/inventory.gd", null, text("var slots = 8\n"), text("var slots = 10\n"));
+const slot = (n: number) => text(`[gd_resource type="Resource" format=3]\n\n[resource]\nscore = ${n}\n`);
+await add("Saved/default_slot.tres", "godot-diff", slot(1), slot(2));
+await add("export_presets.cfg", null, text('[preset.0]\nname="Linux"\n'), text('[preset.0]\nname="Linux/X11"\n'));
+await add("icon.svg", null, text("<svg/>\n"), text("<svg></svg>\n"));
+await add("icon.svg.import", null, text("[remap]\nimporter=\"texture\"\n"), text("[remap]\nimporter=\"texture\"\n[params]\ncompress/mode=0\n"));
+await add("project.godot", "godot-diff", project("46-autoload"), edit(project("46-autoload"), 'config/description="Fixture project"', 'config/description="Synthetic arena build"'));
+for (const name of ["camera", "enemy", "hud", "menu", "music", "pickup", "player", "save"]) await add(`scripts/${name}.gd`, null, text(`# ${name}\nvar v = 1\n`), text(`# ${name}\nvar v = 2\n`));
+await add("zone/zz_arena.tscn", "godot-diff", godot("main-04-reorder.tscn"), godot("main-05-props-signal.tscn"));
+finish();
+
+const reportFor = (sc: Scenario) => {
+  const worker: CommitReport = {
+    schema: "lorehub.commit-report/v1",
+    source: { system: "lore", client: "smoke", access: "bare clone", server: SERVERS[0]!.url },
+    repository: { id: ID, name: "smoke", defaultBranch: "main", url: `${SERVERS[0]!.url}/smoke` },
+    revision: { id: sc.rev, number: sc.number, parents: [sc.base], base: sc.base },
+    status: sc.files.some(f => f.processing.status !== "skipped" && !(f.processing.status === "diffed" && f.processing.output?.status === "ok") && f.processing.code !== "no_handler") ? "partial" : "ok",
+    files: sc.files, warnings: [],
+  } as CommitReport;
+  const key = { server: serverKey(SERVERS[0]!.url), repositoryId: ID, revision: sc.rev, processorVersion: PROCESSOR_VERSION };
+  const e1: StoredReport = {
+    schema: STORED_REPORT_SCHEMA, key, generation: GENERATION,
+    processor: { version: PROCESSOR_VERSION, handlers: ["unity-diff", "godot-diff", "uasset-diff", "unreal-config-diff"], client: "smoke" },
+    limits: { maxHandledFiles: 500, maxFileBytes: 67108864, timeoutMs: 600000, heapMiB: 1024 },
+    generatedAt: Date.now(), durationMs: 0,
+    report: storedCommitReport(worker),
+  } as StoredReport;
+  const outcome = attachRecords(e1, worker, 16 * 1024 * 1024, []);
+  if (outcome.kind !== "records") throw new Error(`no records stored: ${outcome.reason}`);
+  return { key, outcome };
+};
+const built = scenarios.map(sc => ({ sc, ...reportFor(sc) }));
 
 const dir = mkdtempSync(join(tmpdir(), "lorehub-change-view-"));
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
 const reportsDir = join(dir, "store");
 const store = ReportStore.open(reportsDir, { create: true });
-publishReport(store, key, GENERATION, outcome.bytes, { replace: true });
+for (const b of built) publishReport(store, b.key, GENERATION, b.outcome.bytes, { replace: true });
 
 // ── fake Lore browser ──────────────────────────────────────────────────────
 
 const authored = Math.floor(Date.UTC(2026, 10, 3, 13, 5) / 1000);
-const detail = {
-  revision: REV, number: 7, parents: [BASE], message: "Synthetic change view revision", timestamp: Date.now(),
+const details = new Map(scenarios.map((sc, i) => [sc.rev, {
+  revision: sc.rev, number: sc.number, parents: [sc.base], message: sc.message, timestamp: Date.now() - i * 60_000,
   author: "Sam Example", committer: "Release Bot",
   gitDates: { authored: { seconds: authored, offset: "+0100" }, committed: { seconds: authored + 3600, offset: "+0000" } },
-  repositoryId: ID, base: BASE, changes: files.map(f => ({ path: f.path, kind: "modified" as const, contentChanged: true })), warnings: [], incomplete: false,
-};
+  repositoryId: ID, base: sc.base, changes: sc.files.map(f => ({ path: f.path, kind: f.kind, contentChanged: true })), warnings: [], incomplete: false,
+}]));
 const notFound = () => Object.assign(new Error("not in the smoke repository"), { code: "path_not_found" });
 const browser = {
   stats: () => ({ running: 0, queued: 0, timedOutStillRunning: 0 }),
@@ -222,8 +309,8 @@ const browser = {
   repository: async (server: string) => ({ server, name: "smoke", id: ID, description: "", defaultBranch: "main", createdAt: null }),
   branches: async () => ({ repositoryId: ID, branches: [{ name: "main", id: "1", latestRevision: REV, createdAt: null, isDefault: true }] }),
   resolveBranch: async () => ({ repositoryId: ID, branch: "main", revision: REV }),
-  history: async () => ({ repositoryId: ID, anchor: REV, revisions: [detail], nextCursor: null }),
-  revision: async (_s: string, _n: string, rev: string) => { if (rev !== REV) throw notFound(); return detail; },
+  history: async () => ({ repositoryId: ID, anchor: REV, revisions: [...details.values()], nextCursor: null }),
+  revision: async (_s: string, _n: string, rev: string) => { const d = details.get(rev); if (!d) throw notFound(); return d; },
   tree: async () => { throw notFound(); },
   blob: async (_s: string, _n: string, rev: string, path: string) => {
     const bytes = blobs.get(`${rev}:${path}`);
@@ -238,4 +325,4 @@ const web = loadWebApp(resolve("apps/web/dist"));
 const app = buildServer({ access, browser, servers: SERVERS, port: PORT, reports, web });
 await app.listen({ host: "127.0.0.1", port: PORT });
 const origin = `http://127.0.0.1:${PORT}`;
-console.log(JSON.stringify({ origin, revision: `${origin}/local/smoke/revision/${REV}`, history: `${origin}/local/smoke/history/main`, files: outcome.files }));
+console.log(JSON.stringify({ origin, history: `${origin}/local/smoke/history/main`, revisions: built.map(b => ({ message: b.sc.message, url: `${origin}/local/smoke/revision/${b.sc.rev}`, files: b.outcome.files })) }));
