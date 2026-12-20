@@ -56,6 +56,14 @@ When recommending a merge, include a compact copy-ready prompt for a fresh Claud
 
 D018 and D021 retain Vitest, React Testing Library, jsdom and reproducible browser checks. `npm test` currently runs Node suites including pure web tests. Report component-suite results separately if `npm run test:web` is used. Use a short manual check of affected behavior before v1. Keep the [component repair list](technical-debt.md#review-confidence) for after release. Preserve identity, reconciliation and coverage guarantees.
 
+## D032 — Terminology for readable diffs
+
+The owner delegates terminology research and final label selection to the independent reviewer. No owner glossary review or individual term approval is needed. The owner still evaluates readability and controls scope and merges.
+
+- Prefer the label artists and developers see in the relevant engine editor. Verify it against versioned manuals, editor sources or fixtures. Use established animation, art and game development terms when the editor has no direct label. Preserve meaningful differences between engines.
+- Keep a short source reference with each related set of mappings. Check engine, component, record kind and field context before applying a label. Test ambiguous cases, including custom script fields with similar names.
+- Generate labels deterministically from typed evidence. Keep uncertain names as supplied and retain exact identifiers and values in Raw. No inferred meanings, AI-generated runtime summaries or changes to coverage. Visibility decisions such as hiding editor curves remain separate.
+
 ## Core game CI/CD scope
 
 On December 19 the owner made self-hosted game CI/CD the final v1 feature after a readable differ. This supersedes the earlier optional B0-only plan. Lore community interest is owner-reported. Success means an operator can build a pinned game revision, see the outcome beside the change and deliver a private playtest package using their own resources.

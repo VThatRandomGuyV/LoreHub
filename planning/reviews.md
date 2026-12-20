@@ -4,7 +4,7 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 19, 2026 · [main at 994fb46](https://github.com/VThatRandomGuyV/LoreHub/commit/994fb4638104e279ad33297025269d277a395c79) · processor 10 · [#60](https://github.com/VThatRandomGuyV/LoreHub/pull/60) merged. [PR #61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) remains open.
+December 19, 2026 · [main at 118deda](https://github.com/VThatRandomGuyV/LoreHub/commit/118deda440cb8fa4bd01e0e9ab5ff53dfc4ada03) · processor 10 · [#61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) merged.
 
 ### PR 61 — Revision summary and generated files
 
@@ -12,7 +12,7 @@ December 19, 2026 · [main at 994fb46](https://github.com/VThatRandomGuyV/LoreHu
 
 - Moves from source into generated folders remain visible as source changes. Copies follow their destination. Conflicting weak engine hints no longer override the Godot project in the reproduction. Filtered sidecar navigation now uses the same visibility rule as the file list.
 - Independent verification on Linux with Node 24 passed all 16 summary tests, including five new regressions. Reviewed the correction diff and UI wiring. The author reports 153 web Node tests, typecheck, build, a keyboard check with the fifth demo revision and unchanged aggregate classification counts. Browser and private data checks were not independently repeated.
-- The baseline walkthrough showed path ordering burying gameplay edits. The author reports improved visibility on the repeat walkthrough. Reading times remain estimates. The owner walkthrough is pending. Godot connection churn and narrow table overflow remain known limitations.
+- The baseline walkthrough showed path ordering burying gameplay edits. The author reports improved visibility on the repeat walkthrough. Reading times remain estimates. The owner checked the demo rig and a Unity jam replay. Semantic content was close to the goal. Unlabelled columns, wrapping, raw vocabulary and repetition made the page difficult to read. The demo history URL failed and its Code tab returned a server error. Real browsing worked. Godot connection churn and narrow table overflow remain known limitations.
 
 ### PR 60 — Unity animation clips and controllers
 

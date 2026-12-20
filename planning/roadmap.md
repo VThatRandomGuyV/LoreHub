@@ -6,7 +6,10 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #60](https://github.com/VThatRandomGuyV/LoreHub/pull/60) merged the last G1.5 format slice. The baseline walkthrough is complete. **[PR #61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) is recommended for merge** after [re-review](reviews.md#pr-61--revision-summary-and-generated-files). The owner decides whether to merge and then tests the revised page independently.
+[PR #61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) merged. The [owner walkthrough](reviews.md#pr-61--revision-summary-and-generated-files) identified readability as the main issue.
+
+1. **Next, planned PR #62.** Use full-width unified diffs with explicit before and after lines, Readable and Raw views, and repair both demo navigation defects. Recheck the presentation with the owner.
+2. **Following, planned PR #63.** The independent reviewer will research and select terminology under [D032](decisions.md#d032--terminology-for-readable-diffs). Start from the actual property, animation and art records seen in review. Supply sourced mappings and fallback examples for implementation. No owner terminology sign-off is needed. Keep editor curves visible.
 
 The owner sets assignments and approves merges. One task at a time. Items below describe priorities, with no authority to deploy, regenerate live reports, publish assets or start additional PRs.
 
@@ -66,7 +69,7 @@ Pick the smallest change that addresses an observed review problem. Start with a
 | First | Search filenames and filter incomplete, failed or limited files in the current revision | Reuse existing file signals and the changed-file tree. Show hidden counts, retain warnings and offer a clear reset. |
 | Next | Copy a link to an asset change | Reopen the pinned revision, validate the path, expand and scroll to the correct file. A missing or ambiguous target falls back visibly. Extend to graph or event identities later. |
 | First | Organize Godot removals | Use typed operation and kind for separate connection, node and resource removal groups. Preserve order, individual rows and counts without inventing identities. |
-| Next | Reduce generated-file noise | Label likely generated or local files, such as Unreal `Saved/Config`, Unity `Library/` and Godot `.godot/`. Allow collapsing while keeping files, counts and warnings accessible. Require evidence for editor-only properties. |
+| Shipped in #61 | Reduce generated-file noise | Label likely generated or local files, such as Unreal `Saved/Config`, Unity `Library/` and Godot `.godot/`. Allow collapsing while keeping files, counts and warnings accessible. Require evidence for editor-only properties. |
 | Next | Explain added and removed assets | Start with a bounded, single-side class and name summary for one supported format. Clearly distinguish an inventory from a comparison. Add counts or thumbnails only where reliable. |
 
 ## Track B for game builds and playtesting
