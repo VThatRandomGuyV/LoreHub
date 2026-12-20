@@ -6,6 +6,14 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 December 20, 2026 · main at [c3a2256](https://github.com/VThatRandomGuyV/LoreHub/commit/c3a22561154e7c770e2c75a53e5f7f3a245e9e69) · processor 10 · [#65](https://github.com/VThatRandomGuyV/LoreHub/pull/65) merged.
 
+### PR 66 — Readable change groups
+
+**December 20, 2026 · Request changes** on [#66](https://github.com/VThatRandomGuyV/LoreHub/pull/66) at [e94edaf](https://github.com/VThatRandomGuyV/LoreHub/commit/e94edaf75145ac9c9622fedfb5a24723ba5a6a38) against c3a2256. Open.
+
+- **F1 · Same-named objects lose their IDs.** Two added Unity GameObjects named Box (10 and 20), each with a Transform (11 and 21), produce all four disambiguating contexts in the plain view. Grouping emits two identical parent lines with no contexts. In unified.ts:202 a nest after a category skips context, so ambiguousPaths never sees it. ChangeView.tsx also renders expanded children as text alone. Preserve distinguishing IDs for collisions across the full plan, including previews and expanded members.
+- **F2 · A cut duplicate can make a shared chain appear unique.** In changeview.ts:359 the eligibility filter precedes the uniqueness check. With an addition and a rowCut removal on the same Unity ID plus an added child, the child nests under the addition. Count competing whole-object rows before filtering nesting candidates. Keep ambiguous parents and children separate.
+- **Verification.** Reviewed five files. All 42 changeview and unified tests passed locally with Node 24.24.0. Reproduced both findings with focused inputs. Browser, build and private replay evidence came from the implementer.
+
 ### PR 65 — Revision page cleanup
 
 **December 20, 2026 · Recommend merge** at [8a76811](https://github.com/VThatRandomGuyV/LoreHub/commit/8a768118a86d56a08b1a00fe1ea8f753a236695c) against 1ece9a8. Merged as c3a2256.
