@@ -4,11 +4,11 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 20, 2026 · [main at 7f198df](https://github.com/VThatRandomGuyV/LoreHub/commit/7f198df950172a37baad326f279e842238d168c2) · processor 10 · [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged.
+December 20, 2026 · [main at 557776d](https://github.com/VThatRandomGuyV/LoreHub/commit/557776de752cc9e8c3efb84482c5725487b138a8) · processor 10 · [#63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) merged.
 
 ### PR 63 — File types and compact headers
 
-**December 20, 2026 · Recommend merge** of [#63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) at [798bfea](https://github.com/VThatRandomGuyV/LoreHub/commit/798bfea5bcfa7c31da95f7ff4387c7016d6bcb2e). Open against 7f198df at review. No blocking findings.
+**December 20, 2026 · Recommend merge** of [#63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) at [798bfea](https://github.com/VThatRandomGuyV/LoreHub/commit/798bfea5bcfa7c31da95f7ff4387c7016d6bcb2e). Reviewed against 7f198df. Merged as 557776d. No blocking findings.
 
 - The tree and headers share a classifier, preserve sidecars and distinguish file type from change status. Named counts use typed records with fallback totals. No parser, API or storage change.
 - **R63-1 · Minor.** A line-ending-only or UTF-8 BOM-only edit produces a real diff with zero lines added and removed. The collapsed header shows +0 −0 without saying what changed. Prefer a short line-ending or BOM label using the existing diff fields. The expanded diff retains the evidence.

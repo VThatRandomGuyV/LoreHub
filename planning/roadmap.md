@@ -6,9 +6,9 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged. The [owner walkthrough](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) found the unified view improved but mixed revisions still hard to scan.
+[PR #63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) merged with file types and compact headers. The [owner walkthrough](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) found the unified view improved but mixed revisions still hard to scan.
 
-1. **Review usability.** Start with [file types and compact headers](#file-types-and-compact-headers) in the next web PR (expected #63). Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
+1. **Review usability.** Next, add [search, type filters and synchronized navigation](#finding-files-and-tracking-review) in the next web PR (expected #64). Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
@@ -64,7 +64,7 @@ Preserve the [approved §10 order](https://github.com/VThatRandomGuyV/LoreHub/bl
 
 ### File types and compact headers
 
-**Next assignment · expected PR #63 · web only.** Make a mixed game revision easy to scan before opening a file. Use one shared classifier for the changed-file tree and file headers, including sidecars. Keep the existing folder order, expansion defaults and Readable/Raw views.
+**Merged · PR #63 · web only.** Make a mixed game revision easy to scan before opening a file. Use one shared classifier for the changed-file tree and file headers, including sidecars. Keep the existing folder order, expansion defaults and Readable/Raw views.
 
 - Lead with a type icon using the installed Primer Octicons. Give the type a text equivalent and a visible compact label in the header. Make modification neutral and secondary. Keep addition, removal, move and copy distinguishable, including for keyboard and screen-reader users. Preserve old paths, warnings and coverage independently of colour.
 - Use path, extension, existing handler and reliable structured asset class from a matched report. Work before reports arrive and when missing or incomplete. Never infer gameplay intent from naming prefixes or parse display sentences. Avoid extra requests, blob reads and changes to parsers, processor, API or storage.
@@ -74,7 +74,7 @@ Preserve the [approved §10 order](https://github.com/VThatRandomGuyV/LoreHub/bl
 
 ### Finding files and tracking review
 
-**Next candidate · expected PR #64.** Add filename, path and extension search with type filters and counts in a compact overview. Keep the desktop file tree visible while scrolling. Synchronize tree, list, summary navigation and generated/sidecar visibility. Preserve warnings and hidden counts, show active filters and provide a clear reset. Check the noisy Godot example. Evaluate optional grouping by type alongside the default folder view only after trying icons and filters. Avoid guessing gameplay importance.
+**Next assignment · expected PR #64 · web only.** Add filename, path and extension search with type filters and counts in a compact overview. Keep the desktop file tree visible while scrolling. Synchronize tree, list, summary navigation and generated/sidecar visibility. Preserve warnings and hidden counts, show active filters and provide a clear reset. Check the noisy Godot example. Evaluate optional grouping by type alongside the default folder view only after trying icons and filters. Avoid guessing gameplay importance.
 
 **Conditional follow-up · possible PR #65.** If the walkthrough still shows excessive scrolling or lost progress, consider bounded automatic expansion for small diffs, previews for large changes and visit-scoped Viewed checkboxes with progress and Hide viewed. Preserve explicit expand/collapse controls. Require a separate assignment for each follow-up.
 
