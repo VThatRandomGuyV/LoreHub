@@ -1,15 +1,16 @@
 # LoreHub roadmap
 
-**V1 has two goals.** First, make a game change understandable in a GitHub-style web review without opening the editor or asking an AI to interpret the raw file. Then ship opt-in game CI/CD as the last v1 feature. A developer should be able to push, read the change, see whether the game builds and retrieve the last working playtest package.
+**V1 has two goals.** First, make a game change understandable in a GitHub-style web review without opening the editor or asking an AI to interpret the raw file. Offer the same evidence to user-selected agents through [read-only MCP](#read-only-mcp). Then ship opt-in game CI/CD as the last v1 feature. A developer should be able to push, read the change, see whether the game builds and retrieve the last working playtest package.
 
 LoreHub is an unofficial, open-source, self-hosted project for game developers and small teams. Each installation supplies its own compute, storage and bandwidth. A team can use all review features without enabling builds.
 
 ## Current milestone
 
-[PR #61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) merged. The [owner walkthrough](reviews.md#pr-61--revision-summary-and-generated-files) identified readability as the main issue.
+[PR #62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged. The [owner walkthrough](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) found the unified view improved but mixed revisions still hard to scan.
 
-1. **Next, planned PR #62.** Use full-width unified diffs with explicit before and after lines, Readable and Raw views, and repair both demo navigation defects. Recheck the presentation with the owner.
-2. **Following, planned PR #63.** The independent reviewer will research and select terminology under [D032](decisions.md#d032--terminology-for-readable-diffs). Start from the actual property, animation and art records seen in review. Supply sourced mappings and fallback examples for implementation. No owner terminology sign-off is needed. Keep editor curves visible.
+1. **Review usability.** Make it easy to identify the kinds of files that changed and find the relevant edit. The next exact PR scope is open. [D032](decisions.md#d032--terminology-for-readable-diffs) still governs terminology choices. A dedicated glossary pass is under reconsideration. Keep editor curves visible.
+2. **Read-only MCP.** Let users inspect existing revisions and semantic reports with their own agents.
+3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
 The owner sets assignments and approves merges. One task at a time. Items below describe priorities, with no authority to deploy, regenerate live reports, publish assets or start additional PRs.
 
@@ -34,7 +35,7 @@ For example, when the evidence supports it, lead with **CameraRig → Follow tar
 2. Make it easy to find the file, see the object or graph in context and inspect before and after values. Tackle opaque GUIDs or noisy groups where they actually obscure a change. Use the [review improvements](#review-improvements) as small PRs.
 3. Check whether the reader can explain the change directly from the ready revision page in roughly **30 seconds**, without editor, CLI or AI. Use this as a product target. Record push-to-ready latency separately. Keep original data, unsupported files and missing evidence visible.
 
-Once the owner accepts that flow, switch to [game CI/CD](#track-b-for-game-builds-and-playtesting). Further decoder work proceeds in the [coverage order](#next-semantic-coverage) when needed. Do not make exhaustive engine support a v1 condition.
+Once the owner accepts that flow, proceed to [read-only MCP](#read-only-mcp), then [game CI/CD](#track-b-for-game-builds-and-playtesting). Further decoder work proceeds in the [coverage order](#next-semantic-coverage) when needed. Do not make exhaustive engine support a v1 condition.
 
 ## Three-week focus
 
@@ -42,7 +43,7 @@ Plan for short AI-assisted sessions from December 19, 2026 through January 8, 20
 
 | Window | Aim | Evidence to move on |
 | --- | --- | --- |
-| Dec 19–25 | Finish 4c, improve the change view and address the highest-value naming or decoding obstacle. | The owner can explain the gameplay change from the web page. |
+| Dec 19–25 | Finish the review improvements and demonstrate the read-only MCP flow. | The owner can explain the gameplay edit in the browser. An agent retrieves the same evidence. |
 | Dec 26–Jan 1 | Prove the manual game build on a pinned revision, then connect it to discovery on an opted-in branch. | A push produces a build result for the right revision, independently of its diff. |
 | Jan 2–8 | Finish private delivery and the build panel. Rehearse installation and upgrades and prepare the v1 demo. | The documented flow works on a clean installation. A failed build preserves the prior working package. |
 
@@ -71,6 +72,14 @@ Pick the smallest change that addresses an observed review problem. Start with a
 | First | Organize Godot removals | Use typed operation and kind for separate connection, node and resource removal groups. Preserve order, individual rows and counts without inventing identities. |
 | Shipped in #61 | Reduce generated-file noise | Label likely generated or local files, such as Unreal `Saved/Config`, Unity `Library/` and Godot `.godot/`. Allow collapsing while keeping files, counts and warnings accessible. Require evidence for editor-only properties. |
 | Next | Explain added and removed assets | Start with a bounded, single-side class and name summary for one supported format. Clearly distinguish an inventory from a comparison. Add counts or thumbnails only where reliable. |
+
+## Read-only MCP
+
+Planned for v1, optional for operators. A user can ask their own agent “What changed in this level in revision 184?” and check the response against the same revision in LoreHub. The web review works independently of AI.
+
+**First slice.** Proposed tools are `list_revisions`, `get_revision`, `get_semantic_diff` and `get_file_diff`. Reuse existing reports and expose the revision, base, file paths, object identities, typed changes, before/after values when available, coverage gaps and links back to the revision. Keep general source reads such as `get_file` for a separate decision. See [access boundaries](architecture.md#read-only-mcp).
+
+**Acceptance.** Use a synthetic Godot revision to retrieve the Player group removal and collision shape size change. Compare the returned records with the web report. Check a partial or missing report, pagination and denied repository access. With MCP disabled, ordinary review must still work.
 
 ## Track B for game builds and playtesting
 
@@ -101,6 +110,7 @@ Link intervening first-parent revisions from the last passing ancestor. If histo
 
 ## First self-hosted release
 
+- [ ] Demonstrate the [read-only MCP](#read-only-mcp) example and document opt-in setup and access limits.
 - [ ] The web review target above is met. A fresh user can run a redistributable demo, understand a representative game change and recognize incomplete coverage.
 - [ ] A user can install on one supported Linux host, configure access, push and receive a report, with builds disabled by default.
 - [ ] An operator can opt a trusted project into B0–B2. A good push produces a playable package. A failed build shows a reason and leaves the last passing package retrievable. Source, logs and downloads respect access boundaries.

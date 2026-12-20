@@ -4,16 +4,16 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 19, 2026 · [main at 118deda](https://github.com/VThatRandomGuyV/LoreHub/commit/118deda440cb8fa4bd01e0e9ab5ff53dfc4ada03) · processor 10 · [#61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) merged.
+December 20, 2026 · [main at 7f198df](https://github.com/VThatRandomGuyV/LoreHub/commit/7f198df950172a37baad326f279e842238d168c2) · processor 10 · [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged.
 
 ### PR 62 — Unified semantic diff and Readable/Raw views
 
-**December 20, 2026 · Re-review · Recommend merge** on [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) at [f5ce914](https://github.com/VThatRandomGuyV/LoreHub/commit/f5ce9147faf0f958c2b1339280783d6d8fda5762). Open and mergeable against 118deda. Both [first review findings](https://github.com/VThatRandomGuyV/LoreHub/blob/32587306ca82cae73842008af107bc4647e8a22e/planning/reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) are resolved.
+**December 20, 2026 · Re-review · Recommend merge** on [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) at [f5ce914](https://github.com/VThatRandomGuyV/LoreHub/commit/f5ce9147faf0f958c2b1339280783d6d8fda5762). Merged as 7f198df. Both [first review findings](https://github.com/VThatRandomGuyV/LoreHub/blob/32587306ca82cae73842008af107bc4647e8a22e/planning/reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) are resolved.
 
 - The original Unity reproduction now gives separate summary headings for Cube IDs 2 and 3. Multiple edits on one object share a heading. A partial preview retains IDs for ambiguous names.
 - Raw lists only the operation and kind for the added Boss node. A missing side on a one-sided field reads “not provided”. The original sentence is preserved.
 - Independent Linux verification on Node 24.24.0 passed all 50 unified, change view and summary tests. Rechecked both original cases directly and reviewed the correction diff. Browser and private replay checks were not independently repeated. The component suite remains deferred under T016.
-- The owner controls merging. Recheck readability with the owner before further UI work.
+- Owner walkthrough on 7f198df found the unified view improved. The modification letter gives little information about file type, making it hard to find scenes, scripts, settings and animations in mixed revisions.
 
 ### PR 61 — Revision summary and generated files
 

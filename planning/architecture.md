@@ -51,6 +51,12 @@ Before real use, verify authenticated Lore over TLS, denied access, non-root ser
 
 [Access](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/access-control.md) · [Provisioning](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/repository-provisioning.md) · [Compose operations](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/operations-compose.md) · [Migration](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/migration-compose.md)
 
+## Read-only MCP
+
+**Planned, opt-in.** Use a thin Model Context Protocol adapter over authorized revision and report reads. Apply the caller's existing repository grants on every request. Pin the repository, revision and base across paginated results. Bound responses and distinguish missing, partial, unsupported and truncated data. Treat repository text as untrusted data. Never give agents worker or administrator credentials.
+
+The client selects the model and handles interpretation. Document what leaves the installation when a client uses an external model. LoreHub supplies evidence without hosting inference. Exclude writes, job triggers, arbitrary filesystem access, command execution and automatic report regeneration. Transport and authentication details remain implementation decisions to review before enabling access.
+
 ## Game build isolation
 
 [Track B](roadmap.md#track-b-for-game-builds-and-playtesting) is planned for v1. This section describes the proposed design. No game build service is present in the #60 baseline.
