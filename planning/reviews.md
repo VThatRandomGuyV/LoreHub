@@ -4,11 +4,11 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 20, 2026 · main at [c3a2256](https://github.com/VThatRandomGuyV/LoreHub/commit/c3a22561154e7c770e2c75a53e5f7f3a245e9e69) · processor 10 · [#65](https://github.com/VThatRandomGuyV/LoreHub/pull/65) merged.
+December 20, 2026 · main at [85177ef](https://github.com/VThatRandomGuyV/LoreHub/commit/85177efab5c9c747ea552f572bba46cd9ede1847) · processor 10 · [#66](https://github.com/VThatRandomGuyV/LoreHub/pull/66) merged.
 
 ### PR 66 — Readable change groups
 
-**December 20, 2026 · Recommend merge** on [#66](https://github.com/VThatRandomGuyV/LoreHub/pull/66) at [b1fb841](https://github.com/VThatRandomGuyV/LoreHub/commit/b1fb84167be9c93327cd972a9c8756aad79e5896) against c3a2256. Open, awaiting owner approval.
+**December 20, 2026 · Recommend merge** on [#66](https://github.com/VThatRandomGuyV/LoreHub/pull/66) at [b1fb841](https://github.com/VThatRandomGuyV/LoreHub/commit/b1fb84167be9c93327cd972a9c8756aad79e5896) against c3a2256. Merged as 85177ef.
 
 - **F1 and F2 resolved.** The full plan supplies IDs for ambiguous parents and expanded members even across preview boundaries. Competing whole-object rows count before nesting eligibility, including cut and editor-only records.
 - **Independent verification.** Reviewed the five-file correction. Both new tests failed against e94edaf and all 44 focused tests passed at b1fb841. The original two probes also confirmed distinct parent IDs and no nesting under the ambiguous parent. No independent browser, build or private replay run.
