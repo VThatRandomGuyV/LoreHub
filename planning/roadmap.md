@@ -8,7 +8,7 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 [PR #65](reviews.md#pr-65--revision-page-cleanup) merged as [c3a2256](https://github.com/VThatRandomGuyV/LoreHub/commit/c3a22561154e7c770e2c75a53e5f7f3a245e9e69).
 
-1. **Review usability.** The walkthrough found that opaque references and repetitive change rows still slow review. Browser acceptance remains open. The walkthrough led to a simpler revision header, actionable diagnostics and red and green value lines in both Readable and Raw. Preserve exact Raw facts, object identity and visible limits. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
+1. **Review usability.** The walkthrough found that opaque references and repetitive change rows still slow review. Browser acceptance remains open. The [next assignment](#readable-change-groups) is one web-only PR. The walkthrough led to a simpler revision header, actionable diagnostics and red and green value lines in both Readable and Raw. Preserve exact Raw facts, object identity and visible limits. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
@@ -36,6 +36,16 @@ For example, when the evidence supports it, lead with **CameraRig → Follow tar
 3. Check whether the reader can explain the change directly from the ready revision page in roughly **30 seconds**, without editor, CLI or AI. Use this as a product target. Record push-to-ready latency separately. Keep original data, unsupported files and missing evidence visible.
 
 Once the owner accepts that flow, proceed to [read-only MCP](#read-only-mcp), then [game CI/CD](#track-b-for-game-builds-and-playtesting). Further decoder work proceeds in the [coverage order](#next-semantic-coverage) when needed. Do not make exhaustive engine support a v1 condition.
+
+### Readable change groups
+
+**Assigned December 20 after #65.** Continue the walkthrough session on a fresh branch from current main. Open one PR for review.
+
+- In Readable, put decoded property and reference edits ahead of collapsed groups. Preserve relevant object and graph context. Avoid claims about gameplay impact.
+- For Unity, Unreal and Godot, nest whole-object additions and removals under the highest ancestor with the same operation only when complete typed section IDs prove that relationship. Preserve ambiguous rows separately. Keep every child accessible and avoid duplicating existing folds.
+- In Unreal level diffs, group typed undecoded `$native` changes per file. Count changes accurately, retain byte sizes on expansion and preserve partial coverage, warnings and Incomplete filtering. Keep a visible summary even when every change is grouped.
+- Keep Raw, source records and processing unchanged. Preserve counts across previews and expansion. No inferred recompiles, class guesses, new editor-only classifications, GUID lookup or unrelated polish.
+- Verify focused examples and compare initial visible rows on the same 98 level diffs where available. Check that expansion accounts for every original row and spot-check Unity and Godot. Report aggregates only. Leave the PR open for independent review.
 
 ## Three-week focus
 
