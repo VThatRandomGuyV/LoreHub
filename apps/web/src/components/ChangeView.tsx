@@ -1,35 +1,40 @@
 /**
  * The change view of one engine-format file (G1.5 PR 3; docs/design/replay-findings-bulk-plan.md,
- * section 7.3), in GitHub's file-diff layout: sections as hunk-like header rows, one row per
- * change with its before and after values, then what could not be placed, in its original order.
- * Where each row goes is decided by lib/changeview.ts; this file only draws it.
+ * section 7.3), in two modes (PR #62):
  *
- * Every string comes from the repository: text nodes only, with invisible characters made visible.
- * Colour swatches are SVG fill attributes (no inline style, so the page's CSP holds).
+ * - **Readable** (default): a unified diff, as on GitHub. Each object gets one context line with
+ *   its path; a property change is its previous value on a removed line above its new value on an
+ *   added line; a row whose values can't be shown that way keeps its original text, on one line.
+ * - **Raw**: every row as sent: its original text, its section with ids, and its record's stored
+ *   values and flags. It is the evidence behind the readable lines, not the source text diff.
+ *
+ * Where each row goes is decided by lib/changeview.ts and how it is laid out by lib/unified.ts;
+ * this file only draws it. Both modes draw the same plan, so "Show all" and the counts agree.
  */
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import type { ReportFile } from "@lorehub/api-types";
 import {
-  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, withoutRecordNotice,
-  type EngineHandler, type PlanLine, type Worded,
+  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, withoutRecordNotice, type PlanLine, type Row,
 } from "../lib/changeview.ts";
-import { eventCountsNotice, graphsNotSent, opMarker, plural } from "../lib/report.ts";
+import { eventCountsNotice, graphsNotSent, plural } from "../lib/report.ts";
 import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
-import { swatchFill, type ShownValue } from "../lib/valueformat.ts";
-import { Notes, ROWS } from "./SemanticDetails.tsx";
+import { foldText, readableItems, recordFacts, sectionFacts, valueLines } from "../lib/unified.ts";
+import { Notes } from "./SemanticDetails.tsx";
+import { CategoryRow, ContextRow, DiffRegion, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
 
 /** Change lines drawn before "Show all". */
 export const INITIAL_CHANGE_ROWS = PREVIEW_LINES;
 
-const linkButton = "rounded text-link hover:underline";
-const gutterOf = (op: string) => ROWS[opMarker(op).marker] ?? { row: "bg-canvas", gutter: "bg-subtle text-muted" };
+export type ViewMode = "readable" | "raw";
+
+const linkButton = "rounded font-sans text-xs text-link hover:underline";
 
 /**
  * The change view of a file. Everything, Blueprint and Blackboard groups included, is drawn from
  * one plan (lib/changeview.ts planOf), so every row keeps its cut marker and editor-only rows stay
- * collapsed (F175).
+ * collapsed (F175). "Show all" is kept here, so switching modes keeps it.
  */
-export function ChangeView({ file, label }: { file: ReportFile; label: string }) {
+export function ChangeView({ file, label, mode = "readable" }: { file: ReportFile; label: string; mode?: ViewMode }) {
   const s = file.semantic!;
   const view = useMemo(() => buildFileView(file), [file]);
   const lines = useMemo(() => planOf(view, s), [view, s]);
@@ -40,15 +45,15 @@ export function ChangeView({ file, label }: { file: ReportFile; label: string })
   const notice = eventCountsNotice(s);
   const graphsLeftOut = view.handler === "uasset-diff" ? graphsNotSent(s) : 0;
   const withoutRecord = view.mode === "flat" ? null : withoutRecordNotice(view);
+  const region = `${mode === "raw" ? "Raw semantic rows" : "Semantic changes"} of ${label}`;
   return (
     <div id={panel} className="text-[13px]">
       {view.reason && <FlatNote text={FLAT_WORDING[view.reason]} />}
       {withoutRecord && <FlatNote text={withoutRecord} />}
       {shown.length > 0 && (
-        <table className="w-full border-collapse">
-          <thead className="sr-only"><tr><th>Change</th><th>What</th><th>Before</th><th>After</th></tr></thead>
-          <tbody>{shown.map(l => <LineRow key={l.key} line={l} />)}</tbody>
-        </table>
+        <DiffRegion label={region}>
+          {mode === "raw" ? <RawLines lines={shown} /> : <ReadableLines lines={shown} all={lines} />}
+        </DiffRegion>
       )}
       {preview.hidden > 0 && (
         <button
@@ -65,7 +70,7 @@ export function ChangeView({ file, label }: { file: ReportFile; label: string })
           {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
         </p>
       )}
-      {view.editorOnly.length > 0 && <EditorOnly lines={editorOnlyLines(view)} />}
+      {view.editorOnly.length > 0 && <EditorOnly lines={editorOnlyLines(view)} mode={mode} label={label} />}
       <Notes file={file} extra={view.extraLines} />
     </div>
   );
@@ -75,146 +80,125 @@ function FlatNote({ text }: { text: string }) {
   return <p className="border-b border-line bg-subtle px-4 py-1.5 text-xs text-muted">{text}</p>;
 }
 
-const Shortened = ({ cut }: { cut: boolean }) => (cut ? <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span> : null);
+// ---------------------------------------------------------------- Readable
 
-function LineRow({ line }: { line: PlanLine }) {
-  switch (line.t) {
-    case "heading":
-      return (
-        <tr className={line.strong ? "bg-subtle" : "bg-hunk/70"}>
-          <td colSpan={4} className={`border-y border-line/60 py-1 pr-4 font-mono text-xs ${line.strong ? "font-semibold text-fg" : "text-muted"}`}>
-            <span className={INDENT[Math.min(line.depth, INDENT.length - 1)]} title={line.title}>{visibleName(line.text)}</span>
-            <span className="text-muted/70"> · {line.count}</span>
-          </td>
-        </tr>
-      );
-    case "row": return <ChangeRow line={line} />;
-    case "event": return <EventLine line={line} />;
-    case "fold": return <FoldRow line={line} />;
-  }
-}
-
-/** A Blueprint or Blackboard event, as the existing list draws it, with its cut marker. */
-function EventLine({ line }: { line: Extract<PlanLine, { t: "event" }> }) {
-  const op = line.row.event!.op;
-  return (
-    <tr className={gutterOf(op).row}>
-      <Marker op={op} />
-      <td colSpan={3} className="py-1 pr-3 pl-3 font-mono break-words">{visibleName(line.row.text)}<Shortened cut={line.cut} /></td>
-    </tr>
-  );
-}
-
-/** Indentation per section depth (fixed classes: Tailwind sees them whole). */
-const INDENT = ["pl-4", "pl-8", "pl-12", "pl-16", "pl-20", "pl-24", "pl-28", "pl-32", "pl-36"];
-
-function Marker({ op }: { op: string }) {
-  const { marker, word } = opMarker(op);
-  return (
-    <td className={`w-10 py-1 text-center align-top font-mono select-none ${gutterOf(op).gutter}`}>
-      <span aria-hidden="true">{marker}</span><span className="sr-only">{visibleName(word)}</span>
-    </td>
-  );
-}
-
-function Value({ value, side }: { value: ShownValue | undefined; side: "before" | "after" }) {
-  if (!value) return <td className="w-44 px-3 py-1 align-top text-muted"><span aria-hidden="true">—</span><span className="sr-only">{side === "before" ? "not set before" : "not set after"}</span></td>;
-  return (
-    <td className="w-44 px-3 py-1 align-top font-mono wrap-anywhere" title={visibleName(value.exact)}>
-      {value.rgba && (
-        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" className="mr-1.5 inline-block align-[-1px]">
-          <rect x="0.5" y="0.5" width="11" height="11" rx="2" fill={swatchFill(value.rgba)} stroke="currentColor" strokeOpacity="0.3" />
-        </svg>
-      )}
-      {showSpaces(visibleName(value.text))}
-      {value.cut && <span className="ml-1 font-sans text-xs text-muted">(shortened)</span>}
-    </td>
-  );
-}
-
-/** "Show original text" under a reworded row. */
-function Original({ text, cut }: { text: string; cut: boolean }) {
-  return (
-    <div className="mt-0.5 font-mono text-xs break-words text-muted">
-      {showSpaces(visibleMessage(text))}{cut && <span className="ml-1 font-sans">(text shortened)</span>}
-    </div>
-  );
-}
-
-function ChangeRow({ line }: { line: Extract<PlanLine, { t: "row" }> }) {
-  const [original, setOriginal] = useState(false);
-  const { row, words, cut, depth, label } = line;
-  const op = row.record?.op ?? row.event?.op ?? "";
-  const indent = INDENT[Math.min(depth, INDENT.length - 1)];
-  const where = label !== undefined && <span className="mr-2 font-mono text-muted">{visibleName(label)} ›</span>;
-  if (!words) {
-    return (
-      <tr className={gutterOf(op).row}>
-        <Marker op={op} />
-        <td colSpan={3} className={`py-1 pr-3 font-mono break-words ${indent}`}>
-          {/* The original text names its object already. */}
-          {showSpaces(visibleMessage(row.text))}<Shortened cut={cut} />
-        </td>
-      </tr>
-    );
-  }
-  return (
-    <tr className={gutterOf(op).row}>
-      <Marker op={op} />
-      <td className={`py-1 pr-3 align-top break-words ${indent}`}>
-        {where}<span className="font-mono">{visibleName(words.title)}</span>
-        <button type="button" aria-expanded={original} onClick={() => setOriginal(!original)} className={`ml-2 text-xs ${linkButton}`}>
-          {original ? "Hide original" : "Original"}
-        </button>
-        {original && <Original text={row.text} cut={cut} />}
-      </td>
-      <Values words={words} />
-    </tr>
-  );
-}
-
-const Values = ({ words }: { words: Worded }) => <><Value value={words.before} side="before" /><Value value={words.after} side="after" /></>;
-
-const kindWord = (kind: string) => kind.replace(/_/g, " ");
-
-/** One row standing for alike rows on several objects; it opens to every original row. */
-function FoldRow({ line }: { line: Extract<PlanLine, { t: "fold" }> }) {
-  const [open, setOpen] = useState(false);
-  const { fold, words, depth, members } = line;
-  const sample = fold.rows[0]!.record!;
-  const title = words?.title ?? `${kindWord(sample.kind)} ${opMarker(sample.op).word}`;
+function ReadableLines({ lines, all = lines }: { lines: PlanLine[]; all?: PlanLine[] }) {
+  const items = useMemo(() => readableItems(lines, all), [lines, all]);
   return (
     <>
-      <tr className={gutterOf(sample.op).row}>
-        <Marker op={sample.op} />
-        <td className={`py-1 pr-3 align-top ${INDENT[Math.min(depth, INDENT.length - 1)]}`}>
-          <span className="font-mono">{visibleName(title)}</span>{" "}
-          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`text-xs ${linkButton}`}>
-            {open ? "Hide" : "on"} {plural(fold.rows.length, "object")}
-          </button>
-        </td>
-        {words ? <Values words={words} /> : <td colSpan={2} />}
-      </tr>
+      {items.map(i => {
+        switch (i.t) {
+          case "category": return <CategoryRow key={i.key} text={i.text} count={i.count} {...(i.title !== undefined && { title: i.title })} />;
+          case "context": return <ContextRow key={i.key} path={i.path} {...(i.id !== undefined && { id: i.id })} />;
+          case "line": return <ReadableLine key={i.key} line={i.line} />;
+        }
+      })}
+    </>
+  );
+}
+
+function ReadableLine({ line }: { line: Exclude<PlanLine, { t: "heading" }> }) {
+  switch (line.t) {
+    case "row": {
+      if (!line.words) return <TextRow op={line.row.record?.op ?? line.row.event?.op ?? ""} text={line.row.text} cut={line.cut} />;
+      const values = valueLines(line.words);
+      return <>{values.map(v => <ValueRow key={v.side} line={v} paired={values.length === 2} />)}</>;
+    }
+    case "event": return <TextRow op={line.row.event!.op} text={line.row.text} cut={line.cut} />;
+    case "fold": return <ReadableFold line={line} />;
+  }
+}
+
+/** Alike changes on several objects: the change once, then the objects it was made on, on request. */
+function ReadableFold({ line }: { line: Extract<PlanLine, { t: "fold" }> }) {
+  const [open, setOpen] = useState(false);
+  const { fold, words, members } = line;
+  const sample = fold.rows[0]!.record!;
+  const toggle = (
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={linkButton}>
+      {open ? "Hide the objects" : "Show the objects"}
+    </button>
+  );
+  const objects = <span className="font-sans text-xs text-muted">on {plural(fold.rows.length, "object")}</span>;
+  const values = words ? valueLines(words) : [];
+  return (
+    <>
+      {values.length > 0
+        ? values.map(v => <ValueRow key={v.side} line={v} paired={values.length === 2} />)
+        : <TextRow op={sample.op} text={foldText(sample)} cut={false} />}
+      <PlainRow>{objects} {toggle}</PlainRow>
       {open && members.map(m => (
-        <tr key={m.row.index} className="bg-canvas">
-          <td />
-          <td colSpan={3} className={`py-0.5 pr-3 font-mono text-xs break-words ${INDENT[Math.min(depth + 1, INDENT.length - 1)]}`}>
-            <span className="text-muted">{m.where.map(visibleName).join(" › ")}: </span>{showSpaces(visibleMessage(m.row.text))}<Shortened cut={m.cut} />
-          </td>
-        </tr>
+        <PlainRow key={m.row.index}>
+          <span className="text-muted">{m.where.map(visibleName).join(" › ")}</span>
+          {/* The same values on every object: only a whole-object row needs its own text. */}
+          {!words && <>: {showSpaces(visibleMessage(m.row.text))}</>}
+          {m.cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
+        </PlainRow>
       ))}
     </>
   );
 }
 
-/** Editor-only changes (flagged by the handler only): collapsed, counted, never hidden. */
-function EditorOnly({ lines }: { lines: PlanLine[] }) {
+// ---------------------------------------------------------------- Raw
+
+/** Indentation per section depth in the Raw view (fixed classes: Tailwind sees them whole). */
+const INDENT = ["pl-2", "pl-5", "pl-8", "pl-11", "pl-14", "pl-17", "pl-20"];
+
+function RawLines({ lines }: { lines: PlanLine[] }) {
   return (
-    <details className="border-t border-line px-4 py-1.5 text-xs text-muted">
-      <summary className="cursor-pointer select-none">{plural(lines.length, "editor-only change")} (marked by the reader as editor state, not game data)</summary>
-      <table className="mt-1 w-full border-collapse text-[13px]">
-        <tbody>{lines.map(l => <LineRow key={l.key} line={l} />)}</tbody>
-      </table>
+    <>
+      {lines.map(l => {
+        switch (l.t) {
+          case "heading":
+            if (l.strong) return <CategoryRow key={l.key} text={l.text} count={l.count} {...(l.title !== undefined && { title: l.title })} />;
+            return (
+              <div key={l.key} className="border-y border-line-muted bg-hunk" data-line="context" title={l.title}>
+                <div className={`max-w-[100cqw] py-0.5 pr-2 break-words text-muted ${INDENT[Math.min(l.depth, INDENT.length - 1)]}`}>
+                  {visibleName(l.text)} <span className="font-sans text-[11px]">· {l.count}</span>
+                </div>
+              </div>
+            );
+          case "row": return <RawRow key={l.key} row={l.row} cut={l.cut} />;
+          case "event": return <RawRow key={l.key} row={l.row} cut={l.cut} />;
+          case "fold": return <RawFold key={l.key} line={l} />;
+        }
+      })}
+    </>
+  );
+}
+
+/** A row as sent: its original text, then its record field by field. */
+function RawRow({ row, cut }: { row: Row; cut: boolean }) {
+  const r = row.record;
+  const facts: ReactNode = (
+    <div className="font-sans text-[11px] leading-4 text-muted">
+      {r ? <>{r.section.length > 0 && <div className="break-words">{visibleName(sectionFacts(r))}</div>}<div className="break-words">{recordFacts(r).map(visibleName).join(" · ")}</div></> : "No change record was sent for this row."}
+      {row.event && row.event.graph !== null && <div className="break-words">graph: {visibleName(row.event.graph.name)} (id {visibleName(row.event.graph.id)})</div>}
+    </div>
+  );
+  return <TextRow op={r?.op ?? row.event?.op ?? ""} text={row.text} cut={cut} below={facts} />;
+}
+
+/** A fold in the Raw view: every row it stands for, as sent. */
+function RawFold({ line }: { line: Extract<PlanLine, { t: "fold" }> }) {
+  return (
+    <>
+      <PlainRow><span className="font-sans text-xs text-muted">{plural(line.fold.rows.length, "alike change")} on different objects, shown together in Readable:</span></PlainRow>
+      {line.members.map(m => <RawRow key={m.row.index} row={m.row} cut={m.cut} />)}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- editor-only rows
+
+/** Editor-only changes (flagged by the handler only): collapsed, counted, never hidden. */
+function EditorOnly({ lines, mode, label }: { lines: PlanLine[]; mode: ViewMode; label: string }) {
+  return (
+    <details className="border-t border-line text-xs text-muted">
+      <summary className="cursor-pointer px-4 py-1.5 select-none">{plural(lines.length, "editor-only change")} (marked by the reader as editor state, not game data)</summary>
+      <DiffRegion label={`Editor-only changes of ${label}`}>
+        {mode === "raw" ? <RawLines lines={lines} /> : <ReadableLines lines={lines} />}
+      </DiffRegion>
     </details>
   );
 }

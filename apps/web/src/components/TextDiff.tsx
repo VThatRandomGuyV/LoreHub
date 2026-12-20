@@ -22,7 +22,7 @@ export const INITIAL_ROWS = 500;
 interface Side { rev: string; path: string }
 interface Context { server: string; repo: string; branch: string | null; repositoryId: string; label: string }
 
-/** "Show text diff" for one changed path. Nothing when there are no two versions to compare. */
+/** "Show source text diff" for one changed path. Nothing when there are no two versions to compare. */
 export function TextDiffToggle({ change, base, revision, ...context }: Context & { change: ChangedPath; base: string | null; revision: string }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
@@ -31,7 +31,7 @@ export function TextDiffToggle({ change, base, revision, ...context }: Context &
   return (
     <div className="mt-1 font-sans text-sm">
       <button type="button" aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)} className="rounded text-xs text-link hover:underline">
-        {open ? "Hide text diff" : "Show text diff"}{" "}<span className="sr-only">of {context.label}</span>
+        {open ? "Hide source text diff" : "Show source text diff"}{" "}<span className="sr-only">of {context.label}</span>
       </button>
       <div id={panel}>{open && <FileTextDiff {...sides} {...context} />}</div>
     </div>
@@ -41,7 +41,7 @@ export function TextDiffToggle({ change, base, revision, ...context }: Context &
 /**
  * A text diff loaded with the page (G1.5 PR 3): a headline "text diff +5 −1", open at first when
  * it is small (lib/sidecars.ts SMALL_TEXT_DIFF changed lines), closed with its headline otherwise.
- * Only for the first few text files of a revision; the rest keep "Show text diff".
+ * Only for the first few text files of a revision; the rest keep "Show source text diff".
  */
 export function AutoTextDiff({ change, base, revision, ...context }: Context & { change: ChangedPath; base: string | null; revision: string }) {
   const sides = textDiffSides(change, base, revision);

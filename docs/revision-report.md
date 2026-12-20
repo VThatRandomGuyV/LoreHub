@@ -42,8 +42,13 @@ game. No AI is involved.
 but the report does not keep are said separately.
 
 **Files with changes**: at most 6 files, in the details' order, each with
-at most 3 rows. Worded rows come first: their section, the property, before and
-after. Then repeated changes ("on 5 objects"), then original text. A repeated
+at most 3 rows, drawn as a small unified diff like the change view (PR #62).
+Worded rows come first: a context line with their section, then the previous
+value above the new one. Consecutive rows share a context line only when they
+are on the same object (its section's id chain, not its label), and two objects
+whose paths read the same show their ids, as in the change view. Then repeated
+changes ("on 5 objects"), then original
+text; a "⋯" line separates rows that are not on the object above. A repeated
 change covers all its rows in the count of "N more changes in this file".
 Editor-only rows are never shown here. More files with changes follow by name.
 
@@ -200,8 +205,6 @@ answers "what changed in this asset?" from the processor version 7 change record
 (`semantic.records`) beside each file's rows. It never reads a label to decide
 anything: labels are only shown.
 
-![Unity scene: repeated changes, sections, values and a sidecar](images/change-view-unity.png)
-
 **Sections.** A row is placed by its record's section chain, and only when every
 segment of the chain has a valid id for its handler (decimal fileID for Unity;
 `node:`, `sub:`, `ext:`, `conn:` … for Godot; `object:` paths for Unreal).
@@ -228,34 +231,87 @@ placed (a chain too deep for its section, package data, rows of a file without
 usable records) are Other changes, and a generic file without usable records is
 flat with its reason (F175).
 
+**Readable and Raw (PR #62).** A segmented control above the changed files
+("Semantic changes: Readable | Raw", Primer `SegmentedControl`) switches every
+engine file's change view. Readable is the default; the choice lasts for the visit
+and keeps which boxes are open, "Show all" in each, and the box at the top of the
+screen where it was. Neither mode is the source text diff, which stays under each
+box ("Show source text diff").
+
+![Unity scene in Readable: one context line per object, previous above new](images/change-view-unity.png)
+
+*Readable* is a unified diff as on GitHub (`src/lib/unified.ts`,
+`src/components/UnifiedDiff.tsx`), with Primer's own diff colours
+(`diffBlob-*` tokens), so it follows the theme:
+
+- Each object gets one **context line** with its whole path (`Player › Transform`),
+  on the hunk colour, instead of nested, indented headings; rows under it don't
+  repeat it. Categories (Nodes, Settings, Repeated changes, a Blueprint group,
+  Other changes) stay as compact headings with counts. A one-row section that keeps
+  its original wording names its object itself and gets a context line only to end
+  the previous object's. Two objects whose paths read the same show their ids.
+- A **worded row** (below) is its previous value on a removed line (`−`, light red)
+  above its new value on an added line (`+`, light green): `− Sorting Order: 0`,
+  `+ Sorting Order: 10`. One side gives one line. The part of the value that
+  differs is on the stronger background (`valuePieces`: tokens shared at the start
+  and end stay plain; a number, hash or name is one token and never split).
+  Settings keep the original's meaning as a note: "(set)", "(unset)", "(set in
+  this file)", "(no longer set in this file)".
+- **Any other row** keeps its original text on one line: `+` and green when its op
+  is `added`, `−` and red when `removed`, otherwise neutral with its op's marker
+  (`~`, `→`, `•`). No row is yellow. Values are never taken from a row's text.
+- Lines wrap at spaces at the visible width of the box; a token that can't fit
+  scrolls inside the box, and only its own line is wider (rows in a size
+  container rather than a table). The marker and a screen-reader word ("before:",
+  "after:", "added:" …) say what each line is; colour never does on its own.
+
+*Raw* shows every row as sent, in the same sections: its original text, then its
+section with ids and its record field by field (op, kind, the exact field path,
+both values with type, `exact` and cut flags, cut and editor-only flags;
+`recordFacts`, `sectionFacts`). A side the record does not carry reads "not
+provided" when the other side is there, and both are left out for a whole object
+added or removed; Raw never guesses why a side is absent. A fold is listed row
+by row. Nothing in Raw is reworded.
+
+![The same file in Raw](images/unified-diff/after-raw-scene.png)
+
 **Readable values.** A row drawn in its section, whose record allows a template,
-gets Before and After columns (`src/lib/valueformat.ts`): vectors as `(1, 2, 3)`,
-colours with a swatch (an SVG `fill`, which the `style-src 'self'` policy allows),
-large integers with separators; references and everything else as sent. Titles
-come only from handler- and kind-specific templates (F174):
+gets the pair above (`src/lib/valueformat.ts`): vectors as `(1, 2, 3)`, colours
+with a swatch (an SVG `fill`, which the `style-src 'self'` policy allows), large
+integers with separators; references and everything else as sent. Titles come
+only from handler- and kind-specific templates (F174):
 
-| Handler | Kinds worded | Title |
+| Handler | Kinds worded | Label |
 |---|---|---|
-| Unity | `property` | the key path (`m_SavedProperties.m_Colors._Color`) |
-| Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups` | the property, "Renamed", "Added to group" / "Removed from group" |
-| Unreal | `property` | the property path |
+| Unity | `property` | Unity's `ObjectNames.NicifyVariableName`: `m_LocalPosition.y` → `Local Position.y`, `m_Materials[0].m_Color` → `Materials[0] › Color` |
+| Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups`; `setting` | the inspector's `capitalize` for snake_case (`linear_velocity` → `Linear Velocity`); "Name" for a rename; "Groups"; settings keep their key |
+| Unreal | `property` | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped |
+| Unreal config | `setting` | the key as stored |
 
-Every worded row has an "Original" toggle with the stored text. A row keeps its
-original text, spanning the table, when:
+Labels (`src/lib/labels.ts`) are each engine's own mechanical display rule, no
+dictionary, applied only to segments that are plain identifiers; anything else is
+shown as stored. A label that two different fields of one file would share is not
+used (`distinctLabels`). The exact field path is the label's tooltip and is in Raw.
+A row keeps its original text when:
 - it is not drawn in its section (Other changes, editor-only), so only its text
   names its object;
 - its record is missing, its text, field or a value is cut, or it has no field;
+- a side is missing on a `changed` row (Unreal's "no longer saved, now the class
+  default", a Unity field not stored on one side): the record can't say what the
+  absent side was;
 - a value is not exact (references inside values, resources, display-only text
   such as F171's Unity override references), or is a byte summary;
 - its kind has no template (overrides, list and set rows, connections, external
-  resources, the Godot file header, Unreal defaults, Blueprint events);
+  resources, the Godot file header, Unreal defaults, Blueprint events, animation
+  curves, keys and controller rows, config array commands);
 - or both values would read the same.
 
 **Folding** (§7.3). "Repeated changes" holds rows that are the same change on
 different objects: same op, kind and field, uncut, with exact uncut values of the
 same type and text (or none), on at least `FOLD_MIN` = 3 distinct valid chains.
 Additions and removals fold only with their own op, so they are never shown as
-equivalent. Whole objects added or removed (op `added` or `removed`, no field or
+equivalent. In Readable a fold is the change once, then "on N objects" with the
+objects on request; one without a pair names its field ("LightGuid changed"). Whole objects added or removed (op `added` or `removed`, no field or
 values, nothing cut) fold only among siblings of one parent section, from
 `ENTITY_FOLD_MIN` = 10, and are drawn inside that parent; any other op, such as a
 reordered Godot node, stays listed (`entityFoldable`). Every fold opens to its original rows, each with its
@@ -309,7 +365,7 @@ the box of the asset they belong to when that asset changed in the same revision
 (`src/lib/sidecars.ts`), with their own outcome and text diff; the file tree and
 counts still list them. A text file with no semantic details shows its diff
 headline ("text diff +2 −1"); diffs of up to 50 changed lines are open at first.
-Only the first 20 such files load on their own; the rest keep "Show text diff".
+Only the first 20 such files load on their own; the rest keep "Show source text diff".
 
 **Authors and times** (§9, `src/lib/authors.ts`, `src/components/Byline.tsx`).
 "Authored by X", with "committed by Y" when different, or "Author unknown". A
@@ -348,7 +404,10 @@ synthetic edits, with the real handlers, API and CSP. There are five revisions:
   filter.
 
 Before and after images of the revision summary are in
-`images/revision-summary/`. `scripts/g15/change-view-check.ts` reads a running
+`images/revision-summary/`, and of the unified diff (desktop, 390 px, Readable and
+Raw) in `images/unified-diff/`. The rig's history link is `/local/smoke/history`
+(`/history/<rev>` takes a full hash), and its Code tab lists the files the rig
+holds at each revision. `scripts/g15/change-view-check.ts` reads a running
 API's reports for a list of revisions and prints aggregate counts only: files by
 mode and reason, rows placed against `eventCount`, folds, reworded rows, signals,
 sidecars.
@@ -559,7 +618,9 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `src/lib/processing.ts` | Stage 5: the polling policy, the words for states, codes and progress |
 | `src/components/SemanticDetails.tsx` | One file's outcome, changes and warnings |
 | `src/lib/changeview.ts`, `src/components/ChangeView.tsx` | G1.5: sections, folding, wording, flat reasons, accounting |
-| `src/lib/valueformat.ts` | G1.5: vectors, colours, numbers and references for the value columns |
+| `src/lib/valueformat.ts` | G1.5: vectors, colours, numbers and references for the values |
+| `src/lib/unified.ts`, `src/components/UnifiedDiff.tsx` | PR #62: unified diff lines, the changed part of a value, context lines, Raw facts |
+| `src/lib/labels.ts` | PR #62: readable property labels by each engine's display rule |
 | `src/lib/sidecars.ts` | G1.5: sidecar owners, text diff headlines, which diffs open |
 | `src/lib/authors.ts`, `src/components/Byline.tsx` | G1.5: recorded names and Git or Lore times |
 | `src/components/TextDiff.tsx` | Reading the two versions, showing the diff |
@@ -571,6 +632,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 |---|---|
 | `test/report.test.ts` | Response checks, matching, wording, groups, cache, late answers |
 | `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records |
+| `test/unified.test.ts` | PR #62: previous above new from typed records only, the changed part (numbers, vectors, references), context lines and duplicate names, labels and clashes, summary lines, Raw facts |
 | `test/summary.test.ts` | Generated and local classes and their evidence, source look-alikes, the summary's buckets, order, bounds, counts and coverage |
 | `test/signals.test.ts` | G1.5: completeness and confidence, commit signals, recorded names, Git and Lore times, sidecars, text headlines |
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |

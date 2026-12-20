@@ -25,6 +25,7 @@
  */
 import type { ProjectedRecord, RecordValue, ReportFile, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
 import { groupEventList, plural } from "./report.ts";
+import { readableField } from "./labels.ts";
 import { showValue, type ShownValue } from "./valueformat.ts";
 
 export type EngineHandler = "unity-diff" | "godot-diff" | "uasset-diff" | "unreal-config-diff";
@@ -394,7 +395,20 @@ export function accountsForEveryRow(v: FileView): boolean {
 export interface Worded {
   /** What changed, in words: usually the property path. */
   title: string;
-  /** Absent: not saved on that side. */
+  /**
+   * The property's name in the unified diff (PR #62): a readable label (lib/labels.ts) where its
+   * handler has a rule and no other field of the file shares it, otherwise `field`.
+   */
+  label: string;
+  /** The exact field path as stored (`fieldTitle`), for a title and the Raw view. */
+  field: string;
+  /**
+   * What the single side means when it is not a plain addition or removal, in the original's
+   * words: a project setting `set` / `unset`, a config line `set in this file` / `no longer set in
+   * this file`.
+   */
+  note?: string;
+  /** Absent: the record has no value on that side. */
   before?: ShownValue;
   after?: ShownValue;
 }
@@ -453,8 +467,8 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     const groups = r.field.length === 1 && r.field[0] === "@groups";
     if (r.kind === "group" || groups) {
       if (!(r.kind === "group" && groups)) return null;
-      if (r.op === "added" && templatable(r.after) && !r.before) return { title: "Added to group", after: showValue(r.after) };
-      if (r.op === "removed" && templatable(r.before) && !r.after) return { title: "Removed from group", before: showValue(r.before) };
+      if (r.op === "added" && templatable(r.after) && !r.before) return { title: "Added to group", label: "Groups", field: "@groups", after: showValue(r.after) };
+      if (r.op === "removed" && templatable(r.before) && !r.after) return { title: "Removed from group", label: "Groups", field: "@groups", before: showValue(r.before) };
       return null;
     }
     // Attributes (`@type`, `@instance`, `@parent`…) are the node's header, not a property: the
@@ -466,6 +480,7 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
   const quoted = (v: RecordValue | undefined) => v !== undefined && (v.text === "" || /^\s|\s$/.test(v.text));
   if (handler === "unreal-config-diff" && (quoted(r.before) || quoted(r.after))) return null;
   const title = fieldTitle(r.field);
+  const label = readableField(handler, r.kind, r.field, r.before, r.after) ?? title;
   const setting = handler === "godot-diff" && r.kind === "setting";
   // A config file is one layer: a line it no longer has leaves the value to other files or the code.
   const layer = handler === "unreal-config-diff";
@@ -476,15 +491,16 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
       const before = showValue(r.before), after = showValue(r.after);
       // Two values that read the same would say nothing changed: the original text says what did.
       if (before.text === after.text) return null;
-      return { title: r.op === "renamed" ? "Renamed" : title, before, after };
+      if (r.op === "renamed") return { title: "Renamed", label: "Name", field: title, before, after };
+      return { title, label, field: title, before, after };
     }
     case "added":
       if (r.before || !templatable(r.after)) return null;
       // A project setting that is not written has its default: "set" and "unset", as the original says.
-      return { title: `${title} ${setting || layer ? "set" : "added"}`, after: showValue(r.after) };
+      return { title: `${title} ${setting || layer ? "set" : "added"}`, label, field: title, ...(setting && { note: "set" }), ...(layer && { note: "set in this file" }), after: showValue(r.after) };
     case "removed":
       if (r.after || !templatable(r.before)) return null;
-      return { title: `${title} ${layer ? "no longer set in this file" : setting ? "unset" : "removed"}`, before: showValue(r.before) };
+      return { title: `${title} ${layer ? "no longer set in this file" : setting ? "unset" : "removed"}`, label, field: title, ...(setting && { note: "unset" }), ...(layer && { note: "no longer set in this file" }), before: showValue(r.before) };
     default:
       return null;
   }
@@ -502,7 +518,7 @@ export type PlanLine =
    * A change row. `words`: its template, only for a row drawn in its section (F174); `label`: the
    * section of a section that holds only this row, drawn inline instead of as a heading.
    */
-  | { t: "row"; key: string; row: Row; depth: number; label?: string; words: Worded | null; cut: boolean }
+  | { t: "row"; key: string; row: Row; depth: number; label?: string; labelCut?: boolean; words: Worded | null; cut: boolean }
   /** Alike rows on several objects; it opens to every original row, each with its section path and cut flag. */
   | { t: "fold"; key: string; fold: Fold; depth: number; words: Worded | null; members: Array<{ row: Row; where: string[]; cut: boolean }> }
   /** A Blueprint or Blackboard event in its existing group. */
@@ -511,8 +527,8 @@ export type PlanLine =
 /** The change rows a line stands for: a fold all of its rows, a heading none. */
 export const lineRows = (l: PlanLine): number => (l.t === "heading" ? 0 : l.t === "fold" ? l.fold.rows.length : 1);
 
-const rowLine = (row: Row, depth: number, words: Worded | null, label?: string): PlanLine =>
-  ({ t: "row", key: `r:${row.index}`, row, depth, words, cut: textCut(row), ...(label !== undefined && { label }) });
+const rowLine = (row: Row, depth: number, words: Worded | null, label?: string, labelCut = false): PlanLine =>
+  ({ t: "row", key: `r:${row.index}`, row, depth, words, cut: textCut(row), ...(label !== undefined && { label }), ...(labelCut && { labelCut }) });
 
 function foldLine(handler: EngineHandler, fold: Fold, depth: number): PlanLine {
   return {
@@ -531,7 +547,7 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
   }
   const walk = (g: Group) => {
     if (g.rows.length === 1 && g.folds.length === 0 && g.children.length === 0) {
-      out.push(rowLine(g.rows[0]!, g.depth, wording(h, g.rows[0]!.record), g.label));
+      out.push(rowLine(g.rows[0]!, g.depth, wording(h, g.rows[0]!.record), g.label, g.labelCut));
       return;
     }
     out.push({ t: "heading", key: `g:${g.key}`, text: g.label, count: g.total, depth: g.depth, strong: false, ...(g.labelCut && { title: "Name shortened" }) });
@@ -560,7 +576,26 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
     // Not in a section: the original text is all that names the object, so it is never reworded (F174).
     for (const r of view.other) out.push(rowLine(r, 0, null));
   }
-  return out;
+  return distinctLabels(out);
+}
+
+/**
+ * Readable labels that two different fields of one file would share are replaced by their exact
+ * fields (lib/labels.ts): a label never makes two properties read as one.
+ */
+export function distinctLabels(lines: PlanLine[]): PlanLine[] {
+  const fields = new Map<string, Set<string>>();
+  for (const l of lines) {
+    if ((l.t === "row" || l.t === "fold") && l.words && l.words.label !== l.words.field) {
+      const set = fields.get(l.words.label) ?? new Set<string>();
+      set.add(l.words.field);
+      fields.set(l.words.label, set);
+    }
+  }
+  // An exact field that reads like another field's label is a clash too.
+  for (const l of lines) if ((l.t === "row" || l.t === "fold") && l.words && fields.has(l.words.field)) fields.get(l.words.field)!.add(l.words.field);
+  const clash = (w: Worded) => w.label !== w.field && fields.get(w.label)!.size > 1;
+  return lines.map(l => ((l.t === "row" || l.t === "fold") && l.words && clash(l.words) ? { ...l, words: { ...l.words, label: l.words.field } } : l));
 }
 
 /** Editor-only rows, collapsed apart: original text only, since they are drawn outside their sections. */

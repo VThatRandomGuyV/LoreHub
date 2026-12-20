@@ -18,6 +18,7 @@ import { changesFound, fileSignals } from "./report.ts";
 import { mayBeText } from "./sidecars.ts";
 import type { Generated } from "./generated.ts";
 import type { ShownValue } from "./valueformat.ts";
+import { ambiguousPaths, chainKey, foldText, pathText, valueLines, type PathPart, type ValueLine } from "./unified.ts";
 
 /** Files with changes listed with their rows. */
 export const SUMMARY_FILES = 6;
@@ -81,6 +82,13 @@ export interface Highlight {
   /** Section labels of the object the row belongs to (empty when its text names it). */
   where: string[];
   whereCut: boolean;
+  /**
+   * The object's identity: its section's id chain (lib/unified.ts chainKey). Highlights share a
+   * context line only when this is equal; absent, a highlight never shares one.
+   */
+  whereKey?: string;
+  /** The object's own id, set only when another object of the file has the same `where` (as the change view shows it). */
+  whereId?: string;
   /** A template's title (lib/changeview.ts `wording`) or the row's original text. */
   title: string;
   /** True when `title` is the original text, as sent. */
@@ -88,6 +96,8 @@ export interface Highlight {
   cut: boolean;
   before?: ShownValue;
   after?: ShownValue;
+  /** The unified diff lines of a worded highlight (lib/unified.ts valueLines); empty when `title` is all there is. */
+  values: ValueLine[];
   /** A repeated change: the number of objects. */
   objects?: number;
 }
@@ -170,28 +180,62 @@ function highlightOf(line: PlanLine): Highlight | null {
       const op = r?.op ?? line.row.event?.op ?? "";
       if (line.words) {
         const segs = r?.section ?? [];
+        const key = chainKey(segs);
+        const id = segs[segs.length - 1]?.id;
         return {
-          op, where: segs.map(s => s.label), whereCut: segs.some(s => s.cut === true), title: line.words.title, original: false, cut: false,
+          op, where: segs.map(s => s.label), whereCut: segs.some(s => s.cut === true), ...(key !== undefined && { whereKey: key }), ...(id !== undefined && { whereId: id }),
+          title: line.words.title, original: false, cut: false, values: valueLines(line.words),
           ...(line.words.before && { before: line.words.before }), ...(line.words.after && { after: line.words.after }),
         };
       }
-      return { op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut };
+      return { op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut, values: [] };
     }
     case "event":
-      return { op: line.row.event!.op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut };
+      return { op: line.row.event!.op, where: [], whereCut: false, title: line.row.text, original: true, cut: line.cut, values: [] };
     case "fold": {
       const r = line.fold.rows[0]!.record!;
       if (line.words) {
         return {
-          op: r.op, where: [], whereCut: false, title: line.words.title, original: false, cut: false, objects: line.fold.rows.length,
+          op: r.op, where: [], whereCut: false, title: line.words.title, original: false, cut: false, objects: line.fold.rows.length, values: valueLines(line.words),
           ...(line.words.before && { before: line.words.before }), ...(line.words.after && { after: line.words.after }),
         };
       }
-      return { op: r.op, where: [], whereCut: false, title: `${r.kind.replace(/_/g, " ")} ${r.op}`, original: false, cut: false, objects: line.fold.rows.length };
+      return { op: r.op, where: [], whereCut: false, title: foldText(r), original: false, cut: false, objects: line.fold.rows.length, values: [] };
     }
     default:
       return null;
   }
+}
+
+/** One line of a file's highlights as drawn: the object's context line, a gap, or a highlight. */
+export type SummaryLine =
+  | { t: "context"; key: string; path: PathPart[]; id?: string }
+  | { t: "gap"; key: string }
+  | { t: "highlight"; key: string; h: Highlight };
+
+/**
+ * A file's highlights as lines: a context line before each run of highlights on one object (by
+ * `whereKey`, never by labels), with the object's id where the file has another of the same name;
+ * a gap before a highlight that names its object itself, or is a repeated change, after a context.
+ */
+export function summaryLines(list: Highlight[]): SummaryLine[] {
+  const out: SummaryLine[] = [];
+  let last: string | null = null;
+  list.forEach((h, i) => {
+    if (h.where.length > 0) {
+      // Without an identity a highlight never shares a context line.
+      const key = h.whereKey ?? `h${i}`;
+      if (key !== last) {
+        out.push({ t: "context", key: `c${i}`, path: h.where.map((label, j) => ({ label, cut: h.whereCut && j === h.where.length - 1 })), ...(h.whereId !== undefined && { id: h.whereId }) });
+      }
+      last = key;
+    } else {
+      if (last !== null) out.push({ t: "gap", key: `g${i}` });
+      last = null;
+    }
+    out.push({ t: "highlight", key: `h${i}`, h });
+  });
+  return out;
 }
 
 const RANK = (l: PlanLine): number => (l.t === "row" && l.words ? 0 : l.t === "fold" ? 1 : 2);
@@ -207,11 +251,18 @@ export function fileHighlights(file: ReportFile, limit = SUMMARY_ROWS): { highli
   const found = changesFound(s);
   let picked: Array<{ h: Highlight; rows: number }>;
   if (isEngineHandler(file.handler)) {
-    const lines = planOf(buildFileView(file), s).filter(l => l.t !== "heading");
+    const plan = planOf(buildFileView(file), s);
+    // Ids only where the file has two objects whose paths read the same, as in the change view.
+    const ambiguous = ambiguousPaths(plan);
+    const lines = plan.filter(l => l.t !== "heading");
     const ordered = lines.map((l, i) => ({ l, i })).sort((a, b) => RANK(a.l) - RANK(b.l) || a.i - b.i).slice(0, limit);
-    picked = ordered.flatMap(({ l }) => { const h = highlightOf(l); return h ? [{ h, rows: lineRows(l) }] : []; });
+    picked = ordered.flatMap(({ l }) => {
+      const h = highlightOf(l);
+      if (h && h.whereId !== undefined && !ambiguous.has(pathText(h.where))) delete h.whereId;
+      return h ? [{ h, rows: lineRows(l) }] : [];
+    });
   } else {
-    picked = s.events.slice(0, limit).map(e => ({ h: { op: e.op, where: [], whereCut: false, title: e.text, original: true, cut: false }, rows: 1 }));
+    picked = s.events.slice(0, limit).map(e => ({ h: { op: e.op, where: [], whereCut: false, title: e.text, original: true, cut: false, values: [] }, rows: 1 }));
   }
   const covered = picked.reduce((n, p) => n + p.rows, 0);
   return { highlights: picked.map(p => p.h), more: Math.max(0, found - covered) };

@@ -37,7 +37,7 @@ describe("panel states (criterion 21)", () => {
     renderApp(fake, page);
     expect(within(await panel()).getByText("Looking for a semantic report…")).not.toBeNull();
     expect(row("a.uasset").textContent).not.toContain("change");
-    expect(button(row("a.uasset"), /Show text diff/)).not.toBeNull();
+    expect(button(row("a.uasset"), /Show source text diff/)).not.toBeNull();
     held.release();
     await within(row("a.uasset")).findByText("1 change");
   });
