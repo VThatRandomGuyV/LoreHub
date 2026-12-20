@@ -597,3 +597,123 @@ test("PR #65 F2: two Blueprint nodes of one name in one graph are told apart by 
   const one = uassetFile([pin(0, "n1", "Duration"), pin(1, "n1", "Loops")], { assetClass: "Blueprint" });
   assert.deepEqual(contexts(readableItems(planOf(view(one), one.semantic!))), [["Delay", null]]);
 });
+
+// ---------------------------------------------------------------- Readable change groups (roadmap, December 20)
+
+/** Readable's grouped view, with the accounting the plain view has, the same total and distinct item keys. */
+function grouped(f: ReportFile): { v: FileView; lines: PlanLine[] } {
+  const v = buildFileView(f, { groups: true });
+  assert.ok(accountsForEveryRow(v), "every row sent is placed exactly once");
+  const lines = planOf(v, f.semantic!);
+  const drawn = [...planIndexes(lines), ...planIndexes(editorOnlyLines(v))].sort((a, b) => a - b);
+  assert.deepEqual(drawn, v.rows.map(r => r.index), "every row sent is drawn exactly once");
+  assert.equal(previewOf(lines, 1).total, previewOf(planOf(view(f), f.semantic!), 1).total, "the same total as the plain view");
+  const keys = readableItems(lines).map(i => i.key);
+  assert.equal(new Set(keys).size, keys.length, "every item has its own React key");
+  return { v, lines };
+}
+/** A plan as `# heading · count` and the first row index of each change line, with nested or collapsed rows. */
+const outline = (lines: PlanLine[]) => lines.filter(l => l.t === "heading" ? l.strong : true).map(l => {
+  switch (l.t) {
+    case "heading": return `# ${l.text} · ${l.count}`;
+    case "nest": return `${l.row.index} [${l.members.map(m => m.row.index).join(",")}]`;
+    case "undecoded": return `engine data [${l.members.map(m => m.row.index).join(",")}]`;
+    case "fold": return `fold [${l.fold.rows.map(r => r.index).join(",")}]`;
+    default: return String(l.row.index);
+  }
+});
+
+test("Readable groups an Unreal level: decoded edits first, a removed actor with its parts nested, engine data collapsed with sizes", () => {
+  const L = [seg("object:L", "L"), seg("object:L.PL", "PersistentLevel")];
+  const at = (...names: string[]) => [...L, ...names.map((n, i) => seg(`object:L.PL.${names.slice(0, i + 1).join(".")}`, n))];
+  const bytes = (n: number) => exact("bytes", JSON.stringify({ bytes: n, hash: "f00" }));
+  const native = (path: RecordSegment[], b: number, a: number) => rec("changed", "property", path, { field: ["$native"], before: bytes(b), after: bytes(a) });
+  const f = uassetFile([
+    [ev(0, "removed", "object"), rec("removed", "object", at("Decal_0", "Arrow"))],
+    [ev(1, "removed", "object"), rec("removed", "object", at("Decal_0", "Sprite"))],
+    [ev(2, "removed", "object"), rec("removed", "object", at("Decal_0"))],
+    [ev(3, "removed", "object"), rec("removed", "object", at("Decal_0", "DecalComponent"))],
+    [ev(4, "removed", "object"), rec("removed", "object", at("Script_C_0"))],
+    [ev(5, "added", "object"), rec("added", "object", at("Script_C_2"))],
+    [ev(6, "changed", "property"), native(at("Model_16"), 608, 608)],
+    [ev(7, "changed", "property"), rec("changed", "property", at("Fuse_1"), { field: ["Image"], before: exact("string", "/Game/A"), after: exact("string", "/Game/B") })],
+    [ev(8, "changed", "property"), rec("changed", "property", L, { field: ["LevelScriptActor"], before: exact("string", "L.PL.Script_C_0"), after: exact("string", "L.PL.Script_C_2") })],
+    [ev(9, "changed", "property"), native(at("Model_16", "BodySetup_0"), 24, 24)],
+    [ev(10, "changed", "property"), native([seg("object:L_C", "L_C")], 159, 160)],
+  ]);
+  const { v, lines } = grouped(f);
+  assert.deepEqual(outline(lines), [
+    "# Objects · 2", "8", "7",
+    "# Objects added or removed · 6", "2 [0,1,3]", "4", "5",
+    "# Engine data · 3", "engine data [6,9,10]",
+  ]);
+  const nest = lines.find((l): l is Extract<PlanLine, { t: "nest" }> => l.t === "nest")!;
+  assert.deepEqual(nest.members.map(m => m.where), [["Arrow"], ["Sprite"], ["DecalComponent"]], "each part by its path below the actor");
+  const data = lines.find((l): l is Extract<PlanLine, { t: "undecoded" }> => l.t === "undecoded")!;
+  assert.deepEqual(data.members.map(m => [m.where.at(-1), undecodedText(m.words)]), [
+    ["Model_16", "Engine data: changed, in a form LoreHub does not decode (608 bytes before, 608 bytes after)"],
+    ["BodySetup_0", "Engine data: changed, in a form LoreHub does not decode (24 bytes before, 24 bytes after)"],
+    ["L_C", "Engine data: changed, in a form LoreHub does not decode (159 bytes before, 160 bytes after)"],
+  ]);
+  // The preview counts a nest and the engine data as every row they hold.
+  const p = previewOf(lines, 3);
+  assert.deepEqual([p.total, p.hidden], [11, 5], "rows 8 and 7, then the actor and its three parts");
+  // Raw and the summary keep the plain view: no nests, nothing collapsed, the sections' order.
+  const plain = planOf(view(f), f.semantic!);
+  assert.ok(plain.every(l => l.t !== "nest" && l.t !== "undecoded") && v.grouped && !view(f).grouped);
+  // Only a level's engine data is collapsed: another asset keeps each note in its section.
+  const mesh = uassetFile([[ev(0, "changed", "property"), native(at("Model_16"), 1, 2)], [ev(1, "changed", "property"), native(at("Model_17"), 1, 2)]], { assetClass: "StaticMesh" });
+  assert.deepEqual([grouped(mesh).v.undecoded, outline(grouped(mesh).lines)], [null, ["# Objects · 2", "0", "1"]]);
+  // A level whose every change is engine data still shows its summary line.
+  const only = uassetFile([[ev(0, "changed", "property"), native(at("Model_16"), 1, 2)]]);
+  assert.deepEqual(outline(grouped(only).lines), ["# Engine data · 1", "engine data [0]"]);
+});
+
+test("Readable nests only what complete ids prove: same op, highest ancestor, never a chain two rows share", () => {
+  const f = engineFile("unity-diff", [
+    ["Heart: added (GameObject)", rec("added", "object", [go("10", "Heart")])],
+    ["Heart/RectTransform: added", rec("added", "object", [go("10", "Heart"), seg("11", "RectTransform")])],
+    ["Heart/Image: added", rec("added", "object", [go("10", "Heart"), seg("12", "Image")])],
+    // A removed object with an added component: different ops, nothing nested.
+    ["Old: removed", rec("removed", "object", [go("20", "Old")])],
+    ["Old/Light: added", rec("added", "object", [go("20", "Old"), seg("21", "Light")])],
+    // Two rows on one id chain prove nothing: both stay apart, and their parent nests neither.
+    ["Box/Collider: added", rec("added", "object", [go("30", "Box"), seg("31", "Collider")])],
+    ["Box/Collider: added again", rec("added", "object", [go("30", "Box"), seg("31", "Collider")])],
+    ["Box: added", rec("added", "object", [go("30", "Box")])],
+    // A component added to an object that is not: no ancestor row, a row of its own.
+    ["Door/Light: added", rec("added", "object", [go("40", "Door"), seg("41", "Light")])],
+    ["Door/Transform: m_LocalPosition.x 0 → 1", rec("changed", "property", [go("40", "Door"), seg("42", "Transform")], { field: ["m_LocalPosition", "x"], before: exact("float", "0"), after: exact("float", "1") })],
+  ]);
+  const { v, lines } = grouped(f);
+  assert.deepEqual([...v.nested].map(([i, n]) => [i, n.rows.map(r => r.index)]), [[0, [1, 2]]]);
+  assert.deepEqual(outline(lines), ["9", "# Objects added or removed · 9", "0 [1,2]", "3", "4", "7", "5", "6", "8"]);
+  // The nest is one line in the preview and counts its three rows.
+  assert.deepEqual([previewOf(lines, 2).total, previewOf(lines, 2).hidden], [10, 6], "row 9, then the nest of three");
+});
+
+test("Readable keeps Godot's flat ids unnested, puts property edits first and keeps alike siblings in one fold", () => {
+  const conn = (n: number) => [`connection ${n} added`, rec("added", "connection", [seg(`conn:["A","pressed","B","on_${n}"]`, `A.pressed → B.on_${n}`)])] as [string, ProjectedRecord];
+  const f = engineFile("godot-diff", [
+    ["node A: added", rec("added", "node", [seg("node:A", "A")])],
+    ["node A/B: added", rec("added", "node", [seg("node:A/B", "A/B")])],
+    ...Array.from({ length: ENTITY_FOLD_MIN }, (_, i) => conn(i)),
+    ["node C: position", rec("changed", "node", [seg("node:C", "C")], { field: ["position"], before: exact("vector", "(0, 0)"), after: exact("vector", "(1, 0)") })],
+  ]);
+  const { v, lines } = grouped(f);
+  assert.equal(v.nested.size, 0, "a node path is a label, not an id chain: no nesting");
+  const last = 2 + ENTITY_FOLD_MIN;
+  assert.deepEqual(outline(lines), [
+    "# Nodes · 1", String(last),
+    "# Nodes added or removed · 2", "0", "1",
+    `# Connections added or removed · ${ENTITY_FOLD_MIN}`, `fold [${Array.from({ length: ENTITY_FOLD_MIN }, (_, i) => i + 2).join(",")}]`,
+  ]);
+});
+
+test("Readable nests an object's parts even when there are many of them, without also folding them", () => {
+  const parts = Array.from({ length: ENTITY_FOLD_MIN + 2 }, (_, i) => [`Root/Part${i}: added`, rec("added", "object", [go("10", "Root"), seg(String(100 + i), `Part${i}`)])] as [string, ProjectedRecord]);
+  const f = engineFile("unity-diff", [["Root: added", rec("added", "object", [go("10", "Root")])], ...parts]);
+  const { lines } = grouped(f);
+  assert.deepEqual(outline(lines), ["# Objects added or removed · 13", `0 [${parts.map((_, i) => i + 1).join(",")}]`]);
+  assert.ok(lines.every(l => l.t !== "fold"), "a nested part is never in a fold too");
+});

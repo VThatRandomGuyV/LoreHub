@@ -100,11 +100,15 @@ export function valueLines(w: Worded): ValueLine[] {
   return [];
 }
 
+/** Each side's size of undecoded data when known (` (608 bytes before, 608 bytes after)`), or nothing. */
+export function undecodedSizes(w: Worded): string {
+  const u = w.undecoded!;
+  return u.before !== null && u.after !== null ? ` (${u.before} before, ${u.after} after)` : u.before !== null ? ` (${u.before} before)` : u.after !== null ? ` (${u.after} after)` : "";
+}
+
 /** The note of undecoded data: what changed, and each side's size when known. */
 export function undecodedText(w: Worded): string {
-  const u = w.undecoded!;
-  const sizes = u.before !== null && u.after !== null ? ` (${u.before} before, ${u.after} after)` : u.before !== null ? ` (${u.before} before)` : u.after !== null ? ` (${u.after} after)` : "";
-  return `${w.label}: changed, in a form LoreHub does not decode${sizes}`;
+  return `${w.label}: changed, in a form LoreHub does not decode${undecodedSizes(w)}`;
 }
 
 /**
@@ -188,15 +192,19 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
       }
       continue;
     }
-    if (l.t === "row" && l.label !== undefined) {
+    if ((l.t === "row" || l.t === "nest") && l.label !== undefined) {
       // A one-row section in its original wording names its object itself; it needs a context line
-      // only to end the previous object's, so that it never reads as part of that object.
+      // only to end the previous object's, so that it never reads as part of that object. A whole
+      // object with objects nested below it is in its original wording.
       const segs = l.row.record?.section ?? [];
       const chain = chainKey(segs);
       const key = chain === undefined ? l.key : `g:${chain}`;
-      if (l.words || last !== null) context([...path.slice(0, l.depth), { label: l.label, cut: l.labelCut === true, key, id: segs[segs.length - 1]?.id }]);
-    } else if (l.t === "row" || l.t === "fold") {
+      if ((l.t === "row" && l.words) || last !== null) context([...path.slice(0, l.depth), { label: l.label, cut: l.labelCut === true, key, id: segs[segs.length - 1]?.id }]);
+    } else if (l.t === "row" || l.t === "fold" || l.t === "nest") {
       context(path.slice(0, l.depth));
+    } else if (l.t === "undecoded") {
+      // Always under its own strong heading: it belongs to no object above it.
+      context([]);
     } else if (l.path.length > 0) {
       // A Blueprint event whose record names its node, component or defaults (below the graph): a
       // worded one needs that context line; one in its original wording only to end the previous one.

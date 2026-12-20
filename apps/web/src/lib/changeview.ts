@@ -15,6 +15,10 @@
  *   record section, never by a label) keep the existing grouping by kind and graph id (report.ts
  *   groupEventList). Generic object and package rows that can't be placed are Other changes (F175).
  * - **Editor-only** rows (records marked `editorOnly`) are collapsed, never hidden or uncounted.
+ * - **Readable change groups** (`groups: true`, roadmap December 20): edits first; whole objects
+ *   added or removed after them, objects inside one nested below it when complete id chains say
+ *   so; an Unreal level's undecoded engine data last, as one collapsed line. Raw and the summary
+ *   keep the plain view.
  *
  * Plain wording comes only from a handler- and kind-specific template over exact, uncut values,
  * and only for a row drawn in its section, so the object it belongs to is never lost (F174). Every
@@ -101,8 +105,20 @@ export const FLAT_WORDING: Record<FlatReason, string> = {
 
 export type RecordsState = "legacy" | "stored" | "invalid" | "unavailable" | "absent";
 
+/**
+ * Readable change groups (roadmap, December 20): rows of one kind collapsed together, each still
+ * listing its original rows. `where`: each row's section labels, from below the group's own object.
+ */
+export interface Collapsed { key: string; rows: Row[]; where: string[][] }
+
 export interface FileView {
   handler: EngineHandler;
+  /**
+   * Readable's grouping (`buildFileView(file, { groups: true })`): decoded edits first, whole
+   * objects added or removed after them (`objects`, `nested`), undecoded level data last
+   * (`undecoded`). Raw and the summary keep the plain view, which has none of these.
+   */
+  grouped: boolean;
   /** `blueprint`: the existing grouping by kind and graph only (uasset-diff without object sections). */
   mode: "sectioned" | "blueprint" | "flat";
   /** Set exactly when mode is `flat`, or when records are not usable (then also shown beside Blueprint groups). */
@@ -111,7 +127,17 @@ export interface FileView {
   /** Every row sent, in order. */
   rows: Row[];
   folds: Fold[];
+  /** Sections of every placed row; when `grouped`, of the rows that are not in `objects` or `undecoded`. */
   categories: Category[];
+  /** `grouped` only: whole objects added or removed, in their own sections (nested rows left out: `nested`). */
+  objects: Category[];
+  /**
+   * `grouped` only: by the index of an object's row, the rows of objects inside it added or removed
+   * with it, which complete section ids place below it (none when two rows share an id chain).
+   */
+  nested: Map<number, Collapsed>;
+  /** `grouped` only: undecoded engine data (`$native`) of an Unreal level, every such row of the file. */
+  undecoded: Collapsed | null;
   /** uasset-diff rows for the existing Blueprint grouping, in order. */
   blueprint: Row[];
   editorOnly: Row[];
@@ -240,16 +266,40 @@ function blueprintRow(row: Row, file: boolean): boolean {
  * node, say) is a different change on each sibling, so it stays listed.
  */
 export const entityFoldable = (r: ProjectedRecord): boolean =>
-  (r.op === "added" || r.op === "removed") && r.field === undefined && !r.before && !r.after && !r.rowCut && !r.textCut && !r.fieldCut && !r.editorOnly;
+  wholeObject(r) && !r.rowCut && !r.textCut && !r.fieldCut && !r.editorOnly;
+
+/** A whole object, node, connection or resource added or removed: no field and no values. */
+export const wholeObject = (r: ProjectedRecord): boolean =>
+  (r.op === "added" || r.op === "removed") && r.field === undefined && !r.before && !r.after;
+
+/**
+ * Undecoded engine data of an Unreal level (`$native` of an export of a World asset), as Readable
+ * collapses it: a change whose note `wording` gives, so each row keeps its sizes when listed.
+ */
+export function levelEngineData(handler: EngineHandler, semantic: SemanticDiff, r: ProjectedRecord): boolean {
+  if (handler !== "uasset-diff" || semantic.assetClass !== "World" || r.kind !== "property") return false;
+  if (r.field?.length !== 1 || r.field[0] !== "$native") return false;
+  return wording(handler, r)?.undecoded !== undefined;
+}
 
 // ---------------------------------------------------------------- the view
 
 interface Placed { row: Row; chain: string[]; category: ReturnType<typeof categoryOf> }
 
+export interface ViewOptions {
+  /**
+   * Readable change groups (roadmap, December 20): decoded edits first, then whole objects added or
+   * removed, objects inside one added or removed with it nested below it, then undecoded engine data
+   * of a level, collapsed. Off for Raw and the summary, which keep the plain view.
+   */
+  groups?: boolean;
+}
+
 /** The view of one engine-format file. `file.semantic` must be present. */
-export function buildFileView(file: ReportFile): FileView {
+export function buildFileView(file: ReportFile, options: ViewOptions = {}): FileView {
   const handler = file.handler as EngineHandler;
   const s = file.semantic!;
+  const grouped = options.groups === true;
   const { state, items } = recordsOf(file);
   const rows = rowsOf(file, items);
   // uasset-diff: a result without events keeps its summary lines, as notes.
@@ -259,19 +309,24 @@ export function buildFileView(file: ReportFile): FileView {
   const editorOnly: Row[] = [];
   const blueprint: Row[] = [];
   const other: Row[] = [];
-  const placed: Placed[] = [];
+  const all: Placed[] = [];
   let withoutRecordOther = 0;
   for (const row of rows) {
     const r = row.record;
     if (r?.editorOnly) { editorOnly.push(row); continue; }
     const chain = r ? chainOf(handler, r) : null;
-    if (chain && r) placed.push({ row, chain, category: categoryOf(handler, chain[0]!) });
+    if (chain && r) all.push({ row, chain, category: categoryOf(handler, chain[0]!) });
     else if (handler === "uasset-diff" && blueprintRow(row, bpFile)) blueprint.push(row);
     else {
       other.push(row);
       if (!r && state === "stored") withoutRecordOther++;
     }
   }
+
+  // Undecoded level data (Readable): every such placed row of the file, in one collapsed group.
+  const undecodedRows = grouped ? all.filter(p => levelEngineData(handler, s, p.row.record!)) : [];
+  const undecodedSet = new Set(undecodedRows.map(p => p.row));
+  const placed = all.filter(p => !undecodedSet.has(p.row));
 
   // Property folds: alike rows across distinct identities, at least FOLD_MIN of them.
   const classes = new Map<string, Placed[]>();
@@ -293,8 +348,51 @@ export function buildFileView(file: ReportFile): FileView {
   }
   folds.sort((a, b) => a.rows[0]!.index - b.rows[0]!.index);
 
+  // Nesting (Readable): a whole object added or removed goes below the highest object of its id
+  // chain that has its own row with the same op. Only complete ids prove that; a chain two rows
+  // share proves nothing, so those rows stay apart (and never take others in).
+  const nested = new Map<number, Collapsed>();
+  const nestedRows = new Set<Row>();
+  if (grouped) {
+    const byChain = new Map<string, Placed[]>();
+    for (const p of placed) {
+      if (folded.has(p.row) || !entityFoldable(p.row.record!)) continue;
+      const k = JSON.stringify(p.chain);
+      byChain.set(k, [...(byChain.get(k) ?? []), p]);
+    }
+    const sole = (k: string) => { const list = byChain.get(k); return list?.length === 1 ? list[0]! : undefined; };
+    const members = new Map<Placed, Placed[]>();
+    for (const list of byChain.values()) {
+      if (list.length !== 1) continue;
+      const p = list[0]!;
+      for (let d = 1; d < p.chain.length; d++) {
+        const top = sole(JSON.stringify(p.chain.slice(0, d)));
+        if (top && top.row.record!.op === p.row.record!.op) {
+          members.set(top, [...(members.get(top) ?? []), p]);
+          break;
+        }
+      }
+    }
+    for (const [top, below] of members) {
+      below.sort((a, b) => a.row.index - b.row.index);
+      for (const m of below) nestedRows.add(m.row);
+      nested.set(top.row.index, {
+        key: `nest:${top.row.index}`, rows: below.map(m => m.row),
+        where: below.map(m => m.row.record!.section.slice(top.chain.length).map(seg => seg.label)),
+      });
+    }
+  }
+  /** Rows a section holds for a placed row: the row and the rows nested below it. */
+  const weight = (p: Placed) => 1 + (nested.get(p.row.index)?.rows.length ?? 0);
+
+  // Readable puts whole objects added or removed after the edits, in sections of their own.
+  const objectRows = grouped ? placed.filter(p => !folded.has(p.row) && !nestedRows.has(p.row) && wholeObject(p.row.record!)) : [];
+  const objectSet = new Set(objectRows.map(p => p.row));
+  const editRows = placed.filter(p => !folded.has(p.row) && !nestedRows.has(p.row) && !objectSet.has(p.row));
+
   // Entity folds: rows without a field or values (an object, node or connection added or
   // removed) whose section is a leaf holding only that row, alike among one parent's children.
+  // A row with rows nested below it is not a leaf.
   const chainRows = new Map<string, number>();
   const inner = new Set<string>();
   for (const p of placed) {
@@ -303,10 +401,10 @@ export function buildFileView(file: ReportFile): FileView {
     for (let d = 1; d < p.chain.length; d++) inner.add(JSON.stringify(p.chain.slice(0, d)));
   }
   const siblings = new Map<string, Placed[]>();
-  for (const p of placed) {
+  for (const p of grouped ? objectRows : placed) {
     const r = p.row.record!;
     const k = JSON.stringify(p.chain);
-    if (folded.has(p.row) || !entityFoldable(r) || inner.has(k) || chainRows.get(k) !== 1) continue;
+    if (folded.has(p.row) || !entityFoldable(r) || inner.has(k) || chainRows.get(k) !== 1 || nested.has(p.row.index)) continue;
     const key = JSON.stringify([p.category.key, p.chain.slice(0, -1), r.op, r.kind]);
     const list = siblings.get(key);
     if (list) list.push(p);
@@ -325,38 +423,45 @@ export function buildFileView(file: ReportFile): FileView {
 
   // Sections: first appearance order, rows in their order.
   interface Building { group: Group; index: Map<string, Building> }
-  const cats = new Map<string, { category: Category; order: number; index: Map<string, Building> }>();
-  for (const p of placed) {
-    if (folded.has(p.row)) continue;
-    let cat = cats.get(p.category.key);
-    if (!cat) cats.set(p.category.key, (cat = { category: { key: p.category.key, title: p.category.title, folds: [], groups: [], total: 0 }, order: p.category.order, index: new Map() }));
-    cat.category.total++;
-    let level = cat.index;
-    let list = cat.category.groups;
-    let foldsHere = cat.category.folds;
-    const segs = p.row.record!.section;
-    // An entity-folded row stops at its parent, where its fold is drawn (once, at its first row).
-    const depth = entityFolded.has(p.row) ? p.chain.length - 1 : p.chain.length;
-    for (let d = 0; d < depth; d++) {
-      const id = p.chain[d]!;
-      let b = level.get(id);
-      if (!b) {
-        b = { group: { key: JSON.stringify(p.chain.slice(0, d + 1)), label: segs[d]!.label, labelCut: segs[d]!.cut === true, depth: d, rows: [], folds: [], children: [], total: 0 }, index: new Map() };
-        level.set(id, b);
-        list.push(b.group);
+  const sections = (list: Placed[]): Category[] => {
+    const cats = new Map<string, { category: Category; order: number; index: Map<string, Building> }>();
+    for (const p of list) {
+      let cat = cats.get(p.category.key);
+      if (!cat) cats.set(p.category.key, (cat = { category: { key: p.category.key, title: p.category.title, folds: [], groups: [], total: 0 }, order: p.category.order, index: new Map() }));
+      const w = weight(p);
+      cat.category.total += w;
+      let level = cat.index;
+      let groups = cat.category.groups;
+      let foldsHere = cat.category.folds;
+      const segs = p.row.record!.section;
+      // An entity-folded row stops at its parent, where its fold is drawn (once, at its first row).
+      const depth = entityFolded.has(p.row) ? p.chain.length - 1 : p.chain.length;
+      for (let d = 0; d < depth; d++) {
+        const id = p.chain[d]!;
+        let b = level.get(id);
+        if (!b) {
+          b = { group: { key: JSON.stringify(p.chain.slice(0, d + 1)), label: segs[d]!.label, labelCut: segs[d]!.cut === true, depth: d, rows: [], folds: [], children: [], total: 0 }, index: new Map() };
+          level.set(id, b);
+          groups.push(b.group);
+        }
+        b.group.total += w;
+        if (d === p.chain.length - 1) b.group.rows.push(p.row);
+        groups = b.group.children;
+        foldsHere = b.group.folds;
+        level = b.index;
       }
-      b.group.total++;
-      if (d === p.chain.length - 1) b.group.rows.push(p.row);
-      list = b.group.children;
-      foldsHere = b.group.folds;
-      level = b.index;
+      if (entityFolded.has(p.row)) {
+        const fold = entityFolds.get(JSON.stringify([p.category.key, p.chain.slice(0, -1)]))!.find(f => f.rows.includes(p.row))!;
+        if (fold.rows[0] === p.row) foldsHere.push(fold);
+      }
     }
-    if (entityFolded.has(p.row)) {
-      const fold = entityFolds.get(JSON.stringify([p.category.key, p.chain.slice(0, -1)]))!.find(f => f.rows.includes(p.row))!;
-      if (fold.rows[0] === p.row) foldsHere.push(fold);
-    }
-  }
-  const categories: Category[] = [...cats.values()].sort((a, b) => a.order - b.order).map(c => c.category);
+    return [...cats.values()].sort((a, b) => a.order - b.order).map(c => c.category);
+  };
+  const categories = sections(editRows);
+  const objects = sections(objectRows);
+  const undecoded: Collapsed | null = undecodedRows.length === 0 ? null : {
+    key: "undecoded", rows: undecodedRows.map(p => p.row), where: undecodedRows.map(p => p.row.record!.section.map(seg => seg.label)),
+  };
 
   const usable = state === "stored";
   // A reason is given only for rows drawn without sections: none when every row is placed,
@@ -364,11 +469,11 @@ export function buildFileView(file: ReportFile): FileView {
   const why: FlatReason | null = usable ? (other.length === 0 ? null : "no_identity") : rows.length === editorOnly.length ? null : state as FlatReason;
   let mode: FileView["mode"];
   let reason: FlatReason | null;
-  if (folds.length > 0 || categories.length > 0) { mode = "sectioned"; reason = null; }
+  if (folds.length > 0 || categories.length > 0 || objects.length > 0 || undecoded !== null) { mode = "sectioned"; reason = null; }
   else if (blueprint.length > 0) { mode = "blueprint"; reason = usable ? null : why; }
   else { mode = "flat"; reason = why; }
   return {
-    handler, mode, reason, records: state, rows, folds, categories, blueprint, editorOnly, other,
+    handler, grouped, mode, reason, records: state, rows, folds, categories, objects, nested, undecoded, blueprint, editorOnly, other,
     withoutRecord: usable ? rows.length - items.length : 0, withoutRecordOther, extraLines,
   };
 }
@@ -377,10 +482,14 @@ export function buildFileView(file: ReportFile): FileView {
 export function placedIndexes(v: FileView): number[] {
   const out: number[] = [];
   const folds = (fs: Fold[]) => { for (const f of fs) for (const r of f.rows) out.push(r.index); };
-  const walk = (g: Group) => { for (const r of g.rows) out.push(r.index); folds(g.folds); g.children.forEach(walk); };
+  const walk = (g: Group) => {
+    for (const r of g.rows) { out.push(r.index); for (const n of v.nested.get(r.index)?.rows ?? []) out.push(n.index); }
+    folds(g.folds);
+    g.children.forEach(walk);
+  };
   folds(v.folds);
-  for (const c of v.categories) { folds(c.folds); c.groups.forEach(walk); }
-  for (const list of [v.blueprint, v.editorOnly, v.other]) for (const r of list) out.push(r.index);
+  for (const c of [...v.categories, ...v.objects]) { folds(c.folds); c.groups.forEach(walk); }
+  for (const list of [v.blueprint, v.editorOnly, v.other, v.undecoded?.rows ?? []]) for (const r of list) out.push(r.index);
   return out;
 }
 
@@ -639,7 +748,14 @@ export type PlanLine =
    * A Blueprint or Blackboard event in its existing group. `words`: its template, only when its
    * record names the node, component or defaults it belongs to (`eventPath`), drawn above it.
    */
-  | { t: "event"; key: string; row: Row; cut: boolean; words: Worded | null; path: string[] };
+  | { t: "event"; key: string; row: Row; cut: boolean; words: Worded | null; path: string[] }
+  /**
+   * Readable only: a whole object added or removed, in its original wording, with the objects inside
+   * it added or removed with it (`FileView.nested`), listed on request with their paths below it.
+   */
+  | { t: "nest"; key: string; row: Row; depth: number; label?: string; labelCut?: boolean; cut: boolean; members: Array<{ row: Row; where: string[]; cut: boolean }> }
+  /** Readable only: a level's undecoded engine data, one note; it opens to every row with its sizes. */
+  | { t: "undecoded"; key: string; members: Array<{ row: Row; where: string[]; cut: boolean; words: Worded }> };
 
 /**
  * What a Blueprint event's record says it belongs to, below its graph (the group heading names the
@@ -657,7 +773,15 @@ const wholePackage = (h: EngineHandler, r: ProjectedRecord | null): boolean =>
   h === "uasset-diff" && r?.kind === "package" && r.section.length === 1 && r.section[0]!.id === "package" && !r.section[0]!.cut;
 
 /** The change rows a line stands for: a fold all of its rows, a heading none. */
-export const lineRows = (l: PlanLine): number => (l.t === "heading" ? 0 : l.t === "fold" ? l.fold.rows.length : 1);
+export function lineRows(l: PlanLine): number {
+  switch (l.t) {
+    case "heading": return 0;
+    case "fold": return l.fold.rows.length;
+    case "nest": return 1 + l.members.length;
+    case "undecoded": return l.members.length;
+    default: return 1;
+  }
+}
 
 const rowLine = (row: Row, depth: number, words: Worded | null, label?: string, labelCut = false): PlanLine =>
   ({ t: "row", key: `r:${row.index}`, row, depth, words, cut: textCut(row), ...(label !== undefined && { label }), ...(labelCut && { labelCut }) });
@@ -669,28 +793,57 @@ function foldLine(handler: EngineHandler, fold: Fold, depth: number): PlanLine {
   };
 }
 
-/** The lines of the table (editor-only rows are apart: `editorOnlyLines`). */
+/**
+ * The lines of the table (editor-only rows are apart: `editorOnlyLines`). Plain view: repeated
+ * changes, then the sections. Readable (`view.grouped`): the sections of decoded edits first, then
+ * repeated changes, then whole objects added or removed per category, then a level's undecoded
+ * engine data; Blueprint groups and Other changes follow as in the plain view.
+ */
 export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
   const h = view.handler;
   const out: PlanLine[] = [];
-  if (view.folds.length > 0) {
+  const repeated = () => {
+    if (view.folds.length === 0) return;
     out.push({ t: "heading", key: "folds", text: "Repeated changes", count: view.folds.reduce((n, f) => n + f.rows.length, 0), depth: 0, strong: true });
     for (const f of view.folds) out.push(foldLine(h, f, 0));
-  }
+  };
+  /** A row, or a whole object with the objects nested below it. */
+  const line = (row: Row, depth: number, label?: string, labelCut = false): PlanLine => {
+    const nest = view.nested.get(row.index);
+    if (!nest) return rowLine(row, depth, wording(h, row.record), label, labelCut);
+    return {
+      t: "nest", key: `r:${row.index}`, row, depth, cut: textCut(row), ...(label !== undefined && { label }), ...(labelCut && { labelCut }),
+      members: nest.rows.map((r, i) => ({ row: r, where: nest.where[i]!, cut: textCut(r) })),
+    };
+  };
   const walk = (g: Group) => {
     if (g.rows.length === 1 && g.folds.length === 0 && g.children.length === 0) {
-      out.push(rowLine(g.rows[0]!, g.depth, wording(h, g.rows[0]!.record), g.label, g.labelCut));
+      out.push(line(g.rows[0]!, g.depth, g.label, g.labelCut));
       return;
     }
     out.push({ t: "heading", key: `g:${g.key}`, text: g.label, count: g.total, depth: g.depth, strong: false, ...(g.labelCut && { title: "Name shortened" }) });
-    for (const r of g.rows) out.push(rowLine(r, g.depth + 1, wording(h, r.record)));
+    for (const r of g.rows) out.push(line(r, g.depth + 1));
     for (const f of g.folds) out.push(foldLine(h, f, g.depth + 1));
     g.children.forEach(walk);
   };
+  if (!view.grouped) repeated();
   for (const c of view.categories) {
     if (c.title !== null && (view.categories.length > 1 || h !== "unity-diff")) out.push({ t: "heading", key: `c:${c.key}`, text: c.title, count: c.total, depth: 0, strong: true });
     for (const f of c.folds) out.push(foldLine(h, f, 0));
     c.groups.forEach(walk);
+  }
+  if (view.grouped) {
+    repeated();
+    for (const c of view.objects) {
+      out.push({ t: "heading", key: `o:${c.key}`, text: `${c.title ?? "Objects"} added or removed`, count: c.total, depth: 0, strong: true });
+      for (const f of c.folds) out.push(foldLine(h, f, 0));
+      c.groups.forEach(walk);
+    }
+    const u = view.undecoded;
+    if (u) {
+      out.push({ t: "heading", key: "engine-data", text: "Engine data", count: u.rows.length, depth: 0, strong: true });
+      out.push({ t: "undecoded", key: u.key, members: u.rows.map((row, i) => ({ row, where: u.where[i]!, cut: textCut(row), words: wording(h, row.record)! })) });
+    }
   }
   if (view.blueprint.length > 0) {
     const byEvent = new Map(view.blueprint.map(r => [r.event!, r]));
@@ -739,7 +892,8 @@ export const editorOnlyLines = (view: FileView): PlanLine[] => view.editorOnly.m
 export function planIndexes(lines: PlanLine[]): number[] {
   const out: number[] = [];
   for (const l of lines) {
-    if (l.t === "fold") for (const m of l.members) out.push(m.row.index);
+    if (l.t === "fold" || l.t === "undecoded") for (const m of l.members) out.push(m.row.index);
+    else if (l.t === "nest") { out.push(l.row.index); for (const m of l.members) out.push(m.row.index); }
     else if (l.t !== "heading") out.push(l.row.index);
   }
   return out;
