@@ -6,9 +6,9 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #64](https://github.com/VThatRandomGuyV/LoreHub/pull/64) merged as [1ece9a8](https://github.com/VThatRandomGuyV/LoreHub/commit/1ece9a84e73f9a5f24c4e474238855f5b69993c5). Search, type and coverage filters, and synchronized navigation are ready for owner review.
+[PR #64](https://github.com/VThatRandomGuyV/LoreHub/pull/64) merged as [1ece9a8](https://github.com/VThatRandomGuyV/LoreHub/commit/1ece9a84e73f9a5f24c4e474238855f5b69993c5). The owner walkthrough led to [PR #65](reviews.md#pr-65--revision-page-cleanup), open with changes requested.
 
-1. **Review usability.** Next, run the [owner walkthrough](#review-sequence) on the three real game jam histories. This is an evaluation only. Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
+1. **Review usability.** Correct #65 on its existing branch and re-review. The walkthrough led to a simpler revision header, actionable diagnostics and red and green value lines in both Readable and Raw. Preserve exact Raw facts, object identity and visible limits. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
@@ -78,7 +78,7 @@ Preserve the [approved §10 order](https://github.com/VThatRandomGuyV/LoreHub/bl
 
 **Reviewer recommendation pending owner feedback.** Keep Unreal’s Generic comparison label separate from coverage gaps. Consider a dedicated filter only if the owner needs to isolate these files. Keep folder order and type toggles. Revisit type grouping if comparing several categories at once proves difficult.
 
-**Conditional follow-up · possible PR #65.** If the walkthrough still shows excessive scrolling or lost progress, consider bounded automatic expansion for small diffs, previews for large changes and visit-scoped Viewed checkboxes with progress and Hide viewed. Preserve explicit expand/collapse controls. Require a separate assignment for each follow-up.
+**Conditional follow-up · unassigned.** If the walkthrough still shows excessive scrolling or lost progress, consider bounded automatic expansion for small diffs, previews for large changes and visit-scoped Viewed checkboxes with progress and Hide viewed. Preserve explicit expand/collapse controls. Require a separate assignment for each follow-up.
 
 ### Other review improvements
 

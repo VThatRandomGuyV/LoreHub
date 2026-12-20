@@ -6,6 +6,15 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 December 20, 2026 · [main at 1ece9a8](https://github.com/VThatRandomGuyV/LoreHub/commit/1ece9a84e73f9a5f24c4e474238855f5b69993c5) · processor 10 · [#64](https://github.com/VThatRandomGuyV/LoreHub/pull/64) merged.
 
+### PR 65 — Revision page cleanup
+
+**December 20, 2026 · Request changes** on [#65](https://github.com/VThatRandomGuyV/LoreHub/pull/65) at [9564353](https://github.com/VThatRandomGuyV/LoreHub/commit/956435391c287daf8e5e384ca0a8427b59872365) against 1ece9a8. Web only. The author reports owner feedback from the three real game jam histories.
+
+- **F1 · Blocking.** [Godot attribute lookup](https://github.com/VThatRandomGuyV/LoreHub/blob/956435391c287daf8e5e384ca0a8427b59872365/apps/web/src/lib/changeview.ts#L540) accepts inherited properties. A changed node field named `constructor` gives `visibleName` a function and throws. Restrict the lookup to own header attributes and verify ordinary properties still render.
+- **F2 · Fix in this pass.** [Event context](https://github.com/VThatRandomGuyV/LoreHub/blob/956435391c287daf8e5e384ca0a8427b59872365/apps/web/src/lib/unified.ts#L198) drops the ID needed to distinguish two Delay nodes in one graph. Carry the matching section ID into ambiguous headings. Give each context occurrence a unique React key while retaining stable identity for comparison. Verify n1, n2, n1 and the preview boundary.
+- **Independent evidence.** Reproduced both in the presentation functions. 36/36 changeview and unified tests passed on Node 24.24.0, outside the supported Node 22 line. The report test could not load React Query in the isolated checkout. No independent build or browser run.
+- **Author evidence.** 183 pure tests, typecheck, web build and browser checks across 21 revisions reported passing. Component suite blocked by T016. The author reports 60 failures with a temporary matchMedia stub, all also failing on main. No merge or deployment.
+
 ### PR 64 — Revision search and filters
 
 **December 20, 2026 · Recommend merge** at [9f00539](https://github.com/VThatRandomGuyV/LoreHub/commit/9f005390c17fc47720dd98f9b5df0c696f112d9f) against 557776d. Squash merged as 1ece9a8. Web only.
@@ -13,7 +22,7 @@ December 20, 2026 · [main at 1ece9a8](https://github.com/VThatRandomGuyV/LoreHu
 - **Resolved.** F1 waits for deferred filtering and a visible destination before scrolling and focusing once. F3 gives source and generated folders distinct IDs. R63-1 now names formatting-only changes in loaded text diffs.
 - **F2 · Minor follow-up.** Coverage counts now follow filters. The group total still counts top-level boxes while coverage includes nested sidecars. Independently reproduced one box with two coverage gaps. Count the same listed paths for the group total, tree and coverage in the next relevant UI change.
 - **Evidence.** Independent re-review passed 26/26 focused tests. The [author](https://github.com/VThatRandomGuyV/LoreHub/pull/64#issuecomment-7882145863) reported 180/180 pure web tests, typecheck, web build and 24/24 browser checks including focus and scroll comparisons against the previous head. The reviewer did not rerun the browser checks or build.
-- **Next.** Owner walkthrough on the three real game jam histories. No PR #65 assigned.
+- **Follow-up.** The owner walkthrough informed #65.
 
 ### PR 63 — File types and compact headers
 
