@@ -8,12 +8,12 @@ December 19, 2026 · [main at 118deda](https://github.com/VThatRandomGuyV/LoreHu
 
 ### PR 62 — Unified semantic diff and Readable/Raw views
 
-**December 20, 2026 · Request changes** on [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) at [004f5ce](https://github.com/VThatRandomGuyV/LoreHub/commit/004f5cec131877f71a2bf3e98f1b044ee5fcba4f). Open against 118deda.
+**December 20, 2026 · Re-review · Recommend merge** on [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) at [f5ce914](https://github.com/VThatRandomGuyV/LoreHub/commit/f5ce9147faf0f958c2b1339280783d6d8fda5762). Open and mergeable against 118deda. Both [first review findings](https://github.com/VThatRandomGuyV/LoreHub/blob/32587306ca82cae73842008af107bc4647e8a22e/planning/reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) are resolved.
 
-1. **P1 · Summary combines distinct objects.** [Highlights](https://github.com/VThatRandomGuyV/LoreHub/blob/004f5cec131877f71a2bf3e98f1b044ee5fcba4f/apps/web/src/components/RevisionSummary.tsx#L64-L75) groups consecutive changes by display labels. The PR's duplicate-name Unity fixture produces two identical Root › Cube paths in fileHighlights, losing IDs 2 and 3. One heading then covers opposite Is Active edits (1 → 0 and 0 → 1). Carry stable section identity through the summary, show IDs on collisions and verify that consecutive edits on the same object still share a heading.
-2. **P2 · Raw infers save state.** [recordFacts](https://github.com/VThatRandomGuyV/LoreHub/blob/004f5cec131877f71a2bf3e98f1b044ee5fcba4f/apps/web/src/lib/unified.ts#L176-L186) reports both sides as “not saved” for the added Godot Boss node. An absent typed value only tells us the record supplies no value. Use neutral wording or omit absent sides. Cover a whole node and a one-sided field while preserving the original sentence.
-
-Independent Linux check with Node 24.24.0 passed all 48 unified, change view and summary tests. Reproduced both cases with the PR's pure functions and checked the rendering code. The author reports 161 web Node tests passing, typecheck, build, demo navigation, keyboard and narrow-screen checks, and selected private replays. The component suite remains blocked by T016. Browser checks and private replays were not independently repeated. Keep terminology work separate under D032.
+- The original Unity reproduction now gives separate summary headings for Cube IDs 2 and 3. Multiple edits on one object share a heading. A partial preview retains IDs for ambiguous names.
+- Raw lists only the operation and kind for the added Boss node. A missing side on a one-sided field reads “not provided”. The original sentence is preserved.
+- Independent Linux verification on Node 24.24.0 passed all 50 unified, change view and summary tests. Rechecked both original cases directly and reviewed the correction diff. Browser and private replay checks were not independently repeated. The component suite remains deferred under T016.
+- The owner controls merging. Recheck readability with the owner before further UI work.
 
 ### PR 61 — Revision summary and generated files
 
