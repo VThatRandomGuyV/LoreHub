@@ -6,9 +6,9 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #65](reviews.md#pr-65--revision-page-cleanup) merged as [c3a2256](https://github.com/VThatRandomGuyV/LoreHub/commit/c3a22561154e7c770e2c75a53e5f7f3a245e9e69).
+[PR #66](reviews.md#pr-66--readable-change-groups) merged as [85177ef](https://github.com/VThatRandomGuyV/LoreHub/commit/85177efab5c9c747ea552f572bba46cd9ede1847). The owner requested [read-only MCP](#read-only-mcp) next. Begin the report-only slice while browser acceptance remains open. This supersedes the walkthrough sequencing below for this assignment.
 
-1. **Review usability.** The walkthrough found that opaque references and repetitive change rows still slow review. Browser acceptance remains open. The [next assignment](#readable-change-groups) is one web-only PR. The walkthrough led to a simpler revision header, actionable diagnostics and red and green value lines in both Readable and Raw. Preserve exact Raw facts, object identity and visible limits. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
+1. **Review usability.** The walkthrough found that opaque references and repetitive change rows still slow review. Browser acceptance remains open. [Readable change groups](#readable-change-groups) shipped in #66. The walkthrough led to a simpler revision header, actionable diagnostics and red and green value lines in both Readable and Raw. Preserve exact Raw facts, object identity and visible limits. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
