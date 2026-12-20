@@ -8,7 +8,12 @@ December 20, 2026 · main at [c3a2256](https://github.com/VThatRandomGuyV/LoreHu
 
 ### PR 66 — Readable change groups
 
-**December 20, 2026 · Request changes** on [#66](https://github.com/VThatRandomGuyV/LoreHub/pull/66) at [e94edaf](https://github.com/VThatRandomGuyV/LoreHub/commit/e94edaf75145ac9c9622fedfb5a24723ba5a6a38) against c3a2256. Open.
+**December 20, 2026 · Recommend merge** on [#66](https://github.com/VThatRandomGuyV/LoreHub/pull/66) at [b1fb841](https://github.com/VThatRandomGuyV/LoreHub/commit/b1fb84167be9c93327cd972a9c8756aad79e5896) against c3a2256. Open, awaiting owner approval.
+
+- **F1 and F2 resolved.** The full plan supplies IDs for ambiguous parents and expanded members even across preview boundaries. Competing whole-object rows count before nesting eligibility, including cut and editor-only records.
+- **Independent verification.** Reviewed the five-file correction. Both new tests failed against e94edaf and all 44 focused tests passed at b1fb841. The original two probes also confirmed distinct parent IDs and no nesting under the ambiguous parent. No independent browser, build or private replay run.
+
+**Earlier review · Request changes** on [#66](https://github.com/VThatRandomGuyV/LoreHub/pull/66) at [e94edaf](https://github.com/VThatRandomGuyV/LoreHub/commit/e94edaf75145ac9c9622fedfb5a24723ba5a6a38) against c3a2256. Resolved above.
 
 - **F1 · Same-named objects lose their IDs.** Two added Unity GameObjects named Box (10 and 20), each with a Transform (11 and 21), produce all four disambiguating contexts in the plain view. Grouping emits two identical parent lines with no contexts. In unified.ts:202 a nest after a category skips context, so ambiguousPaths never sees it. ChangeView.tsx also renders expanded children as text alone. Preserve distinguishing IDs for collisions across the full plan, including previews and expanded members.
 - **F2 · A cut duplicate can make a shared chain appear unique.** In changeview.ts:359 the eligibility filter precedes the uniqueness check. With an addition and a rowCut removal on the same Unity ID plus an added child, the child nests under the addition. Count competing whole-object rows before filtering nesting candidates. Keep ambiguous parents and children separate.
