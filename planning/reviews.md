@@ -6,6 +6,15 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 December 20, 2026 · [main at 7f198df](https://github.com/VThatRandomGuyV/LoreHub/commit/7f198df950172a37baad326f279e842238d168c2) · processor 10 · [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged.
 
+### PR 63 — File types and compact headers
+
+**December 20, 2026 · Recommend merge** of [#63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) at [798bfea](https://github.com/VThatRandomGuyV/LoreHub/commit/798bfea5bcfa7c31da95f7ff4387c7016d6bcb2e). Open against 7f198df at review. No blocking findings.
+
+- The tree and headers share a classifier, preserve sidecars and distinguish file type from change status. Named counts use typed records with fallback totals. No parser, API or storage change.
+- **R63-1 · Minor.** A line-ending-only or UTF-8 BOM-only edit produces a real diff with zero lines added and removed. The collapsed header shows +0 −0 without saying what changed. Prefer a short line-ending or BOM label using the existing diff fields. The expanded diff retains the evidence.
+- **Independent review.** Inspected the code and supplied desktop and 390 px screenshots, including missing and incomplete reports and relocated files. Ran the seven new tests on Node 24.24.0, all passed. Reproduced both zero-line cases with diffText and traced the header rendering. No independent browser run.
+- **Author evidence.** Reported 170 passing pure web tests, successful typecheck and web build, Chrome walkthrough and keyboard checks. Unreal class refinement was unit-tested only. No component suite or real screen reader check. No deployment reported.
+
 ### PR 62 — Unified semantic diff and Readable/Raw views
 
 **December 20, 2026 · Re-review · Recommend merge** on [#62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) at [f5ce914](https://github.com/VThatRandomGuyV/LoreHub/commit/f5ce9147faf0f958c2b1339280783d6d8fda5762). Merged as 7f198df. Both [first review findings](https://github.com/VThatRandomGuyV/LoreHub/blob/32587306ca82cae73842008af107bc4647e8a22e/planning/reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) are resolved.
