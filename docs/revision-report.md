@@ -11,6 +11,114 @@ no button that starts it ([report-generator.md](report-generator.md) does,
 
 ![A revision with its semantic report](images/revision-report.png)
 
+## The page from the top
+
+1. **The header**: the message, who and when, parents and the commit.
+2. **What changed**: the revision summary (below). It leads with what changed
+   and says when the account is incomplete.
+3. **Report details**: the diagnostics. The job's state, coverage by outcome,
+   processor version, time and generation, the report's warnings, any mismatch
+   with the details, then the details' own warnings.
+4. **The changed files**, source files first, then generated and local files in
+   a group of their own.
+
+## The revision summary
+
+`src/components/RevisionSummary.tsx` over the pure `src/lib/summary.ts`. It
+selects and counts what the page already has. Each line is one of:
+
+- a path and kind from the revision's details;
+- a report entry's typed outcome;
+- a change row as the change view draws it, with the same plain wording and the
+  same original text.
+
+It writes no descriptions of its own and never says what a change does to the
+game. No AI is involved.
+
+![What changed: a Godot scene that sorts last leads the summary](images/revision-summary/after-lastsorted.png)
+
+**The headline** counts changes found in source files (stored or not, as
+`changesFound`), apart from generated and local files. Changes the reader found
+but the report does not keep are said separately.
+
+**Files with changes**: at most 6 files, in the details' order, each with
+at most 3 rows. Worded rows come first: their section, the property, before and
+after. Then repeated changes ("on 5 objects"), then original text. A repeated
+change covers all its rows in the count of "N more changes in this file".
+Editor-only rows are never shown here. More files with changes follow by name.
+
+**Lists**: at most 8 names each, then "and N more". The lists are added,
+removed, moved or copied (content unchanged), moved from source into a
+generated or local folder, text changes with no semantic
+comparison, other files with no semantic comparison, and compared files with no
+semantic change. Added and removed files appear even without any semantic row.
+In those lists, scenes, prefabs, levels and resources come first, then scripts,
+then the rest. The order goes by extension only. Sidecars are counted with
+their asset. Without a usable report the summary lists file names and kinds
+only, and it says so.
+
+**Coverage.** "Incomplete" appears with the typed reasons (`incompleteReasons`
+in `src/lib/report.ts`):
+
+- files compared incompletely, failed, unsupported or not compared;
+- details that could not be classified;
+- a report that doesn't match the details;
+- a response the API shortened.
+
+Source files with a gap are listed by name with a short reason. If the gaps are
+in generated or local files, the summary says that. A short summary is never
+presented as a complete one.
+
+**Navigation.** Every file name is a link to its box (`#change-i`). Following it
+opens the box, and the generated group if needed. It switches the "With semantic
+changes" filter off if that filter hides the file, scrolls to the box and moves
+the keyboard focus there. The file tree uses the same path. Ctrl- or
+middle-click keeps the browser's own behaviour.
+
+**Every changed path is in exactly one bucket** (`bucketOf`), which
+`test/summary.test.ts` checks.
+
+## Generated and local files
+
+`src/lib/generated.ts` classes a changed path by its path only. It is
+conservative: when in doubt, a file is source.
+
+| Engine | Folders, directly under the project root | Evidence that a folder is a project root |
+|---|---|---|
+| Engine | Folders, directly under the project root | Strong evidence that a folder is a project root | Weak evidence |
+|---|---|---|---|
+| Unity | `Library/`, `Temp/`, `obj/` (generated); `Logs/`, `UserSettings/`, `MemoryCaptures/` (local) | `ProjectSettings/ProjectVersion.txt`, a `.unity` or `.prefab` under `Assets/` | `ProjectSettings/*.asset`, `Packages/manifest.json`, a `.meta` under `Assets/` |
+| Unreal | `Intermediate/`, `DerivedDataCache/` (generated); `Saved/` (local) | a `.uproject`, a package under `Content/`, `Source/**/*.Build.cs` or `*.Target.cs`, `Saved/Config/<platform>/<name>.ini`, a `DerivedDataCache/` folder | `Config/Default*.ini` |
+| Godot | `.godot/`, `.import/`, `.mono/` (generated) | `project.godot`, or a `.godot/` folder | |
+
+The evidence must be among the same revision's changed paths, before or after a
+move. When engines disagree, the page stays with source: weak evidence does not
+count if another engine has any evidence at the same folder, or at a folder
+inside or above it. Strong evidence does not count if another engine has
+strong evidence at the same folder. So `project.godot` beside
+`Config/DefaultControls.ini` leaves `Saved/Player.gd` as source, while a
+`.uproject` with its `Saved/` still classes `Saved/` as local. A few paths count
+wherever they are: `.godot/`, `DerivedDataCache/`, Visual Studio's `.vs/`,
+`.DS_Store` and `Thumbs.db`.
+
+A file moved from a source folder into a generated or local one stays a source
+file. It is listed under "Moved from source into a generated or local folder"
+in the summary and its box carries a label saying so. A copy is classed by
+where it lands, since the source file is still there.
+
+The following are always source: config files, metadata and sidecars (`.meta`,
+`.import`, `.uid`), and build outputs a team may commit on purpose (`Binaries/`,
+`Build/`, `Builds/`). Folders named `Library/`, `Saved/` or `Temp/` in a project
+of another engine are also source. A revision that touches only cache files and
+none of the project's evidence leaves them as source.
+
+On the page, generated and local files follow the source files in a group that
+starts closed. Its header always shows the file count, the changes and how many
+are not fully compared. Each box inside starts collapsed and carries a
+"Generated" or "Local" label whose title says which folder rule matched. Their
+text diffs are never loaded automatically. Every file is still listed in the
+tree, counted, openable and keeps its warnings.
+
 ## The details come first
 
 - **The revision's details** decide which files changed. They come first and
@@ -35,15 +143,15 @@ error in the panel.
 | State | What you see |
 |---|---|
 | Loading | "Looking for a semantic report…", in the panel only |
-| Available | Processor, time, generation id, coverage, warnings, "Reload report" |
+| Available | Coverage, processor, time, generation id, warnings, "Reload report" (the headline and highlights are in the summary) |
 | Missing | "No semantic report for this revision", how to make one (not while a job makes it), "Check again" |
 | Invalid | Why it can't be used, "Check again" |
 | API error | The usual error box, inside the panel |
 | Different repository | The conflict page |
 
-"Partial" and "not proof that nothing changed" appear whenever some file was
-not compared completely. That includes reports whose own status is `ok` but
-that contain unsupported files.
+The summary above the panel says "Incomplete", with the reasons, whenever some
+file was not compared completely. That includes reports whose own status is
+`ok` but that contain unsupported files.
 
 **The command.** The repository's name is untrusted text that people copy into
 a shell. It is filled in only if it has nothing but letters, digits, `.`, `_`
@@ -222,9 +330,25 @@ revision metadata or Git commit id is shown.
 ![Unity animation clip: key counts and keys by curve and time; curve, key and event rows keep their text](images/change-view-unity-animation-clip.png)
 ![Unity animator controller: states, transitions and conditions by name](images/change-view-unity-animation-controller.png)
 
-**Screenshots and checks.** `scripts/g15/change-view-serve.ts` serves a synthetic
-processor-10 report (committed fixtures and synthetic edits, real handlers, real
-API and CSP) for screenshots. `scripts/g15/change-view-check.ts` reads a running
+**Screenshots and checks.** `scripts/g15/change-view-serve.ts` serves synthetic
+processor-10 reports for screenshots. They are built from committed fixtures and
+synthetic edits, with the real handlers, API and CSP. There are five revisions:
+
+- the mixed revision above;
+- a noisy Unreal revision, with `Saved/`, `Intermediate/` and
+  `DerivedDataCache/` beside a level edit, a config edit, code, and an added and
+  a removed asset;
+- an incomplete Unity revision: a duplicate identity, a file that fails to
+  parse, one over the size limit, and `Library/` and `UserSettings/` beside
+  `ProjectSettings/` and `Packages/`;
+- a Godot revision whose scene sorts last, behind `.godot/`, scripts and the
+  game's own `Library/` and `Saved/` folders;
+- a Unity revision with a `.meta` sidecar in the details but not in the report,
+  to check that the summary link opens it under the "With semantic changes"
+  filter.
+
+Before and after images of the revision summary are in
+`images/revision-summary/`. `scripts/g15/change-view-check.ts` reads a running
 API's reports for a list of revisions and prints aggregate counts only: files by
 mode and reason, rows placed against `eventCount`, folds, reworded rows, signals,
 sidecars.
@@ -439,12 +563,15 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `src/lib/sidecars.ts` | G1.5: sidecar owners, text diff headlines, which diffs open |
 | `src/lib/authors.ts`, `src/components/Byline.tsx` | G1.5: recorded names and Git or Lore times |
 | `src/components/TextDiff.tsx` | Reading the two versions, showing the diff |
+| `src/lib/summary.ts`, `src/components/RevisionSummary.tsx` | The revision summary: buckets, highlights, coverage |
+| `src/lib/generated.ts` | Generated and local files by path |
 | `src/pages/Revision.tsx` | The page |
 
 | Test | Covers |
 |---|---|
 | `test/report.test.ts` | Response checks, matching, wording, groups, cache, late answers |
 | `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records |
+| `test/summary.test.ts` | Generated and local classes and their evidence, source look-alikes, the summary's buckets, order, bounds, counts and coverage |
 | `test/signals.test.ts` | G1.5: completeness and confidence, commit signals, recorded names, Git and Lore times, sidecars, text headlines |
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
 | `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |

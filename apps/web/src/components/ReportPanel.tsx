@@ -11,11 +11,11 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { commitIncomplete, commitSignals, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, usedChanges, type Reconciled } from "../lib/report.ts";
+import { commitSignals, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
-import { Button, Label } from "@primer/react";
+import { Button } from "@primer/react";
 import { Box } from "./Layout.tsx";
 import { CappedList } from "./SemanticDetails.tsx";
 import { ErrorView, Loading } from "./States.tsx";
@@ -84,13 +84,13 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
 
   if (!reconciled) {
     return (
-      <Box title="Semantic report">
+      <Box title="Report details">
         <div className="px-4">{report.isError ? <div className="py-4"><ErrorView error={report.error} onRetry={() => void reload()} /></div> : <Loading label="Looking for a semantic report…" />}</div>
       </Box>
     );
   }
   return (
-    <Box title="Semantic report">
+    <Box title="Report details">
       <div className="p-4 text-sm">
         {report.isError && (
           // A reload failed. What was loaded before may be out of date.
@@ -215,29 +215,15 @@ function AvailableReport({ reconciled, detail, action }: { reconciled: Available
   const { report, unmatched, disagreeing, absent } = reconciled;
   const { processor } = report;
   const mismatched = unmatched.length + disagreeing.length + absent.length > 0;
-  const changes = usedChanges(reconciled, detail.changes);
-  // Outcome, completeness and confidence apart (design section 6): only typed evidence makes the
-  // commit incomplete; generic comparisons and files without a semantic diff get their own lines.
+  // The headline, the highlights and why the account is incomplete are in the revision summary
+  // above (UI improvement 1). This panel keeps the diagnostics: coverage by outcome, the processor,
+  // the report's own warnings and any mismatch with the details.
   const signals = commitSignals(reconciled, detail.changes);
-  const incomplete = commitIncomplete(signals) || detail.incomplete || mismatched;
-  const why = [
-    signals.incomplete > 0 ? `${plural(signals.incomplete, "file was", "files were")} compared incompletely` : null,
-    signals.failed > 0 ? `${plural(signals.failed, "file")} could not be read` : null,
-    signals.unsupported > 0 ? `${plural(signals.unsupported, "file has", "files have")} an asset type the reader does not support` : null,
-    signals.notCompared > 0 ? `${plural(signals.notCompared, "file was", "files were")} not compared (limits or unreadable content)` : null,
-    detail.incomplete ? "some changed entries could not be classified" : null,
-    mismatched ? "the report and this revision's details don't fully match" : null,
-  ].filter((x): x is string => x !== null);
   return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-2 text-base">
-            <span className="font-medium">{changes.events > 0 ? `${plural(changes.events, "change")} in ${plural(changes.files, "file")}` : "No semantic changes listed"}</span>
-            {incomplete && <Label variant="attention">Incomplete</Label>}
-            {signals.generic > 0 && <Label variant="secondary">{plural(signals.generic, "file")} compared generically</Label>}
-          </p>
-          {report.files.length > 0 && <p className="mt-0.5 text-muted">{coverageParts(report.coverage).join(" · ")}</p>}
+          <p>{report.files.length > 0 ? `Coverage: ${coverageParts(report.coverage).join(" · ")}` : "The report lists no files."}</p>
           <p className="mt-1 text-xs text-muted">
             processor v{visibleName(processor.version)}
             {" · "}generated {formatTime(processor.generatedAt)}
@@ -246,12 +232,6 @@ function AvailableReport({ reconciled, detail, action }: { reconciled: Available
         </div>
         {action}
       </div>
-      {incomplete && (
-        <p className="mt-3 flex items-start gap-2 text-amber-950">
-          <span aria-hidden="true" className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" />
-          <span>Incomplete: {why.join("; ")}. Some changes may be missing, so a short list is not proof that nothing changed.</span>
-        </p>
-      )}
       {signals.generic > 0 && (
         <p className="mt-1 text-muted">
           {plural(signals.generic, "file was", "files were")} compared generically: {signals.generic === 1 ? "its class is" : "their classes are"} not yet on the verified list. Nothing is known to be missing.

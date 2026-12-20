@@ -7,7 +7,7 @@
  * adds summaries to the changed paths it agrees with (lib/report.ts). The changed paths never
  * wait for it, and text diffs don't depend on it.
  */
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Button, CounterLabel, Label, LinkButton, SegmentedControl, TreeView } from "@primer/react";
 import { FileAddedIcon, FileDiffIcon, FileMovedIcon, FileRemovedIcon, FoldIcon, UnfoldIcon, type Icon } from "@primer/octicons-react";
@@ -16,6 +16,7 @@ import { CodeIcon, ChevronIcon } from "../components/Icons.tsx";
 import { RepoHeader } from "../components/Layout.tsx";
 import { Byline } from "../components/Byline.tsx";
 import { ChangeView } from "../components/ChangeView.tsx";
+import { RevisionSummaryBox, type SummaryReportState } from "../components/RevisionSummary.tsx";
 import { ReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
 import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading } from "../components/States.tsx";
@@ -25,7 +26,10 @@ import { shortHash } from "../lib/format.ts";
 import { isEngineHandler } from "../lib/changeview.ts";
 import { AUTO_TEXT_DIFFS, mayBeText, sidecarOwners } from "../lib/sidecars.ts";
 import { fileTree, type TreeNode } from "../lib/filetree.ts";
-import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteText, outcome, plural, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
+import { classifyPaths, GENERATED_WORD, type Generated } from "../lib/generated.ts";
+import { summarize, type RevisionSummary } from "../lib/summary.ts";
+import { listedUnderFilter, revealPlan } from "../lib/reveal.ts";
+import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteReasons, incompleteText, outcome, plural, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
 import { useEntry, useIdentityAgreement, useReport, useRevision } from "../queries.ts";
@@ -89,22 +93,13 @@ export function RevisionPage() {
                 <Link key={p} to={routes.revision(server, repo, p, branch)} className="mr-1 font-mono text-link hover:underline" title={p}>{shortHash(p)}</Link>
               ))}
             </span>
-            <span>commit <code className="font-mono text-fg" title={d.revision}>{d.revision}</code></span>
+            <span className="min-w-0 break-all">commit <code className="font-mono text-fg" title={d.revision}>{d.revision}</code></span>
           </span>
         </div>
       </section>
 
-      {(d.warnings.length > 0 || d.incomplete) && (
-        <div role="note" className="mb-6 rounded-md border border-chg/40 bg-chg-soft px-4 py-3 text-sm text-fg">
-          {d.incomplete && <p className="font-medium">Some entries could not be classified; this list may be incomplete.</p>}
-          {d.warnings.length > 0 && <ul className="list-disc pl-5">{d.warnings.map((w, i) => <li key={i}>{visibleMessage(w)}</li>)}</ul>}
-        </div>
-      )}
-
-      {/* Keyed by entry: messages and opened files of one visit never appear on the next. */}
-      <ReportPanel key={`panel:${entry}`} server={server} repo={repo} detail={d} report={report} reconciled={reconciled} />
-
-      <ChangedFiles key={`paths:${entry}`} server={server} repo={repo} branch={branch} detail={d} reconciled={reconciled} counts={counts} />
+      {/* Keyed by entry: messages, opened files and the summary's state of one visit never appear on the next. */}
+      <RevisionBody key={`body:${entry}`} server={server} repo={repo} branch={branch} detail={d} report={report} reconciled={reconciled} counts={counts} />
     </>
   );
 }
@@ -114,52 +109,135 @@ export function RevisionPage() {
  * index of the asset it is a sidecar of (shown inside that asset's box), or -1. `autoText`: its
  * text diff loads with the page.
  */
-interface Row { change: ChangedPath; key: string; id: string; file: ReportFile | null; owner: number; autoText: boolean }
+interface Row { change: ChangedPath; key: string; id: string; file: ReportFile | null; owner: number; autoText: boolean; generated: Generated | null; movedInto: Generated | null }
 
 const events = (r: Row) => (r.file?.semantic ? changesFound(r.file.semantic) : 0);
 
 /**
- * The changed paths: a tree of them beside the file boxes (after GitLab's commit page), a filter
- * for files with semantic changes, and collapse / expand all. The list keeps the details' order;
- * the filter only hides boxes, and says how many.
+ * Everything below the revision's header (UI improvement 1): the summary of what changed, the
+ * details' own warnings, the report's diagnostics, then the changed files with generated and local
+ * files in a group of their own. The summary's links and the file tree open a file through the
+ * same `reveal`, so the state of the boxes lives here.
  */
-function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts }: {
-  server: string; repo: string; branch: string | null; detail: RevisionDetail; reconciled: Reconciled | undefined;
+function RevisionBody({ server, repo, branch, detail: d, report, reconciled, counts }: {
+  server: string; repo: string; branch: string | null; detail: RevisionDetail; report: ReturnType<typeof useReport>; reconciled: Reconciled | undefined;
   counts: Array<{ kind: ChangeKind; n: number }>;
 }) {
-  const [onlyChanges, setOnlyChanges] = useState(false);
-  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const available = reconciled?.state === "available" ? reconciled : null;
-  // The filter needs a usable report. If a reload finds the report missing or unusable, the
-  // filter is switched off (not just hidden), so every changed path shows again and a report
-  // that comes back later doesn't hide files without the user asking (review finding F068).
-  if (onlyChanges && !available) setOnlyChanges(false);
+  const classes = useMemo(() => classifyPaths(d.changes), [d.changes]);
   const rows: Row[] = useMemo(() => {
     const owners = sidecarOwners(d.changes);
     let auto = 0;
     return d.changes.map((change, i) => {
       const e = available?.entry(change);
       const file = e?.state === "matched" ? e.file : null;
-      // Text files without a semantic view: their headline should show without a click.
-      const text = !BINARY.test(change.path) && mayBeText(change.path) && textDiffSides(change, d.base, d.revision) !== null && !(file && hasDetails(file));
+      const { generated, movedInto } = classes[i]!;
+      // Text files without a semantic view: their headline should show without a click. Never a
+      // generated or local file: those start collapsed.
+      const text = generated === null && !BINARY.test(change.path) && mayBeText(change.path) && textDiffSides(change, d.base, d.revision) !== null && !(file && hasDetails(file));
       const autoText = text && auto < AUTO_TEXT_DIFFS;
       if (autoText) auto++;
-      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText };
+      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText, generated, movedInto };
     });
-  }, [d.changes, d.base, d.revision, available]);
+  }, [d.changes, d.base, d.revision, available, classes]);
+  /** In the generated group: a generated or local file, or a sidecar drawn inside one. */
+  const inGenerated = (r: Row) => (r.owner >= 0 ? rows[r.owner]!.generated : r.generated) !== null;
+
+  const [onlyChanges, setOnlyChanges] = useState(false);
+  // The filter needs a usable report. If a reload finds the report missing or unusable, the
+  // filter is switched off (not just hidden), so every changed path shows again and a report
+  // that comes back later doesn't hide files without the user asking (review finding F068).
+  if (onlyChanges && !available) setOnlyChanges(false);
+  // Generated and local files start collapsed, in a group that starts closed.
+  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set(rows.filter(inGenerated).map(r => r.key)));
+  const [generatedOpen, setGeneratedOpen] = useState(false);
+  const [target, setTarget] = useState<{ id: string; n: number } | null>(null);
+  useEffect(() => {
+    if (!target) return;
+    const el = document.getElementById(target.id);
+    if (!el) return;
+    el.scrollIntoView({ block: "start" });
+    el.focus({ preventScroll: true });
+  }, [target]);
+
+  const toggle = (key: string) => setClosed(c => { const n = new Set(c); if (!n.delete(key)) n.add(key); return n; });
+  const reveal = (r: Row) => {
+    const plan = revealPlan(rows.map(x => ({ key: x.key, owner: x.owner, changes: events(x), inGenerated: inGenerated(x) })), rows.indexOf(r), onlyChanges);
+    setClosed(c => { const n = new Set(c); for (const k of plan.open) n.delete(k); return n; });
+    if (plan.openGenerated) setGeneratedOpen(true);
+    if (plan.clearFilter) setOnlyChanges(false);
+    setTarget(t => ({ id: r.id, n: (t?.n ?? 0) + 1 }));
+  };
+  const openGenerated = () => {
+    setGeneratedOpen(true);
+    if (onlyChanges) setOnlyChanges(false);
+    setTarget(t => ({ id: "generated-files", n: (t?.n ?? 0) + 1 }));
+  };
+
+  const summary = useMemo(
+    () => summarize(rows.map(r => ({ change: r.change, id: r.id, entry: available ? available.entry(r.change) : null, generated: r.generated, movedInto: r.movedInto, nested: r.owner >= 0 })), available !== null),
+    [rows, available],
+  );
+  const reasons = useMemo(() => (available ? incompleteReasons(available, d) : d.incomplete ? ["some changed entries could not be classified"] : []), [available, d]);
+  const reportState: SummaryReportState = reconciled ? reconciled.state : report.isError ? "error" : "loading";
+
+  return (
+    <>
+      <RevisionSummaryBox summary={summary} report={reportState} reasons={reasons} onOpen={i => reveal(rows[i]!)} onOpenGenerated={openGenerated} />
+
+      <ReportPanel server={server} repo={repo} detail={d} report={report} reconciled={reconciled} />
+
+      {/* The details' own warnings are diagnostics; an incomplete list is also said in the summary. */}
+      {(d.warnings.length > 0 || d.incomplete) && (
+        <div role="note" className="mb-6 rounded-md border border-chg/40 bg-chg-soft px-4 py-3 text-sm text-fg">
+          {d.incomplete && <p className="font-medium">Some entries could not be classified; this list may be incomplete.</p>}
+          {d.warnings.length > 0 && <ul className="list-disc pl-5">{d.warnings.map((w, i) => <li key={i}>{visibleMessage(w)}</li>)}</ul>}
+        </div>
+      )}
+
+
+      <ChangedFiles
+        server={server} repo={repo} branch={branch} detail={d} reconciled={reconciled} counts={counts} rows={rows} inGenerated={inGenerated}
+        onlyChanges={onlyChanges} setOnlyChanges={setOnlyChanges} closed={closed} setClosed={setClosed} toggle={toggle} reveal={reveal}
+        generatedOpen={generatedOpen} setGeneratedOpen={setGeneratedOpen} generated={summary.generated}
+      />
+    </>
+  );
+}
+
+/**
+ * The changed paths: a tree of them beside the file boxes (after GitLab's commit page), a filter
+ * for files with semantic changes, and collapse / expand all. The list keeps the details' order;
+ * the filter only hides boxes, and says how many. Generated and local files follow in a group of
+ * their own, closed at first, in the same order.
+ */
+function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, rows, inGenerated, onlyChanges, setOnlyChanges, closed, setClosed, toggle, reveal, generatedOpen, setGeneratedOpen, generated }: {
+  server: string; repo: string; branch: string | null; detail: RevisionDetail; reconciled: Reconciled | undefined;
+  counts: Array<{ kind: ChangeKind; n: number }>; rows: Row[]; inGenerated: (r: Row) => boolean;
+  onlyChanges: boolean; setOnlyChanges: (v: boolean) => void;
+  closed: ReadonlySet<string>; setClosed: (c: ReadonlySet<string>) => void; toggle: (key: string) => void; reveal: (r: Row) => void;
+  generatedOpen: boolean; setGeneratedOpen: (v: boolean) => void; generated: RevisionSummary["generated"];
+}) {
+  const available = reconciled?.state === "available" ? reconciled : null;
   const withChanges = rows.filter(r => events(r) > 0).length;
-  const listed = onlyChanges ? rows.filter(r => events(r) > 0) : rows;
+  const listed = rows.filter(r => listedUnderFilter(events(r), onlyChanges));
   // Sidecars are drawn inside their asset's box; one whose asset is filtered out is drawn on its own.
   const listedKeys = new Set(listed.map(r => r.key));
   const nested = (r: Row) => r.owner >= 0 && listedKeys.has(rows[r.owner]!.key);
   const shown = listed.filter(r => !nested(r));
+  const sourceShown = shown.filter(r => !inGenerated(r));
+  const generatedShown = shown.filter(inGenerated);
   const sidecars = new Map<Row, Row[]>();
   for (const r of listed) if (nested(r)) { const o = rows[r.owner]!; sidecars.set(o, [...(sidecars.get(o) ?? []), r]); }
-  const toggle = (key: string) => setClosed(c => { const n = new Set(c); if (!n.delete(key)) n.add(key); return n; });
-  const reveal = (r: Row) => {
-    setClosed(c => { const n = new Set(c); n.delete(r.key); if (r.owner >= 0) n.delete(rows[r.owner]!.key); return n; });
-    document.getElementById(r.id)?.scrollIntoView({ block: "start" });
-  };
+  const box = (r: Row) => (
+    <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled}
+      open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText} generated={r.generated} movedInto={r.movedInto}>
+      {(sidecars.get(r) ?? []).map(c => (
+        <ChangeBox key={c.key} id={c.id} server={server} repo={repo} branch={branch} detail={d} change={c.change} reconciled={reconciled}
+          open={!closed.has(c.key)} onToggle={() => toggle(c.key)} autoText={c.autoText} generated={c.generated} movedInto={c.movedInto} sidecar />
+      ))}
+    </ChangeBox>
+  );
 
   return (
     <section aria-labelledby="changed-paths">
@@ -167,6 +245,7 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts }: {
         <h2 id="changed-paths" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span>Showing <strong>{d.changes.length} changed {d.changes.length === 1 ? "file" : "files"}</strong></span>
           {counts.map(c => <span key={c.kind} className="text-muted">{c.n} {KINDS[c.kind].word.toLowerCase()}</span>)}
+          {generated.files > 0 && <span className="text-muted">· {generated.files} generated or local</span>}
           <span className="text-muted">
             {d.base ? <>· compared with <span className="font-mono" title={d.base}>{shortHash(d.base)}</span> (first parent)</> : "· the first revision's own changes"}
           </span>
@@ -203,21 +282,48 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts }: {
             {shown.length === 0 ? (
               <Empty>No file in this revision has semantic changes in the report.</Empty>
             ) : (
-              <ul>
-                {shown.map(r => (
-                  <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled}
-                    open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText}>
-                    {(sidecars.get(r) ?? []).map(c => (
-                      <ChangeBox key={c.key} id={c.id} server={server} repo={repo} branch={branch} detail={d} change={c.change} reconciled={reconciled}
-                        open={!closed.has(c.key)} onToggle={() => toggle(c.key)} autoText={c.autoText} sidecar />
-                    ))}
-                  </ChangeBox>
-                ))}
-              </ul>
+              <>
+                {sourceShown.length > 0 && <ul>{sourceShown.map(box)}</ul>}
+                {generatedShown.length > 0 && (
+                  <GeneratedGroup open={generatedOpen} onToggle={() => setGeneratedOpen(!generatedOpen)} files={generatedShown.length} generated={generated} filtered={onlyChanges}>
+                    {generatedShown.map(box)}
+                  </GeneratedGroup>
+                )}
+              </>
             )}
           </div>
         </div>
       )}
+    </section>
+  );
+}
+
+/**
+ * Generated and local files (lib/generated.ts), after the source files: a group closed at first,
+ * whose header keeps the counts and any incomplete comparison visible while it is closed. Opening
+ * it shows each file's box, collapsed, as any other.
+ */
+function GeneratedGroup({ open, onToggle, files, generated, filtered, children }: {
+  open: boolean; onToggle: () => void; files: number; generated: RevisionSummary["generated"]; filtered: boolean; children: ReactNode;
+}) {
+  return (
+    <section id="generated-files" tabIndex={-1} aria-labelledby="generated-files-title" className="mb-4 scroll-mt-2 rounded-md border border-dashed border-line focus-visible:outline-2 focus-visible:outline-offset-2">
+      <h3 id="generated-files-title" className="text-sm">
+        <button type="button" aria-expanded={open} aria-controls="generated-files-list" onClick={onToggle}
+          className="flex w-full flex-wrap items-center gap-2 rounded-md px-3 py-2 text-left hover:bg-hover">
+          <ChevronIcon open={open} className="text-muted" />
+          <span className="font-semibold">Generated or local files</span>
+          <CounterLabel>{files}</CounterLabel>
+          {!filtered && generated.changes > 0 && <span className="text-muted">{plural(generated.changes, "change")}</span>}
+          {generated.gaps > 0 && <Label variant="attention">{plural(generated.gaps, "file")} not fully compared</Label>}
+          <span className="basis-full pl-6 text-xs font-normal text-muted">
+            Editor caches and per-machine files, recognised by their folder (such as Unity Library, Unreal Saved, Godot .godot). Each is still listed and can be opened.
+          </span>
+        </button>
+      </h3>
+      <ul id="generated-files-list" hidden={!open} className="border-t border-dashed border-line px-2 pt-2">
+        {open && children}
+      </ul>
     </section>
   );
 }
@@ -271,9 +377,9 @@ function GraphViewsNote({ views, events, link, bordered }: { views: NonNullable<
  * semantic changes and the text diff. `children`: the boxes of its sidecar files, drawn inside it
  * (`sidecar` marks such a box: no gap, no sticky header).
  */
-function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open, onToggle, autoText, sidecar = false, children }: {
+function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open, onToggle, autoText, generated, movedInto = null, sidecar = false, children }: {
   id: string; server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined;
-  open: boolean; onToggle: () => void; autoText: boolean; sidecar?: boolean; children?: ReactNode;
+  open: boolean; onToggle: () => void; autoText: boolean; generated: Generated | null; movedInto?: Generated | null; sidecar?: boolean; children?: ReactNode;
 }) {
   // A removed path exists only in the base revision; everything else in this one.
   const at = change.kind === "removed" ? detail.base : detail.revision;
@@ -296,7 +402,8 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open,
   const notes = matched?.semantic && details ? matched.semantic.warnings.length : 0;
   const sidecars = Array.isArray(children) ? children.length : children ? 1 : 0;
   return (
-    <li id={id} className={sidecar ? "scroll-mt-2 border-t border-line" : "mb-4 scroll-mt-2 rounded-md border border-line"}>
+    // Focusable from script only: the summary and the tree move the focus here.
+    <li id={id} tabIndex={-1} className={`${sidecar ? "scroll-mt-2 border-t border-line" : "mb-4 scroll-mt-2 rounded-md border border-line"} focus-visible:outline-2 focus-visible:outline-offset-2`}>
       <div className={`${sidecar ? "" : "sticky top-0 z-10 rounded-t-md"} flex flex-wrap items-center gap-2 bg-subtle px-3 py-2 ${open && body ? "border-b border-line" : sidecar ? "" : "rounded-b-md"}`}>
         {body ? (
           <button type="button" aria-expanded={open} onClick={onToggle} className="rounded p-0.5 text-muted hover:bg-hover" aria-label={`${open ? "Collapse" : "Expand"} ${label}`}>
@@ -315,6 +422,8 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open,
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-2">
           {sidecar && <span className="text-xs text-muted">sidecar file</span>}
+          {generated && <Label variant="secondary" title={generated.reason}>{GENERATED_WORD[generated.kind]}</Label>}
+          {movedInto && <Label variant="attention" title={movedInto.reason}>Moved from source into a {GENERATED_WORD[movedInto.kind].toLowerCase()} folder</Label>}
           {label2 && <OutcomeLabel value={label2} />}
           {signals?.completeness?.state === "incomplete" && <Label variant="attention" title={incompleteText(signals.completeness)}>Incomplete</Label>}
           {signals?.generic && <Label variant="secondary" title="Compared generically: this class is not yet on the verified list. Nothing is known to be missing.">Generic comparison</Label>}
