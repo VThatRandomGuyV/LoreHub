@@ -8,6 +8,9 @@ import { changeOf, coded, diffed, event, gen, report } from "../report-data.ts";
 import { FakeLoreHub, NEW_ID, OLD_ID } from "./fake-api.ts";
 import { renderApp, settle, unmountAll } from "./harness.tsx";
 
+/** The reload button's title names the report's full generation (the page shows no versions). */
+const generationTitle = (generation: string) => new RegExp(`generation ${generation}$`);
+
 const CONFLICT = "The repository changed while you were browsing";
 const isReport = (url: URL) => url.pathname.endsWith("/report");
 const isDetail = (url: URL) => /\/revisions\/[0-9a-f]{64}$/.test(url.pathname);
@@ -52,7 +55,7 @@ describe("panel states (criterion 21)", () => {
     await within(p).findByText(/generated/);
     expect(p.textContent).toContain("1 change in 4 files");
     expect(p.textContent).toContain("processor v1 · generated " + new Date(1_700_000_000_000).toLocaleString());
-    expect(within(p).getByTitle(`Generation ${gen(0xabc)}`).textContent).toBe("00000000");
+    expect(within(p).getByTitle(generationTitle(gen(0xabc))).textContent).toBe("00000000");
     expect(p.textContent).toContain("1 compared · 1 not supported · 2 not compared because of limits");
     expect(p.textContent).toContain("2 files were not compared because of this report's limits (500 files, 64 MiB per file)");
     expect(within(p).getByText("Partial")).not.toBeNull();
@@ -407,7 +410,7 @@ describe("visits and reloads (criterion 22)", () => {
   test("fetched on every entry, back and forward included, and fixed within the visit", async () => {
     const { fake, page, api, rev, base } = sandbox(FILES);
     const app = renderApp(fake, page);
-    const generation = async (n: number) => waitFor(() => expect(screen.getByTitle(`Generation ${gen(n)}`)).not.toBeNull());
+    const generation = async (n: number) => waitFor(() => expect(screen.getByTitle(generationTitle(gen(n)))).not.toBeNull());
     const publish = (n: number) => fake.setReport("game", rev, report(base, FILES, { generation: gen(n) }));
     await generation(1);
 
@@ -448,11 +451,11 @@ describe("visits and reloads (criterion 22)", () => {
     const app = renderApp(fake, page);
     await screen.findByText("Looking for a semantic report…");
     await app.go(`/s/game/revision/${other}`);
-    await waitFor(() => expect(screen.getByTitle(`Generation ${gen(7)}`)).not.toBeNull());
+    await waitFor(() => expect(screen.getByTitle(generationTitle(gen(7)))).not.toBeNull());
     held.release();
     await settle();
-    expect(screen.getByTitle(`Generation ${gen(7)}`)).not.toBeNull();
-    expect(screen.queryByTitle(`Generation ${gen(1)}`)).toBeNull();
+    expect(screen.getByTitle(generationTitle(gen(7)))).not.toBeNull();
+    expect(screen.queryByTitle(generationTitle(gen(1)))).toBeNull();
     expect(document.body.textContent).not.toContain("Variable added");
     expect(base).not.toBe(other);
   });
@@ -462,7 +465,7 @@ describe("visits and reloads (criterion 22)", () => {
     const { fake, page, api, rev, base } = sandbox([diffed("a.uasset", { events: many(1) })]);
     renderApp(fake, page);
     const p = await panel();
-    await within(p).findByTitle(`Generation ${gen(1)}`);
+    await within(p).findByTitle(generationTitle(gen(1)));
     fireEvent.click(button(row("a.uasset"), /Show all 12 changes/));
 
     fireEvent.click(button(p, "Reload report"));
@@ -474,7 +477,7 @@ describe("visits and reloads (criterion 22)", () => {
     expect(p.textContent).not.toContain("f00dbabe"); // nothing polls
     fireEvent.click(button(p, "Reload report"));
     await within(p).findByText("This report was replaced: generation 00000000 → f00dbabe.");
-    expect(within(p).getByTitle(`Generation ${second}`)).not.toBeNull();
+    expect(within(p).getByTitle(generationTitle(second))).not.toBeNull();
     await within(row("a.uasset")).findByText("12 changes");
     expect(screen.queryByText("Variable added: V1")).toBeNull(); // nothing of the old one
     expect(button(row("a.uasset"), /Show all 12 changes/)).not.toBeNull(); // a replaced report starts closed
@@ -490,7 +493,7 @@ describe("visits and reloads (criterion 22)", () => {
     const { fake, page, api, rev, base } = sandbox(FILES);
     renderApp(fake, page);
     const p = await panel();
-    await within(p).findByTitle(`Generation ${gen(1)}`);
+    await within(p).findByTitle(generationTitle(gen(1)));
     const held = fake.hold(isReport);
     fake.setReport("game", rev, { error: [504, "timeout"] });
     fireEvent.click(button(p, "Reload report"));
@@ -501,10 +504,10 @@ describe("visits and reloads (criterion 22)", () => {
     held.release();
     const alert = await within(p).findByRole("alert");
     expect(alert.textContent).toContain("was loaded earlier and may be out of date");
-    expect(within(p).getByTitle(`Generation ${gen(1)}`)).not.toBeNull();
+    expect(within(p).getByTitle(generationTitle(gen(1)))).not.toBeNull();
     fake.setReport("game", rev, report(base, FILES, { generation: gen(2) }));
     fireEvent.click(button(p, "Try again"));
-    await within(p).findByTitle(`Generation ${gen(2)}`);
+    await within(p).findByTitle(generationTitle(gen(2)));
     expect(within(p).queryByRole("alert")).toBeNull();
   });
 
@@ -539,11 +542,11 @@ describe("visits and reloads (criterion 22)", () => {
       const { fake, page, api, rev } = sandbox(FILES);
       renderApp(fake, page);
       const p = await panel();
-      await within(p).findByTitle(`Generation ${gen(1)}`);
+      await within(p).findByTitle(generationTitle(gen(1)));
       fake.setReport("game", rev, report(WRONG, FILES)); // same generation
       expect(await reloadAndRead(fake, api, p, "Reload report")).toBe("The report shown before can no longer be used.");
       expect(within(p).getByText(UNUSABLE)).not.toBeNull();
-      expect(within(p).queryByTitle(`Generation ${gen(1)}`)).toBeNull();
+      expect(within(p).queryByTitle(generationTitle(gen(1)))).toBeNull();
       expect(row("a.uasset").querySelector("[data-tone]")).toBeNull();
     });
 
@@ -551,7 +554,7 @@ describe("visits and reloads (criterion 22)", () => {
       const { fake, page, api, rev } = sandbox(FILES);
       renderApp(fake, page);
       const p = await panel();
-      await within(p).findByTitle(`Generation ${gen(1)}`);
+      await within(p).findByTitle(generationTitle(gen(1)));
       fake.setReport("game", rev, report(WRONG, FILES, { generation: gen(2) }));
       expect(await reloadAndRead(fake, api, p, "Reload report")).toBe("The report shown before can no longer be used.");
     });
@@ -564,7 +567,7 @@ describe("visits and reloads (criterion 22)", () => {
       await within(p).findByText(UNUSABLE);
       fake.setReport("game", rev, report(base, FILES));
       expect(await reloadAndRead(fake, api, p, "Check again")).toBe("A report is now available.");
-      expect(within(p).getByTitle(`Generation ${gen(1)}`)).not.toBeNull();
+      expect(within(p).getByTitle(generationTitle(gen(1)))).not.toBeNull();
       await within(row("a.uasset")).findByText("1 change");
     });
 
@@ -585,17 +588,17 @@ describe("visits and reloads (criterion 22)", () => {
   test("start-over drops the report with everything else", async () => {
     const { fake, page, api } = sandbox(FILES);
     const app = renderApp(fake, page);
-    await screen.findByTitle(`Generation ${gen(1)}`);
+    await screen.findByTitle(generationTitle(gen(1)));
     fake.recreate("game");
     fireEvent.click(screen.getByRole("button", { name: "Reload report" }));
     await screen.findByText(CONFLICT);
-    expect(screen.queryByTitle(`Generation ${gen(1)}`)).toBeNull();
+    expect(screen.queryByTitle(generationTitle(gen(1)))).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Start over with the current repository" }));
     await screen.findByText(NEW_ID);
     expect(app.services.queryClient.getQueryCache().findAll({ queryKey: ["repo", "s", "game", "live", "report"] }).length).toBe(0);
     const before = fake.count(api);
     await app.go(page);
-    await screen.findByTitle(`Generation ${gen(1)}`); // the fake's report now belongs to the new repository
+    await screen.findByTitle(generationTitle(gen(1))); // the fake's report now belongs to the new repository
     expect(fake.count(api)).toBe(before + 1);
   });
 });
@@ -605,7 +608,7 @@ describe("repository identity (criterion 23)", () => {
   const nothingShown = () => {
     expect(screen.queryByRole("link", { name: "a.uasset" })).toBeNull();
     expect(screen.queryByText("Variable added: V1")).toBeNull();
-    expect(screen.queryByTitle(`Generation ${gen(1)}`)).toBeNull();
+    expect(screen.queryByTitle(generationTitle(gen(1)))).toBeNull();
     expect(screen.queryByRole("heading", { name: "Semantic report" })).toBeNull();
   };
 
@@ -663,7 +666,7 @@ describe("repository identity (criterion 23)", () => {
   test("a lookup sent before starting over, answered after it, is refused and asked again", async () => {
     const { fake, page, api } = sandbox(FILES);
     const app = renderApp(fake, page);
-    await screen.findByTitle(`Generation ${gen(1)}`);
+    await screen.findByTitle(generationTitle(gen(1)));
     const late = fake.hold(isReport, { atRequest: true }); // answered by the old repository, then delayed
     fireEvent.click(screen.getByRole("button", { name: "Reload report" }));
     await waitFor(() => expect(late.waiting).toBe(1));

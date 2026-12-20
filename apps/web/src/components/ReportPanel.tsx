@@ -11,7 +11,7 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { commitSignals, coverageParts, generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, type Reconciled } from "../lib/report.ts";
+import { generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, withoutFolderNotes, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
@@ -45,14 +45,23 @@ const usableGeneration = (r: Reconciled | undefined) => (r?.state === "available
 /** Messages of the lookup the page makes by itself after a job ended: only news. */
 const AUTOMATIC: ReadonlySet<Reloaded["kind"]> = new Set(["replaced", "appeared", "gone"]);
 
-export function ReportPanel({ server, repo, detail, report, reconciled }: {
+export interface ReportPanelProps {
   server: string;
   repo: string;
   detail: RevisionDetail;
   report: ReturnType<typeof useReport>;
   /** The lookup held against `detail`; undefined until one has arrived. */
   reconciled: Reconciled | undefined;
-}) {
+}
+
+/**
+ * The report's state in two parts (owner walkthrough, December 20: the page is the report; its
+ * diagnostics are not). `panel`: a box only when something needs the reader (the report is being
+ * made, missing, unusable, cut by its limits, or at odds with the details; real warnings; a reload
+ * that failed), otherwise null. `control`: a small "Reload report" button, whose title says which
+ * report this is, with what the last reload found beside it.
+ */
+export function useReportPanel({ server, repo, detail, report, reconciled }: ReportPanelProps): { panel: ReactNode; control: ReactNode } {
   const [reloaded, setReloaded] = useState<Reloaded | null>(null);
   const before = usableGeneration(reconciled);
 
@@ -76,55 +85,79 @@ export function ReportPanel({ server, repo, detail, report, reconciled }: {
   const job = processing.status;
   const active = job !== null && isActiveState(job.state);
   // aria-disabled, not disabled: the button keeps the keyboard focus while it loads.
-  const reloadButton = (label: string) => (
-    <Button size="small" onClick={() => void reload()} aria-disabled={report.isFetching} className="shrink-0">
+  const reloadButton = (label: string, title?: string) => (
+    <Button size="small" onClick={() => void reload()} aria-disabled={report.isFetching} className="shrink-0" {...(title !== undefined && { title })}>
       {report.isFetching ? "Loading…" : label}
     </Button>
   );
+  const status = (
+    <span role="status" aria-live="polite" className="text-xs text-muted">
+      {reloaded && (reloaded.kind === "replaced"
+        ? `This report was replaced: generation ${shortGeneration(reloaded.from)} to ${shortGeneration(reloaded.to)}.`
+        : RELOADED[reloaded.kind])}
+    </span>
+  );
+  const available = reconciled?.state === "available" ? reconciled : null;
+  const which = available
+    ? `Semantic report: processor v${visibleName(available.report.processor.version)}, generated ${formatTime(available.report.processor.generatedAt)}, generation ${visibleName(available.report.generation)}`
+    : undefined;
+  // The missing and invalid boxes carry their own "Check again".
+  const control = reconciled && reconciled.state !== "available" ? status : <>{status}{reloadButton("Reload report", which)}</>;
 
   if (!reconciled) {
-    return (
-      <Box title="Report details">
-        <div className="px-4">{report.isError ? <div className="py-4"><ErrorView error={report.error} onRetry={() => void reload()} /></div> : <Loading label="Looking for a semantic report…" />}</div>
-      </Box>
+    const panel = report.isError ? <Box title="Semantic report"><div className="py-4 px-4"><ErrorView error={report.error} onRetry={() => void reload()} /></div></Box> : null;
+    return { panel, control: report.isError ? null : <span className="text-xs text-muted">Looking for a semantic report…</span> };
+  }
+  // Called, not mounted: it has no state, and null means there is nothing to say.
+  const jobNote = (job || processing.unconfirmed)
+    ? JobNote({ job, view: processing, report: reconciled.state, loading: report.isFetching, lookupFailed: report.isError, action: reloadButton("Check again") })
+    : null;
+  const failed = report.isError && (
+    // A reload failed. What was loaded before may be out of date.
+    <div className="mb-3">
+      <ErrorView error={report.error} onRetry={() => void reload()}>
+        <p className="mt-1">What you see below was loaded earlier and may be out of date.</p>
+      </ErrorView>
+    </div>
+  );
+  let body: ReactNode = null;
+  // Called, not mounted, like JobNote: null when there is nothing the reader needs.
+  if (available) body = AvailableReport({ reconciled: available });
+  else if (reconciled.state === "missing") {
+    body = <MissingReport server={server} repo={repo} detail={detail} others={reconciled.otherProcessorVersions} generating={active} action={reloadButton("Check again")} />;
+  } else if (reconciled.state === "invalid") {
+    body = (
+      <div role="note" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
+        <p className="font-medium">The semantic report can't be used</p>
+        <p className="mt-1">{INVALID_WORDING[reconciled.reason]}</p>
+        <p className="mt-1">
+          The changed paths below are shown without summaries.
+          {!active && REPLACEABLE.has(reconciled.reason) && <> Generating the report again with <code className="font-mono">--replace</code> may help.</>}
+        </p>
+        <div className="mt-2">{reloadButton("Check again")}</div>
+      </div>
     );
   }
-  return (
-    <Box title="Report details">
-      <div className="p-4 text-sm">
-        {report.isError && (
-          // A reload failed. What was loaded before may be out of date.
-          <div className="mb-3">
-            <ErrorView error={report.error} onRetry={() => void reload()}>
-              <p className="mt-1">What you see below was loaded earlier and may be out of date.</p>
-            </ErrorView>
-          </div>
-        )}
-        {(job || processing.unconfirmed) && (
-          <JobNote job={job} view={processing} report={reconciled.state} loading={report.isFetching} lookupFailed={report.isError} action={reloadButton("Check again")} />
-        )}
-        {reconciled.state === "available" && <AvailableReport reconciled={reconciled} detail={detail} action={reloadButton("Reload report")} />}
-        {reconciled.state === "missing" && (
-          <MissingReport server={server} repo={repo} detail={detail} others={reconciled.otherProcessorVersions} generating={active} action={reloadButton("Check again")} />
-        )}
-        {reconciled.state === "invalid" && (
-          <div role="note" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
-            <p className="font-medium">The semantic report can't be used</p>
-            <p className="mt-1">{INVALID_WORDING[reconciled.reason]}</p>
-            <p className="mt-1">
-              The changed paths below are shown without summaries.
-              {!active && REPLACEABLE.has(reconciled.reason) && <> Generating the report again with <code className="font-mono">--replace</code> may help.</>}
-            </p>
-            <div className="mt-2">{reloadButton("Check again")}</div>
-          </div>
-        )}
-        <p role="status" aria-live="polite" className={reloaded ? "mt-3 font-medium text-neutral-700" : ""}>
-          {reloaded && (reloaded.kind === "replaced"
-            ? `This report was replaced: generation ${shortGeneration(reloaded.from)} → ${shortGeneration(reloaded.to)}.`
-            : RELOADED[reloaded.kind])}
-        </p>
+  const panel = !failed && body === null && jobNote === null ? null : (
+    <Box title="Semantic report">
+      <div className="p-4 text-sm empty:hidden">
+        {failed}
+        {jobNote}
+        {body}
       </div>
     </Box>
+  );
+  return { panel, control };
+}
+
+/** The panel and its control together, for a page with no toolbar of its own. */
+export function ReportPanel(props: ReportPanelProps) {
+  const { panel, control } = useReportPanel(props);
+  return (
+    <>
+      <div className="mb-2 flex flex-wrap items-center justify-end gap-2">{control}</div>
+      {panel}
+    </>
   );
 }
 
@@ -211,41 +244,26 @@ function JobNote({ job, view, report, loading, lookupFailed, action }: {
   );
 }
 
-function AvailableReport({ reconciled, detail, action }: { reconciled: Available; detail: RevisionDetail; action: ReactNode }) {
+/**
+ * What the reader needs to know about a usable report, and nothing else: changes left out by its
+ * limits, a response too long to send whole, the report's own warnings (other than folders Lore
+ * lists beside their files), and any mismatch with the details. Null when there is none: coverage,
+ * the processor and the generation are in the reload button's title, and each file's box says how
+ * it was compared.
+ */
+function AvailableReport({ reconciled }: { reconciled: Available }): ReactNode {
   const { report, unmatched, disagreeing, absent } = reconciled;
-  const { processor } = report;
   const mismatched = unmatched.length + disagreeing.length + absent.length > 0;
-  // The headline, the highlights and why the account is incomplete are in the revision summary
-  // above (UI improvement 1). This panel keeps the diagnostics: coverage by outcome, the processor,
-  // the report's own warnings and any mismatch with the details.
-  const signals = commitSignals(reconciled, detail.changes);
+  const warnings = withoutFolderNotes(report.warnings);
+  if (report.coverage.limited === 0 && !report.limited && warnings.length === 0 && !mismatched) return null;
   return (
     <>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p>{report.files.length > 0 ? `Coverage: ${coverageParts(report.coverage).join(" · ")}` : "The report lists no files."}</p>
-          <p className="mt-1 text-xs text-muted">
-            processor v{visibleName(processor.version)}
-            {" · "}generated {formatTime(processor.generatedAt)}
-            {" · "}<span className="font-mono" title={`Generation ${report.generation}`}>{shortGeneration(report.generation)}</span>
-          </p>
-        </div>
-        {action}
-      </div>
-      {signals.generic > 0 && (
-        <p className="mt-1 text-muted">
-          {plural(signals.generic, "file was", "files were")} compared generically: {signals.generic === 1 ? "its class is" : "their classes are"} not yet on the verified list. Nothing is known to be missing.
-        </p>
-      )}
-      {signals.noHandler > 0 && (
-        <p className="mt-1 text-muted">{plural(signals.noHandler, "file has", "files have")} no semantic comparison (code, text or other formats); {signals.noHandler === 1 ? "its" : "their"} text diff is shown where there is one.</p>
-      )}
-      {report.coverage.limited > 0 && <p className="mt-1 text-amber-950">{limitsText(report)}.</p>}
+      {report.coverage.limited > 0 && <p className="text-amber-950">{limitsText(report)}.</p>}
       {report.limited && <p className="mt-1 text-amber-950">The report was too long to send whole. Some details are left out or shortened. Every file is still listed.</p>}
-      {report.warnings.length > 0 && (
+      {warnings.length > 0 && (
         <div className="mt-2">
           <p className="font-medium">Report warnings</p>
-          <CappedList items={report.warnings} noun="warning" className="list-disc pl-5 break-words" render={visibleMessage} initial={20} />
+          <CappedList items={warnings} noun="warning" className="list-disc pl-5 break-words" render={visibleMessage} initial={20} />
         </div>
       )}
       {mismatched && (

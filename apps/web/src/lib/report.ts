@@ -339,6 +339,17 @@ export function incompleteReasons(r: Extract<Reconciled, { state: "available" }>
   ].filter((x): x is string => x !== null);
 }
 
+/**
+ * A folder entry Lore lists beside the files in it (lore-client classify.ts: `<path>: directory
+ * added` or `removed`). Fully accounted for by the files listed, so it says nothing to a reader:
+ * in the three real game jam replays every warning was one of these, up to 157 in one revision.
+ * An entry Lore could not account for is not one of these: it makes the list incomplete instead.
+ */
+export const isFolderNote = (warning: string): boolean => /: directory (?:added|removed)$/.test(warning);
+
+/** Warnings without folder notes (`isFolderNote`). */
+export const withoutFolderNotes = (warnings: readonly string[]): string[] => warnings.filter(w => !isFolderNote(w));
+
 /** Some changed file was not, or not completely, compared: a short list of changes proves nothing. */
 export const coverageIncomplete = (r: RevisionReport): boolean =>
   r.status === "partial" || r.coverage.partial + r.coverage.unsupported + r.coverage.error + r.coverage.limited > 0;
@@ -369,14 +380,15 @@ export const PREVIEW_EVENTS = 10;
 
 export interface EventGroup { key: string; title: string; graphId: string | null; events: SemanticEvent[] }
 
-/** Text markers, so that meaning never depends on colour. An unknown op gets a dot and its own name. */
+/**
+ * Text markers, so that meaning never depends on colour: + and − for additions and removals, and a
+ * dot for any other op, with its word for screen readers. Never an arrow or a tilde (owner
+ * walkthrough, December 20): a change that can be shown is a previous and a new line instead.
+ */
 export function opMarker(op: string): { marker: string; word: string } {
   switch (op) {
     case "added": return { marker: "+", word: "added" };
     case "removed": return { marker: "−", word: "removed" };
-    case "renamed": return { marker: "→", word: "renamed" };
-    case "rewired": return { marker: "→", word: "rewired" };
-    case "changed": return { marker: "~", word: "changed" };
     default: return { marker: "•", word: op };
   }
 }

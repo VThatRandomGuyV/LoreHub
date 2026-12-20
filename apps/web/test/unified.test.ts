@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import type { ProjectedRecord, RecordSegment, RecordValue, ReportFile, SemanticDiff } from "@lorehub/api-types";
 import { buildFileView, planIndexes, planOf, wording, type PlanLine } from "../src/lib/changeview.ts";
 import { godotName, readableField, unityName, unrealName } from "../src/lib/labels.ts";
-import { foldText, readableItems, recordFacts, sectionFacts, toneOf, valueLines, valuePieces, type ReadableItem } from "../src/lib/unified.ts";
+import { foldText, rawValueLines, readableItems, recordFacts, sectionFacts, toneOf, UNSAVED_TEXT, valueLines, valuePieces, type ReadableItem } from "../src/lib/unified.ts";
 import { fileHighlights, summaryLines, type SummaryLine } from "../src/lib/summary.ts";
 import { diffed } from "./report-data.ts";
 
@@ -66,8 +66,15 @@ test("a modified property is its previous line above its new line; one side give
   const added = wording("unity-diff", rec("added", "property", [seg("1", "P")], { field: ["m_Tag"], after: exact("string", "Enemy") }))!;
   assert.deepEqual(valueLines(added).map(l => [l.side, l.label, l.note ?? null]), [["after", "Tag", null]]);
 
-  // A changed row with one side unknown is never made into a pair (and so keeps its original text).
-  assert.equal(wording("unity-diff", rec("changed", "property", [seg("1", "P")], { field: ["m_Speed"], before: exact("float", "2") })), null);
+  // A changed row with one side absent: the file does not save that side (docs/report-api.md), so it
+  // is a placeholder line in its place, previous first; never an arrow.
+  const unsaved = wording("unity-diff", rec("changed", "property", [seg("1", "P")], { field: ["m_Speed"], before: exact("float", "2") }))!;
+  assert.deepEqual(valueLines(unsaved).map(l => [l.side, l.placeholder ?? false, l.value.text]), [["before", false, "2"], ["after", true, UNSAVED_TEXT]]);
+  const fresh = wording("godot-diff", rec("changed", "node", [seg("node:Player", "Player")], { field: ["z_index"], after: exact("int", "1") }))!;
+  assert.deepEqual(valueLines(fresh).map(l => [l.side, l.placeholder ?? false, l.value.text]), [["before", true, UNSAVED_TEXT], ["after", false, "1"]]);
+  // A display-only pair keeps its text and is marked so.
+  const shown = wording("godot-diff", rec("changed", "node", [seg("node:Player", "Player")], { field: ["texture"], before: { type: "ref", text: "ExtResource(\"1\")" }, after: { type: "ref", text: "ExtResource(\"2\")" } }))!;
+  assert.deepEqual(valueLines(shown).map(l => [l.value.text, l.display ?? false]), [["ExtResource(\"1\")", true], ["ExtResource(\"2\")", true]]);
   // Rows that keep their original text are coloured by op only.
   assert.deepEqual(["added", "removed", "changed", "renamed", "reordered"].map(toneOf), ["add", "del", "neutral", "neutral", "neutral"]);
 });
@@ -81,7 +88,7 @@ test("one context line per object, with its whole path; no row repeats it; every
   ]);
   const lines = plan(f);
   const items = readableItems(lines);
-  const shape = (i: ReadableItem) => (i.t === "context" ? `@ ${i.path.map(p => p.label).join(" › ")}` : i.t === "category" ? `# ${i.text}` : `${i.line.t === "row" ? i.line.words?.label : "?"}`);
+  const shape = (i: ReadableItem) => (i.t === "context" ? `@ ${i.path.map(p => p.label).join(" › ")}` : i.t === "category" ? `# ${i.text}` : i.t === "gap" ? "gap" : `${i.line.t === "row" ? i.line.words?.label : "?"}`);
   assert.deepEqual(items.map(shape), [
     "@ Player", "Name",
     "@ Player › Transform", "Local Position.y", "Local Position.x",
@@ -172,24 +179,34 @@ test("a one-row section in its original wording gets no context line, unless one
     ["node Player: position", rec("changed", "node", [seg("node:Player", "Player")], { field: ["position"], before: exact("vector", "Vector2(0, 1)"), after: exact("vector", "Vector2(0, 2)") })],
     ["node Zed: added (Node2D)", rec("added", "node", [seg("node:Zed", "Zed")])],
   ]);
-  const shape = readableItems(plan(f)).map(i => (i.t === "context" ? `@ ${i.path.map(p => p.label).join(" › ")}` : i.t === "category" ? `# ${i.text}` : i.line.t === "row" ? i.line.row.index : "?"));
+  const shape = readableItems(plan(f)).map(i => (i.t === "context" ? `@ ${i.path.map(p => p.label).join(" › ")}` : i.t === "category" ? `# ${i.text}` : i.t === "gap" ? "gap" : i.line.t === "row" ? i.line.row.index : "?"));
   // Boss and Hud name themselves; Zed follows Player's context, so it gets its own to end Player's.
   assert.deepEqual(shape, ["# Nodes", 0, 1, "@ Player", 2, "@ Zed", 3]);
 });
 
-test("Raw keeps the original sentence of a one-sided or whole-object row", () => {
+test("Raw draws stored values as red and green lines; only a row without a field keeps its sentence", () => {
   const f = engineFile("unity-diff", [
     ["Player/Mover: boxSize (not stored) → {x: 0.74, y: 0.14}", rec("changed", "property", [seg("1", "Player"), seg("2", "Mover")], { field: ["boxSize"], after: exact("vector", "{x: 0.74, y: 0.14}") })],
     ["Enemy: added (GameObject)", rec("added", "game_object", [seg("3", "Enemy")])],
   ]);
   const rows = plan(f).filter(l => l.t === "row") as Array<Extract<PlanLine, { t: "row" }>>;
-  // Neither gets a pair; each is drawn with the text the handler wrote, above its facts.
-  assert.deepEqual(rows.map(r => [r.words, r.row.text]), [
-    [null, "Player/Mover: boxSize (not stored) → {x: 0.74, y: 0.14}"],
+  assert.deepEqual(rows.map(r => [r.words?.unsaved ?? null, r.row.text]), [
+    ["before", "Player/Mover: boxSize (not stored) → {x: 0.74, y: 0.14}"],
     [null, "Enemy: added (GameObject)"],
   ]);
+  // The one-sided row: a placeholder above the stored value, exact field and stored text.
+  assert.deepEqual(rawValueLines(rows[0]!.row.record!).map(l => [l.side, l.field, l.value.text, l.placeholder ?? false]), [
+    ["before", "[\"boxSize\"]", "not saved in the file", true],
+    ["after", "[\"boxSize\"]", "{x: 0.74, y: 0.14}", false],
+  ]);
+  assert.deepEqual(rawValueLines(rows[1]!.row.record!), [], "no field: the sentence stays");
   assert.deepEqual(recordFacts(rows[0]!.row.record!).slice(-2), ["before: not provided", "after: vector \"{x: 0.74, y: 0.14}\""]);
   assert.deepEqual(recordFacts(rows[1]!.row.record!), ["op: added", "kind: game_object"]);
+  // Values Readable would never word (display-only text) are still lines in Raw, as stored.
+  const list = rawValueLines(rec("changed", "property", [seg("1", "P")], { field: ["m_List"], before: { type: "other", text: "(3 elements)" }, after: { type: "other", text: "(4 elements)" } }));
+  assert.deepEqual(list.map(l => [l.side, l.value.text]), [["before", "(3 elements)"], ["after", "(4 elements)"]]);
+  const removed = rawValueLines(rec("removed", "setting", [seg("section:a", "[a]")], { field: ["k"], before: exact("string", "v") }));
+  assert.deepEqual(removed.map(l => [l.side, l.value.text]), [["before", "v"]]);
 });
 
 test("summary highlights keep objects apart by identity, not by name, and share a heading on one object", () => {

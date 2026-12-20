@@ -25,7 +25,7 @@
  */
 import type { ProjectedRecord, RecordValue, ReportFile, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
 import { groupEventList, plural } from "./report.ts";
-import { readableField } from "./labels.ts";
+import { readableField, unityName } from "./labels.ts";
 import { showValue, type ShownValue } from "./valueformat.ts";
 
 export type EngineHandler = "unity-diff" | "godot-diff" | "uasset-diff" | "unreal-config-diff";
@@ -411,6 +411,22 @@ export interface Worded {
   /** Absent: the record has no value on that side. */
   before?: ShownValue;
   after?: ShownValue;
+  /**
+   * A change whose other side the file does not save (record: `op` changed, that side absent): the
+   * engine's default there, whose value the reader does not know. Drawn as a line of its own, so a
+   * change always reads as a previous and a new line (owner walkthrough, December 20).
+   */
+  unsaved?: "before" | "after";
+  /**
+   * The values are the reader's display text (a reference, a list, a map), not exact: shown as
+   * sent, never reformatted, and never folded or compared by the page.
+   */
+  display?: true;
+  /**
+   * Data the reader does not decode changed (Unreal native data, an undecoded property value): no
+   * values to show, only a note, with each side's size when the record gives one.
+   */
+  undecoded?: { before: string | null; after: string | null };
 }
 
 /** A field path for people: `m_LocalPosition.x`, `m_Materials[0]`, `tile_data (3, 4)`, `@name` → `name`. */
@@ -427,42 +443,94 @@ export function fieldTitle(field: string[]): string {
 }
 
 /**
- * A value a template may show: present, exact and uncut (F174). A value the handler could only
- * render for display (a reference inside a value, a resource, undecoded data) is not exact, so its
- * row keeps the original text. Byte summaries and untyped text are never templated.
+ * A value a template may show as exact: present, exact and uncut (F174). Byte summaries and untyped
+ * text never are.
  */
 const templatable = (v: RecordValue | undefined): v is RecordValue =>
   v !== undefined && v.exact === true && v.cut !== true && v.type !== "other" && v.type !== "bytes";
 
 /**
+ * A value that may be shown as the reader's display text: uncut and typed (a reference, a list, a
+ * map, a string), but not exact. Shown as sent (valueformat.ts rewrites only exact numbers, vectors
+ * and colours), so it says no more than the row's original text says.
+ */
+const displayable = (v: RecordValue | undefined): v is RecordValue =>
+  v !== undefined && v.type !== "other" && v.type !== "bytes";
+
+/** A value as a line: an exact uncut one tidied (`showValue`), any other one as sent. */
+const asLine = (v: RecordValue): ShownValue => (v.exact === true && v.cut !== true ? showValue(v) : { ...showValue(v), text: v.text });
+const notExact = (v: RecordValue) => v.exact !== true || v.cut === true;
+
+/** Undecoded data: a byte summary, or a value the reader marks `(undecoded)`. */
+const undecodedValue = (v: RecordValue | undefined) => v !== undefined && (v.type === "bytes" || (v.type === "other" && v.text === "(undecoded)"));
+
+/** A byte summary's size (`{"bytes":214,"hash":"…"}`, uasset-diff), or null when it doesn't parse. */
+function byteSize(v: RecordValue | undefined): string | null {
+  if (v?.type !== "bytes" || v.cut) return null;
+  try {
+    const n = (JSON.parse(v.text) as { bytes?: unknown }).bytes;
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? plural(n, "byte") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The kinds each handler may word, and nothing else (F174). Each is a property of the section the
- * row is drawn in, so "field: before → after" under that section says what the original says:
- * - unity-diff `property`: a key path of the GameObject or component (not overrides, list or set
- *   membership, placeholders or whole objects);
- * - godot-diff `node`, `sub_resource`, `resource`: a property of that node or resource (not the
- *   file header, external resources, connections or editable children), plus the group template;
- *   `setting`: a project.godot setting of its section, or a key of an input action;
- * - uasset-diff `property`: a decoded property of the export in its object section;
+ * row is drawn in, so a previous and a new line under that section say what the original says:
+ * - unity-diff `property`: a key path of the GameObject or component (not list or set membership,
+ *   placeholders or whole objects); `override`: a changed value of one property override of a
+ *   prefab instance (`m_Modification.m_Modifications.<target>.<property>.value`); `key`: a changed
+ *   value of one animation key (`<curves>.<path>.<attribute>.<class>.<script>.curve.<time>.value`,
+ *   the path empty for the root object, the time in seconds as Unity saved it);
+ * - godot-diff `node`, `sub_resource`, `resource`: a property of that node or resource (not
+ *   connections or editable children), plus the group template; `setting`: a project.godot setting
+ *   of its section, or a key of an input action; a changed header attribute of a node, an external
+ *   resource or the file (`GODOT_ATTRIBUTES`);
+ * - uasset-diff `property`: a decoded property of the export in its object section, or of a
+ *   Blueprint component; `default`: a class default; `pin`: a pin's default value or type;
+ *   `package`: undecoded package data (a note);
  * - unreal-config-diff `setting`: a key of one plain line in its section (array commands keep their
  *   original text, which names the command).
  */
 const TEMPLATE_KINDS: Record<EngineHandler, ReadonlySet<string>> = {
-  "unity-diff": new Set(["property"]),
-  "godot-diff": new Set(["node", "sub_resource", "resource", "group", "setting"]),
-  "uasset-diff": new Set(["property"]),
+  "unity-diff": new Set(["property", "override", "key"]),
+  "godot-diff": new Set(["node", "sub_resource", "resource", "group", "setting", "ext_resource", "file"]),
+  "uasset-diff": new Set(["property", "default", "pin", "package"]),
   "unreal-config-diff": new Set(["setting"]),
 };
 
 /**
+ * Header attributes of Godot nodes, external resources and files whose change is worded, with their
+ * label. Maps, not objects: a field is file data, and a property named `constructor` or `__proto__`
+ * must never find something inherited (PR #65 review F1).
+ */
+const GODOT_ATTRIBUTES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["node", new Map([["@type", "Type"], ["@instance", "Instance of"]])],
+  ["ext_resource", new Map([["@path", "Path"]])],
+  ["file", new Map([["@uid", "UID"]])],
+]);
+
+/**
  * The plain wording of a row, or null when its original text is shown instead. A template needs a
- * kind its handler may word (TEMPLATE_KINDS), a record whose field and values are all present,
- * exact and uncut, and an original text the response did not cut (cut text is shown as it is, 7.3).
+ * kind its handler may word (TEMPLATE_KINDS), a record whose field is present and uncut, values
+ * that are uncut, and an original text the response did not cut (cut text is shown as it is, 7.3).
  * Only rows drawn in their section may use it (`planOf`): without the section, the original text is
  * the only thing that names the object (F174).
+ *
+ * A change is a previous and a new line (owner walkthrough, December 20): exact values as such;
+ * display-only values as sent (`display`); a side the file does not save as its own line
+ * (`unsaved`); undecoded data as a note (`undecoded`). Additions and removals need exact values.
  */
 export function wording(handler: EngineHandler, r: ProjectedRecord | null): Worded | null {
   if (!r || r.rowCut || r.textCut || r.fieldCut || !r.field || r.field.length === 0) return null;
-  if (r.field.some(f => f.length === 0) || !TEMPLATE_KINDS[handler].has(r.kind)) return null;
+  if (!TEMPLATE_KINDS[handler].has(r.kind)) return null;
+  // An animation key's object path is empty for the root object; no other field has an empty segment.
+  const animationKey = handler === "unity-diff" && r.kind === "key";
+  if (r.field.some((f, i) => f.length === 0 && !(animationKey && i === 1))) return null;
+  let title = fieldTitle(r.field);
+  let label: string | null = null;
+  let note: string | undefined;
   if (handler === "godot-diff") {
     const groups = r.field.length === 1 && r.field[0] === "@groups";
     if (r.kind === "group" || groups) {
@@ -471,28 +539,74 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
       if (r.op === "removed" && templatable(r.before) && !r.after) return { title: "Removed from group", label: "Groups", field: "@groups", before: showValue(r.before) };
       return null;
     }
-    // Attributes (`@type`, `@instance`, `@parent`…) are the node's header, not a property: the
-    // original wording says what they mean. A rename is the one exception.
-    if (r.field.some(f => f.startsWith("@")) && !(r.op === "renamed" && r.field.length === 1 && r.field[0] === "@name")) return null;
+    // Attributes (`@type`, `@instance`, `@parent`…) are the header, not a property: only a rename,
+    // and a change of the attributes GODOT_ATTRIBUTES names, are worded.
+    const attribute = r.field.length === 1 ? GODOT_ATTRIBUTES.get(r.kind)?.get(r.field[0]!) : undefined;
+    const rename = r.op === "renamed" && r.field.length === 1 && r.field[0] === "@name";
+    if (attribute !== undefined && r.op === "changed") label = attribute;
+    else if (r.kind === "ext_resource" || r.kind === "file" || (r.field.some(f => f.startsWith("@")) && !rename)) return null;
+  }
+  if (handler === "unity-diff" && r.kind === "override") {
+    // One override's value: the property path is its label; the target object stays in the title.
+    const f = r.field;
+    if (r.op !== "changed" || f.length !== 5 || f[0] !== "m_Modification" || f[1] !== "m_Modifications" || f[4] !== "value") return null;
+    label = f[3]!;
+    note = "prefab override";
+    title = `${f[3]} (override on ${f[2]})`;
+  }
+  if (animationKey) {
+    const f = r.field;
+    if (r.op !== "changed" || f.length !== 8 || f[5] !== "curve" || f[7] !== "value" || !/^-?\d+(?:\.\d+)?(?:[eE]-?\d+)?$/.test(f[6]!)) return null;
+    label = `${f[1] ? `${f[1]} › ` : ""}${unityName(f[2]!) ?? f[2]} key at ${f[6]} s`;
+    note = "animation key";
+    title = `${f[0]} ${f[1] || "(root)"} ${f[2]} key at ${f[6]} s`;
+  }
+  if (handler === "uasset-diff" && r.kind === "pin") {
+    if (r.field.length !== 2 || (r.field[1] !== "default" && r.field[1] !== "type")) return null;
+    label = r.field[0]!;
+    note = r.field[1] === "default" ? "pin default" : "pin type";
+  }
+  // Package data is only ever a note: its payloads are not decoded.
+  if (handler === "uasset-diff" && r.kind === "package") {
+    if (r.op !== "changed" || !undecodedValue(r.before) || !undecodedValue(r.after)) return null;
+    label = r.field.length === 1 && r.field[0] === "trailer" ? "Package payloads" : `Package ${title}`;
   }
   // An empty config value reads as nothing in a template, and one with white space at an edge as
   // the same value without it; the original text quotes both.
   const quoted = (v: RecordValue | undefined) => v !== undefined && (v.text === "" || /^\s|\s$/.test(v.text));
   if (handler === "unreal-config-diff" && (quoted(r.before) || quoted(r.after))) return null;
-  const title = fieldTitle(r.field);
-  const label = readableField(handler, r.kind, r.field, r.before, r.after) ?? title;
+  if (handler === "uasset-diff" && r.field.length === 1 && r.field[0] === "$native") label = "Engine data";
+  label ??= readableField(handler, r.kind, r.field, r.before, r.after) ?? title;
+  const noted = note !== undefined ? { note } : {};
   const setting = handler === "godot-diff" && r.kind === "setting";
   // A config file is one layer: a line it no longer has leaves the value to other files or the code.
   const layer = handler === "unreal-config-diff";
   switch (r.op) {
     case "changed":
     case "renamed": {
-      if (!templatable(r.before) || !templatable(r.after)) return null;
-      const before = showValue(r.before), after = showValue(r.after);
-      // Two values that read the same would say nothing changed: the original text says what did.
-      if (before.text === after.text) return null;
-      if (r.op === "renamed") return { title: "Renamed", label: "Name", field: title, before, after };
-      return { title, label, field: title, before, after };
+      if (r.op === "changed" && (undecodedValue(r.before) || undecodedValue(r.after))) {
+        if (r.before?.cut || r.after?.cut) return null;
+        return { title, label, field: title, undecoded: { before: byteSize(r.before), after: byteSize(r.after) } };
+      }
+      if (r.before && r.after) {
+        if (!displayable(r.before) || !displayable(r.after)) return null;
+        // A shortened value is a line too, marked so (its `cut`): never a sentence with an arrow.
+        const display = notExact(r.before) || notExact(r.after);
+        // Two values that read the same would say nothing changed: the original text says what did.
+        if (r.before.text === r.after.text) return null;
+        const before = asLine(r.before);
+        const after = asLine(r.after);
+        if (before.text === after.text) return null;
+        if (r.op === "renamed") return { title: "Renamed", label: "Name", field: title, before, after, ...(display && { display: true as const }) };
+        return { title, label, field: title, before, after, ...noted, ...(display && { display: true as const }) };
+      }
+      // One side not saved in the file: the engine's default there.
+      if (r.op !== "changed") return null;
+      const side = r.before ?? r.after;
+      if (!displayable(side)) return null;
+      const display = notExact(side);
+      const value = asLine(side);
+      return { title, label, field: title, ...noted, ...(r.before ? { before: value, unsaved: "after" as const } : { after: value, unsaved: "before" as const }), ...(display && { display: true as const }) };
     }
     case "added":
       if (r.before || !templatable(r.after)) return null;
@@ -521,8 +635,26 @@ export type PlanLine =
   | { t: "row"; key: string; row: Row; depth: number; label?: string; labelCut?: boolean; words: Worded | null; cut: boolean }
   /** Alike rows on several objects; it opens to every original row, each with its section path and cut flag. */
   | { t: "fold"; key: string; fold: Fold; depth: number; words: Worded | null; members: Array<{ row: Row; where: string[]; cut: boolean }> }
-  /** A Blueprint or Blackboard event in its existing group. */
-  | { t: "event"; key: string; row: Row; cut: boolean };
+  /**
+   * A Blueprint or Blackboard event in its existing group. `words`: its template, only when its
+   * record names the node, component or defaults it belongs to (`eventPath`), drawn above it.
+   */
+  | { t: "event"; key: string; row: Row; cut: boolean; words: Worded | null; path: string[] };
+
+/**
+ * What a Blueprint event's record says it belongs to, below its graph (the group heading names the
+ * graph): a node, a component, the class defaults. Empty when a segment has no id or a cut label,
+ * so a worded event never loses its object (F174). A component reads as such.
+ */
+export function eventPath(r: ProjectedRecord | null): string[] {
+  if (!r || r.section.length === 0 || r.section.some(s => s.id === undefined || s.cut)) return [];
+  const below = r.section.filter(s => !s.id!.startsWith("graph:"));
+  return below.map(s => (s.id!.startsWith("component:") ? `Component ${s.label}` : s.label));
+}
+
+/** A uasset-diff record about the package itself (section `package`), which names no object. */
+const wholePackage = (h: EngineHandler, r: ProjectedRecord | null): boolean =>
+  h === "uasset-diff" && r?.kind === "package" && r.section.length === 1 && r.section[0]!.id === "package" && !r.section[0]!.cut;
 
 /** The change rows a line stands for: a fold all of its rows, a heading none. */
 export const lineRows = (l: PlanLine): number => (l.t === "heading" ? 0 : l.t === "fold" ? l.fold.rows.length : 1);
@@ -566,7 +698,8 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
       out.push({ t: "heading", key: `bp:${g.key}`, text: g.title, count: g.events.length, depth: 0, strong: true, ...(g.graphId !== null && { title: `Graph id ${g.graphId}` }) });
       for (const e of g.events) {
         const row = byEvent.get(e)!;
-        out.push({ t: "event", key: `e:${row.index}`, row, cut: textCut(row) });
+        const path = eventPath(row.record);
+        out.push({ t: "event", key: `e:${row.index}`, row, cut: textCut(row), path, words: path.length > 0 ? wording(h, row.record) : null });
       }
     }
   }
@@ -574,7 +707,8 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
     // In a flat file every row is here, and the note above the table says why; no heading needed then.
     if (view.mode !== "flat") out.push({ t: "heading", key: "other", text: "Other changes", count: view.other.length, depth: 0, strong: true });
     // Not in a section: the original text is all that names the object, so it is never reworded (F174).
-    for (const r of view.other) out.push(rowLine(r, 0, null));
+    // Package data is the whole file, not an object: its note loses no name.
+    for (const r of view.other) out.push(rowLine(r, 0, wholePackage(h, r.record) ? wording(h, r.record) : null));
   }
   return distinctLabels(out);
 }

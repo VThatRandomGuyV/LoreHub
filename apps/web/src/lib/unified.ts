@@ -4,9 +4,10 @@
  * where a row belongs; it only lays out what the plan already holds, and every change row of the
  * plan is in exactly one item.
  *
- * - A worded row (a template over exact, uncut values) becomes a removed line with its previous
- *   value and an added line with its new value; a row with one side, a single line. The part of
- *   the value that differs is marked (`valuePieces`).
+ * - A worded row becomes a removed line with its previous value and an added line with its new
+ *   value; an addition or removal, a single line. A side the file does not save is a line of its
+ *   own that says so (`unsaved`). The part of the value that differs is marked (`valuePieces`).
+ *   Undecoded data is a note, not a pair of values.
  * - Any other row keeps its original text, on one line coloured by its op: added and removed as
  *   such, every other op neutral. Values are never taken from a row's text.
  * - Section headings become one context line per object, with its whole path (GitHub's hunk
@@ -29,7 +30,14 @@ export interface ValueLine {
   value: ShownValue;
   pieces: Piece[];
   note?: string;
+  /** The side the file does not save: its text says so, and is drawn apart from a value. */
+  placeholder?: true;
+  /** The value is the reader's display text, not exact. */
+  display?: true;
 }
+
+/** What the side the file does not save reads as. */
+export const UNSAVED_TEXT = "not saved in the file (the default)";
 
 export type Tone = "add" | "del" | "neutral";
 
@@ -73,15 +81,30 @@ const whole = (text: string): Piece[] => [{ text, changed: false }];
 
 /** The value lines of a worded row: previous above new when both are known, else the one side. */
 export function valueLines(w: Worded): ValueLine[] {
-  const base = { label: w.label, field: w.field };
+  if (w.undecoded) return [];
+  const base = { label: w.label, field: w.field, ...(w.display && { display: true as const }) };
+  const note = w.note !== undefined ? { note: w.note } : {};
   if (w.before && w.after) {
     const [b, a] = valuePieces(w.before.text, w.after.text);
-    return [{ side: "before", ...base, value: w.before, pieces: b }, { side: "after", ...base, value: w.after, pieces: a }];
+    return [{ side: "before", ...base, value: w.before, pieces: b, ...note }, { side: "after", ...base, value: w.after, pieces: a, ...note }];
   }
-  const note = w.note !== undefined ? { note: w.note } : {};
+  if (w.unsaved) {
+    const known = (w.before ?? w.after)!;
+    const missing = { text: UNSAVED_TEXT, exact: UNSAVED_TEXT, type: "other" as const, cut: false, rgba: null };
+    const line = (side: "before" | "after", value: ShownValue, placeholder: boolean): ValueLine =>
+      ({ side, ...base, value, pieces: whole(value.text), ...note, ...(placeholder && { placeholder: true as const }) });
+    return w.unsaved === "before" ? [line("before", missing, true), line("after", known, false)] : [line("before", known, false), line("after", missing, true)];
+  }
   if (w.after) return [{ side: "after", ...base, value: w.after, pieces: whole(w.after.text), ...note }];
   if (w.before) return [{ side: "before", ...base, value: w.before, pieces: whole(w.before.text), ...note }];
   return [];
+}
+
+/** The note of undecoded data: what changed, and each side's size when known. */
+export function undecodedText(w: Worded): string {
+  const u = w.undecoded!;
+  const sizes = u.before !== null && u.after !== null ? ` (${u.before} before, ${u.after} after)` : u.before !== null ? ` (${u.before} before)` : u.after !== null ? ` (${u.after} after)` : "";
+  return `${w.label}: changed, in a form LoreHub does not decode${sizes}`;
 }
 
 /**
@@ -103,6 +126,8 @@ export type ReadableItem =
   | { t: "category"; key: string; text: string; count: number; title?: string }
   /** The object the following lines belong to, with its whole path. `id`: shown when another object reads the same. */
   | { t: "context"; key: string; path: PathPart[]; id?: string }
+  /** The end of the previous context line: the lines below belong to no object it names. */
+  | { t: "gap"; key: string }
   /** A change line of the plan (row, event or fold), drawn with its value lines when worded. */
   | { t: "line"; key: string; line: Exclude<PlanLine, { t: "heading" }> };
 
@@ -138,12 +163,18 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
   /** Path entries by depth. */
   const path: Entry[] = [];
   let last: string | null = null;
+  /** How often each identity has had a context line: an object can come back (n1, n2, n1). */
+  const seen = new Map<string, number>();
   const context = (parts: Entry[]) => {
     if (parts.length === 0) { last = null; return; }
     const end = parts[parts.length - 1]!;
     if (end.key === last) return;
     last = end.key;
-    out.push({ t: "context", key: `ctx:${end.key}`, identity: end.key, path: parts.map(p => ({ label: p.label, cut: p.cut })), ...(end.id !== undefined && { candidate: end.id }) });
+    // The identity stays the object's; only the React key of a repeat occurrence differs (PR #65 F2).
+    const n = (seen.get(end.key) ?? 0) + 1;
+    seen.set(end.key, n);
+    const key = n === 1 ? `ctx:${end.key}` : `ctx:${end.key}#${n}`;
+    out.push({ t: "context", key, identity: end.key, path: parts.map(p => ({ label: p.label, cut: p.cut })), ...(end.id !== undefined && { candidate: end.id }) });
   };
   for (const l of lines) {
     if (l.t === "heading") {
@@ -166,7 +197,18 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
       if (l.words || last !== null) context([...path.slice(0, l.depth), { label: l.label, cut: l.labelCut === true, key, id: segs[segs.length - 1]?.id }]);
     } else if (l.t === "row" || l.t === "fold") {
       context(path.slice(0, l.depth));
-    } else {
+    } else if (l.path.length > 0) {
+      // A Blueprint event whose record names its node, component or defaults (below the graph): a
+      // worded one needs that context line; one in its original wording only to end the previous one.
+      // Its identity is the whole id chain, graph included; the id shown when two read the same is
+      // the section's own last id (the node, component or defaults the path ends with).
+      const section = l.row.record!.section;
+      const key = `ev:${chainKey(section)}`;
+      const id = section.filter(seg => !seg.id!.startsWith("graph:")).at(-1)!.id;
+      if (l.words || last !== null) context(l.path.map((label, i) => (i === l.path.length - 1 ? { label, cut: false, key, id } : { label, cut: false, key: `${key}:${i}`, id: undefined })));
+    } else if (last !== null) {
+      // An event that names its object only in its text: it never reads as part of the line above.
+      out.push({ t: "gap", key: `gap:${l.key}` });
       last = null;
     }
     out.push({ t: "line", key: l.key, line: l });
@@ -229,6 +271,29 @@ export function recordFacts(r: ProjectedRecord): string[] {
   if (r.rowCut) out.push("text cut in this response");
   if (r.editorOnly) out.push("editor-only");
   return out;
+}
+
+/** A value as stored, for the Raw view: its text as sent, never reformatted. */
+const asStored = (v: RecordValue): ShownValue => ({ text: v.text, exact: v.text, type: v.type, cut: v.cut === true, rgba: null });
+
+/**
+ * A record's values as lines for the Raw view, under its exact field path: previous above new, a
+ * side the file does not save as a line that says so, an addition or a removal as its one side.
+ * Empty for a record without values or without an uncut field (its original text is drawn).
+ */
+export function rawValueLines(r: ProjectedRecord): ValueLine[] {
+  if (!r.field || r.field.length === 0 || r.fieldCut || (r.before === undefined && r.after === undefined)) return [];
+  const base = { label: fieldTitle(r.field), field: JSON.stringify(r.field) };
+  if (r.before && r.after) {
+    const [b, a] = valuePieces(r.before.text, r.after.text);
+    return [{ side: "before", ...base, value: asStored(r.before), pieces: b }, { side: "after", ...base, value: asStored(r.after), pieces: a }];
+  }
+  const known = (r.before ?? r.after)!;
+  const line = (side: "before" | "after", value: ShownValue, placeholder = false): ValueLine =>
+    ({ side, ...base, value, pieces: whole(value.text), ...(placeholder && { placeholder: true as const }) });
+  if (r.op === "added" || r.op === "removed") return [line(r.before ? "before" : "after", asStored(known))];
+  const missing = { text: "not saved in the file", exact: "not saved in the file", type: "other" as const, cut: false, rgba: null };
+  return r.before ? [line("before", asStored(r.before)), line("after", missing, true)] : [line("before", missing, true), line("after", asStored(known))];
 }
 
 /** A section path with its ids, for the Raw view: `Player (10) › Transform (11)`. */
