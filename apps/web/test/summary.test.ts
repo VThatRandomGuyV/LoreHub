@@ -3,20 +3,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ChangedPath, ProjectedRecord, RecordValue, ReportFile, RevisionDetail } from "@lorehub/api-types";
-import { classifyChanges, engineRoots, classifyPath } from "../src/lib/generated.ts";
+import { classifyChanges, classifyPaths, engineRoots, classifyPath } from "../src/lib/generated.ts";
+import { listedUnderFilter, revealPlan } from "../src/lib/reveal.ts";
 import { bucketOf, fileHighlights, summarize, SUMMARY_FILES, SUMMARY_NAMES, type SummaryRow } from "../src/lib/summary.ts";
 import { incompleteReasons, reconcile } from "../src/lib/report.ts";
 import { available, changeOf, coded, diffed, report } from "./report-data.ts";
 
-const rule = (paths: string[], path: string) => classifyPath(path, engineRoots(paths))?.rule ?? null;
+/** The rule for `path` among a revision's paths (the path itself is evidence too, as in classifyChanges). */
+const rule = (paths: string[], path: string) => classifyPath(path, engineRoots([...paths, path]))?.rule ?? null;
+const rules = (paths: string[]) => classifyChanges(paths.map(path => ({ kind: "modified" as const, path }))).map(c => c?.rule ?? null);
 
 // ---------------------------------------------------------------- classification
 
 test("generated: an engine's folder counts only under a project of that engine", () => {
   const unity = ["ProjectSettings/ProjectVersion.txt", "Library/ArtifactDB", "Temp/x.txt", "UserSettings/EditorUserSettings.asset", "Logs/shader.log", "obj/Debug/a.dll"];
-  assert.deepEqual(classifyChanges(unity.map(path => ({ path }))).map(c => c?.rule ?? null), [null, "unity:Library", "unity:Temp", "unity:UserSettings", "unity:Logs", "unity:obj"]);
+  assert.deepEqual(classifyChanges(unity.map(path => ({ kind: "modified" as const, path }))).map(c => c?.rule ?? null), [null, "unity:Library", "unity:Temp", "unity:UserSettings", "unity:Logs", "unity:obj"]);
   // The same folders without Unity evidence are source.
-  assert.deepEqual(classifyChanges(unity.slice(1).map(path => ({ path }))).map(c => c?.rule ?? null), [null, null, null, null, null]);
+  assert.deepEqual(classifyChanges(unity.slice(1).map(path => ({ kind: "modified" as const, path }))).map(c => c?.rule ?? null), [null, null, null, null, null]);
   // A project in a sub-folder: its own Library only.
   assert.equal(rule(["Game/Assets/Player.prefab"], "Game/Library/ArtifactDB"), "unity:Library");
   assert.equal(rule(["Game/Assets/Player.prefab"], "Library/ArtifactDB"), null);
@@ -51,10 +54,10 @@ test("generated: source configuration, metadata, sidecars and look-alike folders
     "Saved.txt", "Build/Windows/Application.ico",
     "project.godot", "export_presets.cfg", "icon.svg.import", "icon.svg.uid", "default_bus_layout.tres",
   ];
-  for (const [i, c] of classifyChanges(all.map(path => ({ path }))).entries()) assert.equal(c, null, all[i]);
+  for (const [i, c] of classifyChanges(all.map(path => ({ kind: "modified" as const, path }))).entries()) assert.equal(c, null, all[i]);
   // A Godot game's own Library/ and Saved/ folders: no Unity or Unreal project in sight.
   const godot = ["project.godot", ".godot/uid_cache.bin", "Library/inventory.gd", "Saved/default_slot.tres", "Logs/notes.md", "Temp/x.gd"];
-  assert.deepEqual(classifyChanges(godot.map(path => ({ path }))).map(c => c?.rule ?? null), [null, "godot:.godot", null, null, null, null]);
+  assert.deepEqual(classifyChanges(godot.map(path => ({ kind: "modified" as const, path }))).map(c => c?.rule ?? null), [null, "godot:.godot", null, null, null, null]);
 });
 
 test("generated: a move counts as evidence on both sides; the class is of the new path", () => {
@@ -200,4 +203,88 @@ test("summary: files beyond the bound keep their names; sidecars are counted wit
   assert.deepEqual(s.changedRest.items.map(f => f.path), [`s${SUMMARY_FILES}.tscn`, `s${SUMMARY_FILES + 1}.tscn`]);
   const meta: SummaryRow = { change: { kind: "modified", path: "s0.tscn.uid", contentChanged: true }, id: "x", entry: null, generated: null, nested: true };
   assert.equal(bucketOf(meta, true), "sidecar");
+});
+
+// ---------------------------------------------------------------- review findings (PR #61)
+
+test("F1: a source file moved into a generated folder stays a source change; a copy does not move it", () => {
+  const move: ChangedPath = { kind: "moved", path: "Library/Main.unity", previousPath: "Assets/Main.unity", contentChanged: false };
+  const [c] = classifyPaths([move]);
+  assert.equal(c!.generated, null);
+  assert.equal(c!.movedInto?.rule, "unity:Library");
+  const rows: SummaryRow[] = [{ change: move, id: "change-0", entry: null, generated: c!.generated, movedInto: c!.movedInto, nested: false }];
+  for (const withReport of [true, false]) {
+    const s = summarize(rows, withReport);
+    assert.equal(s.source.files, 1, "the move is counted with the source files");
+    assert.equal(s.generated.files, 0);
+    assert.deepEqual(s.buckets, ["moved_out"]);
+    assert.deepEqual(s.movedOut.items.map(f => [f.previousPath, f.path]), [["Assets/Main.unity", "Library/Main.unity"]]);
+    assert.equal(s.moved.total, 0, "listed once");
+  }
+  // A copy leaves Assets/Main.unity where it was: the new file is in Unity's cache folder.
+  const [copy] = classifyPaths([{ ...move, kind: "copied" }]);
+  assert.equal(copy!.generated?.rule, "unity:Library");
+  assert.equal(copy!.movedInto, null);
+  // Out of a generated folder, or within one: by the new path, as before.
+  assert.deepEqual(classifyPaths([{ kind: "moved", path: "Assets/Main.unity", previousPath: "Library/Main.unity" }]), [{ generated: null, movedInto: null }]);
+  const within = classifyPaths([
+    { kind: "moved", path: "Library/B.asset", previousPath: "Library/A.asset" },
+    { kind: "modified", path: "ProjectSettings/ProjectVersion.txt" },
+  ]);
+  assert.equal(within[0]!.generated?.rule, "unity:Library");
+  assert.equal(within[0]!.movedInto, null);
+});
+
+test("F1: a moved file with semantic changes stays with the source changes; the report entry is used", () => {
+  const g: ReportFile = { ...scene(".import/x.tscn", [position("P", "(0, 0)", "(1, 0)")]), kind: "moved", previousPath: "levels/x.tscn" };
+  const files = [g, coded("project.godot", "no_handler")];
+  const { r } = rowsOf(files);
+  assert.ok(r.state === "available");
+  const changes = files.map(changeOf);
+  const cls = classifyPaths(changes);
+  assert.equal(cls[0]!.movedInto?.rule, "godot:.import");
+  const s = summarize(changes.map((change, i) => ({ change, id: `change-${i}`, entry: r.entry(change), generated: cls[i]!.generated, movedInto: cls[i]!.movedInto, nested: false })), true);
+  assert.deepEqual(s.buckets, ["changed", "text"]);
+  assert.equal(s.source.changes, 1);
+  assert.equal(s.generated.files, 0);
+});
+
+test("F2: weak evidence of one engine does not override another engine's project", () => {
+  // The review's case: a Godot project with an INI under Config/ and a script under Saved/.
+  assert.deepEqual(rules(["project.godot", "Config/DefaultControls.ini", "Saved/Player.gd"]), [null, null, null]);
+  // Weak evidence in a sub-folder of a Godot project, or around a Godot project: dropped either way.
+  assert.equal(rule(["project.godot", "Game/Config/DefaultInput.ini"], "Game/Saved/Player.gd"), null);
+  assert.equal(rule(["Config/DefaultInput.ini", "tools/editor/project.godot"], "Saved/Player.gd"), null);
+  // Unity: a .meta file under Assets in a Godot project does not make Library/ a cache.
+  assert.deepEqual(rules(["project.godot", "Assets/notes.txt.meta", "Library/books.gd"]), [null, null, null]);
+  // Strong evidence of two engines at one root cancels both; the self-evident .godot/ still counts.
+  assert.deepEqual(rules(["project.godot", "Demo.uproject", "Saved/Logs/Demo.log", ".godot/uid_cache.bin"]), [null, null, null, "godot:.godot"]);
+  // A Saved/Config/<platform>/*.ini in a Godot project is no longer classed by itself.
+  assert.deepEqual(rules(["project.godot", "Saved/Config/slots/a.ini"]), [null, null]);
+});
+
+test("F2: legitimate Unreal detection is kept", () => {
+  // Weak evidence alone, or with strong evidence of the same engine.
+  assert.equal(rule(["Config/DefaultEngine.ini"], "Saved/Logs/Demo.log"), "unreal:Saved");
+  assert.equal(rule(["Demo.uproject", "Config/DefaultEngine.ini"], "Intermediate/a.bin"), "unreal:Intermediate");
+  // Per-machine config under Saved/ shows its own project.
+  assert.equal(rule([], "MyGame/Saved/Config/WindowsEditor/EditorPerProjectUserSettings.ini"), "unreal:Saved");
+  // An Unreal project in a sub-folder of a Godot repository: strong evidence at its own root stands.
+  assert.equal(rule(["project.godot", "Unreal/Demo.uproject"], "Unreal/Saved/Logs/Demo.log"), "unreal:Saved");
+  assert.equal(rule(["project.godot", "Unreal/Demo.uproject"], "Saved/Player.gd"), null);
+});
+
+test("F3: opening a sidecar hidden by the filter switches the filter off, by the sidecar's own changes", () => {
+  const rows = [
+    { key: "asset", owner: -1, changes: 3, inGenerated: false },
+    { key: "asset.meta", owner: 0, changes: 0, inGenerated: false },
+    { key: "other", owner: -1, changes: 2, inGenerated: false },
+    { key: "Library/x", owner: -1, changes: 0, inGenerated: true },
+  ];
+  // The page lists by the same predicate: the sidecar is hidden under the filter though its asset is not.
+  assert.deepEqual(rows.map(r => listedUnderFilter(r.changes, true)), [true, false, true, false]);
+  assert.deepEqual(revealPlan(rows, 1, true), { open: ["asset.meta", "asset"], openGenerated: false, clearFilter: true });
+  assert.deepEqual(revealPlan(rows, 1, false), { open: ["asset.meta", "asset"], openGenerated: false, clearFilter: false });
+  assert.deepEqual(revealPlan(rows, 2, true), { open: ["other"], openGenerated: false, clearFilter: false });
+  assert.deepEqual(revealPlan(rows, 3, true), { open: ["Library/x"], openGenerated: true, clearFilter: true });
 });

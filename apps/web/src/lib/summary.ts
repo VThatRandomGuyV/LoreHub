@@ -34,6 +34,8 @@ export interface SummaryRow {
   /** What the report says about it, or null when there is no usable report. */
   entry: { state: "matched"; file: ReportFile } | { state: "absent" } | { state: "disagrees" } | null;
   generated: Generated | null;
+  /** A source file moved into a generated or local folder (lib/generated.ts `movedInto`); it stays a source change. */
+  movedInto?: Generated | null;
   /** Shown inside another changed path's box (a sidecar of it). */
   nested: boolean;
 }
@@ -44,6 +46,8 @@ export type Bucket =
   | "added" | "removed"
   /** Moved or copied, content unchanged. */
   | "moved"
+  /** A source file moved into a generated or local folder, with no semantic change found. */
+  | "moved_out"
   /** Meant to be compared, but incomplete, failed, unsupported or not compared, with no change found. */
   | "unclear"
   /** Compared completely: no semantic change found. */
@@ -69,7 +73,7 @@ export const GAP_WORDING: Record<GapReason, string> = {
   contradicts: "the report contradicts this revision's details",
 };
 
-export interface FileRef { index: number; id: string; path: string }
+export interface FileRef { index: number; id: string; path: string; previousPath?: string }
 
 /** One summary line under a file: a worded row, a repeated change, or a row's original text. */
 export interface Highlight {
@@ -108,7 +112,7 @@ export interface RevisionSummary {
   changed: { total: number; items: ChangedFile[] };
   /** Files with changes beyond SUMMARY_FILES, by name only. */
   changedRest: Listed;
-  added: Listed; removed: Listed; moved: Listed; text: Listed; other: Listed; modified: Listed; noChanges: Listed;
+  added: Listed; removed: Listed; moved: Listed; movedOut: Listed; text: Listed; other: Listed; modified: Listed; noChanges: Listed;
   /** Source files whose coverage is missing or partial, in order, each with why. */
   gaps: { total: number; items: Array<FileRef & { why: GapReason }> };
   sidecars: number;
@@ -142,6 +146,7 @@ export function bucketOf(row: SummaryRow, report: boolean): Bucket {
   const f = matched(row);
   if (f?.semantic && changesFound(f.semantic) > 0) return "changed";
   if (row.nested) return "sidecar";
+  if (row.movedInto) return "moved_out";
   const { kind } = row.change;
   if (kind === "added") return "added";
   if (kind === "removed") return "removed";
@@ -154,7 +159,8 @@ export function bucketOf(row: SummaryRow, report: boolean): Bucket {
   return "unclear";
 }
 
-const ref = (row: SummaryRow, index: number): FileRef => ({ index, id: row.id, path: row.change.path });
+const ref = (row: SummaryRow, index: number): FileRef =>
+  ({ index, id: row.id, path: row.change.path, ...(row.change.previousPath !== undefined && { previousPath: row.change.previousPath }) });
 
 /** Rows of a plan line in the order the summary prefers them: worded rows, then repeated changes, then original text. */
 function highlightOf(line: PlanLine): Highlight | null {
@@ -264,7 +270,7 @@ export function summarize(rows: SummaryRow[], report: boolean): RevisionSummary 
     source, generated,
     changed: { total: source.withChanges, items: changed },
     changedRest: listed(changedRest, false),
-    added: listed(by("added"), true), removed: listed(by("removed"), true), moved: listed(by("moved"), true),
+    added: listed(by("added"), true), removed: listed(by("removed"), true), moved: listed(by("moved"), true), movedOut: listed(by("moved_out"), false),
     text: listed(by("text"), true), other: listed(by("other"), false), modified: listed(by("modified"), true), noChanges: listed(by("no_changes"), true),
     gaps: { total: gaps.length, items: gaps.slice(0, SUMMARY_NAMES) },
     sidecars,

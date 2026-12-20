@@ -16,7 +16,8 @@
  * and a removed asset), an incomplete Unity revision (a duplicate identity, a file that fails to
  * parse, one over the size limit; Library/ and UserSettings/ beside ProjectSettings/ and Packages/)
  * and a Godot revision whose scene sorts last (behind .godot/, scripts and the game's own Library/
- * and Saved/ folders, which stay source). Revision 1, the mixed one, holds:
+ * and Saved/ folders, which stay source). Revision 5 (PR #61 review) has a changed .meta sidecar
+ * that the report has no entry for, beside its changed asset. Revision 1, the mixed one, holds:
  * - Unity: a scene with property changes and the same scale change on several GameObjects (a fold),
  *   a Material colour, a prefab override removal (original text), a changed .meta sidecar, and one
  *   file whose records are left out (flat, with its reason);
@@ -30,7 +31,7 @@
  *   one no longer set, one set, an array element added);
  * - Unreal: a level with actors and components, compared generically (unverified classes);
  * - a small C# text file (opened by default) and a larger one (closed).
- * Lore is faked: repository "smoke" on server "local", four revisions with recorded names and Git times.
+ * Lore is faked: repository "smoke" on server "local", five revisions with recorded names and Git times.
  * Prints each revision page's URL, then serves until killed.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -127,7 +128,7 @@ function uassetOutput(): HandlerOutput {
 // ── files ──────────────────────────────────────────────────────────────────
 
 const blobs = new Map<string, Buffer>();
-interface Scenario { rev: string; base: string; number: number; message: string; files: FileReport[] }
+interface Scenario { rev: string; base: string; number: number; message: string; files: FileReport[]; detailsOnly?: string[] }
 const scenarios: Scenario[] = [];
 let files: FileReport[] = [];
 let REV_NOW = REV, BASE_NOW = BASE;
@@ -263,6 +264,18 @@ for (const name of ["camera", "enemy", "hud", "menu", "music", "pickup", "player
 await add("zone/zz_arena.tscn", "godot-diff", godot("main-04-reorder.tscn"), godot("main-05-props-signal.tscn"));
 finish();
 
+// -- scenario 5: a sidecar outside the report (PR #61 review, F3) --
+// Red.mat has a change; its .meta sidecar is a changed path the report has no entry for, so the
+// summary lists it under coverage. With "With semantic changes" on, following that link must show it.
+begin("9".repeat(64), "4".repeat(64), 11, "Synthetic sidecar outside the report");
+await add("Assets/Materials/Red.mat", "unity-diff", unity("03-reparent", "Red.mat"), unity("04-props", "Red.mat"));
+const redMeta = unity("04-props", "Red.mat.meta");
+blobs.set(`${BASE_NOW}:Assets/Materials/Red.mat.meta`, Buffer.from(redMeta));
+blobs.set(`${REV_NOW}:Assets/Materials/Red.mat.meta`, Buffer.from(edit(redMeta, /\n$/, "\n  userData: synthetic\n")));
+await add("Assets/Scripts/Player.cs", null, text("class Player { float speed = 4f; }\n"), text("class Player { float speed = 6f; }\n"));
+finish();
+scenarios[scenarios.length - 1]!.detailsOnly = ["Assets/Materials/Red.mat.meta"];
+
 const reportFor = (sc: Scenario) => {
   const worker: CommitReport = {
     schema: "lorehub.commit-report/v1",
@@ -300,7 +313,7 @@ const details = new Map(scenarios.map((sc, i) => [sc.rev, {
   revision: sc.rev, number: sc.number, parents: [sc.base], message: sc.message, timestamp: Date.now() - i * 60_000,
   author: "Sam Example", committer: "Release Bot",
   gitDates: { authored: { seconds: authored, offset: "+0100" }, committed: { seconds: authored + 3600, offset: "+0000" } },
-  repositoryId: ID, base: sc.base, changes: sc.files.map(f => ({ path: f.path, kind: f.kind, contentChanged: true })), warnings: [], incomplete: false,
+  repositoryId: ID, base: sc.base, changes: [...sc.files.map(f => f.path), ...(sc.detailsOnly ?? [])].sort().map(path => { const f = sc.files.find(x => x.path === path); return { path, kind: f?.kind ?? "modified" as const, contentChanged: true }; }), warnings: [], incomplete: false,
 }]));
 const notFound = () => Object.assign(new Error("not in the smoke repository"), { code: "path_not_found" });
 const browser = {

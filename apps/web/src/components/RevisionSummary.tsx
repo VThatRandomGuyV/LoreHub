@@ -33,7 +33,7 @@ function FileLink({ file, onOpen, full = false, children }: { file: FileRef; onO
 }
 
 /** A list of file names; a name that two entries share is shown with its whole path. */
-function Names({ list, onOpen, label }: { list: Listed; onOpen: (index: number) => void; label: string }) {
+function Names({ list, onOpen, label, moves = false }: { list: Listed; onOpen: (index: number) => void; label: string; moves?: boolean }) {
   if (list.total === 0) return null;
   const count = new Map<string, number>();
   for (const f of list.items) count.set(baseName(f.path), (count.get(baseName(f.path)) ?? 0) + 1);
@@ -44,7 +44,10 @@ function Names({ list, onOpen, label }: { list: Listed; onOpen: (index: number) 
         <ul className="inline">
           {list.items.map((f, i) => (
             <li key={f.id} className="inline">
-              <FileLink file={f} onOpen={onOpen} full={count.get(baseName(f.path))! > 1} />{i < list.items.length - 1 ? ", " : ""}
+              {moves && f.previousPath !== undefined
+                ? <FileLink file={f} onOpen={onOpen}><span className="font-mono break-all">{visibleName(f.previousPath)} → {visibleName(f.path)}</span></FileLink>
+                : <FileLink file={f} onOpen={onOpen} full={count.get(baseName(f.path))! > 1} />}
+              {i < list.items.length - 1 ? ", " : ""}
             </li>
           ))}
         </ul>
@@ -162,6 +165,7 @@ export function RevisionSummaryBox({ summary: s, report, reasons, onOpen, onOpen
           <Names label="Added" list={s.added} onOpen={onOpen} />
           <Names label="Removed" list={s.removed} onOpen={onOpen} />
           <Names label="Moved or copied, content unchanged" list={s.moved} onOpen={onOpen} />
+          <Names label="Moved from source into a generated or local folder" list={s.movedOut} onOpen={onOpen} moves />
           <Names label="Modified" list={s.modified} onOpen={onOpen} />
           <Names label="Text changes, no semantic comparison" list={s.text} onOpen={onOpen} />
           <Names label="Other changed files, no semantic comparison" list={s.other} onOpen={onOpen} />

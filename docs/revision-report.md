@@ -48,7 +48,8 @@ change covers all its rows in the count of "N more changes in this file".
 Editor-only rows are never shown here. More files with changes follow by name.
 
 **Lists**: at most 8 names each, then "and N more". The lists are added,
-removed, moved or copied (content unchanged), text changes with no semantic
+removed, moved or copied (content unchanged), moved from source into a
+generated or local folder, text changes with no semantic
 comparison, other files with no semantic comparison, and compared files with no
 semantic change. Added and removed files appear even without any semantic row.
 In those lists, scenes, prefabs, levels and resources come first, then scripts,
@@ -84,14 +85,26 @@ conservative: when in doubt, a file is source.
 
 | Engine | Folders, directly under the project root | Evidence that a folder is a project root |
 |---|---|---|
-| Unity | `Library/`, `Temp/`, `obj/` (generated); `Logs/`, `UserSettings/`, `MemoryCaptures/` (local) | `ProjectSettings/ProjectVersion.txt`, `ProjectSettings/*.asset`, `Packages/manifest.json`, a `.meta`, `.unity` or `.prefab` under `Assets/` |
-| Unreal | `Intermediate/`, `DerivedDataCache/` (generated); `Saved/` (local) | a `.uproject`, a package under `Content/`, `Config/Default*.ini`, `Source/**/*.Build.cs` or `*.Target.cs` |
-| Godot | `.godot/`, `.import/`, `.mono/` (generated) | `project.godot`, or a `.godot/` folder |
+| Engine | Folders, directly under the project root | Strong evidence that a folder is a project root | Weak evidence |
+|---|---|---|---|
+| Unity | `Library/`, `Temp/`, `obj/` (generated); `Logs/`, `UserSettings/`, `MemoryCaptures/` (local) | `ProjectSettings/ProjectVersion.txt`, a `.unity` or `.prefab` under `Assets/` | `ProjectSettings/*.asset`, `Packages/manifest.json`, a `.meta` under `Assets/` |
+| Unreal | `Intermediate/`, `DerivedDataCache/` (generated); `Saved/` (local) | a `.uproject`, a package under `Content/`, `Source/**/*.Build.cs` or `*.Target.cs`, `Saved/Config/<platform>/<name>.ini`, a `DerivedDataCache/` folder | `Config/Default*.ini` |
+| Godot | `.godot/`, `.import/`, `.mono/` (generated) | `project.godot`, or a `.godot/` folder | |
 
 The evidence must be among the same revision's changed paths, before or after a
-move. A few paths count wherever they are: `.godot/`, `DerivedDataCache/`,
-Unreal's per-machine `Saved/Config/<platform>/<name>.ini`, Visual Studio's
-`.vs/`, `.DS_Store` and `Thumbs.db`.
+move. When engines disagree, the page stays with source: weak evidence does not
+count if another engine has any evidence at the same folder, or at a folder
+inside or above it. Strong evidence does not count if another engine has
+strong evidence at the same folder. So `project.godot` beside
+`Config/DefaultControls.ini` leaves `Saved/Player.gd` as source, while a
+`.uproject` with its `Saved/` still classes `Saved/` as local. A few paths count
+wherever they are: `.godot/`, `DerivedDataCache/`, Visual Studio's `.vs/`,
+`.DS_Store` and `Thumbs.db`.
+
+A file moved from a source folder into a generated or local one stays a source
+file. It is listed under "Moved from source into a generated or local folder"
+in the summary and its box carries a label saying so. A copy is classed by
+where it lands, since the source file is still there.
 
 The following are always source: config files, metadata and sidecars (`.meta`,
 `.import`, `.uid`), and build outputs a team may commit on purpose (`Binaries/`,
@@ -319,7 +332,7 @@ revision metadata or Git commit id is shown.
 
 **Screenshots and checks.** `scripts/g15/change-view-serve.ts` serves synthetic
 processor-10 reports for screenshots. They are built from committed fixtures and
-synthetic edits, with the real handlers, API and CSP. There are four revisions:
+synthetic edits, with the real handlers, API and CSP. There are five revisions:
 
 - the mixed revision above;
 - a noisy Unreal revision, with `Saved/`, `Intermediate/` and
@@ -329,7 +342,10 @@ synthetic edits, with the real handlers, API and CSP. There are four revisions:
   parse, one over the size limit, and `Library/` and `UserSettings/` beside
   `ProjectSettings/` and `Packages/`;
 - a Godot revision whose scene sorts last, behind `.godot/`, scripts and the
-  game's own `Library/` and `Saved/` folders.
+  game's own `Library/` and `Saved/` folders;
+- a Unity revision with a `.meta` sidecar in the details but not in the report,
+  to check that the summary link opens it under the "With semantic changes"
+  filter.
 
 Before and after images of the revision summary are in
 `images/revision-summary/`. `scripts/g15/change-view-check.ts` reads a running

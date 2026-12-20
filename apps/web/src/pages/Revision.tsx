@@ -26,8 +26,9 @@ import { shortHash } from "../lib/format.ts";
 import { isEngineHandler } from "../lib/changeview.ts";
 import { AUTO_TEXT_DIFFS, mayBeText, sidecarOwners } from "../lib/sidecars.ts";
 import { fileTree, type TreeNode } from "../lib/filetree.ts";
-import { classifyChanges, GENERATED_WORD, type Generated } from "../lib/generated.ts";
+import { classifyPaths, GENERATED_WORD, type Generated } from "../lib/generated.ts";
 import { summarize, type RevisionSummary } from "../lib/summary.ts";
+import { listedUnderFilter, revealPlan } from "../lib/reveal.ts";
 import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteReasons, incompleteText, outcome, plural, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
@@ -108,7 +109,7 @@ export function RevisionPage() {
  * index of the asset it is a sidecar of (shown inside that asset's box), or -1. `autoText`: its
  * text diff loads with the page.
  */
-interface Row { change: ChangedPath; key: string; id: string; file: ReportFile | null; owner: number; autoText: boolean; generated: Generated | null }
+interface Row { change: ChangedPath; key: string; id: string; file: ReportFile | null; owner: number; autoText: boolean; generated: Generated | null; movedInto: Generated | null }
 
 const events = (r: Row) => (r.file?.semantic ? changesFound(r.file.semantic) : 0);
 
@@ -123,20 +124,20 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
   counts: Array<{ kind: ChangeKind; n: number }>;
 }) {
   const available = reconciled?.state === "available" ? reconciled : null;
-  const classes = useMemo(() => classifyChanges(d.changes), [d.changes]);
+  const classes = useMemo(() => classifyPaths(d.changes), [d.changes]);
   const rows: Row[] = useMemo(() => {
     const owners = sidecarOwners(d.changes);
     let auto = 0;
     return d.changes.map((change, i) => {
       const e = available?.entry(change);
       const file = e?.state === "matched" ? e.file : null;
-      const generated = classes[i]!;
+      const { generated, movedInto } = classes[i]!;
       // Text files without a semantic view: their headline should show without a click. Never a
       // generated or local file: those start collapsed.
       const text = generated === null && !BINARY.test(change.path) && mayBeText(change.path) && textDiffSides(change, d.base, d.revision) !== null && !(file && hasDetails(file));
       const autoText = text && auto < AUTO_TEXT_DIFFS;
       if (autoText) auto++;
-      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText, generated };
+      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText, generated, movedInto };
     });
   }, [d.changes, d.base, d.revision, available, classes]);
   /** In the generated group: a generated or local file, or a sidecar drawn inside one. */
@@ -161,9 +162,10 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
 
   const toggle = (key: string) => setClosed(c => { const n = new Set(c); if (!n.delete(key)) n.add(key); return n; });
   const reveal = (r: Row) => {
-    setClosed(c => { const n = new Set(c); n.delete(r.key); if (r.owner >= 0) n.delete(rows[r.owner]!.key); return n; });
-    if (inGenerated(r)) setGeneratedOpen(true);
-    if (onlyChanges && events(r) === 0 && (r.owner < 0 || events(rows[r.owner]!) === 0)) setOnlyChanges(false);
+    const plan = revealPlan(rows.map(x => ({ key: x.key, owner: x.owner, changes: events(x), inGenerated: inGenerated(x) })), rows.indexOf(r), onlyChanges);
+    setClosed(c => { const n = new Set(c); for (const k of plan.open) n.delete(k); return n; });
+    if (plan.openGenerated) setGeneratedOpen(true);
+    if (plan.clearFilter) setOnlyChanges(false);
     setTarget(t => ({ id: r.id, n: (t?.n ?? 0) + 1 }));
   };
   const openGenerated = () => {
@@ -173,7 +175,7 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
   };
 
   const summary = useMemo(
-    () => summarize(rows.map(r => ({ change: r.change, id: r.id, entry: available ? available.entry(r.change) : null, generated: r.generated, nested: r.owner >= 0 })), available !== null),
+    () => summarize(rows.map(r => ({ change: r.change, id: r.id, entry: available ? available.entry(r.change) : null, generated: r.generated, movedInto: r.movedInto, nested: r.owner >= 0 })), available !== null),
     [rows, available],
   );
   const reasons = useMemo(() => (available ? incompleteReasons(available, d) : d.incomplete ? ["some changed entries could not be classified"] : []), [available, d]);
@@ -218,7 +220,7 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
 }) {
   const available = reconciled?.state === "available" ? reconciled : null;
   const withChanges = rows.filter(r => events(r) > 0).length;
-  const listed = onlyChanges ? rows.filter(r => events(r) > 0) : rows;
+  const listed = rows.filter(r => listedUnderFilter(events(r), onlyChanges));
   // Sidecars are drawn inside their asset's box; one whose asset is filtered out is drawn on its own.
   const listedKeys = new Set(listed.map(r => r.key));
   const nested = (r: Row) => r.owner >= 0 && listedKeys.has(rows[r.owner]!.key);
@@ -229,10 +231,10 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
   for (const r of listed) if (nested(r)) { const o = rows[r.owner]!; sidecars.set(o, [...(sidecars.get(o) ?? []), r]); }
   const box = (r: Row) => (
     <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled}
-      open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText} generated={r.generated}>
+      open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText} generated={r.generated} movedInto={r.movedInto}>
       {(sidecars.get(r) ?? []).map(c => (
         <ChangeBox key={c.key} id={c.id} server={server} repo={repo} branch={branch} detail={d} change={c.change} reconciled={reconciled}
-          open={!closed.has(c.key)} onToggle={() => toggle(c.key)} autoText={c.autoText} generated={c.generated} sidecar />
+          open={!closed.has(c.key)} onToggle={() => toggle(c.key)} autoText={c.autoText} generated={c.generated} movedInto={c.movedInto} sidecar />
       ))}
     </ChangeBox>
   );
@@ -375,9 +377,9 @@ function GraphViewsNote({ views, events, link, bordered }: { views: NonNullable<
  * semantic changes and the text diff. `children`: the boxes of its sidecar files, drawn inside it
  * (`sidecar` marks such a box: no gap, no sticky header).
  */
-function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open, onToggle, autoText, generated, sidecar = false, children }: {
+function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open, onToggle, autoText, generated, movedInto = null, sidecar = false, children }: {
   id: string; server: string; repo: string; branch: string | null; detail: RevisionDetail; change: ChangedPath; reconciled: Reconciled | undefined;
-  open: boolean; onToggle: () => void; autoText: boolean; generated: Generated | null; sidecar?: boolean; children?: ReactNode;
+  open: boolean; onToggle: () => void; autoText: boolean; generated: Generated | null; movedInto?: Generated | null; sidecar?: boolean; children?: ReactNode;
 }) {
   // A removed path exists only in the base revision; everything else in this one.
   const at = change.kind === "removed" ? detail.base : detail.revision;
@@ -421,6 +423,7 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, open,
         <span className="ml-auto flex flex-wrap items-center gap-2">
           {sidecar && <span className="text-xs text-muted">sidecar file</span>}
           {generated && <Label variant="secondary" title={generated.reason}>{GENERATED_WORD[generated.kind]}</Label>}
+          {movedInto && <Label variant="attention" title={movedInto.reason}>Moved from source into a {GENERATED_WORD[movedInto.kind].toLowerCase()} folder</Label>}
           {label2 && <OutcomeLabel value={label2} />}
           {signals?.completeness?.state === "incomplete" && <Label variant="attention" title={incompleteText(signals.completeness)}>Incomplete</Label>}
           {signals?.generic && <Label variant="secondary" title="Compared generically: this class is not yet on the verified list. Nothing is known to be missing.">Generic comparison</Label>}
