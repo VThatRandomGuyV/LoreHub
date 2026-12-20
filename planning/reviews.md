@@ -8,13 +8,11 @@ December 19, 2026 · [main at 994fb46](https://github.com/VThatRandomGuyV/LoreHu
 
 ### PR 61 — Revision summary and generated files
 
-**Request changes** at [1cc10b6](https://github.com/VThatRandomGuyV/LoreHub/commit/1cc10b65e638ae268342a260bac5453f78233397). The baseline walkthrough found that path ordering buried gameplay changes on noisy revisions. The author reports improved visibility on the repeat walkthrough, with Godot connection churn still difficult. Reading times are estimates. Owner testing remains pending.
+**Re-review · Recommend merge** at [3c177eb](https://github.com/VThatRandomGuyV/LoreHub/commit/3c177eb76800f9de0b0a9ecca8fccb67602894de). All three [first review findings](https://github.com/VThatRandomGuyV/LoreHub/blob/ec1e0ba8bfb5e058fddf0bd127fd24d7e11cbad2/planning/reviews.md#pr-61--revision-summary-and-generated-files) are resolved. [Author response](https://github.com/VThatRandomGuyV/LoreHub/pull/61#issuecomment-7878914181).
 
-1. A move from `Assets/Main.unity` to `Library/Main.unity` alone reports zero source files and no moves. Preserve source visibility when a move takes a file out of source. Distinguish copies.
-2. With `project.godot` and `Config/DefaultControls.ini`, a changed `Saved/Player.gd` is treated as Unreal local data. Avoid inferring a conflicting engine from weak evidence.
-3. With the semantic filter active, a zero-event sidecar linked from coverage stays hidden if its owner has events. Use the target row's actual filter eligibility before scrolling and focusing.
-
-Independent Linux Node 24 run passed all 11 summary tests and reproduced the first two cases with the PR functions. The third follows from the render predicates. The author reports 148 passing web Node tests, typecheck, web build and browser checks. No independent browser run or private replay.
+- Moves from source into generated folders remain visible as source changes. Copies follow their destination. Conflicting weak engine hints no longer override the Godot project in the reproduction. Filtered sidecar navigation now uses the same visibility rule as the file list.
+- Independent verification on Linux with Node 24 passed all 16 summary tests, including five new regressions. Reviewed the correction diff and UI wiring. The author reports 153 web Node tests, typecheck, build, a keyboard check with the fifth demo revision and unchanged aggregate classification counts. Browser and private data checks were not independently repeated.
+- The baseline walkthrough showed path ordering burying gameplay edits. The author reports improved visibility on the repeat walkthrough. Reading times remain estimates. The owner walkthrough is pending. Godot connection churn and narrow table overflow remain known limitations.
 
 ### PR 60 — Unity animation clips and controllers
 

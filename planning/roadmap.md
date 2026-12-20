@@ -6,7 +6,7 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #60](https://github.com/VThatRandomGuyV/LoreHub/pull/60) merged the last G1.5 format slice. The baseline walkthrough is complete. **[PR #61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) is in review** for the revision summary and generated files. Resolve the [review findings](reviews.md#pr-61--revision-summary-and-generated-files) before the owner walkthrough.
+[PR #60](https://github.com/VThatRandomGuyV/LoreHub/pull/60) merged the last G1.5 format slice. The baseline walkthrough is complete. **[PR #61](https://github.com/VThatRandomGuyV/LoreHub/pull/61) is recommended for merge** after [re-review](reviews.md#pr-61--revision-summary-and-generated-files). The owner decides whether to merge and then tests the revised page independently.
 
 The owner sets assignments and approves merges. One task at a time. Items below describe priorities, with no authority to deploy, regenerate live reports, publish assets or start additional PRs.
 
