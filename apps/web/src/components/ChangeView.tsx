@@ -18,9 +18,10 @@ import {
 } from "../lib/changeview.ts";
 import { eventCountsNotice, graphsNotSent, plural } from "../lib/report.ts";
 import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
-import { foldText, readableItems, recordFacts, sectionFacts, valueLines } from "../lib/unified.ts";
+import { foldText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedText, valueLines } from "../lib/unified.ts";
+import type { Worded } from "../lib/changeview.ts";
 import { Notes } from "./SemanticDetails.tsx";
-import { CategoryRow, ContextRow, DiffRegion, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
+import { CategoryRow, ContextRow, DiffRegion, GapRow, NoteRow, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
 
 /** Change lines drawn before "Show all". */
 export const INITIAL_CHANGE_ROWS = PREVIEW_LINES;
@@ -90,6 +91,7 @@ function ReadableLines({ lines, all = lines }: { lines: PlanLine[]; all?: PlanLi
         switch (i.t) {
           case "category": return <CategoryRow key={i.key} text={i.text} count={i.count} {...(i.title !== undefined && { title: i.title })} />;
           case "context": return <ContextRow key={i.key} path={i.path} {...(i.id !== undefined && { id: i.id })} />;
+          case "gap": return <GapRow key={i.key} />;
           case "line": return <ReadableLine key={i.key} line={i.line} />;
         }
       })}
@@ -99,14 +101,19 @@ function ReadableLines({ lines, all = lines }: { lines: PlanLine[]; all?: PlanLi
 
 function ReadableLine({ line }: { line: Exclude<PlanLine, { t: "heading" }> }) {
   switch (line.t) {
-    case "row": {
+    case "row":
+    case "event":
       if (!line.words) return <TextRow op={line.row.record?.op ?? line.row.event?.op ?? ""} text={line.row.text} cut={line.cut} />;
-      const values = valueLines(line.words);
-      return <>{values.map(v => <ValueRow key={v.side} line={v} paired={values.length === 2} />)}</>;
-    }
-    case "event": return <TextRow op={line.row.event!.op} text={line.row.text} cut={line.cut} />;
+      return <WordedLines words={line.words} />;
     case "fold": return <ReadableFold line={line} />;
   }
+}
+
+/** A worded change: its previous and new lines, or the note of undecoded data. */
+function WordedLines({ words }: { words: Worded }) {
+  if (words.undecoded) return <NoteRow text={undecodedText(words)} />;
+  const values = valueLines(words);
+  return <>{values.map(v => <ValueRow key={v.side} line={v} paired={values.length === 2} />)}</>;
 }
 
 /** Alike changes on several objects: the change once, then the objects it was made on, on request. */
@@ -120,12 +127,9 @@ function ReadableFold({ line }: { line: Extract<PlanLine, { t: "fold" }> }) {
     </button>
   );
   const objects = <span className="font-sans text-xs text-muted">on {plural(fold.rows.length, "object")}</span>;
-  const values = words ? valueLines(words) : [];
   return (
     <>
-      {values.length > 0
-        ? values.map(v => <ValueRow key={v.side} line={v} paired={values.length === 2} />)
-        : <TextRow op={sample.op} text={foldText(sample)} cut={false} />}
+      {words ? <WordedLines words={words} /> : <TextRow op={sample.op} text={foldText(sample)} cut={false} />}
       <PlainRow>{objects} {toggle}</PlainRow>
       {open && members.map(m => (
         <PlainRow key={m.row.index}>
@@ -167,7 +171,11 @@ function RawLines({ lines }: { lines: PlanLine[] }) {
   );
 }
 
-/** A row as sent: its original text, then its record field by field. */
+/**
+ * A row as stored. With values: a previous and a new line under the exact field path, each value's
+ * text as sent (owner walkthrough, December 20: no arrows in Raw either), then the record's facts
+ * with the section's ids. Without values: the original text, then the facts.
+ */
 function RawRow({ row, cut }: { row: Row; cut: boolean }) {
   const r = row.record;
   const facts: ReactNode = (
@@ -176,6 +184,15 @@ function RawRow({ row, cut }: { row: Row; cut: boolean }) {
       {row.event && row.event.graph !== null && <div className="break-words">graph: {visibleName(row.event.graph.name)} (id {visibleName(row.event.graph.id)})</div>}
     </div>
   );
+  const values = r ? rawValueLines(r) : [];
+  if (values.length > 0) {
+    return (
+      <>
+        {values.map(v => <ValueRow key={v.side} line={v} paired={values.length === 2} />)}
+        <PlainRow>{cut && <div className="font-sans text-[11px] text-muted">The row's text was shortened.</div>}{facts}</PlainRow>
+      </>
+    );
+  }
   return <TextRow op={r?.op ?? row.event?.op ?? ""} text={row.text} cut={cut} below={facts} />;
 }
 

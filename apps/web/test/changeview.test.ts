@@ -8,6 +8,7 @@ import {
   accountsForEveryRow, buildFileView, chainOf, editorOnlyLines, ENTITY_FOLD_MIN, entityFoldable, FOLD_MIN, placedIndexes, planIndexes, planOf, previewOf, withoutRecordNotice, wording,
   type FileView, type Group, type PlanLine,
 } from "../src/lib/changeview.ts";
+import { readableItems, undecodedText, valueLines } from "../src/lib/unified.ts";
 import { colourOf, showValue } from "../src/lib/valueformat.ts";
 import { showSpaces, visibleName } from "../src/lib/text.ts";
 import { diffed, event } from "./report-data.ts";
@@ -265,8 +266,6 @@ test("plain wording comes from complete records only; otherwise the original tex
     ["no record", null],
     ["no field", rec("added", "object", [go("1", "P")])],
     ["a cut field", { ...changed, fieldCut: true }],
-    ["a cut value", { ...changed, after: { type: "float", text: "4…", cut: true } }],
-    ["a missing side", { ...changed, before: undefined }],
     ["display-only text", { ...changed, after: { type: "other", text: "(3 elements)" } }],
     ["the handler cut the row", { ...changed, textCut: true }],
     ["the response cut the row", { ...changed, rowCut: true }],
@@ -274,6 +273,12 @@ test("plain wording comes from complete records only; otherwise the original tex
     ["an override", { ...changed, kind: "override" }],
   ];
   for (const [what, r] of refused) assert.equal(wording("unity-diff", r), null, what);
+  // A shortened value is a display line marked cut, as sent, never a sentence.
+  const short = wording("unity-diff", { ...changed, after: { type: "list", text: "[1, 2, 3…", cut: true } })!;
+  assert.deepEqual([short.after!.text, short.after!.cut, short.before!.text, short.display], ["[1, 2, 3…", true, "2", true]);
+  // A side the file does not save (owner walkthrough, December 20): a pair, that side marked.
+  assert.deepEqual(wording("unity-diff", { ...changed, before: undefined }), { title: "m_Speed", label: "Speed", field: "m_Speed", after: showValue(changed.after!), unsaved: "before" });
+  assert.equal(wording("unity-diff", { ...changed, op: "added", after: { type: "ref", text: "x" } }), null, "an addition needs an exact value");
 });
 
 test("values: vectors, colours with a swatch, numbers and references; cut values as sent", () => {
@@ -350,28 +355,89 @@ test("F174: a row that can't be placed keeps its original text, however complete
   assert.deepEqual(editorOnlyLines(e).map(l => l.t === "row" && l.words), [null]);
 });
 
-test("F174: templates take exact values of handler-specific kinds only (non-exact Godot reference)", () => {
+test("F174: templates take handler-specific kinds only; display-only values are shown as sent; undecoded data is a note", () => {
   const node = (extra: Partial<ProjectedRecord>) => rec("changed", "node", [seg("node:Player", "Player")], { field: ["texture"], ...extra });
-  // godot-diff marks a value holding a resource reference as not exact: display text only.
-  assert.equal(wording("godot-diff", node({ before: { type: "ref", text: "ExtResource(\"1_a\")" }, after: { type: "ref", text: "ExtResource(\"2_b\")" } })), null);
+  // godot-diff marks a value holding a resource reference as not exact: shown as sent, marked display-only.
+  const ref = wording("godot-diff", node({ before: { type: "ref", text: "ExtResource(\"1_a\")" }, after: { type: "ref", text: "ExtResource(\"2_b\")" } }))!;
+  assert.deepEqual([ref.before!.text, ref.after!.text, ref.display], ["ExtResource(\"1_a\")", "ExtResource(\"2_b\")", true]);
   for (const type of ["string", "list", "map", "ref"] as const) {
-    assert.equal(wording("godot-diff", node({ before: { type, text: "a" }, after: { type, text: "b" } })), null, `non-exact ${type}`);
+    assert.equal(wording("godot-diff", node({ before: { type, text: "a" }, after: { type, text: "b" } }))!.display, true, `non-exact ${type}`);
   }
-  assert.equal(wording("godot-diff", node({ before: exact("bytes", "{}"), after: exact("bytes", "{ }") })), null, "byte summaries");
+  // A non-exact vector is never tidied: its text is what the reader displayed.
+  assert.equal(wording("godot-diff", node({ before: { type: "vector", text: "Vector2(1, 2)" }, after: { type: "vector", text: "Vector2(1, 3)" } }))!.before!.text, "Vector2(1, 2)");
+  assert.equal(wording("godot-diff", node({ before: { type: "ref", text: "a" }, after: { type: "ref", text: "a" } })), null, "display texts that read the same");
+  assert.equal(wording("godot-diff", node({ before: { type: "other", text: "7 cells" }, after: { type: "other", text: "9 cells" } })), null, "untyped text keeps its sentence");
+  assert.deepEqual(wording("godot-diff", node({ before: exact("bytes", "{}"), after: exact("bytes", "{ }") }))!.undecoded, { before: null, after: null }, "byte summaries are a note");
   assert.equal(wording("godot-diff", node({ before: exact("string", "a"), after: exact("string", "b") }))!.title, "texture", "exact values are worded");
   const refused: Array<[string, Parameters<typeof wording>[0], ProjectedRecord]> = [
     ["Unity whole object field", "unity-diff", rec("changed", "object", [go("1", "P")], prop("m_X", "1", "2"))],
     ["Unity set membership", "unity-diff", rec("changed", "set", [go("1", "P")], prop("m_X", "1", "2"))],
+    ["Unity override of another shape", "unity-diff", rec("changed", "override", [go("1", "P")], prop("m_X", "1", "2"))],
     ["Godot connection", "godot-diff", rec("changed", "connection", [seg("conn:x", "x")], { field: ["binds"], before: exact("list", "[1]"), after: exact("list", "[2]") })],
-    ["Godot external resource", "godot-diff", rec("changed", "ext_resource", [seg("ext:uid:1", "x")], { field: ["path"], before: exact("string", "a"), after: exact("string", "b") })],
+    ["Godot external resource field that is no attribute", "godot-diff", rec("changed", "ext_resource", [seg("ext:uid:1", "x")], { field: ["path"], before: exact("string", "a"), after: exact("string", "b") })],
     ["Godot file header", "godot-diff", rec("changed", "file", [seg("file", "file")], { field: ["(kind)"], before: exact("string", "a"), after: exact("string", "b") })],
-    ["Godot node attribute", "godot-diff", rec("changed", "node", [seg("node:A", "A")], { field: ["@type"], before: exact("string", "Node2D"), after: exact("string", "Sprite2D") })],
+    ["Godot node attribute that is not worded", "godot-diff", rec("changed", "node", [seg("node:A", "A")], { field: ["@parent"], before: exact("string", "."), after: exact("string", "B") })],
+    ["Godot node attribute added", "godot-diff", rec("added", "node", [seg("node:A", "A")], { field: ["@type"], after: exact("string", "Node2D") })],
     ["Godot group field of another kind", "godot-diff", rec("added", "node", [seg("node:A", "A")], { field: ["@groups"], after: exact("string", "x") })],
-    ["Unreal class default", "uasset-diff", rec("changed", "default", [seg("defaults", "Class defaults")], prop("Speed", "1", "2"))],
+    ["Unreal pin field of another shape", "uasset-diff", rec("changed", "pin", [seg("graph:g", "G"), seg("node:n", "N")], prop("Speed", "1", "2"))],
+    ["Unreal package data with values", "uasset-diff", rec("changed", "package", [seg("package", "Package data")], prop("trailer", "1", "2"))],
     ["Unreal object class change", "uasset-diff", rec("changed", "object", [seg("object:L", "L")], { field: ["class"], before: exact("ref", "/Script/A"), after: exact("ref", "/Script/B") })],
     ["values that read the same", "unity-diff", rec("changed", "property", [go("1", "P")], { field: ["m_X"], before: exact("int", "12345"), after: exact("int", "12,345") })],
   ];
   for (const [what, handler, r] of refused) assert.equal(wording(handler, r), null, what);
+});
+
+test("owner walkthrough: overrides, animation keys, Godot header attributes, Blueprint pins and defaults, undecoded data", () => {
+  const override = wording("unity-diff", rec("changed", "override", [go("1", "Enemy")], {
+    field: ["m_Modification", "m_Modifications", "{fileID: 7, guid: abc, type: 3}", "m_LocalPosition.y", "value"], before: exact("float", "-1.5"), after: exact("float", "1.8"),
+  }))!;
+  assert.deepEqual([override.label, override.note, override.title], ["m_LocalPosition.y", "prefab override", "m_LocalPosition.y (override on {fileID: 7, guid: abc, type: 3})"]);
+  const key = (path: string) => rec("changed", "key", [seg("74", "AnimationClip run")], {
+    field: ["m_PPtrCurves", path, "m_Sprite", "212", "none", "curve", "0", "value"], before: exact("ref", "{fileID: 1}"), after: exact("ref", "{fileID: 2}"),
+  });
+  assert.deepEqual([wording("unity-diff", key(""))!.label, wording("unity-diff", key("Body"))!.label, wording("unity-diff", key(""))!.note], ["Sprite key at 0 s", "Body › Sprite key at 0 s", "animation key"]);
+  // Key times are seconds as Unity saved them, never rounded.
+  const later = key(""); later.field = [...later.field!.slice(0, 6), "0.083333336", "value"];
+  assert.equal(wording("unity-diff", later)!.label, "Sprite key at 0.083333336 s");
+  assert.equal(wording("unity-diff", { ...key(""), field: ["m_PPtrCurves", "", "m_Sprite", "", "none", "curve", "0", "value"] }), null, "only the object path may be empty");
+  const attr = (kind: string, field: string, section = seg("node:A", "A")) => rec("changed", kind, [section], { field: [field], before: exact("string", "a"), after: exact("string", "b") });
+  assert.deepEqual([attr("node", "@type"), attr("ext_resource", "@path", seg("ext:uid:1", "external resource uid://1")), attr("file", "@uid", seg("file", "file"))].map(r => wording("godot-diff", r)!.label), ["Type", "Path", "UID"]);
+  const pin = (what: string) => rec("changed", "pin", [seg("graph:g", "EventGraph"), seg("node:n", "Delay")], { field: ["Duration", what], before: exact("string", "4.0"), after: exact("string", "5.0") });
+  assert.deepEqual([wording("uasset-diff", pin("default"))!.note, wording("uasset-diff", pin("type"))!.note, wording("uasset-diff", pin("default"))!.label], ["pin default", "pin type", "Duration"]);
+  assert.equal(wording("uasset-diff", rec("changed", "default", [seg("defaults", "Class defaults")], prop("MaxHealth", "6", "1")))!.label, "MaxHealth");
+  // Unreal native data: a note with each side's size; package payloads likewise.
+  const bytes = (n: number) => exact("bytes", JSON.stringify({ bytes: n, hash: "f00" }));
+  const native = wording("uasset-diff", rec("changed", "property", [seg("object:L", "L")], { field: ["$native"], before: bytes(214), after: bytes(258) }))!;
+  assert.equal(undecodedText(native), "Engine data: changed, in a form LoreHub does not decode (214 bytes before, 258 bytes after)");
+  assert.deepEqual(valueLines(native), [], "no value lines");
+  const trailer = wording("uasset-diff", rec("changed", "package", [seg("package", "Package data")], { field: ["trailer"], before: bytes(1), after: bytes(2) }))!;
+  assert.equal(undecodedText(trailer), "Package payloads: changed, in a form LoreHub does not decode (1 byte before, 2 bytes after)");
+  // Drawn under Other changes (no object section), the package note is still a note: it names no object.
+  const pf = uassetFile([[ev(0, "changed", "package"), rec("changed", "package", [seg("package", "Package data")], { field: ["trailer"], before: bytes(1), after: bytes(2) })]], { assetClass: "SoundWave" });
+  const pl = planOf(view(pf), pf.semantic!).find((l): l is Extract<PlanLine, { t: "row" }> => l.t === "row")!;
+  assert.equal(pl.words?.label, "Package payloads");
+  const undecoded = wording("uasset-diff", rec("changed", "property", [seg("blueprint", "Blueprint")], { field: ["SectionRange"], before: { type: "other", text: "(undecoded)" }, after: { type: "other", text: "(undecoded)" } }))!;
+  assert.equal(undecodedText(undecoded), "Section Range: changed, in a form LoreHub does not decode");
+  assert.equal(wording("uasset-diff", rec("changed", "property", [seg("object:L", "L")], { field: ["$native"], before: { type: "bytes", text: "{\"bytes\":1}", cut: true }, after: bytes(2) })), null, "a cut value keeps its sentence");
+});
+
+test("Blueprint events are worded under the node, component or defaults their record names; others end that context", () => {
+  const graph = { id: "g1", name: "EventGraph" };
+  const f = uassetFile([
+    [ev(0, "changed", "pin", { graph }), rec("changed", "pin", [seg("graph:g1", "EventGraph"), seg("node:n1", "Delay")], { field: ["Duration", "default"], before: exact("string", "4.0"), after: exact("string", "5.0") })],
+    [ev(1, "changed", "pin", { graph }), rec("changed", "pin", [seg("graph:g1", "EventGraph"), seg("node:n1", "Delay")], { field: ["Loops", "default"], before: exact("string", "1"), after: exact("string", "2") })],
+    [ev(2, "added", "link", { graph }), rec("added", "link", [seg("graph:g1", "EventGraph")])],
+    [ev(3, "changed", "property"), rec("changed", "property", [seg("component:c1", "Capsule")], { field: ["bVisible"], before: exact("bool", "true"), after: exact("bool", "false") })],
+    [ev(4, "changed", "pin", { graph }), rec("changed", "pin", [seg("graph:g1", "EventGraph"), { label: "Long…", cut: true, id: "node:n2" }], { field: ["X", "default"], before: exact("string", "1"), after: exact("string", "2") })],
+  ], { assetClass: "Blueprint" });
+  const lines = planOf(view(f), f.semantic!).filter((l): l is Extract<PlanLine, { t: "event" }> => l.t === "event");
+  assert.deepEqual(lines.map(l => [l.row.index, l.path, l.words?.label ?? null]).sort((a, b) => (a[0] as number) - (b[0] as number)), [
+    [0, ["Delay"], "Duration"], [1, ["Delay"], "Loops"], [2, [], null], [3, ["Component Capsule"], "Visible"], [4, [], null],
+  ], "a cut node name leaves its event in its sentence");
+  const items = readableItems(planOf(view(f), f.semantic!));
+  const shape = items.map(i => (i.t === "context" ? `@ ${i.path.map(p => p.label).join(" › ")}` : i.t === "gap" ? "gap" : i.t === "category" ? `# ${i.text}` : i.line.t === "event" ? i.line.row.index : "?"));
+  assert.ok(shape.join(" ").includes("@ Delay 0 1 gap 2"), `one context line for both pins, then a gap before the link: ${shape.join(" ")}`);
+  assert.ok(shape.join(" ").includes("@ Component Capsule 3"), shape.join(" "));
 });
 
 /** A uasset-diff file: [event, record or null] rows, records stored up to the first null. */
@@ -398,7 +464,10 @@ test("F175: generic Unreal rows that can't be placed are Other changes; genuine 
   assert.deepEqual([v.mode, v.other.map(r => r.index), v.blueprint.map(r => r.index)], ["sectioned", [1, 2], [3, 4, 5]]);
   const lines = planOf(v, f.semantic!);
   assert.deepEqual(lines.filter(l => l.t === "heading").map(l => l.t === "heading" && l.text), ["Objects", "L", "Class and defaults", "Variables", "Graph EventGraph", "Other changes"]);
-  assert.ok(rowLines(lines).filter(l => [1, 2].includes(l.row.index)).every(l => l.words === null), "Other changes keep their original text");
+  const other = rowLines(lines).filter(l => [1, 2].includes(l.row.index));
+  assert.equal(other.find(l => l.row.index === 1)!.words, null, "an object row under Other changes keeps its original text");
+  // Package data names no object: its note (owner walkthrough, December 20) loses nothing.
+  assert.equal(other.find(l => l.row.index === 2)!.words?.label, "Package payloads");
 });
 
 test("F175: without usable records a generic Unreal file is flat with its reason; a Blueprint keeps its groups", () => {

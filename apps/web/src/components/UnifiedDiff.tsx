@@ -66,12 +66,17 @@ export function ValueRow({ line, paired, trailing }: { line: ValueLine; paired: 
       <div className={TEXT_CELL}>
         <span title={line.field === line.label ? undefined : visibleName(line.field)}>{visibleName(line.label)}</span>
         <span className="text-muted">: </span>
-        <span title={visibleName(line.value.exact)}>
-          <Swatch value={line.value} />
-          {line.pieces.map((p, i) => p.changed
-            ? <span key={i} className={`rounded-sm ${LINE[tone].word}`}>{showSpaces(visibleName(p.text))}</span>
-            : <span key={i}>{showSpaces(visibleName(p.text))}</span>)}
-        </span>
+        {line.placeholder
+          ? <span className="font-sans text-muted italic" title="The file does not save this value on this side, so it is the engine's default there. LoreHub does not know that default.">{line.value.text}</span>
+          : (
+            <span title={line.display ? `${visibleName(line.value.exact)} (as shown by the reader: not an exact value)` : visibleName(line.value.exact)}>
+              <Swatch value={line.value} />
+              {line.pieces.map((p, i) => p.changed
+                ? <span key={i} className={`rounded-sm ${LINE[tone].word}`}>{showSpaces(visibleName(p.text))}</span>
+                : <span key={i}>{showSpaces(visibleName(p.text))}</span>)}
+            </span>
+          )}
+        {line.value.cut && !line.placeholder && <span className="ml-1 font-sans text-xs text-muted">(shortened)</span>}
         {line.note !== undefined && <span className="ml-2 font-sans text-xs text-muted">({line.note})</span>}
         {trailing}
       </div>
@@ -91,6 +96,24 @@ export function TextRow({ op, text, cut, trailing, below }: { op: string; text: 
         {cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
         {trailing}
         {below}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A change that can't be shown as values (data LoreHub does not decode): an amber note line, marked
+ * `!`, never a pair of red and green lines.
+ */
+export function NoteRow({ text, trailing }: { text: string; trailing?: ReactNode }) {
+  return (
+    <div className="flex bg-chg-soft" data-line="note">
+      <span className="w-6 shrink-0 bg-chg-soft text-center text-chg select-none">
+        <span aria-hidden="true">!</span><span className="sr-only">not decoded:</span>
+      </span>
+      <div className={`${TEXT_CELL} font-sans`}>
+        {showSpaces(visibleMessage(text))}
+        {trailing}
       </div>
     </div>
   );

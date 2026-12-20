@@ -10,7 +10,7 @@ import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "..
 import { createQueryClient, forgetRepository, queries } from "../src/lib/query-core.ts";
 import {
   coverageIncomplete, coverageParts, entryKey, eventCountsNotice, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, opMarker, outcome, reconcile,
-  textDiffSides, usedChanges, type Reconciled,
+  textDiffSides, usedChanges, withoutFolderNotes, type Reconciled,
 } from "../src/lib/report.ts";
 import { available, changeOf, coded, diffed, event, gen, report, semantic } from "./report-data.ts";
 
@@ -406,10 +406,10 @@ test("engine-neutral handlers: a godot-diff or unity-diff entry without events i
   }
 });
 
-test("every op has a text marker, unknown ones included", () => {
+test("every op has a text marker, unknown ones included, and none is an arrow or a tilde", () => {
   assert.deepEqual(["added", "removed", "renamed", "rewired", "changed", "teleported"].map(op => opMarker(op)), [
-    { marker: "+", word: "added" }, { marker: "−", word: "removed" }, { marker: "→", word: "renamed" }, { marker: "→", word: "rewired" },
-    { marker: "~", word: "changed" }, { marker: "•", word: "teleported" },
+    { marker: "+", word: "added" }, { marker: "−", word: "removed" }, { marker: "•", word: "renamed" }, { marker: "•", word: "rewired" },
+    { marker: "•", word: "changed" }, { marker: "•", word: "teleported" },
   ]);
 });
 
@@ -420,4 +420,14 @@ test("text diffs are offered for modified files, and for moves and copies whose 
   assert.deepEqual(sides({ kind: "copied", previousPath: "old" })!.before, { rev: BASE, path: "old" });
   for (const c of [{ kind: "moved", previousPath: "old", contentChanged: false }, { kind: "copied", previousPath: "old", contentChanged: false }, { kind: "added" }, { kind: "removed" }] as const) assert.equal(sides(c), null);
   assert.equal(sides({}, null), null, "a first revision has nothing to compare with");
+});
+
+test("Lore's folder entries are not warnings: only the folder lines leave the list", () => {
+  // The owner walkthrough (December 20): one Unreal revision listed every new folder as a warning.
+  assert.deepEqual(withoutFolderNotes([
+    "Content/Maps: directory added",
+    "Content/Old: directory removed",
+    "Saved/x.log: could not read: directory added later",
+    "the history before this revision was not checked",
+  ]), ["Saved/x.log: could not read: directory added later", "the history before this revision was not checked"]);
 });

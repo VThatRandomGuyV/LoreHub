@@ -14,76 +14,47 @@ no button that starts it ([report-generator.md](report-generator.md) does,
 ## The page from the top
 
 1. **The header**: the message, who and when, parents and the commit.
-2. **What changed**: the revision summary (below). It leads with what changed
-   and says when the account is incomplete.
-3. **Report details**: the diagnostics. The job's state, coverage by outcome,
-   processor version, time and generation, the report's warnings, any mismatch
-   with the details, then the details' own warnings.
+2. **A "Semantic report" box, only when there is something to act on**: a job
+   in progress, a missing or unusable report, files over the report's limits,
+   the report's own warnings, or a mismatch with the details
+   ([The panel](#the-panel)). An available report with nothing to say has no box.
+3. **"Incomplete"**, one amber line, when some file was not fully compared
+   ([below](#incomplete-comparisons)).
 4. **The changed files**, source files first, then generated and local files in
    a group of their own, under a bar that searches and filters them
    ([below](#finding-files-search-type-filters-and-the-tree-pr-64)), beside a tree
-   that stays in view on desktop.
+   that stays in view on desktop. "Reload report" sits at the end of the
+   files' header, beside "Expand all"; the processor, time and generation are
+   its tooltip.
 
-## The revision summary
+The owner walkthrough on real projects (December 20, 2026) removed the
+revision summary ("What changed") and the "Report details" box: the list of
+changed files already shows every change, and the versions were clutter.
 
-`src/components/RevisionSummary.tsx` over the pure `src/lib/summary.ts`. It
-selects and counts what the page already has. Each line is one of:
+## Incomplete comparisons
 
-- a path and kind from the revision's details;
-- a report entry's typed outcome;
-- a change row as the change view draws it, with the same plain wording and the
-  same original text.
-
-It writes no descriptions of its own and never says what a change does to the
-game. No AI is involved.
-
-![What changed: a Godot scene that sorts last leads the summary](images/revision-summary/after-lastsorted.png)
-
-**The headline** counts changes found in source files (stored or not, as
-`changesFound`), apart from generated and local files. Changes the reader found
-but the report does not keep are said separately.
-
-**Files with changes**: at most 6 files, in the details' order, each with
-at most 3 rows, drawn as a small unified diff like the change view (PR #62).
-Worded rows come first: a context line with their section, then the previous
-value above the new one. Consecutive rows share a context line only when they
-are on the same object (its section's id chain, not its label), and two objects
-whose paths read the same show their ids, as in the change view. Then repeated
-changes ("on 5 objects"), then original
-text; a "⋯" line separates rows that are not on the object above. A repeated
-change covers all its rows in the count of "N more changes in this file".
-Editor-only rows are never shown here. More files with changes follow by name.
-
-**Lists**: at most 8 names each, then "and N more". The lists are added,
-removed, moved or copied (content unchanged), moved from source into a
-generated or local folder, text changes with no semantic
-comparison, other files with no semantic comparison, and compared files with no
-semantic change. Added and removed files appear even without any semantic row.
-In those lists, scenes, prefabs, levels and resources come first, then scripts,
-then the rest. The order goes by extension only. Sidecars are counted with
-their asset. Without a usable report the summary lists file names and kinds
-only, and it says so.
-
-**Coverage.** "Incomplete" appears with the typed reasons (`incompleteReasons`
-in `src/lib/report.ts`):
+"Incomplete" appears with the typed reasons (`incompleteReasons` in
+`src/lib/report.ts`) whenever some file was not compared completely, including
+reports whose own status is `ok` but that contain unsupported files:
 
 - files compared incompletely, failed, unsupported or not compared;
 - details that could not be classified;
 - a report that doesn't match the details;
 - a response the API shortened.
 
-Source files with a gap are listed by name with a short reason. If the gaps are
-in generated or local files, the summary says that. A short summary is never
-presented as a complete one.
+Its button, "Show only the files not fully compared", turns on the coverage
+filter ([below](#finding-files-search-type-filters-and-the-tree-pr-64)). A short
+list of changes is never presented as a complete one.
 
-**Navigation.** Every file name is a link to its box (`#change-i`). Following it
-opens the box, and the generated group if needed. It switches the "With semantic
-changes" filter off if that filter hides the file, scrolls to the box and moves
-the keyboard focus there. The file tree uses the same path. Ctrl- or
-middle-click keeps the browser's own behaviour.
+**Folder entries are not warnings.** Lore lists each added or removed folder
+as `<path>: directory added` (or `removed`) among the details' and the report's
+warnings. One real Unreal revision listed dozens. The page leaves those lines
+out (`withoutFolderNotes`); every other warning stays.
 
-**Every changed path is in exactly one bucket** (`bucketOf`), which
-`test/summary.test.ts` checks.
+**Generated and local files** are counted in the files' header; the count is a
+button that opens their group. `src/lib/summary.ts` still classes every changed
+path into exactly one bucket (`bucketOf`, checked by `test/summary.test.ts`);
+the page uses its generated count.
 
 ## Generated and local files
 
@@ -109,8 +80,7 @@ wherever they are: `.godot/`, `DerivedDataCache/`, Visual Studio's `.vs/`,
 `.DS_Store` and `Thumbs.db`.
 
 A file moved from a source folder into a generated or local one stays a source
-file. It is listed under "Moved from source into a generated or local folder"
-in the summary and its box carries a label saying so. A copy is classed by
+file. Its box carries a label saying so. A copy is classed by
 where it lands, since the source file is still there.
 
 The following are always source: config files, metadata and sidecars (`.meta`,
@@ -248,8 +218,7 @@ hidden and by which filters, and offers *Clear filters*; an empty result says so
 with the same reset. Escape clears the search.
 
 **What the filters never do.** They don't read names for meaning, rank files or
-guess what matters in a game. They only hide boxes: the summary (with its
-revision-wide counts and warnings), the report panel, warnings and every file's
+guess what matters in a game. They only hide boxes: the "Incomplete" line, the report panel, warnings and every file's
 labels are unchanged, and the folder order stays the default. The generated
 group's header counts the files it lists, so its changes and "not fully
 compared" agree with the filters.
@@ -269,9 +238,9 @@ page.
 
 **Opening a hidden file.** The tree only holds listed files. A summary link can
 point at a hidden one: opening it switches off exactly the filters that hide it,
-keeps the others, says so, and offers *Restore filters*. *Show them* on the
-summary's generated line does the same for the whole group, and the summary's
-coverage list has *Show only the files not fully compared*, which sets the
+keeps the others, says so, and offers *Restore filters*. The "N generated or local"
+count in the files' header does the same for the whole group, and the
+"Incomplete" line has *Show only the files not fully compared*, which sets the
 coverage toggles and clears the rest. The list draws the filters a render later
 than they are set, so the page scrolls to and focuses the destination once, on
 the first render where it is on the page and visible (`navigationReady`).
@@ -308,16 +277,15 @@ error in the panel.
 
 | State | What you see |
 |---|---|
-| Loading | "Looking for a semantic report…", in the panel only |
-| Available | Coverage, processor, time, generation id, warnings, "Reload report" (the headline and highlights are in the summary) |
+| Loading | "Looking for a semantic report…", beside the files' header |
+| Available | No box, unless files were over the report's limits, the report has warnings (folder entries aside) or it disagrees with the details. "Reload report" is beside the files' header; its tooltip has the processor, time and full generation id |
 | Missing | "No semantic report for this revision", how to make one (not while a job makes it), "Check again" |
 | Invalid | Why it can't be used, "Check again" |
 | API error | The usual error box, inside the panel |
 | Different repository | The conflict page |
 
-The summary above the panel says "Incomplete", with the reasons, whenever some
-file was not compared completely. That includes reports whose own status is
-`ok` but that contain unsupported files.
+A job in progress, or one that ended without a usable report, also shows the
+box, with the job's state.
 
 **The command.** The repository's name is untrusted text that people copy into
 a shell. It is filled in only if it has nothing but letters, digits, `.`, `_`
@@ -354,8 +322,9 @@ grouped for reading (also inside the change view):
 | Both | "Other changes" for kinds the page doesn't know |
 
 A graph's group is found by its id. Two graphs with one name stay apart, and
-their titles get a short id. Every change has a text marker (`+` `−` `→` `~`),
-and a word for screen readers.
+their titles get a short id. Every change has a text marker (`+` added, `−`
+removed, `•` anything else; never an arrow or a tilde), and a word for screen
+readers.
 
 If the API left events out, the page says how many it got and how many exist.
 
@@ -415,26 +384,42 @@ box ("Show source text diff").
   the previous object's. Two objects whose paths read the same show their ids.
 - A **worded row** (below) is its previous value on a removed line (`−`, light red)
   above its new value on an added line (`+`, light green): `− Sorting Order: 0`,
-  `+ Sorting Order: 10`. One side gives one line. The part of the value that
+  `+ Sorting Order: 10`. An addition or removal gives one line. A change with
+  one side absent (the file does not save that side, so the engine's default
+  applies there; docs/report-api.md) gives two lines, the absent side as a muted
+  placeholder: "not saved in the file (the default)". The part of the value that
   differs is on the stronger background (`valuePieces`: tokens shared at the start
   and end stay plain; a number, hash or name is one token and never split).
   Settings keep the original's meaning as a note: "(set)", "(unset)", "(set in
   this file)", "(no longer set in this file)".
+- A value the reader marks as display-only (not `exact`), or that the handler
+  shortened, is still a pair, shown as sent: its tooltip says it is not exact,
+  and a shortened one says "(shortened)".
+- **Undecoded data** (Unreal native serialization, `$native`; values the reader
+  marks "(undecoded)"; package payloads) is one amber note line with each
+  side's size, as in "Engine data: changed, in a form LoreHub does not decode
+  (214 bytes before, 258 bytes after)".
 - **Any other row** keeps its original text on one line: `+` and green when its op
-  is `added`, `−` and red when `removed`, otherwise neutral with its op's marker
-  (`~`, `→`, `•`). No row is yellow. Values are never taken from a row's text.
+  is `added`, `−` and red when `removed`, otherwise neutral with `•`. Values are
+  never taken from a row's text.
+- A Blueprint event drawn in its graph whose record names a node, component or
+  defaults section gets a context line with that name, and is worded like any
+  other row (pin defaults and types, class defaults, component properties).
 - Lines wrap at spaces at the visible width of the box; a token that can't fit
   scrolls inside the box, and only its own line is wider (rows in a size
   container rather than a table). The marker and a screen-reader word ("before:",
   "after:", "added:" …) say what each line is; colour never does on its own.
 
-*Raw* shows every row as sent, in the same sections: its original text, then its
-section with ids and its record field by field (op, kind, the exact field path,
-both values with type, `exact` and cut flags, cut and editor-only flags;
-`recordFacts`, `sectionFacts`). A side the record does not carry reads "not
-provided" when the other side is there, and both are left out for a whole object
-added or removed; Raw never guesses why a side is absent. A fold is listed row
-by row. Nothing in Raw is reworded.
+*Raw* shows every row with its stored values, in the same sections. A record
+with a field is red and green lines (`rawValueLines`): the label is the exact
+field path, the values exactly as stored, any type, display-only included; a
+`changed` record with one side absent has "not saved in the file" in its place.
+Below them, its section with ids and its record field by field (op, kind, both
+values with type, `exact` and cut flags, cut and editor-only flags;
+`recordFacts`, `sectionFacts`), where an absent side reads "not provided". A
+record without a field (a whole object added or removed, a connection) keeps
+its original text. A fold is listed row by row. Nothing in Raw is reworded. The
+owner asked for red and green lines in Raw too (December 20, 2026).
 
 ![The same file in Raw](images/unified-diff/after-raw-scene.png)
 
@@ -446,9 +431,9 @@ only from handler- and kind-specific templates (F174):
 
 | Handler | Kinds worded | Label |
 |---|---|---|
-| Unity | `property` | Unity's `ObjectNames.NicifyVariableName`: `m_LocalPosition.y` → `Local Position.y`, `m_Materials[0].m_Color` → `Materials[0] › Color` |
-| Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups`; `setting` | the inspector's `capitalize` for snake_case (`linear_velocity` → `Linear Velocity`); "Name" for a rename; "Groups"; settings keep their key |
-| Unreal | `property` | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped |
+| Unity | `property`; `override` (a changed value of one prefab override); `key` (a changed value of one animation key) | Unity's `ObjectNames.NicifyVariableName`: `m_LocalPosition.y` → `Local Position.y`, `m_Materials[0].m_Color` → `Materials[0] › Color`; an override's property path, noted "prefab override", its target in the tooltip; "Sprite key at 0.25 s", noted "animation key" |
+| Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups`; `setting`; a changed `@type`, `@instance`, external resource `@path` or file `@uid` | the inspector's `capitalize` for snake_case (`linear_velocity` → `Linear Velocity`); "Name" for a rename; "Groups"; settings keep their key; "Type", "Instance of", "Path", "UID" |
+| Unreal | `property`; `default` (class defaults); `pin` (a pin's default or type); `package` (undecoded payloads, a note) | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped; the pin's name, noted "pin default" or "pin type"; "Engine data" for `$native`; "Package payloads" |
 | Unreal config | `setting` | the key as stored |
 
 Labels (`src/lib/labels.ts`) are each engine's own mechanical display rule, no
@@ -457,16 +442,14 @@ shown as stored. A label that two different fields of one file would share is no
 used (`distinctLabels`). The exact field path is the label's tooltip and is in Raw.
 A row keeps its original text when:
 - it is not drawn in its section (Other changes, editor-only), so only its text
-  names its object;
-- its record is missing, its text, field or a value is cut, or it has no field;
-- a side is missing on a `changed` row (Unreal's "no longer saved, now the class
-  default", a Unity field not stored on one side): the record can't say what the
-  absent side was;
-- a value is not exact (references inside values, resources, display-only text
-  such as F171's Unity override references), or is a byte summary;
-- its kind has no template (overrides, list and set rows, connections, external
-  resources, the Godot file header, Unreal defaults, Blueprint events, animation
-  curves, keys and controller rows, config array commands);
+  names its object (package data, which names no object, is the exception);
+- its record is missing, its text or field is cut, or it has no field;
+- an addition or removal has a value that is not exact, or a value is untyped
+  display text (`other`, such as "(3 elements)" or a tilemap summary);
+- its kind or field shape has no template (list and set rows, connections,
+  other external resource and file header fields, Blueprint events outside a
+  node, component or defaults section, animation curves and controller rows,
+  config array commands);
 - or both values would read the same.
 
 **Folding** (§7.3). "Repeated changes" holds rows that are the same change on
@@ -563,11 +546,10 @@ synthetic edits, with the real handlers, API and CSP. There are five revisions:
 - a Godot revision whose scene sorts last, behind `.godot/`, scripts and the
   game's own `Library/` and `Saved/` folders;
 - a Unity revision with a `.meta` sidecar in the details but not in the report,
-  to check that the summary link opens it under the "With semantic changes"
-  filter.
+  to check that the tree opens it under the "With semantic changes" filter.
 
-Before and after images of the revision summary are in
-`images/revision-summary/`, and of the unified diff (desktop, 390 px, Readable and
+Images of the former revision summary are in `images/revision-summary/`
+(kept for the history of PR #61), and of the unified diff (desktop, 390 px, Readable and
 Raw) in `images/unified-diff/`. The rig's history link is `/local/smoke/history`
 (`/history/<rev>` takes a full hash), and its Code tab lists the files the rig
 holds at each revision. `scripts/g15/change-view-check.ts` reads a running
@@ -787,12 +769,12 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `src/lib/sidecars.ts` | G1.5: sidecar owners, text diff headlines, which diffs open |
 | `src/lib/authors.ts`, `src/components/Byline.tsx` | G1.5: recorded names and Git or Lore times |
 | `src/components/TextDiff.tsx` | Reading the two versions, showing the diff |
-| `src/lib/summary.ts`, `src/components/RevisionSummary.tsx` | The revision summary: buckets, highlights, coverage |
+| `src/lib/summary.ts` | Buckets for every changed path; the generated count |
 | `src/lib/generated.ts` | Generated and local files by path |
 | `src/lib/filetypes.ts`, `src/components/FileType.tsx` | PR #63: file types, their icons, change status marks |
 | `src/lib/headline.ts` | PR #63: the header's change summary and named counts |
 | `src/lib/filefilter.ts`, `src/components/FileFilters.tsx` | PR #64: search, type and coverage filters, their counts, the bar |
-| `src/lib/reveal.ts` | Opening a file from the summary or the tree, under the filters |
+| `src/lib/reveal.ts` | Opening a file from the tree, under the filters |
 | `src/pages/Revision.tsx` | The page |
 
 | Test | Covers |
@@ -844,7 +826,8 @@ Almost all of a lookup is the repository list that every lookup asks for.
   Linux.
 - **Change view (G1.5):**
   - Godot removals carry no id by the handler's design, so they are under "Other changes";
-  - Unity override, list and placeholder rows, and display-only values, keep their original text;
+  - Unity list and placeholder rows, and reference-valued overrides that are added or removed, keep their original text;
+  - Godot signal connections and Blueprint links are named by the handler with a direction arrow (`Timer.timeout → Main._on_timeout`); the name is free text, so the page shows it as sent. Changing that is a handler change;
   - floats are shown as the handler wrote them, and references in full;
   - no handler flags editor-only changes yet, so that block never appears;
   - only the first 20 text diffs load with the page.
