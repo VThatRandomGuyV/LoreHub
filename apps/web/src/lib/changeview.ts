@@ -500,12 +500,16 @@ const TEMPLATE_KINDS: Record<EngineHandler, ReadonlySet<string>> = {
   "unreal-config-diff": new Set(["setting"]),
 };
 
-/** Header attributes of Godot nodes, external resources and files whose change is worded, with their label. */
-const GODOT_ATTRIBUTES: Record<string, Record<string, string>> = {
-  node: { "@type": "Type", "@instance": "Instance of" },
-  ext_resource: { "@path": "Path" },
-  file: { "@uid": "UID" },
-};
+/**
+ * Header attributes of Godot nodes, external resources and files whose change is worded, with their
+ * label. Maps, not objects: a field is file data, and a property named `constructor` or `__proto__`
+ * must never find something inherited (PR #65 review F1).
+ */
+const GODOT_ATTRIBUTES: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
+  ["node", new Map([["@type", "Type"], ["@instance", "Instance of"]])],
+  ["ext_resource", new Map([["@path", "Path"]])],
+  ["file", new Map([["@uid", "UID"]])],
+]);
 
 /**
  * The plain wording of a row, or null when its original text is shown instead. A template needs a
@@ -537,7 +541,7 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     }
     // Attributes (`@type`, `@instance`, `@parent`…) are the header, not a property: only a rename,
     // and a change of the attributes GODOT_ATTRIBUTES names, are worded.
-    const attribute = r.field.length === 1 ? GODOT_ATTRIBUTES[r.kind]?.[r.field[0]!] : undefined;
+    const attribute = r.field.length === 1 ? GODOT_ATTRIBUTES.get(r.kind)?.get(r.field[0]!) : undefined;
     const rename = r.op === "renamed" && r.field.length === 1 && r.field[0] === "@name";
     if (attribute !== undefined && r.op === "changed") label = attribute;
     else if (r.kind === "ext_resource" || r.kind === "file" || (r.field.some(f => f.startsWith("@")) && !rename)) return null;

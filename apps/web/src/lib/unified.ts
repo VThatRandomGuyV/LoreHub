@@ -163,12 +163,18 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
   /** Path entries by depth. */
   const path: Entry[] = [];
   let last: string | null = null;
+  /** How often each identity has had a context line: an object can come back (n1, n2, n1). */
+  const seen = new Map<string, number>();
   const context = (parts: Entry[]) => {
     if (parts.length === 0) { last = null; return; }
     const end = parts[parts.length - 1]!;
     if (end.key === last) return;
     last = end.key;
-    out.push({ t: "context", key: `ctx:${end.key}`, identity: end.key, path: parts.map(p => ({ label: p.label, cut: p.cut })), ...(end.id !== undefined && { candidate: end.id }) });
+    // The identity stays the object's; only the React key of a repeat occurrence differs (PR #65 F2).
+    const n = (seen.get(end.key) ?? 0) + 1;
+    seen.set(end.key, n);
+    const key = n === 1 ? `ctx:${end.key}` : `ctx:${end.key}#${n}`;
+    out.push({ t: "context", key, identity: end.key, path: parts.map(p => ({ label: p.label, cut: p.cut })), ...(end.id !== undefined && { candidate: end.id }) });
   };
   for (const l of lines) {
     if (l.t === "heading") {
@@ -194,8 +200,12 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
     } else if (l.path.length > 0) {
       // A Blueprint event whose record names its node, component or defaults (below the graph): a
       // worded one needs that context line; one in its original wording only to end the previous one.
-      const key = `ev:${chainKey(l.row.record!.section)}`;
-      if (l.words || last !== null) context(l.path.map((label, i) => ({ label, cut: false, key: i === l.path.length - 1 ? key : `${key}:${i}`, id: undefined })));
+      // Its identity is the whole id chain, graph included; the id shown when two read the same is
+      // the section's own last id (the node, component or defaults the path ends with).
+      const section = l.row.record!.section;
+      const key = `ev:${chainKey(section)}`;
+      const id = section.filter(seg => !seg.id!.startsWith("graph:")).at(-1)!.id;
+      if (l.words || last !== null) context(l.path.map((label, i) => (i === l.path.length - 1 ? { label, cut: false, key, id } : { label, cut: false, key: `${key}:${i}`, id: undefined })));
     } else if (last !== null) {
       // An event that names its object only in its text: it never reads as part of the line above.
       out.push({ t: "gap", key: `gap:${l.key}` });

@@ -558,3 +558,42 @@ test("F175: entity folds take whole additions and removals only, never cut rows 
   assert.deepEqual([main.folds.length, main.children.length], [0, 10], "reordered nodes stay listed");
   assert.equal(entityFoldable(rec("changed", "object", [go("1", "A")])), false, "only added and removed");
 });
+
+test("PR #65 F1: a Godot field named like an inherited property is an ordinary property, never a header attribute", () => {
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) {
+    const w = wording("godot-diff", rec("changed", "node", [seg("node:Player", "Player")], { field: [name], before: exact("int", "1"), after: exact("int", "2") }))!;
+    assert.equal(typeof w.label, "string", name);
+    assert.doesNotThrow(() => visibleName(w.label), name);
+    assert.deepEqual([w.field, w.before!.text, w.after!.text], [name, "1", "2"], name);
+    // Not an attribute of an external resource or the file header either: those keep their sentence.
+    for (const kind of ["ext_resource", "file"]) {
+      assert.equal(wording("godot-diff", rec("changed", kind, [seg("ext:uid:1", "x")], { field: [name], before: exact("string", "a"), after: exact("string", "b") })), null, `${kind} ${name}`);
+    }
+  }
+  // Ordinary properties and the real attributes still render.
+  assert.equal(wording("godot-diff", rec("changed", "node", [seg("node:Player", "Player")], { field: ["linear_velocity"], before: exact("float", "1"), after: exact("float", "2") }))!.label, "Linear Velocity");
+  assert.equal(wording("godot-diff", rec("changed", "node", [seg("node:Player", "Player")], { field: ["@type"], before: exact("string", "Node2D"), after: exact("string", "Sprite2D") }))!.label, "Type");
+});
+
+test("PR #65 F2: two Blueprint nodes of one name in one graph are told apart by id, also when one comes back and at the preview's edge", () => {
+  const graph = { id: "g1", name: "EventGraph" };
+  const pin = (n: number, node: string, field: string) => [
+    ev(n, "changed", "pin", { graph }),
+    rec("changed", "pin", [seg("graph:g1", "EventGraph"), seg(`node:${node}`, "Delay")], { field: [field, "default"], before: exact("string", "1.0"), after: exact("string", "2.0") }),
+  ] as [SemanticEvent, ProjectedRecord];
+  const f = uassetFile([pin(0, "n1", "Duration"), pin(1, "n2", "Duration"), pin(2, "n1", "Loops")], { assetClass: "Blueprint" });
+  const lines = planOf(view(f), f.semantic!);
+  const contexts = (items: ReturnType<typeof readableItems>) => items.filter(i => i.t === "context").map(i => (i.t === "context" ? [i.path.map(p => p.label).join(" › "), i.id ?? null] : null));
+  const items = readableItems(lines);
+  assert.deepEqual(contexts(items), [["Delay", "node:n1"], ["Delay", "node:n2"], ["Delay", "node:n1"]], "n1, n2, n1: each context line names its node by id");
+  assert.equal(new Set(items.map(i => i.key)).size, items.length, "every item has its own React key");
+  const ctxKeys = items.filter(i => i.t === "context").map(i => i.key);
+  assert.equal(ctxKeys[0], ctxKeys[2]!.replace(/#2$/, ""), "the repeat keeps its identity; only the key's occurrence differs");
+  // The preview shows the first node only: the id still comes from the whole plan.
+  const first = previewOf(lines, 1);
+  assert.equal(first.hidden, 2);
+  assert.deepEqual(contexts(readableItems(first.lines, lines)), [["Delay", "node:n1"]]);
+  // One Delay node alone needs no id.
+  const one = uassetFile([pin(0, "n1", "Duration"), pin(1, "n1", "Loops")], { assetClass: "Blueprint" });
+  assert.deepEqual(contexts(readableItems(planOf(view(one), one.semantic!))), [["Delay", null]]);
+});

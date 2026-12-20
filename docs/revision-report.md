@@ -404,7 +404,10 @@ box ("Show source text diff").
   never taken from a row's text.
 - A Blueprint event drawn in its graph whose record names a node, component or
   defaults section gets a context line with that name, and is worded like any
-  other row (pin defaults and types, class defaults, component properties).
+  other row (pin defaults and types, class defaults, component properties). Its
+  identity is the whole id chain: two nodes of one name in one graph show their
+  ids, also when one comes back after the other and when only the first is in
+  the preview.
 - Lines wrap at spaces at the visible width of the box; a token that can't fit
   scrolls inside the box, and only its own line is wider (rows in a size
   container rather than a table). The marker and a screen-reader word ("before:",
