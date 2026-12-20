@@ -20,7 +20,9 @@ no button that starts it ([report-generator.md](report-generator.md) does,
    processor version, time and generation, the report's warnings, any mismatch
    with the details, then the details' own warnings.
 4. **The changed files**, source files first, then generated and local files in
-   a group of their own.
+   a group of their own, under a bar that searches and filters them
+   ([below](#finding-files-search-type-filters-and-the-tree-pr-64)), beside a tree
+   that stays in view on desktop.
 
 ## The revision summary
 
@@ -211,6 +213,73 @@ like). Up to three parts are named; every other row, and every row without a ful
 identity, is counted in "N other changes", so the parts add up to the rows.
 Missing evidence never reads as zero: an incomplete file shows its total and its
 Incomplete label.
+
+## Finding files: search, type filters and the tree (PR #64)
+
+A bar above the changed files narrows the list in a large revision. Its state
+belongs to the visit: nothing goes into the address, and a new visit starts with
+every file listed. The rules are in `src/lib/filefilter.ts` (pure); the bar is
+`src/components/FileFilters.tsx`.
+
+**Search.** Each word, case-insensitive, must appear in the file's path or in its
+previous path (moves and copies), so `old/menu` finds a menu scene that moved out
+of `old/`. A word written as an extension, `.gd` or `*.gd`, matches the file's
+extension exactly: it finds `player.gd` but not `player.gd.uid` or
+`water.gdshader`. Only paths the page already has are searched: no request, no
+file content.
+
+**Types.** One toggle per file type present in the revision, from the classifier
+above, with the same icons. Several selected types are combined with *or*.
+
+**Coverage.** With a usable report, one toggle per group that some file falls
+in: *Incomplete* (compared, parts left out), *Failed* (could not be read) and
+*Not compared* (over a size or file limit, an unsupported asset type, missing
+from the report or contradicted by it). The groups come from the summary's gap
+reasons (`gapOf`). Generic comparisons are complete and have no toggle.
+
+**With semantic changes** keeps its place beside the bar and combines with the
+rest. Filters of different kinds are combined with *and*.
+
+**Counts.** Each toggle's count is the number of files it would list with every
+other filter kept, so with a search for `enemy` the Code toggle counts the
+enemy's scripts. A selected toggle stays at zero rather than vanishing. With any
+filter on, a line under the bar says how many files are shown, how many are
+hidden and by which filters, and offers *Clear filters*; an empty result says so
+with the same reset. Escape clears the search.
+
+**What the filters never do.** They don't read names for meaning, rank files or
+guess what matters in a game. They only hide boxes: the summary, the report
+panel, warnings, the generated group's counts and every file's labels are
+unchanged, and the folder order stays the default.
+
+**Reports that come and go.** Search and types need only the paths, so they work
+before the report arrives and when it is missing or unusable. Coverage and "With
+semantic changes" need a usable report: when a reload finds none, both are
+switched off, as in F068. A report that arrives later can refine a type (an
+Unreal package's class), and the counts follow.
+
+**The tree.** It lists the files the filters list, in folders, with generated
+and local files last in a branch of their own that opens and closes with their
+group in the list. On desktop it stays in view while the list scrolls, scrolls on
+its own when long, and marks the file whose box is at the top of the screen
+(`aria-current`), bringing that item into view inside the tree without moving the
+page.
+
+**Opening a hidden file.** The tree only holds listed files. A summary link can
+point at a hidden one: opening it switches off exactly the filters that hide it,
+keeps the others, says so, and offers *Restore filters*. *Show them* on the
+summary's generated line does the same for the whole group, and the summary's
+coverage list has *Show only the files not fully compared*, which sets the
+coverage toggles and clears the rest.
+
+**Sidecars.** A sidecar is listed by its own path and type. When both it and its
+asset are listed it is drawn inside the asset's box, as before; when only the
+sidecar is, it is drawn on its own.
+
+**Line endings and byte order marks (R63-1).** A loaded text diff that changed
+no line's text says what changed in the collapsed header, "Line endings only",
+"Byte order mark only" or a combination with the final newline, in place of
+"+0 −0" (`formattingOnly` in `src/lib/sidecars.ts`, from the diff's own fields).
 
 ## The details come first
 
@@ -718,6 +787,8 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `src/lib/generated.ts` | Generated and local files by path |
 | `src/lib/filetypes.ts`, `src/components/FileType.tsx` | PR #63: file types, their icons, change status marks |
 | `src/lib/headline.ts` | PR #63: the header's change summary and named counts |
+| `src/lib/filefilter.ts`, `src/components/FileFilters.tsx` | PR #64: search, type and coverage filters, their counts, the bar |
+| `src/lib/reveal.ts` | Opening a file from the summary or the tree, under the filters |
 | `src/pages/Revision.tsx` | The page |
 
 | Test | Covers |
@@ -727,6 +798,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | `test/unified.test.ts` | PR #62: previous above new from typed records only, the changed part (numbers, vectors, references), context lines and duplicate names, labels and clashes, summary lines, Raw facts |
 | `test/summary.test.ts` | Generated and local classes and their evidence, source look-alikes, the summary's buckets, order, bounds, counts and coverage |
 | `test/filetypes.test.ts` | PR #63: each category from the path, names not read for meaning, exact asset classes and their handlers, independence from generated files; named counts of distinct identities, other changes, fallback to the total |
+| `test/filefilter.test.ts` | PR #64: search over paths and previous paths, exact extensions, combined filters and what hides a file, counts with other filters kept, coverage groups, a script among 490 noisy Godot paths; R63-1 labels from real diffs |
 | `test/signals.test.ts` | G1.5: completeness and confidence, commit signals, recorded names, Git and Lore times, sidecars, text headlines |
 | `test/textdiff.test.ts` | Criterion 25, 3,000 made-up files against a simple reference, every time check |
 | `test/ui/report-panel.test.tsx` | Criteria 21 to 24, in the rendered app |
@@ -752,6 +824,13 @@ Almost all of a lookup is the repository list that every lookup asks for.
 - **File types are by extension and path.** A file with an unusual extension is
   Other, a generic Unity asset is never refined, and a generic Unreal asset is
   refined only from a matched report with a listed class.
+- **Filters reset a box's own state.** A box the filters hide is taken off the
+  page; showing it again starts with its text diff closed and its "Show all"
+  undone. Which boxes are open is kept.
+- **Search is a plain substring.** No fuzzy matching or globs beyond `*.ext`.
+  The search does not look at type names (use the toggles) or file content.
+- **The current-file mark** follows the box at the top of the screen; with
+  sticky headers it can name the box whose header is pinned, not the one below.
 - **Named counts cover a few kinds.** Blueprint graphs, keyframes, overrides, list
   entries and connections are "other changes" in the header; the change view
   below still lists each.

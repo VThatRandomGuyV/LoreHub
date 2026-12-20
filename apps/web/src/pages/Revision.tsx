@@ -7,7 +7,7 @@
  * adds summaries to the changed paths it agrees with (lib/report.ts). The changed paths never
  * wait for it, and text diffs don't depend on it.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Button, CounterLabel, Label, LinkButton, SegmentedControl, TreeView } from "@primer/react";
 import { FoldIcon, UnfoldIcon } from "@primer/octicons-react";
@@ -30,8 +30,10 @@ import { fileTree, type TreeNode } from "../lib/filetree.ts";
 import { classifyPaths, GENERATED_WORD, type Generated } from "../lib/generated.ts";
 import { classifyFile, type FileType } from "../lib/filetypes.ts";
 import { semanticHeadline } from "../lib/headline.ts";
-import { summarize, type RevisionSummary } from "../lib/summary.ts";
-import { listedUnderFilter, revealPlan } from "../lib/reveal.ts";
+import { gapOf, summarize, type RevisionSummary } from "../lib/summary.ts";
+import { revealPlan } from "../lib/reveal.ts";
+import { coverageGroup, filterCounts, filtersActive, hiddenBy, NO_FILTERS, without, type CoverageGroup, type FilterCounts, type FilterRow, type Filters } from "../lib/filefilter.ts";
+import { FileFilters, type FilterNotice } from "../components/FileFilters.tsx";
 import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteReasons, incompleteText, outcome, plural, reconcile, textDiffSides, type Reconciled } from "../lib/report.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
@@ -109,6 +111,8 @@ interface Row {
   change: ChangedPath; key: string; id: string; file: ReportFile | null; owner: number; autoText: boolean; generated: Generated | null; movedInto: Generated | null;
   /** Its file type (lib/filetypes.ts), from its path and, once matched, its report entry. */
   type: FileType;
+  /** Its coverage group for the filters (lib/filefilter.ts), null without a usable report or a gap. */
+  coverage: CoverageGroup | null;
 }
 
 const events = (r: Row) => (r.file?.semantic ? changesFound(r.file.semantic) : 0);
@@ -138,17 +142,30 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
       const autoText = text && auto < AUTO_TEXT_DIFFS;
       if (autoText) auto++;
       const type = classifyFile(change.path, file && { handler: file.handler, assetClass: file.semantic?.assetClass ?? null });
-      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText, generated, movedInto, type };
+      const coverage = e ? coverageGroup(gapOf({ change, id: "", entry: e, generated, nested: false })) : null;
+      return { change, key: `${entryKey(change)}:${i}`, id: `change-${i}`, file, owner: owners[i]!, autoText, generated, movedInto, type, coverage };
     });
   }, [d.changes, d.base, d.revision, available, classes]);
   /** In the generated group: a generated or local file, or a sidecar drawn inside one. */
-  const inGenerated = (r: Row) => (r.owner >= 0 ? rows[r.owner]!.generated : r.generated) !== null;
+  const inGenerated = useCallback((r: Row) => (r.owner >= 0 ? rows[r.owner]!.generated : r.generated) !== null, [rows]);
 
-  const [onlyChanges, setOnlyChanges] = useState(false);
-  // The filter needs a usable report. If a reload finds the report missing or unusable, the
-  // filter is switched off (not just hidden), so every changed path shows again and a report
-  // that comes back later doesn't hide files without the user asking (review finding F068).
-  if (onlyChanges && !available) setOnlyChanges(false);
+  // Search, type, coverage and "With semantic changes" filters (PR #64; lib/filefilter.ts), for
+  // this visit only. Coverage and "With semantic changes" need a usable report. If a reload finds
+  // the report missing or unusable, they are switched off (not just hidden), so every changed path
+  // shows again and a report that comes back later doesn't hide files without the user asking
+  // (review finding F068). Search and types need only the paths.
+  const [filters, setFiltersNow] = useState<Filters>(NO_FILTERS);
+  if (!available && (filters.onlyChanges || filters.coverage.size > 0)) setFiltersNow({ ...filters, onlyChanges: false, coverage: new Set() });
+  // A filter that a reveal switched off, until the reviewer changes the filters again.
+  const [notice, setNotice] = useState<FilterNotice | null>(null);
+  const setFilters = useCallback((next: Filters) => { setFiltersNow(next); setNotice(null); }, []);
+  const filterRows: FilterRow[] = useMemo(() => rows.map(r => ({
+    path: r.change.path, ...(r.change.previousPath !== undefined && { previousPath: r.change.previousPath }),
+    category: r.type.category, coverage: r.coverage, changes: events(r),
+  })), [rows]);
+  // Typing stays quick in a revision of hundreds of files: the list follows the search a moment later.
+  const shownFilters = useDeferredValue(filters);
+  const listing = useMemo(() => filterCounts(filterRows, shownFilters), [filterRows, shownFilters]);
   // Generated and local files start collapsed, in a group that starts closed.
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set(rows.filter(inGenerated).map(r => r.key)));
   const [generatedOpen, setGeneratedOpen] = useState(false);
@@ -162,17 +179,30 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
   }, [target]);
 
   const toggle = (key: string) => setClosed(c => { const n = new Set(c); if (!n.delete(key)) n.add(key); return n; });
+  /** Switches filters off to show something, keeping what they were so the reviewer can restore them. */
+  const relax = (next: Filters, shown: string) => {
+    setNotice(n => ({ shown, restore: n?.restore ?? filters }));
+    setFiltersNow(next);
+  };
+  // Opening a file the filters hide switches off exactly the filters that hide it, says so, and
+  // offers to restore them. The tree lists only files the filters show, so this is the summary's case.
   const reveal = (r: Row) => {
-    const plan = revealPlan(rows.map(x => ({ key: x.key, owner: x.owner, changes: events(x), inGenerated: inGenerated(x) })), rows.indexOf(r), onlyChanges);
+    const index = rows.indexOf(r);
+    const plan = revealPlan(rows.map(x => ({ key: x.key, owner: x.owner, changes: events(x), inGenerated: inGenerated(x) })), index, i => hiddenBy(filterRows[i]!, filters).length === 0);
     setClosed(c => { const n = new Set(c); for (const k of plan.open) n.delete(k); return n; });
     if (plan.openGenerated) setGeneratedOpen(true);
-    if (plan.clearFilter) setOnlyChanges(false);
+    if (plan.clearFilter) relax(without(filters, hiddenBy(filterRows[index]!, filters)), visibleName(r.change.path));
     setTarget(t => ({ id: r.id, n: (t?.n ?? 0) + 1 }));
   };
   const openGenerated = () => {
     setGeneratedOpen(true);
-    if (onlyChanges) setOnlyChanges(false);
+    if (rows.some((r, i) => inGenerated(r) && hiddenBy(filterRows[i]!, filters).length > 0)) relax(NO_FILTERS, "every generated or local file");
     setTarget(t => ({ id: "generated-files", n: (t?.n ?? 0) + 1 }));
+  };
+  // The summary's coverage list: the file list narrowed to the files not fully compared.
+  const showGaps = () => {
+    setFilters({ ...NO_FILTERS, coverage: new Set(rows.flatMap(r => (r.coverage ? [r.coverage] : []))) });
+    setTarget(t => ({ id: "changed-paths", n: (t?.n ?? 0) + 1 }));
   };
 
   const summary = useMemo(
@@ -184,7 +214,8 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
 
   return (
     <>
-      <RevisionSummaryBox summary={summary} report={reportState} reasons={reasons} onOpen={i => reveal(rows[i]!)} onOpenGenerated={openGenerated} />
+      <RevisionSummaryBox summary={summary} report={reportState} reasons={reasons} onOpen={i => reveal(rows[i]!)} onOpenGenerated={openGenerated}
+        onShowGaps={rows.some(r => r.coverage !== null) ? showGaps : undefined} />
 
       <ReportPanel server={server} repo={repo} detail={d} report={report} reconciled={reconciled} />
 
@@ -199,7 +230,9 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
 
       <ChangedFiles
         server={server} repo={repo} branch={branch} detail={d} reconciled={reconciled} counts={counts} rows={rows} inGenerated={inGenerated}
-        onlyChanges={onlyChanges} setOnlyChanges={setOnlyChanges} closed={closed} setClosed={setClosed} toggle={toggle} reveal={reveal}
+        filters={filters} shownFilters={shownFilters} setFilters={setFilters} listing={listing} notice={notice}
+        onRestore={() => { if (notice) { setFiltersNow(notice.restore); setNotice(null); } }}
+        closed={closed} setClosed={setClosed} toggle={toggle} reveal={reveal}
         generatedOpen={generatedOpen} setGeneratedOpen={setGeneratedOpen} generated={summary.generated}
       />
     </>
@@ -207,15 +240,18 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
 }
 
 /**
- * The changed paths: a tree of them beside the file boxes (after GitLab's commit page), a filter
- * for files with semantic changes, and collapse / expand all. The list keeps the details' order;
- * the filter only hides boxes, and says how many. Generated and local files follow in a group of
- * their own, closed at first, in the same order.
+ * The changed paths: a tree of them beside the file boxes (after GitLab's commit page), the filter
+ * bar (PR #64: search, types, coverage) and the filter for files with semantic changes, and
+ * collapse / expand all. The list keeps the details' order; filters only hide boxes, and say how
+ * many. The tree lists the same files, stays in view while the list scrolls (desktop) and marks the
+ * file at the top of the screen. Generated and local files follow in a group of their own, closed at
+ * first, in the same order.
  */
-function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, rows, inGenerated, onlyChanges, setOnlyChanges, closed, setClosed, toggle, reveal, generatedOpen, setGeneratedOpen, generated }: {
+function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, rows, inGenerated, filters, shownFilters, setFilters, listing, notice, onRestore, closed, setClosed, toggle, reveal, generatedOpen, setGeneratedOpen, generated }: {
   server: string; repo: string; branch: string | null; detail: RevisionDetail; reconciled: Reconciled | undefined;
   counts: Array<{ kind: ChangeKind; n: number }>; rows: Row[]; inGenerated: (r: Row) => boolean;
-  onlyChanges: boolean; setOnlyChanges: (v: boolean) => void;
+  /** The filters as typed, and as the list currently shows them (a moment behind while typing). */
+  filters: Filters; shownFilters: Filters; setFilters: (f: Filters) => void; listing: FilterCounts; notice: FilterNotice | null; onRestore: () => void;
   closed: ReadonlySet<string>; setClosed: (c: ReadonlySet<string>) => void; toggle: (key: string) => void; reveal: (r: Row) => void;
   generatedOpen: boolean; setGeneratedOpen: (v: boolean) => void; generated: RevisionSummary["generated"];
 }) {
@@ -239,7 +275,8 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
     const el = a && document.getElementById(a.id);
     if (a && el) window.scrollBy(0, el.getBoundingClientRect().top - a.top);
   }, [mode]);
-  const listed = rows.filter(r => listedUnderFilter(events(r), onlyChanges));
+  const active = filtersActive(shownFilters);
+  const listed = rows.filter((_, i) => listing.listed[i]);
   // Sidecars are drawn inside their asset's box; one whose asset is filtered out is drawn on its own.
   const listedKeys = new Set(listed.map(r => r.key));
   const nested = (r: Row) => r.owner >= 0 && listedKeys.has(rows[r.owner]!.key);
@@ -248,6 +285,7 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
   const generatedShown = shown.filter(inGenerated);
   const sidecars = new Map<Row, Row[]>();
   for (const r of listed) if (nested(r)) { const o = rows[r.owner]!; sidecars.set(o, [...(sidecars.get(o) ?? []), r]); }
+  const current = useCurrentBox(listed.map(r => r.id).join(" "), generatedOpen);
   const box = (r: Row) => (
     <ChangeBox key={r.key} id={r.id} server={server} repo={repo} branch={branch} detail={d} change={r.change} reconciled={reconciled} mode={mode}
       open={!closed.has(r.key)} onToggle={() => toggle(r.key)} autoText={r.autoText} generated={r.generated} movedInto={r.movedInto} type={r.type}>
@@ -261,8 +299,8 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
   return (
     <section aria-labelledby="changed-paths">
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h2 id="changed-paths" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-          <span>Showing <strong>{d.changes.length} changed {d.changes.length === 1 ? "file" : "files"}</strong></span>
+        <h2 id="changed-paths" tabIndex={-1} className="flex scroll-mt-2 flex-wrap items-center gap-x-3 gap-y-1 text-sm focus-visible:outline-2 focus-visible:outline-offset-2">
+          <span>{active ? "" : "Showing "}<strong>{d.changes.length} changed {d.changes.length === 1 ? "file" : "files"}</strong></span>
           {counts.map(c => <span key={c.kind} className="text-muted">{c.n} {STATUS[c.kind].word.toLowerCase()}</span>)}
           {generated.files > 0 && <span className="text-muted">· {generated.files} generated or local</span>}
           <span className="text-muted">
@@ -272,9 +310,9 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
         {d.changes.length > 0 && (
           <span className="ml-auto flex flex-wrap items-center gap-2">
             {available && (
-              <SegmentedControl aria-label="Files shown" size="small" onChange={i => setOnlyChanges(i === 1)}>
-                <SegmentedControl.Button selected={!onlyChanges}>{`All files (${rows.length})`}</SegmentedControl.Button>
-                <SegmentedControl.Button selected={onlyChanges}>{`With semantic changes (${withChanges})`}</SegmentedControl.Button>
+              <SegmentedControl aria-label="Files shown" size="small" onChange={i => setFilters({ ...filters, onlyChanges: i === 1 })}>
+                <SegmentedControl.Button selected={!filters.onlyChanges}>{`All files (${rows.length})`}</SegmentedControl.Button>
+                <SegmentedControl.Button selected={filters.onlyChanges}>{`With semantic changes (${withChanges})`}</SegmentedControl.Button>
               </SegmentedControl>
             )}
             {engineViews && (
@@ -294,35 +332,106 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
       {d.changes.length === 0 ? (
         <Empty>This revision changed no paths.</Empty>
       ) : (
-        <div className="lg:grid lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-4">
-          <nav aria-label="Changed files" className="mb-4 hidden self-start rounded-md border border-line py-1 lg:sticky lg:top-2 lg:block lg:max-h-[calc(100vh-1rem)] lg:overflow-auto">
-            <TreeView aria-label="Changed files" truncate>
-              <FileTreeNodes nodes={fileTree(listed, r => r.change.path)} onOpen={reveal} />
-            </TreeView>
-          </nav>
-          <div className="min-w-0">
-            {onlyChanges && listed.length < rows.length && (
-              <p className="mb-3 text-sm text-muted">
-                {rows.length - listed.length} of {rows.length} files are hidden: they have no semantic changes in the report, or weren't compared.{" "}
-                <button type="button" onClick={() => setOnlyChanges(false)} className="text-link hover:underline">Show all files</button>
-              </p>
-            )}
-            {shown.length === 0 ? (
-              <Empty>No file in this revision has semantic changes in the report.</Empty>
-            ) : (
-              <>
-                {sourceShown.length > 0 && <ul>{sourceShown.map(box)}</ul>}
-                {generatedShown.length > 0 && (
-                  <GeneratedGroup open={generatedOpen} onToggle={() => setGeneratedOpen(!generatedOpen)} files={generatedShown.length} generated={generated} filtered={onlyChanges}>
-                    {generatedShown.map(box)}
-                  </GeneratedGroup>
-                )}
-              </>
-            )}
+        <>
+          <FileFilters filters={filters} onChange={setFilters} counts={listing} total={rows.length} notice={notice} onRestore={onRestore} />
+          <div className="lg:grid lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-4">
+            <ChangedTree listed={listed} inGenerated={inGenerated} generatedOpen={generatedOpen} setGeneratedOpen={setGeneratedOpen} current={current} onOpen={reveal} />
+            <div className="min-w-0">
+              {shown.length === 0 ? (
+                <Empty>
+                  No changed file matches these filters.{" "}
+                  <button type="button" onClick={() => setFilters(NO_FILTERS)} className="text-link hover:underline">Clear filters</button>
+                </Empty>
+              ) : (
+                <>
+                  {sourceShown.length > 0 && <ul>{sourceShown.map(box)}</ul>}
+                  {generatedShown.length > 0 && (
+                    <GeneratedGroup open={generatedOpen} onToggle={() => setGeneratedOpen(!generatedOpen)} files={generatedShown.length} generated={generated} filtered={active}>
+                      {generatedShown.map(box)}
+                    </GeneratedGroup>
+                  )}
+                </>
+              )}
+            </div>
           </div>
-        </div>
+        </>
       )}
     </section>
+  );
+}
+
+/**
+ * The id of the file box at the top of the screen (the deepest box, a sidecar inside its asset's,
+ * whose area crosses a line just below the top), or of the next one below when the line falls
+ * between boxes. Recomputed on scroll and when the listed boxes change.
+ */
+function useCurrentBox(listedIds: string, generatedOpen: boolean): string | null {
+  const [current, setCurrent] = useState<string | null>(null);
+  useEffect(() => {
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const line = 48;
+      let inside: string | null = null;
+      let below: string | null = null;
+      for (const el of document.querySelectorAll<HTMLElement>("li[id^='change-']")) {
+        if (el.offsetParent === null) continue;
+        const r = el.getBoundingClientRect();
+        if (r.top > line) { below = el.id; break; }
+        if (r.bottom > line) inside = el.id;
+      }
+      setCurrent(inside ?? below);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    measure();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => { window.removeEventListener("scroll", schedule); window.removeEventListener("resize", schedule); if (frame) cancelAnimationFrame(frame); };
+  }, [listedIds, generatedOpen]);
+  return current;
+}
+
+/**
+ * The changed-file tree (desktop): the listed files only, sticky beside the list with its own
+ * scrolling, marking the file at the top of the screen and keeping that item in view inside itself.
+ * Generated and local files sit last, in a branch of their own that opens and closes with their
+ * group in the list, as the list draws them.
+ */
+function ChangedTree({ listed, inGenerated, generatedOpen, setGeneratedOpen, current, onOpen }: {
+  listed: Row[]; inGenerated: (r: Row) => boolean; generatedOpen: boolean; setGeneratedOpen: (v: boolean) => void; current: string | null; onOpen: (r: Row) => void;
+}) {
+  const nav = useRef<HTMLElement>(null);
+  const tree = useMemo(() => fileTree(listed.filter(r => !inGenerated(r)), r => r.change.path), [listed, inGenerated]);
+  const generated = useMemo(() => listed.filter(inGenerated), [listed, inGenerated]);
+  const generatedTree = useMemo(() => fileTree(generated, r => r.change.path), [generated]);
+  useEffect(() => {
+    const box = nav.current;
+    if (!box || !current || box.offsetParent === null) return;
+    const item = document.getElementById(`tree-${current}`);
+    if (!item || !box.contains(item)) return;
+    const b = box.getBoundingClientRect(), r = item.getBoundingClientRect();
+    // Scrolls the tree only, never the page: an item out of view comes to a third of the way down.
+    const visibleBottom = Math.min(b.bottom, window.innerHeight);
+    if (r.top < b.top || r.bottom > visibleBottom) box.scrollTop += r.top - b.top - (visibleBottom - b.top) / 3;
+  }, [current, tree, generatedTree, generatedOpen]);
+  return (
+    <nav ref={nav} aria-label="Changed files" className="mb-4 hidden self-start overscroll-contain rounded-md border border-line py-1 lg:sticky lg:top-2 lg:block lg:max-h-[calc(100vh-1rem)] lg:overflow-auto">
+      {listed.length === 0
+        ? <p className="px-3 py-2 text-sm text-muted">No file matches.</p>
+        : (
+          <TreeView aria-label="Changed files" truncate>
+            <FileTreeNodes nodes={tree} current={current} onOpen={onOpen} />
+            {generated.length > 0 && (
+              <TreeView.Item id="tree-generated" expanded={generatedOpen} onExpandedChange={setGeneratedOpen}>
+                <TreeView.LeadingVisual><TreeView.DirectoryIcon /></TreeView.LeadingVisual>
+                <span className="italic">Generated or local files</span>
+                <TreeView.TrailingVisual label={plural(generated.length, "file")}><CounterLabel aria-hidden="true">{generated.length}</CounterLabel></TreeView.TrailingVisual>
+                <TreeView.SubTree><FileTreeNodes nodes={generatedTree} current={current} onOpen={onOpen} /></TreeView.SubTree>
+              </TreeView.Item>
+            )}
+          </TreeView>
+        )}
+    </nav>
   );
 }
 
@@ -356,15 +465,15 @@ function GeneratedGroup({ open, onToggle, files, generated, filtered, children }
   );
 }
 
-function FileTreeNodes({ nodes, onOpen }: { nodes: TreeNode<Row>[]; onOpen: (r: Row) => void }): ReactNode {
+function FileTreeNodes({ nodes, current, onOpen }: { nodes: TreeNode<Row>[]; current: string | null; onOpen: (r: Row) => void }): ReactNode {
   return nodes.map(n => n.kind === "folder" ? (
     <TreeView.Item key={`d:${n.path}`} id={`tree-d:${n.path}`} defaultExpanded>
       <TreeView.LeadingVisual><TreeView.DirectoryIcon /></TreeView.LeadingVisual>
       {visibleName(n.name)}
-      <TreeView.SubTree><FileTreeNodes nodes={n.children} onOpen={onOpen} /></TreeView.SubTree>
+      <TreeView.SubTree><FileTreeNodes nodes={n.children} current={current} onOpen={onOpen} /></TreeView.SubTree>
     </TreeView.Item>
   ) : (
-    <FileTreeItem key={`f:${n.item.key}`} row={n.item} name={n.name} onOpen={onOpen} />
+    <FileTreeItem key={`f:${n.item.key}`} row={n.item} name={n.name} current={n.item.id === current} onOpen={onOpen} />
   ));
 }
 
@@ -372,12 +481,12 @@ function FileTreeNodes({ nodes, onOpen }: { nodes: TreeNode<Row>[]; onOpen: (r: 
  * One file in the tree: its type icon first (named by a hidden label), then its name, then its
  * semantic change count and change status (named together by a hidden label).
  */
-function FileTreeItem({ row, name, onOpen }: { row: Row; name: string; onOpen: (r: Row) => void }) {
+function FileTreeItem({ row, name, current, onOpen }: { row: Row; name: string; current: boolean; onOpen: (r: Row) => void }) {
   const status = STATUS[row.change.kind];
   const StatusIcon = status.icon;
   const n = events(row);
   return (
-    <TreeView.Item id={`tree-f:${row.key}`} onSelect={() => onOpen(row)}>
+    <TreeView.Item id={`tree-${row.id}`} current={current} onSelect={() => onOpen(row)}>
       <TreeView.LeadingVisual label={row.type.label}><FileTypeIcon type={row.type} /></TreeView.LeadingVisual>
       <span title={`${visibleName(row.change.path)} · ${typeTitle(row.type)} · ${status.word}`}>{visibleName(name)}</span>
       <TreeView.TrailingVisual label={`${status.word}${n > 0 ? `, ${plural(n, "semantic change")}` : ""}`}>
@@ -476,7 +585,9 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
           {/* A modification's mark is an icon alone, which already sets the summary apart. */}
           {(headline || totals) && change.kind !== "modified" && <span aria-hidden="true">·</span>}
           {headline && <span className="text-fg">{headline}</span>}
-          {totals && (
+          {/* R63-1: a diff that changed no line's text says what changed instead of "+0 −0". */}
+          {totals?.only && <span title={`Text diff: ${totals.only.toLowerCase()}; no line's text changed`}>{totals.only}</span>}
+          {totals && !totals.only && (
             <span title={`Text diff: ${plural(totals.added, "line")} added, ${plural(totals.removed, "line")} removed`} className="font-mono">
               <span aria-hidden="true"><span className="text-add">+{totals.added.toLocaleString("en-US")}</span> <span className="text-del">−{totals.removed.toLocaleString("en-US")}</span></span>
               <span className="sr-only">text diff: {plural(totals.added, "line")} added, {plural(totals.removed, "line")} removed</span>

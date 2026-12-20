@@ -36,22 +36,22 @@ export interface FileType {
   by: TypeSource;
 }
 
-/** Categories in display order, with their names for filters and tooltips. */
-export const CATEGORIES: ReadonlyArray<{ category: FileCategory; name: string }> = [
-  { category: "scene", name: "Scenes and levels" },
-  { category: "prefab", name: "Prefabs and Blueprints" },
-  { category: "code", name: "Scripts and code" },
-  { category: "animation", name: "Animation" },
-  { category: "material", name: "Materials and shaders" },
-  { category: "model", name: "Models" },
-  { category: "image", name: "Textures and images" },
-  { category: "audio", name: "Audio" },
-  { category: "config", name: "Configuration and settings" },
-  { category: "data", name: "Data and resources" },
-  { category: "metadata", name: "Engine metadata" },
-  { category: "unity", name: "Generic Unity assets" },
-  { category: "unreal", name: "Generic Unreal assets" },
-  { category: "other", name: "Other" },
+/** Categories in display order, with their names for tooltips and their short names for the type filters (PR #64). */
+export const CATEGORIES: ReadonlyArray<{ category: FileCategory; name: string; short: string }> = [
+  { category: "scene", name: "Scenes and levels", short: "Scenes/levels" },
+  { category: "prefab", name: "Prefabs and Blueprints", short: "Prefabs/Blueprints" },
+  { category: "code", name: "Scripts and code", short: "Code" },
+  { category: "animation", name: "Animation", short: "Animation" },
+  { category: "material", name: "Materials and shaders", short: "Materials" },
+  { category: "model", name: "Models", short: "Models" },
+  { category: "image", name: "Textures and images", short: "Images" },
+  { category: "audio", name: "Audio", short: "Audio" },
+  { category: "config", name: "Configuration and settings", short: "Config" },
+  { category: "data", name: "Data and resources", short: "Data" },
+  { category: "metadata", name: "Engine metadata", short: "Metadata" },
+  { category: "unity", name: "Generic Unity assets", short: "Unity assets" },
+  { category: "unreal", name: "Generic Unreal assets", short: "Unreal assets" },
+  { category: "other", name: "Other", short: "Other" },
 ];
 
 export const CATEGORY_NAME: Record<FileCategory, string> = Object.fromEntries(CATEGORIES.map(c => [c.category, c.name])) as Record<FileCategory, string>;

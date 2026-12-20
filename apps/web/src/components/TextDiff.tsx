@@ -9,7 +9,7 @@ import { Link } from "react-router";
 import type { ChangedPath } from "@lorehub/api-types";
 import { formatSize } from "../lib/format.ts";
 import { plural, textDiffSides } from "../lib/report.ts";
-import { opensByDefault, textHeadline } from "../lib/sidecars.ts";
+import { formattingOnly, opensByDefault, textHeadline } from "../lib/sidecars.ts";
 import { routes } from "../lib/routes.ts";
 import { hasBidiControls, visibleMessage } from "../lib/text.ts";
 import { diffText, TEXT_DIFF_LIMITS, type DiffRow, type Hunk, type TextDiff } from "../lib/textdiff.ts";
@@ -20,8 +20,11 @@ import { ErrorView, Loading } from "./States.tsx";
 export const INITIAL_ROWS = 500;
 
 interface Side { rev: string; path: string }
-/** Lines added and removed in a loaded text diff, for the file's header (PR #63). */
-export interface TextTotals { added: number; removed: number }
+/**
+ * Lines added and removed in a loaded text diff, for the file's header (PR #63). `only`: what
+ * changed when no line's text did ("Line endings only", R63-1), shown instead of +0 −0.
+ */
+export interface TextTotals { added: number; removed: number; only: string | null }
 
 interface Context {
   server: string; repo: string; branch: string | null; repositoryId: string; label: string;
@@ -33,9 +36,10 @@ interface Context {
 function useReportTotals(diff: TextDiff | null, onTotals: Context["onTotals"]) {
   const added = diff?.kind === "diff" ? diff.addedLines : null;
   const removed = diff?.kind === "diff" ? diff.removedLines : null;
+  const only = diff?.kind === "diff" ? formattingOnly(diff) : null;
   useEffect(() => {
-    if (added !== null && removed !== null) onTotals?.({ added, removed });
-  }, [added, removed, onTotals]);
+    if (added !== null && removed !== null) onTotals?.({ added, removed, only });
+  }, [added, removed, only, onTotals]);
 }
 
 /** "Show source text diff" for one changed path. Nothing when there are no two versions to compare. */
@@ -85,7 +89,7 @@ function LoadedTextDiff({ server, repo, branch, repositoryId, label, onTotals, b
   return (
     <div className="mt-1 font-sans text-sm">
       <button type="button" aria-expanded={shown} aria-controls={panel} onClick={() => setOpen(!shown)} className="rounded text-xs text-link hover:underline">
-        {textHeadline(diff.addedLines, diff.removedLines)}{!diff.textChanged && " (line endings or final newline only)"}{" "}<span className="sr-only">of {label}</span>
+        {formattingOnly(diff) === null ? textHeadline(diff.addedLines, diff.removedLines) : `text diff: ${formattingOnly(diff)!.toLowerCase()}`}{" "}<span className="sr-only">of {label}</span>
       </button>
       <div id={panel}>
         {shown && (

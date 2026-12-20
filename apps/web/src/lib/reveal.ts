@@ -5,6 +5,8 @@
  * The "With semantic changes" filter lists a file by its own changes only (`listedUnderFilter`),
  * the same predicate the page draws with. A sidecar with none is hidden under the filter even when
  * its asset has changes, so opening it must switch the filter off (F3 of the PR #61 review).
+ * Since PR #64 the page passes its whole listing rule (lib/filefilter.ts: search, types, coverage
+ * and that filter), and switches off the filters that hide the file.
  */
 
 /** Whether a file is listed: every file without the filter, only one with changes found under it. */
@@ -24,15 +26,16 @@ export interface RevealPlan {
   /** Boxes to open: the file's, and its asset's when it is drawn inside it. */
   open: string[];
   openGenerated: boolean;
-  /** Switch the filter off: it would hide the file. */
+  /** Switch filters off: they hide the file. */
   clearFilter: boolean;
 }
 
-export function revealPlan(rows: ReadonlyArray<RevealRow>, index: number, onlyChanges: boolean): RevealPlan {
+/** `listed`: whether the page lists a row under its current filters (one row, by its index). */
+export function revealPlan(rows: ReadonlyArray<RevealRow>, index: number, listed: (index: number) => boolean): RevealPlan {
   const r = rows[index]!;
   return {
     open: r.owner >= 0 ? [r.key, rows[r.owner]!.key] : [r.key],
     openGenerated: r.inGenerated,
-    clearFilter: !listedUnderFilter(r.changes, onlyChanges),
+    clearFilter: !listed(index),
   };
 }
