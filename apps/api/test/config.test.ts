@@ -24,7 +24,17 @@ test("defaults: loopback 127.0.0.1:4300, .lorehub-data next to the file, label =
     loreAccessTokenFile: null,
     auth: { mode: "development" },
     provisioning: null,
+    mcp: null,
   });
+});
+
+test("read-only MCP: off by default and with enabled false; limits can be lowered, never raised", () => {
+  assert.equal(parseConfig({ ...minimal, mcp: { enabled: false } }, base).mcp, null);
+  assert.deepEqual(parseConfig({ ...minimal, mcp: { enabled: true } }, base).mcp, { limits: {} });
+  assert.deepEqual(parseConfig({ ...minimal, mcp: { enabled: true, limits: { searchRevisionsPerCall: 10 } } }, base).mcp, { limits: { searchRevisionsPerCall: 10 } });
+  for (const mcp of [{}, { enabled: "yes" }, { enabled: true, extra: 1 }, { enabled: true, limits: { searchRevisionsPerCall: 51 } }, { enabled: true, limits: { unknown: 1 } }, null]) {
+    assert.throws(() => parseConfig({ ...minimal, mcp }, base), ConfigError, JSON.stringify(mcp));
+  }
 });
 
 test("S2: provisioning lists configured servers, each with its own token file, and needs sign-in with a public origin", () => {

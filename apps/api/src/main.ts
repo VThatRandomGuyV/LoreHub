@@ -228,7 +228,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       });
     }
     const built = buildServer({
-      browser, servers: config.servers, port: config.listen.port, logger, reports, web, access, provisioner,
+      browser, servers: config.servers, port: config.listen.port, logger, reports, web, access, provisioner, mcp: config.mcp,
       automaticReports: (server, repositoryId) => discovery?.automaticReports(server, repositoryId) ?? "unavailable",
       processingStatus: statusOf && ((server, repositoryId, revision) => statusOf({ server: serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION })),
     });

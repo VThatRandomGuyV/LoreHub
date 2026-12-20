@@ -68,6 +68,25 @@ import { MAX_DESCRIPTION_LENGTH, ProvisioningRefused, validRepositoryName, type 
 import { BROWSER_TIMEOUTS, serverFactory, type ListenerTimeouts } from "./http-server.ts";
 import type { ReportLookups } from "./reports.ts";
 import { resolveWebRequest, WEB_CSP, type WebApp } from "./web.ts";
+import { LoreHubMcp } from "./mcp/tools.ts";
+import type { McpLimits } from "./mcp/limits.ts";
+
+/** The read-only MCP endpoint (docs/mcp.md). */
+export const MCP_PATH = "/api/mcp";
+
+/**
+ * Why a request to the MCP endpoint is refused as possibly cross-site, or null. MCP clients are
+ * not browsers: they send no Origin and no LoreHub header. A browser always sends Origin with a
+ * cross-site POST, and can't send JSON cross-site without a CORS preflight, which LoreHub never
+ * answers. So: JSON only, and an Origin, when present, must be LoreHub's own (the MCP
+ * specification's Origin check). Every tool is read-only besides.
+ */
+export function mcpCrossSiteRefusal(headers: Record<string, string | string[] | undefined>, publicOrigin: string | null): string | null {
+  const type = headers["content-type"];
+  if (typeof type !== "string" || !/^application\/json\s*(;|$)/i.test(type)) return "MCP requests must be sent as application/json";
+  if (headers.origin !== undefined && headers.origin !== publicOrigin) return "MCP requests from web pages other than LoreHub's own are refused";
+  return null;
+}
 
 /**
  * What the API needs from Lore. lore-client's LoreBrowser implements it. `guard` (item 4, F078):
@@ -113,6 +132,11 @@ export interface ServerOptions {
    * (no automatic discovery).
    */
   automaticReports?: ((server: string, repositoryId: string) => AutomaticReports) | null;
+  /**
+   * Read-only MCP (docs/mcp.md): with it, `/api/mcp` serves the five tools as the signed-in person.
+   * Absent (the default): the route does not exist.
+   */
+  mcp?: { limits?: Partial<McpLimits>; cursorKey?: Buffer } | null;
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
@@ -276,6 +300,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const hosts = allowedHosts(port);
   const servers: ServerSummary[] = options.servers.map(s => ({ id: s.id, label: s.label }));
   const reportsOf = (server: string, repositoryId: string): AutomaticReports => options.automaticReports?.(server, repositoryId) ?? "unavailable";
+  let mcp: LoreHubMcp | null = null;
+  if (options.mcp) {
+    const reports = options.reports;
+    if (!reports?.resolveId || !reports.lookupById) throw new Error("read-only MCP needs the report service");
+    mcp = new LoreHubMcp({
+      browser, reports, access, servers: options.servers, linkOrigin: access.publicOrigin ?? `http://127.0.0.1:${port}`,
+      ...(options.mcp.limits && { limits: options.mcp.limits }), ...(options.mcp.cursorKey && { cursorKey: options.mcp.cursorKey }),
+    });
+  }
 
   const app = fastify({
     logger: options.logger ?? false,
@@ -294,7 +327,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       req.log.warn({ peer, host }, "refused a request that is not from this machine's loopback address and port");
       return sendError(reply, "forbidden_host", "LoreHub answers only requests to its loopback address");
     }
-    if (access.mode === "cloudflare-access" && req.method !== "GET" && req.method !== "HEAD") {
+    const isMcp = mcp !== null && req.url.split("?", 1)[0] === MCP_PATH;
+    if (isMcp && req.method === "POST") {
+      // Read-only MCP, in both modes: its own rule instead of the browser's mutation marks, before authentication.
+      const refusal = mcpCrossSiteRefusal(req.headers, access.publicOrigin);
+      if (refusal !== null) {
+        req.log.warn({ origin: req.headers.origin }, "refused an MCP request that may be cross-site");
+        return sendError(reply, "forbidden_origin", refusal);
+      }
+    } else if (access.mode === "cloudflare-access" && req.method !== "GET" && req.method !== "HEAD") {
       // Development mode has no state-changing route at all (404). Before authentication: a refused request reads and writes nothing, not even the principal's last sign-in.
       const refusal = crossSiteRefusal(req.headers, access.publicOrigin);
       if (refusal !== null) {
@@ -698,6 +739,37 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     reply.header(REPOSITORY_ID_HEADER, blob.repositoryId);
     return reply.type("application/octet-stream").send(Buffer.from(blob.bytes.buffer, blob.bytes.byteOffset, blob.bytes.byteLength));
   });
+
+  // ---------------------------------------------------------------- read-only MCP (docs/mcp.md)
+
+  if (mcp !== null) {
+    const adapter = mcp;
+    /** The request headers the MCP handler needs; the identity header and cookies are never passed on. */
+    const MCP_HEADERS = ["accept", "content-type", "mcp-protocol-version", "mcp-session-id", "last-event-id", "origin"];
+    app.route({
+      method: ["GET", "POST", "DELETE"], url: MCP_PATH, bodyLimit: 64 * 1024,
+      handler: async (req, reply) => {
+        const viewer = viewerOf(req);
+        const headers = new Headers();
+        for (const name of MCP_HEADERS) {
+          const value = req.headers[name];
+          if (typeof value === "string") headers.set(name, value);
+        }
+        const request = new Request(`http://${req.headers.host}${MCP_PATH}`, {
+          method: req.method, headers, ...(req.method === "POST" && { body: JSON.stringify(req.body) }),
+        });
+        const response = await adapter.handle(request, req.method === "POST" ? req.body : undefined, {
+          viewer, log: (fields, message) => req.log.info({ ...fields, principal: viewer.kind === "principal" ? viewer.principal.subject : "development" }, message),
+        });
+        reply.code(response.status);
+        response.headers.forEach((value, name) => {
+          if (name !== "content-length" && name !== "cache-control") reply.header(name, value);
+        });
+        return reply.send(Buffer.from(await response.arrayBuffer()));
+      },
+    });
+    app.addHook("onClose", async () => { await adapter.close(); });
+  }
 
   return app;
 }
