@@ -6,30 +6,20 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #59](https://github.com/VThatRandomGuyV/LoreHub/pull/59) merged. **Next up is G1.5 PR 4c, Unity animation clips and animator controllers.** This is the last format slice in G1.5. Finish it and check a real review flow before taking on new features. The [review log](reviews.md) holds the checked baseline, open work and replay evidence. Check GitHub for changes since that snapshot and continue any existing 4c branch.
+[PR #60](https://github.com/VThatRandomGuyV/LoreHub/pull/60) merged the last G1.5 format slice. **Next up is a walkthrough of the current revision page.** Record what a reviewer sees before changing the UI. See the [review log](reviews.md) for the merged baseline and replay evidence.
 
 The owner sets assignments and approves merges. One task at a time. Items below describe priorities, with no authority to deploy, regenerate live reports, publish assets or start additional PRs.
 
 ### PR 4c
 
-Follow the [approved design, especially sections 6–8 and 11](https://github.com/VThatRandomGuyV/LoreHub/blob/da892c5482430bed59f4bfa8e50895369e7097bb/docs/design/replay-findings-bulk-plan.md#8-the-plan-four-prs) and the [Unity contract](https://github.com/VThatRandomGuyV/LoreHub/blob/da892c5482430bed59f4bfa8e50895369e7097bb/docs/unity-diff.md). Reuse `packages/unity-diff` and its text reader.
+Unity animation clips and controllers shipped on [main](https://github.com/VThatRandomGuyV/LoreHub/blob/994fb4638104e279ad33297025269d277a395c79/docs/unity-diff.md#animation-clips-and-animator-controllers). See the [review findings](reviews.md#pr-60--unity-animation-clips-and-controllers), [replay results](reviews.md#replay-evidence) and [original scope](https://github.com/VThatRandomGuyV/LoreHub/blob/bdd99c71ded0e2539dccdf736748b3b301266c9b/planning/roadmap.md#pr-4c).
 
-| Input | What the reviewer should see |
-| --- | --- |
-| `.anim` | Which curve changed, identified by path and attribute where unambiguous, key counts, meaningful key edits and animation events. A key edit can leave the count unchanged. |
-| `.controller` | State, transition and parameter changes. Show the affected objects and the changed settings or references as the data permits. |
+### Review sequence
 
-- Match serialized objects by fileID only. Preserve ambiguous, missing, binary, malformed, truncated and unsupported cases explicitly. Avoid guessed renames or matches by position. Keep the original representation when a finer comparison cannot be justified.
-- Carry the result through the CLI, handler routing, stored reports, API and change view. Preserve typed limitations, bounded output, exact row accounting and the original-text fallback. Check that older reports missing the new comparisons cannot be presented as current. Follow [versioning rules](decisions.md#semantic-coverage-and-compatibility).
-- Use existing code and prior research first. Pin engine evidence and test small editor-saved synthetic edits and resaves, including a changed value with unchanged count. Report the versions actually verified. Check the changed values themselves.
-- Check the six previously observed animation/controller edits where available in the authorized disposable replay. Record how many were found, compared, partial, unsupported or failed and why. Spot-check representative unaffected formats for regressions. Keep private paths, names and content out of shared evidence. If evidence is unavailable, report the gap.
-- Keep cross-file GUID resolution, prefab redesign, other engine formats, upgrades, hooks and game builds separate. A small fix for the [version fixture](technical-debt.md#next-parser-change) belongs here if the version changes.
-
-### When G1.5 is finished
-
-- [ ] PR 4c merged with documented coverage and limitations. Earlier parser fixes, typed records, change view, `project.godot` and Unreal config are already on main.
-- [ ] Update the [replay evidence](reviews.md#replay-evidence) for the changed formats. Reuse applicable prior results. Count coverage and check representative values. Keep job success, correctness and row accounting separate.
-- [ ] Walk one mixed revision from push to automatic report to the changed asset. Ask a reader to identify the affected object, what changed and the old and new values. Check one incomplete comparison as well. Record any confusion and address it in the review pass below.
+1. **Walk through the current UI now.** Use the authorized disposable environment. Follow a mixed revision from push to automatic report to the affected asset. Include a noisy example and an incomplete comparison. Record where a reader can find the affected object, old and new values, and gaps in coverage. Keep push-to-ready time separate from reading time. Document the biggest obstacles and recommend a small first batch. End with findings before implementing changes.
+2. **Recheck during the first UI improvements.** Once assigned, address the highest-impact problems and repeat the same examples. Show before and after evidence, including what still takes effort to understand. Give the owner a short way to open the examples without revealing the expected answers.
+3. **Owner tests the app afterward.** The owner opens the app and uses the revised flow independently. If it works for them, the differ UI is ready for v1. Otherwise use their feedback to target the remaining problems.
+4. **Revisit after game CI/CD if needed.** Check how build status, failures and playtest downloads fit with the existing revision page. Make a further UI pass only if the combined workflow needs one.
 
 ### Finish the differ in the web UI
 
@@ -41,7 +31,7 @@ For example, when the evidence supports it, lead with **CameraRig → Follow tar
 2. Make it easy to find the file, see the object or graph in context and inspect before and after values. Tackle opaque GUIDs or noisy groups where they actually obscure a change. Use the [review improvements](#review-improvements) as small PRs.
 3. Check whether the reader can explain the change directly from the ready revision page in roughly **30 seconds**, without editor, CLI or AI. Use this as a product target. Record push-to-ready latency separately. Keep original data, unsupported files and missing evidence visible.
 
-Once that flow works, switch to [game CI/CD](#track-b-for-game-builds-and-playtesting). Further decoder work proceeds in the [coverage order](#next-semantic-coverage) when needed. Do not make exhaustive engine support a v1 condition.
+Once the owner accepts that flow, switch to [game CI/CD](#track-b-for-game-builds-and-playtesting). Further decoder work proceeds in the [coverage order](#next-semantic-coverage) when needed. Do not make exhaustive engine support a v1 condition.
 
 ## Three-week focus
 
@@ -68,7 +58,7 @@ Preserve the [approved §10 order](https://github.com/VThatRandomGuyV/LoreHub/bl
 
 ## Review improvements
 
-Pick the smallest change that addresses an observed review problem. Keep these separate from 4c. Start with a readable summary and the most confusing example from the walkthrough.
+Pick the smallest change that addresses an observed review problem. Start with a readable summary and the most confusing example from the walkthrough.
 
 | Priority | Improvement | Acceptance |
 | --- | --- | --- |

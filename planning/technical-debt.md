@@ -4,13 +4,11 @@ This register tracks unresolved risks and the evidence needed to retire them. A 
 
 ## Next parser change
 
-**Processor test fixtures.** The [other-versions test](https://github.com/VThatRandomGuyV/LoreHub/blob/da892c5482430bed59f4bfa8e50895369e7097bb/apps/api/test/report-lookup.test.ts#L24-L55) now uses 10 and 11 after version 9 collided with its old fixture. At the next processor bump, derive deliberately unrelated versions from the current constant and check that they stay outside the compatible set. Keep the sort, exclusion and current-version assertions meaningful. Review any nearby filenames that assume a fixed future number. This is a small test fix.
-
 **T010 · Output bounds and compatibility.** New handlers must bound memory, serialized bytes and row counts as well as input sizes. Exercise the changed path through the report and UI. Prove that a newly supported file recorded as `no_handler` in an older report is correctly flagged for regeneration. Large combined results can still hit the 16 MiB report ceiling. Preserve explicit truncation and monitor a representative large revision before adding complexity.
 
 ## Review confidence
 
-**Pre-v1.** Use a representative mixed revision to check whether the user can identify the actual gameplay edit and see incomplete coverage. Keep a fresh-clone demonstration independent of private assets. The broad automated work below follows the first usable release.
+**Pre-v1.** Follow the [review sequence](roadmap.md#review-sequence) for the baseline walkthrough, repeated examples and owner check. Keep a fresh-clone demonstration independent of private assets. The broad automated work below follows the first usable release.
 
 - **T016 · Component coverage.** The older suite expects pre-Primer markup and lacks browser APIs such as `matchMedia`. Restore browser stubs and repair behavior tests against the existing fake API. Prioritize report loading, incomplete results, grouping, pinned navigation, repository mismatch refusal and graph navigation. Include build status and authorized downloads once implemented. Keep slow tests separate and measure the fast subset. [Test setup](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/web-app.md#tests)
 - **T006 · Reproducible examples.** Unreal tests requiring local `samples/` can skip on a fresh clone. Add a redistributable, synthetic editor-saved Blueprint pair with a documented edit and expected summary. Keep synthetic graph tests distinct from package decoding.

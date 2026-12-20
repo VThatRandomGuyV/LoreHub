@@ -20,7 +20,7 @@ Use this page for current boundaries. [Main](https://github.com/VThatRandomGuyV/
 | `packages/uasset-diff` | Unreal Blueprint, AnimBlueprint, Blackboard, generic packages and optional graph snapshots. Preserve verified identities and byte-level fallbacks. |
 | `packages/unreal-config-diff` | Unreal configuration commands in a single file. The CLI accepts `.ini` pairs. Reports target files below a directory named `Config`. Keep file edits distinct from runtime values. |
 | `packages/godot-diff` | Text scenes, resources, tile data and `project.godot`. |
-| `packages/unity-diff` | Unity text-serialized scenes, prefabs, assets and materials. The [4c scope](roadmap.md#pr-4c) extends this package. |
+| `packages/unity-diff` | Unity text-serialized scenes, prefabs, assets, materials, animation clips and animator controllers. |
 | `packages/lore-client` and `packages/git-import` | Centralize Lore SDK calls. The optional importer replays one Git branch's first-parent history into a new repository and verifies content. No ongoing mirroring. |
 | `packages/jobs`, `packages/jobs-sqlite`, `packages/report-store` | Job lifecycle, persistent checkpoints, immutable keys, safe report publication, validation and compatibility. |
 | `apps/cli`, `apps/runner` | Standalone two-file diff, report worker, operator tools and fixed-purpose job execution. |
@@ -53,7 +53,7 @@ Before real use, verify authenticated Lore over TLS, denied access, non-root ser
 
 ## Game build isolation
 
-[Track B](roadmap.md#track-b-for-game-builds-and-playtesting) is planned for v1. This section describes the proposed design. No game build service is present in the #59 baseline.
+[Track B](roadmap.md#track-b-for-game-builds-and-playtesting) is planned for v1. This section describes the proposed design. No game build service is present in the #60 baseline.
 
 **Reuse the existing discovery and review flow.** Lore already supplies repository and revision identity. The API has checkpointed discovery, job lifecycle code and a place to show status. The [current claim and result contract](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/processing.md#runner-protocol-version-1) is specific to processor versions and stored semantic reports. Reuse suitable primitives after checking their assumptions. Do not pass executables through the report endpoint or couple a build to successful semantic analysis.
 
