@@ -4,14 +4,23 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 20, 2026 · [main at 557776d](https://github.com/VThatRandomGuyV/LoreHub/commit/557776de752cc9e8c3efb84482c5725487b138a8) · processor 10 · [#63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) merged.
+December 20, 2026 · [main at 1ece9a8](https://github.com/VThatRandomGuyV/LoreHub/commit/1ece9a84e73f9a5f24c4e474238855f5b69993c5) · processor 10 · [#64](https://github.com/VThatRandomGuyV/LoreHub/pull/64) merged.
+
+### PR 64 — Revision search and filters
+
+**December 20, 2026 · Recommend merge** at [9f00539](https://github.com/VThatRandomGuyV/LoreHub/commit/9f005390c17fc47720dd98f9b5df0c696f112d9f) against 557776d. Squash merged as 1ece9a8. Web only.
+
+- **Resolved.** F1 waits for deferred filtering and a visible destination before scrolling and focusing once. F3 gives source and generated folders distinct IDs. R63-1 now names formatting-only changes in loaded text diffs.
+- **F2 · Minor follow-up.** Coverage counts now follow filters. The group total still counts top-level boxes while coverage includes nested sidecars. Independently reproduced one box with two coverage gaps. Count the same listed paths for the group total, tree and coverage in the next relevant UI change.
+- **Evidence.** Independent re-review passed 26/26 focused tests. The [author](https://github.com/VThatRandomGuyV/LoreHub/pull/64#issuecomment-7882145863) reported 180/180 pure web tests, typecheck, web build and 24/24 browser checks including focus and scroll comparisons against the previous head. The reviewer did not rerun the browser checks or build.
+- **Next.** Owner walkthrough on the three real game jam histories. No PR #65 assigned.
 
 ### PR 63 — File types and compact headers
 
 **December 20, 2026 · Recommend merge** of [#63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) at [798bfea](https://github.com/VThatRandomGuyV/LoreHub/commit/798bfea5bcfa7c31da95f7ff4387c7016d6bcb2e). Reviewed against 7f198df. Merged as 557776d. No blocking findings.
 
 - The tree and headers share a classifier, preserve sidecars and distinguish file type from change status. Named counts use typed records with fallback totals. No parser, API or storage change.
-- **R63-1 · Minor.** A line-ending-only or UTF-8 BOM-only edit produces a real diff with zero lines added and removed. The collapsed header shows +0 −0 without saying what changed. Prefer a short line-ending or BOM label using the existing diff fields. The expanded diff retains the evidence.
+- **R63-1 · Resolved in #64.** A line-ending-only or UTF-8 BOM-only edit produces a real diff with zero lines added and removed. The collapsed header shows +0 −0 without saying what changed. Prefer a short line-ending or BOM label using the existing diff fields. The expanded diff retains the evidence.
 - **Independent review.** Inspected the code and supplied desktop and 390 px screenshots, including missing and incomplete reports and relocated files. Ran the seven new tests on Node 24.24.0, all passed. Reproduced both zero-line cases with diffText and traced the header rendering. No independent browser run.
 - **Author evidence.** Reported 170 passing pure web tests, successful typecheck and web build, Chrome walkthrough and keyboard checks. Unreal class refinement was unit-tested only. No component suite or real screen reader check. No deployment reported.
 

@@ -6,9 +6,9 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #63](https://github.com/VThatRandomGuyV/LoreHub/pull/63) merged with file types and compact headers. The [owner walkthrough](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) found the unified view improved but mixed revisions still hard to scan.
+[PR #64](https://github.com/VThatRandomGuyV/LoreHub/pull/64) merged as [1ece9a8](https://github.com/VThatRandomGuyV/LoreHub/commit/1ece9a84e73f9a5f24c4e474238855f5b69993c5). Search, type and coverage filters, and synchronized navigation are ready for owner review.
 
-1. **Review usability.** Next, add [search, type filters and synchronized navigation](#finding-files-and-tracking-review) in the next web PR (expected #64). Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
+1. **Review usability.** Next, run the [owner walkthrough](#review-sequence) on the three real game jam histories. This is an evaluation only. Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
@@ -22,7 +22,7 @@ Unity animation clips and controllers shipped on [main](https://github.com/VThat
 
 1. **Baseline complete.** The #61 and #62 walkthroughs exposed two problems. Generated files buried source edits, and the yellow modification letter made different kinds of files look alike. See the [owner feedback](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views).
 2. **Repeat the examples.** Compare the same mixed, noisy and incomplete revisions after each relevant change. Can a reviewer locate a scene, script, config or animation without opening unrelated files? Can they find a script among hundreds of Godot signal changes and see where coverage is limited? Record what still slows them down. Separate push-to-ready latency from reading time.
-3. **Owner walkthrough.** Give the owner a short way to open the examples without revealing the answers. Check whether they can find the affected object and explain the old and new values in roughly 30 seconds. Once the owner accepts browser review, proceed to MCP. Keep optional polish off the critical path.
+3. **Owner walkthrough.** Use the owner's imported Unity, Godot and Unreal [game jam histories](https://github.com/VThatRandomGuyV/LoreHub/blob/1ece9a84e73f9a5f24c4e474238855f5b69993c5/docs/design/replay-findings-bulk-plan.md#3-replay-provenance-and-scope) on the disposable local stack. Verify report versions and provide local links to each history and a few real revisions without spoilers. Leave room for free exploration. If a project cannot be identified, ask the owner. Use real revisions throughout the owner walkthrough. Reserve synthetic fixtures for separate regression checks. Check whether they can find the affected object and explain the old and new values in roughly 30 seconds. Once the owner accepts browser review, proceed to MCP. Keep optional polish off the critical path.
 4. **Revisit after game CI/CD if needed.** Check how build status, failures and playtest downloads fit with the existing revision page. Make a further UI pass only if the combined workflow needs one.
 
 ### Finish the differ in the web UI
@@ -74,7 +74,9 @@ Preserve the [approved §10 order](https://github.com/VThatRandomGuyV/LoreHub/bl
 
 ### Finding files and tracking review
 
-**Next assignment · expected PR #64 · web only.** Add filename, path and extension search with type filters and counts in a compact overview. Keep the desktop file tree visible while scrolling. Synchronize tree, list, summary navigation and generated/sidecar visibility. Preserve warnings and hidden counts, show active filters and provide a clear reset. Check the noisy Godot example. Evaluate optional grouping by type alongside the default folder view only after trying icons and filters. Avoid guessing gameplay importance.
+**Merged · PR #64 · web only.** Search matches paths, previous paths and exact extensions. Type and coverage filters share the listing with the sticky tree. See the [review log](reviews.md#pr-64--revision-search-and-filters) for the remaining nested sidecar count issue.
+
+**Reviewer recommendation pending owner feedback.** Keep Unreal’s Generic comparison label separate from coverage gaps. Consider a dedicated filter only if the owner needs to isolate these files. Keep folder order and type toggles. Revisit type grouping if comparing several categories at once proves difficult.
 
 **Conditional follow-up · possible PR #65.** If the walkthrough still shows excessive scrolling or lost progress, consider bounded automatic expansion for small diffs, previews for large changes and visit-scoped Viewed checkboxes with progress and Hide viewed. Preserve explicit expand/collapse controls. Require a separate assignment for each follow-up.
 
@@ -85,7 +87,6 @@ Use the smallest change that addresses an observed review problem. Reference res
 | Priority | Improvement | Acceptance |
 | --- | --- | --- |
 | First | Summarize gameplay changes | Derive concise counts of variable, function, connection, setting or input changes from available typed records. Show coverage and omissions separately. Allow inspection of every underlying row. |
-| First | Search filenames and filter incomplete, failed or limited files in the current revision | Reuse existing file signals and the changed-file tree. Show hidden counts, retain warnings and offer a clear reset. |
 | Next | Copy a link to an asset change | Reopen the pinned revision, validate the path, expand and scroll to the correct file. A missing or ambiguous target falls back visibly. Extend to graph or event identities later. |
 | First | Organize Godot removals | Use typed operation and kind for separate connection, node and resource removal groups. Preserve order, individual rows and counts without inventing identities. |
 | Shipped in #61 | Reduce generated-file noise | Label likely generated or local files, such as Unreal `Saved/Config`, Unity `Library/` and Godot `.godot/`. Allow collapsing while keeping files, counts and warnings accessible. Require evidence for editor-only properties. |
