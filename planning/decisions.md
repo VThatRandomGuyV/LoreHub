@@ -58,11 +58,13 @@ D018 and D021 retain Vitest, React Testing Library, jsdom and reproducible brows
 
 ## D032 — Terminology for readable diffs
 
-The owner delegates terminology research and final label selection to the independent reviewer. No owner glossary review or individual term approval is needed. The owner still evaluates readability and controls scope and merges.
+**December 20 revision.** The owner dropped the dedicated plain-English terminology pass from v1. Keep the mechanical formatting shipped in #62, meaningful engine terms, colour swatches and exact Raw evidence. Resolve references where identity can be established. Preserve ambiguous identifiers. The independent reviewer can verify individual labels against editor documentation without asking the owner for terminology approval. Keep editor curves visible. No extensive glossary or runtime AI translation.
 
-- Prefer the label artists and developers see in the relevant engine editor. Verify it against versioned manuals, editor sources or fixtures. Use established animation, art and game development terms when the editor has no direct label. Preserve meaningful differences between engines.
-- Keep a short source reference with each related set of mappings. Check engine, component, record kind and field context before applying a label. Test ambiguous cases, including custom script fields with similar names.
-- Generate labels deterministically from typed evidence. Keep uncertain names as supplied and retain exact identifiers and values in Raw. No inferred meanings, AI-generated runtime summaries or changes to coverage. Visibility decisions such as hiding editor curves remain separate.
+## D033 — Structured game changes and optional MCP
+
+LoreHub is a self-hosted development platform for Lore. Its parsers identify changes to game objects and properties. The browser lets a developer inspect those facts directly. A read-only Model Context Protocol adapter exposes the same evidence to user-selected agents. The agent can explain domain concepts or suggest causes. Build and test results provide separate evidence about behaviour.
+
+The owner approved this [v1 sequence](roadmap.md#current-milestone) on December 20. Address concrete review obstacles, add opt-in [MCP](roadmap.md#read-only-mcp), then finish game CI/CD. Keep ordinary review useful without AI. Leave inference, model choice and cost with the user's client. No built-in model hosting, mandatory AI dependency or agent write access. See the [adapter boundary](architecture.md#read-only-mcp).
 
 ## Core game CI/CD scope
 

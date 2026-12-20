@@ -1,6 +1,6 @@
 # LoreHub roadmap
 
-**V1 has two goals.** First, make a game change understandable in a GitHub-style web review without opening the editor or asking an AI to interpret the raw file. Offer the same evidence to user-selected agents through [read-only MCP](#read-only-mcp). Then ship opt-in game CI/CD as the last v1 feature. A developer should be able to push, read the change, see whether the game builds and retrieve the last working playtest package.
+**LoreHub is a self-hosted development platform for Lore.** It turns game asset edits into structured changes that developers can review in a browser, agents can inspect through optional [MCP](#read-only-mcp), and build workflows can associate with the same revision. A developer should be able to push, understand a change without an editor or AI, see whether the game builds and retrieve the last working playtest package.
 
 LoreHub is an unofficial, open-source, self-hosted project for game developers and small teams. Each installation supplies its own compute, storage and bandwidth. A team can use all review features without enabling builds.
 
@@ -8,7 +8,7 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 [PR #62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged. The [owner walkthrough](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) found the unified view improved but mixed revisions still hard to scan.
 
-1. **Review usability.** Make it easy to identify the kinds of files that changed and find the relevant edit. The next exact PR scope is open. [D032](decisions.md#d032--terminology-for-readable-diffs) still governs terminology choices. A dedicated glossary pass is under reconsideration. Keep editor curves visible.
+1. **Review usability.** Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let users inspect existing revisions and semantic reports with their own agents.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
@@ -62,6 +62,9 @@ Preserve the [approved §10 order](https://github.com/VThatRandomGuyV/LoreHub/bl
 
 ## Review improvements
 
+**Immediate targets after #62.** Help reviewers locate a scene, script, config or animation in a mixed revision. Evaluate type icons and filters with counts before changing grouping or default expansion. Use a generic asset category when the evidence is ambiguous. On a noisy Godot revision, check that a script edit remains easy to find among hundreds of signal changes. Keep repeated edits inspectable with accurate counts and visible warnings. Avoid requiring every presentation improvement before MCP.
+
+
 Pick the smallest change that addresses an observed review problem. Start with a readable summary and the most confusing example from the walkthrough.
 
 | Priority | Improvement | Acceptance |
@@ -77,7 +80,7 @@ Pick the smallest change that addresses an observed review problem. Start with a
 
 Planned for v1, optional for operators. A user can ask their own agent “What changed in this level in revision 184?” and check the response against the same revision in LoreHub. The web review works independently of AI.
 
-**First slice.** Proposed tools are `list_revisions`, `get_revision`, `get_semantic_diff` and `get_file_diff`. Reuse existing reports and expose the revision, base, file paths, object identities, typed changes, before/after values when available, coverage gaps and links back to the revision. Keep general source reads such as `get_file` for a separate decision. See [access boundaries](architecture.md#read-only-mcp).
+**First slice.** Proposed tools are `list_revisions`, `get_revision`, `get_semantic_diff` and `get_file_diff`. Reuse existing reports and expose the revision, base, file paths, object identities, typed changes, before/after values when available, coverage gaps and links back to the revision. A possible follow-up tool, `get_file`, would let an agent check a hypothesis against a specific script. Restrict it to bounded, authorized text at the pinned revision. Keep it separate from the initial report-only demonstration. See [access boundaries](architecture.md#read-only-mcp).
 
 **Acceptance.** Use a synthetic Godot revision to retrieve the Player group removal and collision shape size change. Compare the returned records with the web report. Check a partial or missing report, pagination and denied repository access. With MCP disabled, ordinary review must still work.
 
@@ -123,6 +126,7 @@ Restore [automated UI coverage](technical-debt.md#review-confidence) incremental
 
 ## Later opportunities
 
+- **Specialized visualizations after v1.** Evaluate animation keyframe timelines and other asset-specific views against actual review pain points. Preserve exact data and distinguish editor and runtime curves.
 - **History and comparison.** Show changes to one asset across revisions first. Later compare two selected immutable revisions with an explicit base and target, including movement and missing sides. Preserve the existing first-parent view.
 - **Media and lint.** Start with a side-by-side or slider comparison for source images. Consider audio previews, size warnings, repository hygiene and optional naming conventions when requested.
 - **Change impact.** Start with one provable Blueprint reference type and revision. Distinguish observed references from possible effects and report unknown coverage. Defer a repository-wide dependency index until justified.
