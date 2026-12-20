@@ -100,11 +100,15 @@ export function valueLines(w: Worded): ValueLine[] {
   return [];
 }
 
+/** Each side's size of undecoded data when known (` (608 bytes before, 608 bytes after)`), or nothing. */
+export function undecodedSizes(w: Worded): string {
+  const u = w.undecoded!;
+  return u.before !== null && u.after !== null ? ` (${u.before} before, ${u.after} after)` : u.before !== null ? ` (${u.before} before)` : u.after !== null ? ` (${u.after} after)` : "";
+}
+
 /** The note of undecoded data: what changed, and each side's size when known. */
 export function undecodedText(w: Worded): string {
-  const u = w.undecoded!;
-  const sizes = u.before !== null && u.after !== null ? ` (${u.before} before, ${u.after} after)` : u.before !== null ? ` (${u.before} before)` : u.after !== null ? ` (${u.after} after)` : "";
-  return `${w.label}: changed, in a form LoreHub does not decode${sizes}`;
+  return `${w.label}: changed, in a form LoreHub does not decode${undecodedSizes(w)}`;
 }
 
 /**
@@ -128,8 +132,12 @@ export type ReadableItem =
   | { t: "context"; key: string; path: PathPart[]; id?: string }
   /** The end of the previous context line: the lines below belong to no object it names. */
   | { t: "gap"; key: string }
-  /** A change line of the plan (row, event or fold), drawn with its value lines when worded. */
-  | { t: "line"; key: string; line: Exclude<PlanLine, { t: "heading" }> };
+  /**
+   * A change line of the plan (row, event, fold, nest or engine data), drawn with its value lines
+   * when worded. `memberIds`: for a nest, each nested object's id when another object of the file
+   * reads the same, else null (absent when none does).
+   */
+  | { t: "line"; key: string; line: Exclude<PlanLine, { t: "heading" }>; memberIds?: Array<string | null> };
 
 /** A section chain's identity: its ids, outermost first, when every segment has one. */
 export function chainKey(section: ReadonlyArray<{ id?: string }>): string | undefined {
@@ -152,14 +160,31 @@ function lastId(key: string): string | undefined {
 export const pathText = (labels: readonly string[]): string => JSON.stringify(labels);
 
 type Context = Extract<ReadableItem, { t: "context" }> & { identity: string; candidate?: string };
+/** A nest's line before ids are added: each nested object's path (as `pathText`) and id. */
+type NestLine = Extract<ReadableItem, { t: "line" }> & { members: Array<{ text: string; id: string | undefined }> };
+interface Entry { label: string; cut: boolean; key: string; id: string | undefined }
+const entryText = (parts: Entry[]) => pathText(parts.map(p => p.label));
 
 /**
  * Context lines and the lines under them, before ids are added. A context's `identity` is its
  * section's id chain (a heading's key, or a one-row section's record), never its labels.
+ *
+ * `paths` collects every path the plan names an object by, with its identities: each context line
+ * drawn, each one-row section, event or nest that could have had one, and each nested object. A
+ * section, event or nest whose path is in `ambiguous` always gets its context line, so that its id
+ * is shown however few lines are drawn (PR #66 F1).
  */
-function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
-  interface Entry { label: string; cut: boolean; key: string; id: string | undefined }
-  const out: Array<ReadableItem | Context> = [];
+function walk(lines: PlanLine[], ambiguous: ReadonlySet<string> = new Set(), paths = new Map<string, Set<string>>()): Array<ReadableItem | Context | NestLine> {
+  const out: Array<ReadableItem | Context | NestLine> = [];
+  const note = (parts: Entry[]) => {
+    const t = entryText(parts);
+    paths.set(t, (paths.get(t) ?? new Set()).add(parts[parts.length - 1]!.key));
+  };
+  /** Its context line when it is needed: to word its lines, to end the previous one, or for its id. */
+  const maybe = (parts: Entry[], needed: boolean) => {
+    note(parts);
+    if (needed || last !== null || ambiguous.has(entryText(parts))) context(parts);
+  };
   /** Path entries by depth. */
   const path: Entry[] = [];
   let last: string | null = null;
@@ -171,6 +196,7 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
     if (end.key === last) return;
     last = end.key;
     // The identity stays the object's; only the React key of a repeat occurrence differs (PR #65 F2).
+    note(parts);
     const n = (seen.get(end.key) ?? 0) + 1;
     seen.set(end.key, n);
     const key = n === 1 ? `ctx:${end.key}` : `ctx:${end.key}#${n}`;
@@ -188,15 +214,19 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
       }
       continue;
     }
-    if (l.t === "row" && l.label !== undefined) {
+    if ((l.t === "row" || l.t === "nest") && l.label !== undefined) {
       // A one-row section in its original wording names its object itself; it needs a context line
-      // only to end the previous object's, so that it never reads as part of that object.
+      // only to end the previous object's, so that it never reads as part of that object. A whole
+      // object with objects nested below it is in its original wording.
       const segs = l.row.record?.section ?? [];
       const chain = chainKey(segs);
       const key = chain === undefined ? l.key : `g:${chain}`;
-      if (l.words || last !== null) context([...path.slice(0, l.depth), { label: l.label, cut: l.labelCut === true, key, id: segs[segs.length - 1]?.id }]);
-    } else if (l.t === "row" || l.t === "fold") {
+      maybe([...path.slice(0, l.depth), { label: l.label, cut: l.labelCut === true, key, id: segs[segs.length - 1]?.id }], l.t === "row" && !!l.words);
+    } else if (l.t === "row" || l.t === "fold" || l.t === "nest") {
       context(path.slice(0, l.depth));
+    } else if (l.t === "undecoded") {
+      // Always under its own strong heading: it belongs to no object above it.
+      context([]);
     } else if (l.path.length > 0) {
       // A Blueprint event whose record names its node, component or defaults (below the graph): a
       // worded one needs that context line; one in its original wording only to end the previous one.
@@ -205,11 +235,25 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
       const section = l.row.record!.section;
       const key = `ev:${chainKey(section)}`;
       const id = section.filter(seg => !seg.id!.startsWith("graph:")).at(-1)!.id;
-      if (l.words || last !== null) context(l.path.map((label, i) => (i === l.path.length - 1 ? { label, cut: false, key, id } : { label, cut: false, key: `${key}:${i}`, id: undefined })));
+      maybe(l.path.map((label, i) => (i === l.path.length - 1 ? { label, cut: false, key, id } : { label, cut: false, key: `${key}:${i}`, id: undefined })), !!l.words);
     } else if (last !== null) {
       // An event that names its object only in its text: it never reads as part of the line above.
       out.push({ t: "gap", key: `gap:${l.key}` });
       last = null;
+    }
+    if (l.t === "nest") {
+      // Each nested object by its whole path: the nest's own, then its path below the nest.
+      const root = path.slice(0, l.depth).map(p => p.label);
+      if (l.label !== undefined) root.push(l.label);
+      const members = l.members.map((m, i) => {
+        const segs = m.row.record!.section;
+        const chain = chainKey(segs);
+        const parts = [...root, ...m.where].map((label, j, all): Entry => ({ label, cut: false, key: j === all.length - 1 ? (chain === undefined ? `${l.key}:${i}` : `g:${chain}`) : "", id: undefined }));
+        note(parts);
+        return { text: entryText(parts), id: segs[segs.length - 1]?.id };
+      });
+      out.push({ t: "line", key: l.key, line: l, members });
+      continue;
     }
     out.push({ t: "line", key: l.key, line: l });
   }
@@ -222,14 +266,9 @@ function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
  * revision summary alike.
  */
 export function ambiguousPaths(lines: PlanLine[]): Set<string> {
-  const seen = new Map<string, Set<string>>();
-  for (const i of walk(lines)) {
-    if (i.t !== "context") continue;
-    const c = i as Context;
-    const t = pathText(c.path.map(p => p.label));
-    seen.set(t, (seen.get(t) ?? new Set()).add(c.identity));
-  }
-  return new Set([...seen].filter(([, ids]) => ids.size > 1).map(([t]) => t));
+  const paths = new Map<string, Set<string>>();
+  walk(lines, new Set(), paths);
+  return new Set([...paths].filter(([, ids]) => ids.size > 1).map(([t]) => t));
 }
 
 /**
@@ -241,7 +280,12 @@ export function ambiguousPaths(lines: PlanLine[]): Set<string> {
  */
 export function readableItems(lines: PlanLine[], all: PlanLine[] = lines): ReadableItem[] {
   const ambiguous = ambiguousPaths(all);
-  return walk(lines).map(i => {
+  return walk(lines, ambiguous).map(i => {
+    if (i.t === "line" && "members" in i) {
+      const { members, ...rest } = i;
+      const ids = members.map(m => (ambiguous.has(m.text) && m.id !== undefined ? m.id : null));
+      return ids.some(id => id !== null) ? { ...rest, memberIds: ids } : rest;
+    }
     if (i.t !== "context") return i;
     const { candidate, identity: _identity, ...rest } = i as Context;
     return ambiguous.has(pathText(rest.path.map(p => p.label))) && candidate !== undefined ? { ...rest, id: candidate } : rest;

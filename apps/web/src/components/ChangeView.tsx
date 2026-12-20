@@ -11,14 +11,14 @@
  * Where each row goes is decided by lib/changeview.ts and how it is laid out by lib/unified.ts;
  * this file only draws it. Both modes draw the same plan, so "Show all" and the counts agree.
  */
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 import type { ReportFile } from "@lorehub/api-types";
 import {
-  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, withoutRecordNotice, type PlanLine, type Row,
+  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, textCut, withoutRecordNotice, type PlanLine, type Row,
 } from "../lib/changeview.ts";
 import { eventCountsNotice, graphsNotSent, plural } from "../lib/report.ts";
 import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
-import { foldText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedText, valueLines } from "../lib/unified.ts";
+import { foldText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedSizes, undecodedText, valueLines } from "../lib/unified.ts";
 import type { Worded } from "../lib/changeview.ts";
 import { Notes } from "./SemanticDetails.tsx";
 import { CategoryRow, ContextRow, DiffRegion, GapRow, NoteRow, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
@@ -37,7 +37,9 @@ const linkButton = "rounded font-sans text-xs text-link hover:underline";
  */
 export function ChangeView({ file, label, mode = "readable" }: { file: ReportFile; label: string; mode?: ViewMode }) {
   const s = file.semantic!;
-  const view = useMemo(() => buildFileView(file), [file]);
+  // Readable groups its rows (decoded edits first, objects nested, level engine data collapsed); Raw
+  // keeps the plain view, every row as sent in the sections' order.
+  const view = useMemo(() => buildFileView(file, { groups: mode === "readable" }), [file, mode]);
   const lines = useMemo(() => planOf(view, s), [view, s]);
   const [all, setAll] = useState(false);
   const panel = useId();
@@ -92,21 +94,74 @@ function ReadableLines({ lines, all = lines }: { lines: PlanLine[]; all?: PlanLi
           case "category": return <CategoryRow key={i.key} text={i.text} count={i.count} {...(i.title !== undefined && { title: i.title })} />;
           case "context": return <ContextRow key={i.key} path={i.path} {...(i.id !== undefined && { id: i.id })} />;
           case "gap": return <GapRow key={i.key} />;
-          case "line": return <ReadableLine key={i.key} line={i.line} />;
+          case "line": return <ReadableLine key={i.key} line={i.line} {...(i.memberIds !== undefined && { memberIds: i.memberIds })} />;
         }
       })}
     </>
   );
 }
 
-function ReadableLine({ line }: { line: Exclude<PlanLine, { t: "heading" }> }) {
+function ReadableLine({ line, memberIds }: { line: Exclude<PlanLine, { t: "heading" }>; memberIds?: Array<string | null> }) {
   switch (line.t) {
     case "row":
     case "event":
       if (!line.words) return <TextRow op={line.row.record?.op ?? line.row.event?.op ?? ""} text={line.row.text} cut={line.cut} />;
       return <WordedLines words={line.words} />;
     case "fold": return <ReadableFold line={line} />;
+    case "nest": return <ReadableNest line={line} {...(memberIds !== undefined && { ids: memberIds })} />;
+    case "undecoded": return <ReadableUndecoded line={line} />;
   }
+}
+
+/**
+ * A whole object added or removed, in its original wording, with how many objects inside it were
+ * added or removed with it; on request, each of those in its original wording, with its id when
+ * another object of the file reads the same (`ids`, from readableItems).
+ */
+function ReadableNest({ line, ids }: { line: Extract<PlanLine, { t: "nest" }>; ids?: Array<string | null> }) {
+  const [open, setOpen] = useState(false);
+  const op = line.row.record!.op;
+  const n = line.members.length;
+  const trailing = (
+    <span className="ml-2 font-sans text-xs text-muted">
+      · {n.toLocaleString("en-US")} more {op} inside it{" "}
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={linkButton}>
+        {open ? "Hide them" : "Show them"}
+      </button>
+    </span>
+  );
+  return (
+    <>
+      <TextRow op={op} text={line.row.text} cut={line.cut} trailing={trailing} />
+      {open && line.members.map((m, i) => {
+        const id = ids?.[i] ?? null;
+        const trailing = id === null ? undefined : <span className="ml-2 font-sans text-[11px] text-muted" title="Another object in this file has the same name">id {visibleName(id)}</span>;
+        return <TextRow key={m.row.index} op={m.row.record!.op} text={m.row.text} cut={m.cut} {...(trailing && { trailing })} />;
+      })}
+    </>
+  );
+}
+
+/** A level's undecoded engine data: one note with the count; on request, every change with its object and sizes. */
+function ReadableUndecoded({ line }: { line: Extract<PlanLine, { t: "undecoded" }> }) {
+  const [open, setOpen] = useState(false);
+  const n = line.members.length;
+  const toggle = (
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`ml-2 ${linkButton}`}>
+      {open ? "Hide them" : "Show them"}
+    </button>
+  );
+  return (
+    <>
+      <NoteRow text={`${plural(n, "engine data change")}, in a form LoreHub does not decode`} trailing={toggle} />
+      {open && line.members.map(m => (
+        <PlainRow key={m.row.index}>
+          <span className="text-muted">{m.where.map(visibleName).join(" › ")}</span>: changed{undecodedSizes(m.words)}
+          {m.cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
+        </PlainRow>
+      ))}
+    </>
+  );
 }
 
 /** A worded change: its previous and new lines, or the note of undecoded data. */
@@ -165,6 +220,9 @@ function RawLines({ lines }: { lines: PlanLine[] }) {
           case "row": return <RawRow key={l.key} row={l.row} cut={l.cut} />;
           case "event": return <RawRow key={l.key} row={l.row} cut={l.cut} />;
           case "fold": return <RawFold key={l.key} line={l} />;
+          // Raw draws the plain view, which has neither; every row as sent all the same.
+          case "nest": return <Fragment key={l.key}>{[l.row, ...l.members.map(m => m.row)].map(r => <RawRow key={r.index} row={r} cut={textCut(r)} />)}</Fragment>;
+          case "undecoded": return <Fragment key={l.key}>{l.members.map(m => <RawRow key={m.row.index} row={m.row} cut={m.cut} />)}</Fragment>;
         }
       })}
     </>

@@ -398,7 +398,8 @@ box ("Show source text diff").
 - **Undecoded data** (Unreal native serialization, `$native`; values the reader
   marks "(undecoded)"; package payloads) is one amber note line with each
   side's size, as in "Engine data: changed, in a form LoreHub does not decode
-  (214 bytes before, 258 bytes after)".
+  (214 bytes before, 258 bytes after)". In an Unreal level, all of a file's
+  `$native` notes are one collapsed line instead (Readable change groups, below).
 - **Any other row** keeps its original text on one line: `+` and green when its op
   is `added`, `−` and red when `removed`, otherwise neutral with `•`. Values are
   never taken from a row's text.
@@ -413,7 +414,8 @@ box ("Show source text diff").
   container rather than a table). The marker and a screen-reader word ("before:",
   "after:", "added:" …) say what each line is; colour never does on its own.
 
-*Raw* shows every row with its stored values, in the same sections. A record
+*Raw* shows every row with its stored values, in the plain view's sections
+(without Readable's change groups, below). A record
 with a field is red and green lines (`rawValueLines`): the label is the exact
 field path, the values exactly as stored, any type, display-only included; a
 `changed` record with one side absent has "not saved in the file" in its place.
@@ -465,6 +467,43 @@ values, nothing cut) fold only among siblings of one parent section, from
 `ENTITY_FOLD_MIN` = 10, and are drawn inside that parent; any other op, such as a
 reordered Godot node, stays listed (`entityFoldable`). Every fold opens to its original rows, each with its
 breadcrumb.
+
+**Readable change groups** (roadmap, December 20, 2026). Readable builds its view
+with `buildFileView(file, { groups: true })`; Raw and the revision summary keep
+the plain view above, unchanged. Each engine file's Readable table runs:
+
+1. **Edits**: the sections of every row that is not a whole object added or
+   removed or a level's engine data (decoded property and reference changes,
+   renames, rows in their original wording), with category headings as before.
+2. **Repeated changes**, when the file has any.
+3. **Objects added or removed**, per category ("Objects added or removed",
+   "Nodes added or removed", "Connections added or removed" …), in the same
+   sections and context lines. A whole object added or removed is drawn once with
+   "· N more added inside it" when objects below it were added or removed with it
+   (`FileView.nested`): only when complete section ids put them below it, under the
+   highest such object with the same op. An id chain that two whole-object rows
+   share proves nothing, cut or editor-only ones included, so neither row is
+   nested nor takes others in. "Show them" lists each nested row in its original
+   wording. When another object of the file reads the same (its path below the
+   nest included), a nest gets its context line with its id and a nested row
+   shows its id, also when the other object is past the preview; a unique name
+   gets nothing extra. Unity components nest under their
+   GameObject and Unreal sub-objects under their actor; Godot ids are one segment
+   (a node path is a label, not an id chain), so nothing nests there. Sibling
+   folds (`ENTITY_FOLD_MIN`) work as before and never include a nested row.
+4. **Engine data**: in an Unreal level (asset class `World`), every `$native`
+   change that has its undecoded note is one amber line, "85 engine data changes,
+   in a form LoreHub does not decode", which opens to each object's path and
+   sizes. The line stays when it is the file's only content; the file's partial
+   coverage, its notes and the Incomplete filter are unchanged. Other Unreal
+   assets keep each note in its section.
+
+Blueprint groups and Other changes follow as before. A nest counts as its row and
+the rows nested in it, the engine data line as all of its rows, so "Show all N
+changes" and the headings count every row, as in Raw. Across the 98 level
+comparisons of the replay histories this halved the change lines (4,769 to 2,306;
+median 30 to 19 per file) and put the first decoded edit within a median of 2
+lines of the file's top, down from 7.
 
 **Accounting.** Every row the API sent is either placed, folded, in "Other
 changes", in a Blueprint group or in the editor-only list, exactly once
@@ -783,7 +822,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 | Test | Covers |
 |---|---|
 | `test/report.test.ts` | Response checks, matching, wording, groups, cache, late answers |
-| `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records |
+| `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records. Readable change groups: an Unreal level (edits first, a removed actor with its parts nested, engine data collapsed with sizes, the preview count, Raw unchanged, other assets not collapsed), nesting only by complete ids (same op, highest ancestor, a shared chain never nested), Godot flat ids and sibling folds, many parts nested without a fold, same-named nests and nested rows told apart by id in the preview (F1), a cut competing row preventing nesting (F2) |
 | `test/unified.test.ts` | PR #62: previous above new from typed records only, the changed part (numbers, vectors, references), context lines and duplicate names, labels and clashes, summary lines, Raw facts |
 | `test/summary.test.ts` | Generated and local classes and their evidence, source look-alikes, the summary's buckets, order, bounds, counts and coverage |
 | `test/filetypes.test.ts` | PR #63: each category from the path, names not read for meaning, exact asset classes and their handlers, independence from generated files; named counts of distinct identities, other changes, fallback to the total |
