@@ -4,7 +4,7 @@
  * of that file and nothing else. It does not depend on the semantic report. The diff itself is
  * made by lib/textdiff.ts.
  */
-import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { ChangedPath } from "@lorehub/api-types";
 import { formatSize } from "../lib/format.ts";
@@ -20,7 +20,23 @@ import { ErrorView, Loading } from "./States.tsx";
 export const INITIAL_ROWS = 500;
 
 interface Side { rev: string; path: string }
-interface Context { server: string; repo: string; branch: string | null; repositoryId: string; label: string }
+/** Lines added and removed in a loaded text diff, for the file's header (PR #63). */
+export interface TextTotals { added: number; removed: number }
+
+interface Context {
+  server: string; repo: string; branch: string | null; repositoryId: string; label: string;
+  /** Called with the diff's line totals once both versions are loaded and diffed as text. */
+  onTotals?: (totals: TextTotals) => void;
+}
+
+/** Reports a text diff's totals to the header: only a real line diff, never a binary or identical file. */
+function useReportTotals(diff: TextDiff | null, onTotals: Context["onTotals"]) {
+  const added = diff?.kind === "diff" ? diff.addedLines : null;
+  const removed = diff?.kind === "diff" ? diff.removedLines : null;
+  useEffect(() => {
+    if (added !== null && removed !== null) onTotals?.({ added, removed });
+  }, [added, removed, onTotals]);
+}
 
 /** "Show source text diff" for one changed path. Nothing when there are no two versions to compare. */
 export function TextDiffToggle({ change, base, revision, ...context }: Context & { change: ChangedPath; base: string | null; revision: string }) {
@@ -49,12 +65,13 @@ export function AutoTextDiff({ change, base, revision, ...context }: Context & {
   return <LoadedTextDiff {...sides} {...context} />;
 }
 
-function LoadedTextDiff({ server, repo, branch, repositoryId, label, before, after }: Context & { before: Side; after: Side }) {
+function LoadedTextDiff({ server, repo, branch, repositoryId, label, onTotals, before, after }: Context & { before: Side; after: Side }) {
   const oldBlob = useBlob(server, repo, before.rev, before.path);
   const newBlob = useBlob(server, repo, after.rev, after.path);
   const oldConflict = useIdentityAgreement(server, repo, repositoryId, oldBlob.data?.repositoryId);
   const newConflict = useIdentityAgreement(server, repo, repositoryId, newBlob.data?.repositoryId);
   const diff = useMemo(() => (oldBlob.data && newBlob.data ? diffText(oldBlob.data.bytes, newBlob.data.bytes, { hasBidi: hasBidiControls }) : null), [oldBlob.data, newBlob.data]);
+  useReportTotals(conflictFree(diff, oldBlob.data?.repositoryId, newBlob.data?.repositoryId, repositoryId), onTotals);
   const [open, setOpen] = useState<boolean | null>(null);
   const panel = useId();
   const conflict = oldConflict ?? newConflict;
@@ -82,7 +99,7 @@ function LoadedTextDiff({ server, repo, branch, repositoryId, label, before, aft
   );
 }
 
-function FileTextDiff({ server, repo, branch, repositoryId, label, before, after }: Context & { before: Side; after: Side }) {
+function FileTextDiff({ server, repo, branch, repositoryId, label, onTotals, before, after }: Context & { before: Side; after: Side }) {
   const oldBlob = useBlob(server, repo, before.rev, before.path);
   const newBlob = useBlob(server, repo, after.rev, after.path);
   // Both versions must come from the repository whose changed paths are on screen.
@@ -98,14 +115,15 @@ function FileTextDiff({ server, repo, branch, repositoryId, label, before, after
   if (!oldBlob.data || !newBlob.data) return <Loading label="Reading both versions…" />;
   return (
     <div className="mt-2">
-      <DiffOfBytes before={oldBlob.data.bytes} after={newBlob.data.bytes} label={label} />
+      <DiffOfBytes before={oldBlob.data.bytes} after={newBlob.data.bytes} label={label} onTotals={onTotals} />
       {links}
     </div>
   );
 }
 
-function DiffOfBytes({ before, after, label }: { before: Uint8Array; after: Uint8Array; label: string }) {
+function DiffOfBytes({ before, after, label, onTotals }: { before: Uint8Array; after: Uint8Array; label: string; onTotals?: Context["onTotals"] }) {
   const diff = useMemo(() => diffText(before, after, { hasBidi: hasBidiControls }), [before, after]);
+  useReportTotals(diff, onTotals);
   switch (diff.kind) {
     case "identical": return <Note>Identical bytes</Note>;
     case "binary": return <Note>Binary file; no text diff</Note>;
@@ -116,6 +134,9 @@ function DiffOfBytes({ before, after, label }: { before: Uint8Array; after: Uint
     case "diff": return <ShownDiff diff={diff} label={label} />;
   }
 }
+
+/** A diff only when both versions came from the repository on screen (otherwise the page shows the mismatch, and no totals). */
+const conflictFree = (diff: TextDiff | null, a: string | undefined, b: string | undefined, id: string): TextDiff | null => (a === id && b === id ? diff : null);
 
 const Note = ({ children }: { children: ReactNode }) => <p className="rounded-md border border-dashed border-line px-3 py-2 text-muted">{children}</p>;
 

@@ -428,6 +428,9 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   wording, flat reasons and row accounting; completeness and confidence signals; recorded
   names, Git and Lore times; sidecars and text diff headlines
   ([revision-report.md](revision-report.md)).
+- **`filetypes.test.ts`** (PR #63): file types from paths, exact report asset classes
+  and handlers, and the file header's named change counts and their fallbacks
+  ([revision-report.md](revision-report.md#file-types-and-compact-headers-pr-63)).
 - **`text-routes.test.ts`:**
   - text or binary decisions (NUL, invalid UTF-8, UTF-16);
   - line splitting;
