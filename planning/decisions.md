@@ -62,9 +62,9 @@ D018 and D021 retain Vitest, React Testing Library, jsdom and reproducible brows
 
 ## D033 — Structured game changes and optional MCP
 
-LoreHub is a self-hosted development platform for Lore. Its parsers identify changes to game objects and properties. The browser lets a developer inspect those facts directly. A read-only Model Context Protocol adapter exposes the same evidence to user-selected agents. The agent can explain domain concepts or suggest causes. Build and test results provide separate evidence about behaviour.
+LoreHub is a self-hosted development platform for Lore. Its parsers identify changes to game objects and properties. The browser lets a developer inspect those facts directly. A read-only Model Context Protocol adapter exposes the same evidence to user-selected agents. The primary reason for MCP is to spare reviewers from copying large diffs into chat. A reviewer can name a revision and ask their agent to find relevant edits across many files, then verify them in the browser. Build and test results provide separate evidence about behaviour.
 
-The owner approved this [v1 sequence](roadmap.md#current-milestone) on December 20. Address concrete review obstacles, add opt-in [MCP](roadmap.md#read-only-mcp), then finish game CI/CD. Keep ordinary review useful without AI. Leave inference, model choice and cost with the user's client. No built-in model hosting, mandatory AI dependency or agent write access. See the [adapter boundary](architecture.md#read-only-mcp).
+The owner approved this [v1 sequence](roadmap.md#current-milestone) on December 20. Address concrete review obstacles, add opt-in [MCP](roadmap.md#read-only-mcp), then finish game CI/CD. Human readability remains a requirement even for large, noisy revisions. Evaluate the browser independently with MCP disabled. Leave inference, model choice and cost with the user's client. No built-in model hosting, mandatory AI dependency or agent write access. See the [adapter boundary](architecture.md#read-only-mcp).
 
 ## Core game CI/CD scope
 

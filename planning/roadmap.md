@@ -9,7 +9,7 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 [PR #62](https://github.com/VThatRandomGuyV/LoreHub/pull/62) merged. The [owner walkthrough](reviews.md#pr-62--unified-semantic-diff-and-readableraw-views) found the unified view improved but mixed revisions still hard to scan.
 
 1. **Review usability.** Keep #62's Readable and Raw views and mechanical labels. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
-2. **Read-only MCP.** Let users inspect existing revisions and semantic reports with their own agents.
+2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
 3. **Game CI/CD.** Keep the push-to-playtest workflow as the final v1 feature.
 
 The owner sets assignments and approves merges. One task at a time. Items below describe priorities, with no authority to deploy, regenerate live reports, publish assets or start additional PRs.
@@ -82,7 +82,7 @@ Planned for v1, optional for operators. A user can ask their own agent “What c
 
 **First slice.** Proposed tools are `list_revisions`, `get_revision`, `get_semantic_diff` and `get_file_diff`. Reuse existing reports and expose the revision, base, file paths, object identities, typed changes, before/after values when available, coverage gaps and links back to the revision. A possible follow-up tool, `get_file`, would let an agent check a hypothesis against a specific script. Restrict it to bounded, authorized text at the pinned revision. Keep it separate from the initial report-only demonstration. See [access boundaries](architecture.md#read-only-mcp).
 
-**Acceptance.** Use a synthetic Godot revision to retrieve the Player group removal and collision shape size change. Compare the returned records with the web report. Check a partial or missing report, pagination and denied repository access. With MCP disabled, ordinary review must still work.
+**Acceptance.** Use a synthetic Godot revision to retrieve the Player group removal and collision shape size change. Compare the returned records with the web report. Check a partial or missing report, pagination and denied repository access. For a noisy revision, give an agent the repository, revision ID and a question. Check that it can retrieve the relevant evidence without pasted diffs and that the reviewer can verify it in the browser.
 
 ## Track B for game builds and playtesting
 
@@ -114,7 +114,7 @@ Link intervening first-parent revisions from the last passing ancestor. If histo
 ## First self-hosted release
 
 - [ ] Demonstrate the [read-only MCP](#read-only-mcp) example and document opt-in setup and access limits.
-- [ ] The web review target above is met. A fresh user can run a redistributable demo, understand a representative game change and recognize incomplete coverage.
+- [ ] The web review target above is met. With AI and MCP disabled, a reviewer can find the relevant edit in a noisy demo revision, identify the affected object and before/after values where available, and recognize incomplete coverage.
 - [ ] A user can install on one supported Linux host, configure access, push and receive a report, with builds disabled by default.
 - [ ] An operator can opt a trusted project into B0–B2. A good push produces a playable package. A failed build shows a reason and leaves the last passing package retrievable. Source, logs and downloads respect access boundaries.
 - [ ] Verify backup, restart, [processor upgrade and rollback](technical-debt.md#before-distribution) on disposable data before offering supported upgrades. Confirm access and operating bounds before real use.
