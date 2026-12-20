@@ -45,7 +45,20 @@ export const SMALL_TEXT_DIFF = 50;
 /** The headline of a loaded text diff: `text diff +5 −1`. */
 export const textHeadline = (added: number, removed: number): string => `text diff +${added.toLocaleString("en-US")} −${removed.toLocaleString("en-US")}`;
 
-export const opensByDefault = (added: number, removed: number): boolean => added + removed <= SMALL_TEXT_DIFF;
+/**
+ * The header's label for a text diff that changed no line's text (R63-1), in place of "+0 −0":
+ * "Line endings only", "Byte order mark only", "Line endings and final newline only" … From the
+ * diff's own fields (lib/textdiff.ts). Null when the text changed.
+ */
+export function formattingOnly(d: { textChanged: boolean; bom: unknown; eol: unknown; finalNewline: unknown }): string | null {
+  if (d.textChanged) return null;
+  const what = [...(d.eol ? ["line endings"] : []), ...(d.finalNewline ? ["final newline"] : []), ...(d.bom ? ["byte order mark"] : [])];
+  if (what.length === 0) return null;
+  const list = new Intl.ListFormat("en").format(what);
+  return `${list[0]!.toUpperCase()}${list.slice(1)} only`;
+}
+
+export const opensByDefault =(added: number, removed: number): boolean => added + removed <= SMALL_TEXT_DIFF;
 
 /** Text diffs a revision page loads by itself, so their headlines show without a click. */
 export const AUTO_TEXT_DIFFS = 20;

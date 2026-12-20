@@ -80,13 +80,15 @@ function Highlights({ list, label }: { list: Highlight[]; label: string }) {
   );
 }
 
-export function RevisionSummaryBox({ summary: s, report, reasons, onOpen, onOpenGenerated }: {
+export function RevisionSummaryBox({ summary: s, report, reasons, onOpen, onOpenGenerated, onShowGaps }: {
   summary: RevisionSummary;
   report: SummaryReportState;
   /** Why the account is incomplete (report.ts incompleteReasons); [] when nothing is known to be missing. */
   reasons: string[];
   onOpen: (index: number) => void;
   onOpenGenerated: () => void;
+  /** Narrows the file list to the files not fully compared (PR #64); absent when there are none. */
+  onShowGaps?: (() => void) | undefined;
 }) {
   const available = report === "available";
   const incomplete = reasons.length > 0;
@@ -163,6 +165,7 @@ export function RevisionSummaryBox({ summary: s, report, reasons, onOpen, onOpen
                 Incomplete: {reasons.join("; ")}
                 {g.gaps > 0 && <> ({s.gaps.total === 0 ? (g.gaps === 1 ? "the file not fully compared is" : "all files not fully compared are") : `${plural(g.gaps, "file")} not fully compared ${g.gaps === 1 ? "is" : "are"}`} generated or local)</>}
                 . Some changes may be missing from this summary and from the files below.
+                {onShowGaps && <>{" "}<a href="#changed-paths" onClick={e => { e.preventDefault(); onShowGaps(); }} className="text-link hover:underline">Show only the files not fully compared</a></>}
               </p>
               {s.gaps.total > 0 && (
                 <ul aria-label="Source files not fully compared" className="mt-1">

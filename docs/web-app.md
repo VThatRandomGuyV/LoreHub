@@ -431,6 +431,10 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
 - **`filetypes.test.ts`** (PR #63): file types from paths, exact report asset classes
   and handlers, and the file header's named change counts and their fallbacks
   ([revision-report.md](revision-report.md#file-types-and-compact-headers-pr-63)).
+- **`filefilter.test.ts`** (PR #64): search over paths and previous paths, exact
+  extensions, type and coverage filters combined, their counts, and the header label
+  of a line-ending or byte-order-mark-only text diff
+  ([revision-report.md](revision-report.md#finding-files-search-type-filters-and-the-tree-pr-64)).
 - **`text-routes.test.ts`:**
   - text or binary decisions (NUL, invalid UTF-8, UTF-16);
   - line splitting;

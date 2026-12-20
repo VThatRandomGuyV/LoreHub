@@ -31,7 +31,12 @@
  *   one no longer set, one set, an array element added);
  * - Unreal: a level with actors and components, compared generically (unverified classes);
  * - a small C# text file (opened by default) and a larger one (closed).
- * Lore is faked: repository "smoke" on server "local", five revisions with recorded names and Git times.
+ * Revision 6 (PR #64: search, type filters and synchronized navigation) is a noisy Godot revision of
+ * about 400 files: 240 level scenes that each lose their signal connections, 120 texture .import
+ * sidecars, an editor cache under .godot/, a scene moved to a new folder (content unchanged), a scene
+ * that no longer parses and one over the size limit, a line-endings-only and a byte-order-mark-only
+ * text file (R63-1), and one edited script to find among them.
+ * Lore is faked: repository "smoke" on server "local", six revisions with recorded names and Git times.
  * Its file tree at a revision holds only the files the rig made for it (the Code tab browses those).
  * Prints the history, Code tab and each revision page's URL, then serves until killed.
  */
@@ -157,10 +162,16 @@ function addSide(path: string, kind: "added" | "removed", bytes: Uint8Array) {
   files.push({ path, kind, contentChanged: true, ...(kind === "added" ? { after: side } : { before: side }), processing: { status: "skipped", code: kind } } as FileReport);
 }
 /** A modified file the report did not compare, with the given code. */
-function addCoded(path: string, status: "error" | "unsupported", code: "size_limit" | "no_handler", before: Uint8Array, after: Uint8Array) {
+function addCoded(path: string, status: "error" | "unsupported", code: "size_limit" | "no_handler", before: Uint8Array, after: Uint8Array, handler = "unity-diff") {
   blobs.set(`${BASE_NOW}:${path}`, Buffer.from(before));
   blobs.set(`${REV_NOW}:${path}`, Buffer.from(after));
-  files.push({ path, kind: "modified", contentChanged: true, before: { path }, after: { path }, processing: { status, code, ...(code !== "no_handler" && { handler: "unity-diff" }) } } as FileReport);
+  files.push({ path, kind: "modified", contentChanged: true, before: { path }, after: { path }, processing: { status, code, ...(code !== "no_handler" && { handler }) } } as FileReport);
+}
+/** A file moved or copied with its content unchanged: nothing to compare (as core's processChange). */
+function addRelocated(path: string, previousPath: string, kind: "moved" | "copied", bytes: Uint8Array) {
+  blobs.set(`${BASE_NOW}:${previousPath}`, Buffer.from(bytes));
+  blobs.set(`${REV_NOW}:${path}`, Buffer.from(bytes));
+  files.push({ path, previousPath, kind, contentChanged: false, before: { path: previousPath }, after: { path }, processing: { status: "skipped", code: "unchanged", reason: "content unchanged" } } as FileReport);
 }
 function begin(rev: string, base: string, number: number, message: string) { REV_NOW = rev; BASE_NOW = base; files = []; scenarios.push({ rev, base, number, message, files }); }
 function finish() { files.sort((x, y) => (x.path < y.path ? -1 : 1)); scenarios[scenarios.length - 1]!.files = files; }
@@ -278,6 +289,37 @@ await add("Assets/Scripts/Player.cs", null, text("class Player { float speed = 4
 finish();
 scenarios[scenarios.length - 1]!.detailsOnly = ["Assets/Materials/Red.mat.meta"];
 
+// -- scenario 6: a noisy Godot revision of about 400 files (PR #64) --
+// Hundreds of scenes lose their signal connections (the churn replay finding 4.3 describes), texture
+// .import sidecars and the editor cache change with them, and one script is the edit to find.
+begin("8".repeat(64), "5".repeat(64), 12, "Synthetic noisy Godot revision");
+const room = (i: number, connected: boolean) => text([
+  `[gd_scene format=3 uid="uid://room${i}"]`, "",
+  '[node name="Room" type="Node2D"]', "",
+  '[node name="Door" type="Area2D" parent="."]', "",
+  '[node name="Lever" type="Area2D" parent="."]', "",
+  ...(connected ? [
+    '[connection signal="body_entered" from="Door" to="." method="_on_door_body_entered"]',
+    '[connection signal="body_exited" from="Door" to="." method="_on_door_body_exited"]',
+    '[connection signal="input_event" from="Lever" to="." method="_on_lever_input_event"]', "",
+  ] : []),
+].join("\n"));
+for (let i = 0; i < 240; i++) await add(`levels/room_${String(i).padStart(3, "0")}.tscn`, "godot-diff", room(i, true), room(i, false));
+for (let i = 0; i < 120; i++) {
+  const imp = (mode: number) => text(`[remap]\nimporter="texture"\ntype="CompressedTexture2D"\n\n[params]\ncompress/mode=${mode}\n`);
+  await add(`art/tiles/tile_${String(i).padStart(3, "0")}.png.import`, null, imp(0), imp(2));
+}
+for (let i = 0; i < 30; i++) await add(`.godot/imported/tile_${String(i).padStart(3, "0")}.png-${i}.ctex`, null, text(`\u0000tex ${i} 1`), text(`\u0000tex ${i} 2`));
+await add(".godot/editor/filesystem_cache10", null, text("res://a 1\n"), text("res://a 2\n"));
+addRelocated("ui/menu.tscn", "scenes/old/menu.tscn", "moved", godot("main-01.tscn"));
+await add("levels/broken_room.tscn", "godot-diff", room(900, true), text('[gd_scene format=3]\n\n[node name="Room" type="Node2D"\n'));
+addCoded("levels/huge_world.tscn", "error", "size_limit", text("synthetic"), text("synthetic, larger"), "godot-diff");
+// R63-1: no line's text changes in these two.
+await add("addons/dialogue/parser.gd", null, text("extends Node\r\nvar lines = []\r\n"), text("extends Node\nvar lines = []\n"));
+await add("addons/dialogue/strings.csv", null, text("key,en\nhello,Hello\n"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), text("key,en\nhello,Hello\n")]));
+await add("scripts/enemy_ai.gd", null, text("extends CharacterBody2D\nvar speed = 80\nvar sight = 200\n"), text("extends CharacterBody2D\nvar speed = 120\nvar sight = 200\nvar chase = true\n"));
+finish();
+
 const reportFor = (sc: Scenario) => {
   const worker: CommitReport = {
     schema: "lorehub.commit-report/v1",
@@ -315,7 +357,10 @@ const details = new Map(scenarios.map((sc, i) => [sc.rev, {
   revision: sc.rev, number: sc.number, parents: [sc.base], message: sc.message, timestamp: Date.now() - i * 60_000,
   author: "Sam Example", committer: "Release Bot",
   gitDates: { authored: { seconds: authored, offset: "+0100" }, committed: { seconds: authored + 3600, offset: "+0000" } },
-  repositoryId: ID, base: sc.base, changes: [...sc.files.map(f => f.path), ...(sc.detailsOnly ?? [])].sort().map(path => { const f = sc.files.find(x => x.path === path); return { path, kind: f?.kind ?? "modified" as const, contentChanged: true }; }), warnings: [], incomplete: false,
+  repositoryId: ID, base: sc.base, changes: [...sc.files.map(f => f.path), ...(sc.detailsOnly ?? [])].sort().map(path => {
+    const f = sc.files.find(x => x.path === path);
+    return { path, kind: f?.kind ?? "modified" as const, contentChanged: f?.contentChanged ?? true, ...(f?.previousPath !== undefined && { previousPath: f.previousPath }) };
+  }), warnings: [], incomplete: false,
 }]));
 // The API maps only BrowseError codes to statuses; any other error is an unexpected 500 (PR #62:
 // the Code tab failed that way). The real browser's own errors, nothing looser.

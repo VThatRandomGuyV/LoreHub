@@ -283,8 +283,9 @@ test("F3: opening a sidecar hidden by the filter switches the filter off, by the
   ];
   // The page lists by the same predicate: the sidecar is hidden under the filter though its asset is not.
   assert.deepEqual(rows.map(r => listedUnderFilter(r.changes, true)), [true, false, true, false]);
-  assert.deepEqual(revealPlan(rows, 1, true), { open: ["asset.meta", "asset"], openGenerated: false, clearFilter: true });
-  assert.deepEqual(revealPlan(rows, 1, false), { open: ["asset.meta", "asset"], openGenerated: false, clearFilter: false });
-  assert.deepEqual(revealPlan(rows, 2, true), { open: ["other"], openGenerated: false, clearFilter: false });
-  assert.deepEqual(revealPlan(rows, 3, true), { open: ["Library/x"], openGenerated: true, clearFilter: true });
+  const under = (onlyChanges: boolean) => (i: number) => listedUnderFilter(rows[i]!.changes, onlyChanges);
+  assert.deepEqual(revealPlan(rows, 1, under(true)), { open: ["asset.meta", "asset"], openGenerated: false, clearFilter: true });
+  assert.deepEqual(revealPlan(rows, 1, under(false)), { open: ["asset.meta", "asset"], openGenerated: false, clearFilter: false });
+  assert.deepEqual(revealPlan(rows, 2, under(true)), { open: ["other"], openGenerated: false, clearFilter: false });
+  assert.deepEqual(revealPlan(rows, 3, under(true)), { open: ["Library/x"], openGenerated: true, clearFilter: true });
 });

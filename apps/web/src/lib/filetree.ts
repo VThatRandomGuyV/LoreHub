@@ -36,3 +36,10 @@ function compact<T>(node: TreeNode<T>): TreeNode<T> {
 
 const byKindThenName = <T>(a: TreeNode<T>, b: TreeNode<T>) =>
   a.kind !== b.kind ? (a.kind === "folder" ? -1 : 1) : a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+
+/**
+ * The DOM id of a folder in the changed-files tree. Source and generated files are drawn as two
+ * trees in one, and both can hold a folder of the same path (`Game/` with `Game/Saved/…` generated
+ * and `Game/main.gd` source), so the id names its tree too (PR #64 review, F3).
+ */
+export const treeFolderId = (scope: "source" | "generated", path: string): string => `tree-${scope}-d:${path}`;
