@@ -52,7 +52,7 @@ export function ChangeView({ file, label, mode = "readable" }: { file: ReportFil
       {withoutRecord && <FlatNote text={withoutRecord} />}
       {shown.length > 0 && (
         <DiffRegion label={region}>
-          {mode === "raw" ? <RawLines lines={shown} /> : <ReadableLines lines={shown} />}
+          {mode === "raw" ? <RawLines lines={shown} /> : <ReadableLines lines={shown} all={lines} />}
         </DiffRegion>
       )}
       {preview.hidden > 0 && (
@@ -82,8 +82,8 @@ function FlatNote({ text }: { text: string }) {
 
 // ---------------------------------------------------------------- Readable
 
-function ReadableLines({ lines }: { lines: PlanLine[] }) {
-  const items = useMemo(() => readableItems(lines), [lines]);
+function ReadableLines({ lines, all = lines }: { lines: PlanLine[]; all?: PlanLine[] }) {
+  const items = useMemo(() => readableItems(lines, all), [lines, all]);
   return (
     <>
       {items.map(i => {

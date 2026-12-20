@@ -8,7 +8,7 @@
  */
 import type { MouseEvent, ReactNode } from "react";
 import { Label } from "@primer/react";
-import { GAP_WORDING, type FileRef, type Highlight, type Listed, type RevisionSummary } from "../lib/summary.ts";
+import { GAP_WORDING, summaryLines, type FileRef, type Highlight, type Listed, type RevisionSummary } from "../lib/summary.ts";
 import { plural } from "../lib/report.ts";
 import { visibleName } from "../lib/text.ts";
 import { ContextRow, DiffRegion, GapRow, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
@@ -63,20 +63,16 @@ function Names({ list, onOpen, label, moves = false }: { list: Listed; onOpen: (
  */
 function Highlights({ list, label }: { list: Highlight[]; label: string }) {
   const rows: ReactNode[] = [];
-  let last: string | null = null;
-  list.forEach((h, i) => {
-    const where = JSON.stringify(h.where);
-    if (h.where.length > 0 && where !== last) {
-      rows.push(<ContextRow key={`c${i}`} path={h.where.map((label, j) => ({ label, cut: h.whereCut && j === h.where.length - 1 }))} />);
-    } else if (h.where.length === 0 && last !== null) {
-      // A row that names its object itself, or a repeated change: not part of the object above.
-      rows.push(<GapRow key={`g${i}`} />);
+  for (const l of summaryLines(list)) {
+    if (l.t === "context") rows.push(<ContextRow key={l.key} path={l.path} {...(l.id !== undefined && { id: l.id })} />);
+    else if (l.t === "gap") rows.push(<GapRow key={l.key} />);
+    else {
+      const h = l.h;
+      if (h.values.length > 0) h.values.forEach(v => rows.push(<ValueRow key={`${l.key}${v.side}`} line={v} paired={h.values.length === 2} />));
+      else rows.push(<TextRow key={l.key} op={h.op} text={h.title} cut={h.cut} />);
+      if (h.objects !== undefined) rows.push(<PlainRow key={`${l.key}o`}><span className="font-sans text-xs text-muted">on {plural(h.objects, "object")}</span></PlainRow>);
     }
-    last = h.where.length > 0 ? where : null;
-    if (h.values.length > 0) h.values.forEach(v => rows.push(<ValueRow key={`v${i}${v.side}`} line={v} paired={h.values.length === 2} />));
-    else rows.push(<TextRow key={`t${i}`} op={h.op} text={h.title} cut={h.cut} />);
-    if (h.objects !== undefined) rows.push(<PlainRow key={`o${i}`}><span className="font-sans text-xs text-muted">on {plural(h.objects, "object")}</span></PlainRow>);
-  });
+  }
   return (
     <div className="mt-1 overflow-hidden rounded-md border border-line">
       <DiffRegion compact label={label}>{rows}</DiffRegion>

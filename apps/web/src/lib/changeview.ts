@@ -408,7 +408,7 @@ export interface Worded {
    * this file`.
    */
   note?: string;
-  /** Absent: not saved on that side. */
+  /** Absent: the record has no value on that side. */
   before?: ShownValue;
   after?: ShownValue;
 }

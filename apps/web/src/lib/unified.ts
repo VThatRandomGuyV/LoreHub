@@ -106,6 +106,12 @@ export type ReadableItem =
   /** A change line of the plan (row, event or fold), drawn with its value lines when worded. */
   | { t: "line"; key: string; line: Exclude<PlanLine, { t: "heading" }> };
 
+/** A section chain's identity: its ids, outermost first, when every segment has one. */
+export function chainKey(section: ReadonlyArray<{ id?: string }>): string | undefined {
+  if (section.length === 0 || section.some(s => s.id === undefined)) return undefined;
+  return JSON.stringify(section.map(s => s.id));
+}
+
 /** The last id of a section heading's key (`g:` + JSON chain of ids), or undefined. */
 function lastId(key: string): string | undefined {
   if (!key.startsWith("g:")) return undefined;
@@ -117,15 +123,18 @@ function lastId(key: string): string | undefined {
   }
 }
 
+/** How a path reads, for telling objects apart: its labels only. */
+export const pathText = (labels: readonly string[]): string => JSON.stringify(labels);
+
+type Context = Extract<ReadableItem, { t: "context" }> & { identity: string; candidate?: string };
+
 /**
- * The plan's lines as readable items. Object headings are not drawn as their own nested lines:
- * each run of rows gets one context line naming its object by its whole path. A strong heading is
- * kept. A context line whose path reads the same as another object's (two siblings with one name)
- * also carries that object's id, so the two are never read as one.
+ * Context lines and the lines under them, before ids are added. A context's `identity` is its
+ * section's id chain (a heading's key, or a one-row section's record), never its labels.
  */
-export function readableItems(lines: PlanLine[]): ReadableItem[] {
+function walk(lines: PlanLine[]): Array<ReadableItem | Context> {
   interface Entry { label: string; cut: boolean; key: string; id: string | undefined }
-  const out: Array<ReadableItem | (Extract<ReadableItem, { t: "context" }> & { candidate?: string })> = [];
+  const out: Array<ReadableItem | Context> = [];
   /** Path entries by depth. */
   const path: Entry[] = [];
   let last: string | null = null;
@@ -134,7 +143,7 @@ export function readableItems(lines: PlanLine[]): ReadableItem[] {
     const end = parts[parts.length - 1]!;
     if (end.key === last) return;
     last = end.key;
-    out.push({ t: "context", key: `ctx:${end.key}`, path: parts.map(p => ({ label: p.label, cut: p.cut })), ...(end.id !== undefined && { candidate: end.id }) });
+    out.push({ t: "context", key: `ctx:${end.key}`, identity: end.key, path: parts.map(p => ({ label: p.label, cut: p.cut })), ...(end.id !== undefined && { candidate: end.id }) });
   };
   for (const l of lines) {
     if (l.t === "heading") {
@@ -152,7 +161,9 @@ export function readableItems(lines: PlanLine[]): ReadableItem[] {
       // A one-row section in its original wording names its object itself; it needs a context line
       // only to end the previous object's, so that it never reads as part of that object.
       const segs = l.row.record?.section ?? [];
-      if (l.words || last !== null) context([...path.slice(0, l.depth), { label: l.label, cut: l.labelCut === true, key: l.key, id: segs[segs.length - 1]?.id }]);
+      const chain = chainKey(segs);
+      const key = chain === undefined ? l.key : `g:${chain}`;
+      if (l.words || last !== null) context([...path.slice(0, l.depth), { label: l.label, cut: l.labelCut === true, key, id: segs[segs.length - 1]?.id }]);
     } else if (l.t === "row" || l.t === "fold") {
       context(path.slice(0, l.depth));
     } else {
@@ -160,30 +171,60 @@ export function readableItems(lines: PlanLine[]): ReadableItem[] {
     }
     out.push({ t: "line", key: l.key, line: l });
   }
-  // Two context lines that read alike name different objects (each line is one object): add their ids.
-  const text = (c: Extract<ReadableItem, { t: "context" }>) => JSON.stringify(c.path.map(p => p.label));
+  return out;
+}
+
+/**
+ * The paths (as `pathText`) that name more than one object in a plan: two sections whose labels
+ * read the same but whose id chains differ. Their context lines carry ids, here and in the
+ * revision summary alike.
+ */
+export function ambiguousPaths(lines: PlanLine[]): Set<string> {
   const seen = new Map<string, Set<string>>();
-  for (const i of out) if (i.t === "context") seen.set(text(i), (seen.get(text(i)) ?? new Set()).add(i.key));
-  return out.map(i => {
+  for (const i of walk(lines)) {
+    if (i.t !== "context") continue;
+    const c = i as Context;
+    const t = pathText(c.path.map(p => p.label));
+    seen.set(t, (seen.get(t) ?? new Set()).add(c.identity));
+  }
+  return new Set([...seen].filter(([, ids]) => ids.size > 1).map(([t]) => t));
+}
+
+/**
+ * The plan's lines as readable items. Object headings are not drawn as their own nested lines:
+ * each run of rows gets one context line naming its object by its whole path. A strong heading is
+ * kept. A context line whose path reads the same as another object's anywhere in the file (`all`:
+ * the whole plan, when `lines` is only its first part) also carries that object's id, so the two
+ * are never read as one.
+ */
+export function readableItems(lines: PlanLine[], all: PlanLine[] = lines): ReadableItem[] {
+  const ambiguous = ambiguousPaths(all);
+  return walk(lines).map(i => {
     if (i.t !== "context") return i;
-    const { candidate, ...rest } = i as Extract<ReadableItem, { t: "context" }> & { candidate?: string };
-    return seen.get(text(rest))!.size > 1 && candidate !== undefined ? { ...rest, id: candidate } : rest;
+    const { candidate, identity: _identity, ...rest } = i as Context;
+    return ambiguous.has(pathText(rest.path.map(p => p.label))) && candidate !== undefined ? { ...rest, id: candidate } : rest;
   });
 }
 
 // ---------------------------------------------------------------- the Raw view
 
+/**
+ * One side's typed value. An absent side says only that the record supplies no value there: not
+ * whether anything was saved, defaulted or unknown (the row's original text, drawn above the facts,
+ * says that when the handler knows it).
+ */
 const valueText = (side: string, v: RecordValue | undefined) =>
-  v === undefined ? `${side}: not saved` : `${side}: ${v.type} ${JSON.stringify(v.text)}${v.exact ? "" : " (not exact)"}${v.cut ? " (cut)" : ""}`;
+  v === undefined ? `${side}: not provided` : `${side}: ${v.type} ${JSON.stringify(v.text)}${v.exact ? "" : " (not exact)"}${v.cut ? " (cut)" : ""}`;
 
 /**
- * A record as stored, field by field, for the Raw view: op, kind, the exact field path, both
- * values with their type and flags, and the cut and editor-only flags.
+ * A record as stored, field by field, for the Raw view: op, kind, the exact field path, its typed
+ * values with their flags (none for a record without values, such as a whole object added), and
+ * the cut and editor-only flags.
  */
 export function recordFacts(r: ProjectedRecord): string[] {
   const out = [`op: ${r.op}`, `kind: ${r.kind}`];
   if (r.field !== undefined) out.push(`field: ${JSON.stringify(r.field)}${r.fieldCut ? " (cut)" : ""}`);
-  out.push(valueText("before", r.before), valueText("after", r.after));
+  if (r.before !== undefined || r.after !== undefined) out.push(valueText("before", r.before), valueText("after", r.after));
   if (r.textCut) out.push("text cut by the reader");
   if (r.rowCut) out.push("text cut in this response");
   if (r.editorOnly) out.push("editor-only");

@@ -44,7 +44,10 @@ but the report does not keep are said separately.
 **Files with changes**: at most 6 files, in the details' order, each with
 at most 3 rows, drawn as a small unified diff like the change view (PR #62).
 Worded rows come first: a context line with their section, then the previous
-value above the new one. Then repeated changes ("on 5 objects"), then original
+value above the new one. Consecutive rows share a context line only when they
+are on the same object (its section's id chain, not its label), and two objects
+whose paths read the same show their ids, as in the change view. Then repeated
+changes ("on 5 objects"), then original
 text; a "⋯" line separates rows that are not on the object above. A repeated
 change covers all its rows in the count of "N more changes in this file".
 Editor-only rows are never shown here. More files with changes follow by name.
@@ -265,8 +268,10 @@ box ("Show source text diff").
 *Raw* shows every row as sent, in the same sections: its original text, then its
 section with ids and its record field by field (op, kind, the exact field path,
 both values with type, `exact` and cut flags, cut and editor-only flags;
-`recordFacts`, `sectionFacts`). A fold is listed row by row. Nothing in Raw is
-reworded.
+`recordFacts`, `sectionFacts`). A side the record does not carry reads "not
+provided" when the other side is there, and both are left out for a whole object
+added or removed; Raw never guesses why a side is absent. A fold is listed row
+by row. Nothing in Raw is reworded.
 
 ![The same file in Raw](images/unified-diff/after-raw-scene.png)
 

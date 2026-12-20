@@ -7,7 +7,7 @@ import type { ProjectedRecord, RecordSegment, RecordValue, ReportFile, SemanticD
 import { buildFileView, planIndexes, planOf, wording, type PlanLine } from "../src/lib/changeview.ts";
 import { godotName, readableField, unityName, unrealName } from "../src/lib/labels.ts";
 import { foldText, readableItems, recordFacts, sectionFacts, toneOf, valueLines, valuePieces, type ReadableItem } from "../src/lib/unified.ts";
-import { fileHighlights } from "../src/lib/summary.ts";
+import { fileHighlights, summaryLines, type SummaryLine } from "../src/lib/summary.ts";
 import { diffed } from "./report-data.ts";
 
 const seg = (id: string | undefined, label: string): RecordSegment => ({ label, ...(id !== undefined && { id }) });
@@ -152,7 +152,14 @@ test("the Raw view's facts: section ids, exact field, values with type and flags
     "op: changed", "kind: property", "field: [\"m_LocalPosition\",\"y\"]",
     "before: float \"1.25\"", "after: string \"abc…\" (not exact) (cut)", "text cut in this response",
   ]);
-  assert.deepEqual(recordFacts(rec("removed", "node", [])).slice(2), ["before: not saved", "after: not saved"]);
+  // An absent value says only that the record supplies none: a whole object added has no value
+  // facts at all, and a one-sided change says "not provided", never "not saved".
+  assert.deepEqual(recordFacts(rec("added", "node", [seg("node:Boss", "Boss")])), ["op: added", "kind: node"]);
+  assert.deepEqual(recordFacts(rec("removed", "node", [seg("node:Boss", "Boss")])), ["op: removed", "kind: node"]);
+  assert.deepEqual(recordFacts(rec("changed", "property", [seg("1", "P")], { field: ["m_Speed"], before: exact("float", "2") })), [
+    "op: changed", "kind: property", "field: [\"m_Speed\"]", "before: float \"2\"", "after: not provided",
+  ]);
+  assert.ok(!recordFacts(rec("changed", "property", [], { after: exact("int", "1") })).some(f => /saved/.test(f)));
   // A repeated change without a pair names its field, or its kind for a whole object.
   assert.equal(foldText(rec("changed", "property", [], { field: ["LightGuid"] })), "LightGuid changed");
   assert.equal(foldText(rec("removed", "connection", [])), "connection removed");
@@ -168,4 +175,51 @@ test("a one-row section in its original wording gets no context line, unless one
   const shape = readableItems(plan(f)).map(i => (i.t === "context" ? `@ ${i.path.map(p => p.label).join(" › ")}` : i.t === "category" ? `# ${i.text}` : i.line.t === "row" ? i.line.row.index : "?"));
   // Boss and Hud name themselves; Zed follows Player's context, so it gets its own to end Player's.
   assert.deepEqual(shape, ["# Nodes", 0, 1, "@ Player", 2, "@ Zed", 3]);
+});
+
+test("Raw keeps the original sentence of a one-sided or whole-object row", () => {
+  const f = engineFile("unity-diff", [
+    ["Player/Mover: boxSize (not stored) → {x: 0.74, y: 0.14}", rec("changed", "property", [seg("1", "Player"), seg("2", "Mover")], { field: ["boxSize"], after: exact("vector", "{x: 0.74, y: 0.14}") })],
+    ["Enemy: added (GameObject)", rec("added", "game_object", [seg("3", "Enemy")])],
+  ]);
+  const rows = plan(f).filter(l => l.t === "row") as Array<Extract<PlanLine, { t: "row" }>>;
+  // Neither gets a pair; each is drawn with the text the handler wrote, above its facts.
+  assert.deepEqual(rows.map(r => [r.words, r.row.text]), [
+    [null, "Player/Mover: boxSize (not stored) → {x: 0.74, y: 0.14}"],
+    [null, "Enemy: added (GameObject)"],
+  ]);
+  assert.deepEqual(recordFacts(rows[0]!.row.record!).slice(-2), ["before: not provided", "after: vector \"{x: 0.74, y: 0.14}\""]);
+  assert.deepEqual(recordFacts(rows[1]!.row.record!), ["op: added", "kind: game_object"]);
+});
+
+test("summary highlights keep objects apart by identity, not by name, and share a heading on one object", () => {
+  const isActive = (b: string, a: string) => ({ field: ["m_IsActive"], before: exact("int", b), after: exact("int", a) });
+  // Two different Cubes under Root (ids 2 and 3), and two changes on Cube 2.
+  const f = engineFile("unity-diff", [
+    ["Root/Cube: m_IsActive 1 → 0", rec("changed", "property", [seg("1", "Root"), seg("2", "Cube")], isActive("1", "0"))],
+    ["Root/Cube: m_Layer 0 → 6", rec("changed", "property", [seg("1", "Root"), seg("2", "Cube")], { field: ["m_Layer"], before: exact("int", "0"), after: exact("int", "6") })],
+    ["Root/Cube: m_IsActive 0 → 1", rec("changed", "property", [seg("1", "Root"), seg("3", "Cube")], isActive("0", "1"))],
+  ]);
+  const { highlights, more } = fileHighlights(f);
+  assert.equal(more, 0);
+  const shape = (l: SummaryLine) => (l.t === "context" ? `@ ${l.path.map(p => p.label).join(" › ")}${l.id !== undefined ? ` #${l.id}` : ""}` : l.t === "gap" ? "⋯" : `${l.h.values[0]!.label}: ${l.h.values.map(v => v.value.text).join(" → ")}`);
+  assert.deepEqual(summaryLines(highlights).map(shape), [
+    "@ Root › Cube #2", "Is Active: 1 → 0", "Layer: 0 → 6",
+    "@ Root › Cube #3", "Is Active: 0 → 1",
+  ]);
+  // The change view says the same: the same ids on the same objects.
+  const contexts = readableItems(plan(f)).filter(i => i.t === "context") as Array<Extract<ReadableItem, { t: "context" }>>;
+  assert.deepEqual(contexts.map(c => c.id ?? null), ["2", "3"]);
+  // Only the first object on screen ("Show all" not used yet): its id still shows, since the file has two.
+  const lines = plan(f);
+  const firstPart = lines.slice(0, lines.findIndex(l => l.t === "row" && l.row.index === 2));
+  const partial = readableItems(firstPart, lines).filter(i => i.t === "context") as Array<Extract<ReadableItem, { t: "context" }>>;
+  assert.deepEqual(partial.map(c => c.id ?? null), ["2"]);
+
+  // One object with several changes and no namesake: one heading, no id.
+  const g = engineFile("unity-diff", [
+    ["Player/Transform: x", rec("changed", "property", [seg("10", "Player"), seg("11", "Transform")], { field: ["m_LocalPosition", "x"], before: exact("float", "0"), after: exact("float", "1") })],
+    ["Player/Transform: y", rec("changed", "property", [seg("10", "Player"), seg("11", "Transform")], { field: ["m_LocalPosition", "y"], before: exact("float", "0"), after: exact("float", "2") })],
+  ]);
+  assert.deepEqual(summaryLines(fileHighlights(g).highlights).map(shape), ["@ Player › Transform", "Local Position.x: 0 → 1", "Local Position.y: 0 → 2"]);
 });
