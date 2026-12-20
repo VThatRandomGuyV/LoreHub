@@ -101,3 +101,7 @@ report is generated in a separate, bounded worker process and published to a
 report store; see [docs/report-generator.md](docs/report-generator.md). The API
 looks stored reports up ([docs/report-api.md](docs/report-api.md)), and the
 revision page shows them ([docs/revision-report.md](docs/revision-report.md)).
+
+An optional, read-only MCP endpoint (off by default) lets a person's own AI
+client, such as Claude Code, list revisions and search the stored semantic
+changes across history; see [docs/mcp.md](docs/mcp.md).

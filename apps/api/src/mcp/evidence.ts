@@ -1,0 +1,301 @@
+/**
+ * Read-only MCP (docs/mcp.md): the evidence the tools return and search, taken only from a projected
+ * report, the same `ReportLookup` the browser receives (report-projection.ts). Nothing here reads a
+ * stored report, an asset or Lore, so the tools can return and match only what a person signed in
+ * to LoreHub could already see on the revision page.
+ *
+ * A row is one change as the page lists it: event i of a uasset-diff file, else summary line i
+ * (i < eventsShown), with record i when the response carried it. Pure functions.
+ */
+import type { ProjectedRecord, RecordValue, ReportFile, RevisionReport, SemanticEvent } from "@lorehub/api-types";
+import { cutDisplay } from "../report-projection.ts";
+
+/** Characters of one returned text field (record values are already at most 200). */
+export const FIELD_CHARS = 200;
+/** Characters of a row's display text. */
+export const ROW_TEXT_CHARS = 300;
+
+export const cut = (text: string, max = FIELD_CHARS): string => cutDisplay(text, max);
+
+export interface Row { index: number; text: string; event: SemanticEvent | null; record: ProjectedRecord | null }
+
+/** The rows of one file entry as the change view lists them (apps/web/src/lib/changeview.ts). */
+export function rowsOf(file: ReportFile): Row[] {
+  const s = file.semantic;
+  if (!s) return [];
+  const items = s.records?.items ?? [];
+  if (file.handler === "uasset-diff") return s.events.map((event, index) => ({ index, text: event.text, event, record: items[index] ?? null }));
+  return s.summary.slice(0, s.eventsShown).map((text, index) => ({ index, text, event: null, record: items[index] ?? null }));
+}
+
+export type Engine = "unity" | "godot" | "unreal";
+export const ENGINE_HANDLERS: Readonly<Record<Engine, readonly string[]>> = {
+  unity: ["unity-diff"], godot: ["godot-diff"], unreal: ["uasset-diff", "unreal-config-diff"],
+};
+
+/**
+ * Search filters, all optional, all combined with AND. Text filters are compared as lower-case
+ * literal substrings (no patterns); `operation` and `kind` are exact, lower-case.
+ */
+export interface Filters {
+  query?: string;
+  path?: string;
+  object?: string;
+  property?: string;
+  operation?: string;
+  kind?: string;
+  engine?: Engine;
+}
+
+/** Filters only a row's structured fields can satisfy (`query` can also be satisfied by the file's path). */
+export const hasFieldFilters = (f: Filters): boolean =>
+  f.object !== undefined || f.property !== undefined || f.operation !== undefined || f.kind !== undefined;
+
+const has = (text: string | undefined | null, needle: string): boolean => text != null && text.toLowerCase().includes(needle);
+
+/** The file passes the path and engine filters. */
+export function fileSelected(file: ReportFile, f: Filters): boolean {
+  if (f.engine !== undefined && !(file.handler !== null && ENGINE_HANDLERS[f.engine].includes(file.handler))) return false;
+  if (f.path !== undefined && !has(file.path, f.path) && !has(file.previousPath, f.path)) return false;
+  return true;
+}
+
+/** `query` names this file's path or previous path: one file-level match, whatever its rows say. */
+export const pathNamesQuery = (file: ReportFile, f: Filters): boolean =>
+  f.query !== undefined && (has(file.path, f.query) || has(file.previousPath, f.query));
+
+/** Every row field `query` looks at. */
+function rowFields(row: Row): (string | undefined)[] {
+  const e = row.event, r = row.record;
+  return [
+    row.text, e?.name, e?.graph?.name, e?.op, e?.kind,
+    r?.op, r?.kind, ...(r?.section.flatMap(s => [s.label, s.id]) ?? []), ...(r?.field ?? []), r?.before?.text, r?.after?.text,
+  ];
+}
+
+/**
+ * Why a row's evidence can't decide a filter: `no_record` (the field the filter needs is not in
+ * the report: the row is text only) or `cut` (that field was shortened, so a substring may be in
+ * the part left out).
+ */
+export type UndeterminedReason = "no_record" | "cut";
+
+/** A row against the row filters: a match, a definite non-match, or undetermined (and why). */
+export type Verdict = { verdict: "match" } | { verdict: "no" } | { verdict: "undetermined"; reason: UndeterminedReason };
+
+type Test = true | false | UndeterminedReason;
+
+/**
+ * Tests a row against every given row filter (AND). One definite failure makes it a non-match;
+ * otherwise a filter the row's evidence can't decide makes it undetermined, never a non-match.
+ * `queryOnPath`: the file's path already satisfies `query` for every row of the file.
+ */
+export function rowVerdict(row: Row, f: Filters, queryOnPath: boolean): Verdict {
+  const e = row.event, r = row.record;
+  const tests: Test[] = [];
+  if (f.query !== undefined && !queryOnPath) {
+    const found = rowFields(row).some(t => has(t, f.query!));
+    const shortened = r !== null && (r.rowCut || r.textCut || r.fieldCut || r.section.some(s => s.cut) || r.before?.cut || r.after?.cut);
+    tests.push(found ? true : shortened ? "cut" : false);
+  }
+  if (f.object !== undefined) {
+    const objects = [...(r?.section.flatMap(s => [s.label, s.id]) ?? []), e?.name, e?.graph?.name];
+    tests.push(objects.some(t => has(t, f.object!)) ? true
+      : r === null && e === null ? "no_record"
+        : r?.section.some(s => s.cut) ? "cut" : false);
+  }
+  if (f.property !== undefined) {
+    tests.push(r === null ? "no_record"
+      : r.field !== undefined && has(r.field.join("."), f.property) ? true
+        : r.fieldCut ? "cut" : false);
+  }
+  const exact = (value: string | undefined, wanted: string): Test => (value === undefined ? "no_record" : value.toLowerCase() === wanted);
+  if (f.operation !== undefined) tests.push(exact(r?.op ?? e?.op, f.operation));
+  if (f.kind !== undefined) tests.push(exact(r?.kind ?? e?.kind, f.kind));
+  if (tests.includes(false)) return { verdict: "no" };
+  const reason = tests.find((t): t is UndeterminedReason => t !== true);
+  return reason === undefined ? { verdict: "match" } : { verdict: "undetermined", reason };
+}
+
+// ---------------------------------------------------------------- what is returned
+
+export interface ValueOut { type: RecordValue["type"]; text: string; cut?: true }
+export interface RowOut {
+  row: number;
+  op?: string;
+  kind?: string;
+  /** Section labels, outermost first, joined with " > ". */
+  object?: string;
+  /** The exact ids the handler matched on, outermost first, where present. */
+  ids?: string[];
+  /** The field path, joined with ".". */
+  property?: string;
+  before?: ValueOut;
+  after?: ValueOut;
+  graph?: string;
+  text: string;
+  /** What was shortened: `text` (this answer or the handler cut the row text), `values`, `object`, `property`, `graph`. */
+  cut?: string[];
+  /** The row has no structured record in the report: only `text` (and event fields) are known. */
+  noRecord?: true;
+  /** Shortened further to fit the answer (oversized-match policy): get_semantic_diff returns the row whole. */
+  compact?: true;
+}
+
+const value = (v: RecordValue | undefined, cuts: Set<string>): ValueOut | undefined => {
+  if (!v) return undefined;
+  const text = cut(v.text);
+  if (v.cut || text !== v.text) cuts.add("values");
+  return { type: v.type, text, ...((v.cut || text !== v.text) && { cut: true as const }) };
+};
+
+/** A row, compact: structured fields first, display text cut, cut fields listed. */
+export function rowOut(row: Row): RowOut {
+  const cuts = new Set<string>();
+  const r = row.record, e = row.event;
+  const out: RowOut = { row: row.index, text: cut(row.text, ROW_TEXT_CHARS) };
+  if (out.text !== row.text || r?.rowCut || r?.textCut) cuts.add("text");
+  const op = r?.op ?? e?.op, kind = r?.kind ?? e?.kind;
+  if (op) out.op = cut(op, 40);
+  if (kind) out.kind = cut(kind, 40);
+  if (r) {
+    if (r.section.length > 0) {
+      const object = r.section.map(s => s.label).join(" > ");
+      out.object = cut(object);
+      if (out.object !== object || r.section.some(s => s.cut)) cuts.add("object");
+      const ids = r.section.flatMap(s => (s.id === undefined ? [] : [cut(s.id, FIELD_CHARS)]));
+      if (ids.length > 0) out.ids = ids;
+    }
+    if (r.field && r.field.length > 0) {
+      const property = r.field.join(".");
+      out.property = cut(property);
+      if (out.property !== property || r.fieldCut) cuts.add("property");
+    }
+    const before = value(r.before, cuts), after = value(r.after, cuts);
+    if (before) out.before = before;
+    if (after) out.after = after;
+  } else {
+    out.noRecord = true;
+    if (e && out.object === undefined && e.name) out.object = cut(e.name);
+  }
+  if (e?.graph) out.graph = cut(e.graph.name);
+  if (cuts.size > 0) out.cut = [...cuts];
+  return out;
+}
+
+/**
+ * How completely a file was compared, in one word, with the typed reasons:
+ * - `complete`: compared, nothing left out by the handler;
+ * - `partial`: compared with something left out (`limitations` say what);
+ * - `not_compared`: added, removed or unchanged content (no two-sided comparison);
+ * - `unsupported`: no handler, or one that can't read this file;
+ * - `limited`: over the report's own file, size or download limits;
+ * - `error`: the comparison failed, or its stored output was malformed.
+ */
+export type FileCoverage = "complete" | "partial" | "not_compared" | "unsupported" | "limited" | "error";
+
+export function fileCoverage(file: ReportFile): FileCoverage {
+  switch (file.processing) {
+    case "diffed": return file.semantic?.status === "partial" ? "partial" : "complete";
+    case "skipped": return "not_compared";
+    case "unsupported": return "unsupported";
+    case "error": return file.code === "file_limit" || file.code === "size_limit" || file.code === "download_limit" ? "limited" : "error";
+  }
+}
+
+export interface FileOut {
+  /** The file's index in the report (paths need not be unique). */
+  entry: number;
+  path: string;
+  previousPath?: string;
+  change: ReportFile["kind"];
+  handler: string | null;
+  assetClass?: string;
+  coverage: FileCoverage;
+  /** Why it was not compared, or failed (a closed list of codes). */
+  code?: string;
+  /** Typed reasons a partial comparison is incomplete, with counts. */
+  limitations?: { code: string; count: number }[] | "unknown";
+  /** Rows the report stores for this file. */
+  rows: number;
+  /** Rows the report stores that its projection (the web page's response limit) leaves out: not searched or sent. */
+  rowsNotSent?: number;
+  /** Changes the handler found and did not store (its own per-file limit). */
+  changesNotStored?: number;
+  /** Rows sent without a structured record. */
+  rowsWithoutRecords?: number;
+  /** `path`: the path (or previous path) was shortened to fit the answer; get_semantic_diff's `path` filter takes the shortened text. */
+  cut?: string[];
+}
+
+/** Characters of each text field of a compact match. */
+export const COMPACT_CHARS = 120;
+
+/**
+ * A file entry shortened so that one match always fits an answer (the oversized-match policy):
+ * paths cut to COMPACT_CHARS and marked. Every other field is already bounded.
+ */
+export function compactFileOut(meta: FileOut): FileOut {
+  const path = cut(meta.path, COMPACT_CHARS), previousPath = meta.previousPath === undefined ? undefined : cut(meta.previousPath, COMPACT_CHARS);
+  const shortened = path !== meta.path || previousPath !== meta.previousPath;
+  return { ...meta, path, ...(previousPath !== undefined && { previousPath }), ...(shortened && { cut: ["path"] }) };
+}
+
+/** A row shortened the same way: every text cut to COMPACT_CHARS, ids left out, marked `compact`. */
+export function compactRowOut(row: RowOut): RowOut {
+  const cuts = new Set(row.cut ?? []);
+  const short = (text: string, what: string) => {
+    const c = cut(text, COMPACT_CHARS);
+    if (c !== text) cuts.add(what);
+    return c;
+  };
+  const shortValue = (v: ValueOut | undefined): ValueOut | undefined => {
+    if (!v) return undefined;
+    const text = short(v.text, "values");
+    return { type: v.type, text, ...((v.cut || text !== v.text) && { cut: true as const }) };
+  };
+  const { ids: _ids, ...rest } = row;
+  const out: RowOut = { ...rest, text: short(row.text, "text"), compact: true };
+  if (row.object !== undefined) out.object = short(row.object, "object");
+  if (row.property !== undefined) out.property = short(row.property, "property");
+  if (row.graph !== undefined) out.graph = short(row.graph, "graph");
+  if (row.before) out.before = shortValue(row.before);
+  if (row.after) out.after = shortValue(row.after);
+  if (cuts.size > 0) out.cut = [...cuts];
+  return out;
+}
+
+/** A file entry, compact: identity, coverage and counts, no rows. */
+export function fileOut(file: ReportFile, entry: number): FileOut {
+  const s = file.semantic;
+  const out: FileOut = {
+    entry, path: file.path, ...(file.previousPath !== undefined && { previousPath: file.previousPath }),
+    change: file.kind, handler: file.handler, coverage: fileCoverage(file), rows: s?.eventCount ?? 0,
+  };
+  if (s?.assetClass) out.assetClass = cut(s.assetClass, 100);
+  if (file.code !== null) out.code = file.code;
+  if (s?.status === "partial") out.limitations = s.limitations == null ? "unknown" : s.limitations.map(l => ({ code: l.code, count: l.count }));
+  if (s) {
+    const sent = file.handler === "uasset-diff" ? s.events.length : s.eventsShown;
+    if (s.eventCount > sent) out.rowsNotSent = s.eventCount - sent;
+    if (s.eventsNotStored > 0) out.changesNotStored = s.eventsNotStored;
+    const withRecords = s.records?.state === "stored" ? s.records.shown : 0;
+    if (sent > withRecords) out.rowsWithoutRecords = sent - withRecords;
+  }
+  return out;
+}
+
+/** Whole-report counts for an overview. */
+export function reportOverview(report: RevisionReport) {
+  return {
+    generation: report.generation,
+    base: report.base,
+    processorVersion: report.processor.version,
+    status: report.status,
+    coverage: report.coverage,
+    /** The projection left out display text or rows to keep the page's response within its limit. */
+    limited: report.limited,
+    warnings: report.warnings.slice(0, 10).map(w => cut(w)),
+    ...(report.warnings.length > 10 && { warningsNotShown: report.warnings.length - 10 }),
+  };
+}

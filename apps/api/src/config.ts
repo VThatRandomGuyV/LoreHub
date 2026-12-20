@@ -14,6 +14,7 @@ import { DEFAULT_PROVISIONING_LIMITS, type ProvisioningLimits } from "@lorehub/j
 import type { BrowseLimits, ServerTarget } from "@lorehub/lore-client";
 import { checkTokenServers } from "@lorehub/lore-client/credentials";
 import { MIN_REPORT_LIMITS, REPORT_LIMITS, type ReportLimits } from "./reports.ts";
+import { MCP_LIMITS, MIN_MCP_LIMITS, type McpLimits } from "./mcp/limits.ts";
 
 /** The only hosts the API may listen on: people reach it through the managed ingress (docs/access-control.md) or SSH. */
 export const LOOPBACK_LISTEN_HOSTS = ["127.0.0.1", "::1", "localhost"] as const;
@@ -56,6 +57,11 @@ export interface ApiConfig {
    * (the key absent): creation is off everywhere. A server not listed: off there.
    */
   provisioning: ProvisioningConfig | null;
+  /**
+   * Read-only MCP (docs/mcp.md): `{ "enabled": true, "limits"?: {...} }`. Null (the key absent, or
+   * enabled false): off, and /api/mcp does not exist.
+   */
+  mcp: { limits: Partial<McpLimits> } | null;
 }
 
 /**
@@ -187,7 +193,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile", "auth", "provisioning"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile", "auth", "provisioning", "mcp"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -267,7 +273,26 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     loreAccessTokenFile: tokenFile === undefined ? null : resolve(baseDir, tokenFile as string),
     auth,
     provisioning,
+    mcp: parseMcp(field(json, "mcp", "")),
   };
+}
+
+/** The `mcp` section: off unless `enabled` is true; limits can be lowered, not raised. */
+function parseMcp(value: unknown): ApiConfig["mcp"] {
+  if (value === undefined) return null;
+  if (!isObject(value)) throw new ConfigError("mcp must be an object");
+  onlyKeys(value, ["enabled", "limits"], "mcp");
+  const enabled = field(value, "enabled", "mcp.");
+  if (typeof enabled !== "boolean") throw new ConfigError("mcp.enabled must be true or false");
+  const limits = field(value, "limits", "mcp.") ?? {};
+  if (!isObject(limits)) throw new ConfigError("mcp.limits must be an object");
+  onlyKeys(limits, Object.keys(MCP_LIMITS), "mcp.limits");
+  for (const key of Object.keys(limits) as (keyof McpLimits)[]) {
+    const v = field(limits, key, "mcp.limits.");
+    const min = MIN_MCP_LIMITS[key], max = MCP_LIMITS[key];
+    if (!Number.isSafeInteger(v) || (v as number) < min || (v as number) > max) throw new ConfigError(`mcp.limits.${key} must be an integer from ${min} to ${max}`);
+  }
+  return enabled ? { limits: limits as Partial<McpLimits> } : null;
 }
 
 function parseProvisioning(value: unknown, baseDir: string, servers: ConfiguredServer[], auth: AuthConfig, browsingTokenFile: string | null): ProvisioningConfig | null {

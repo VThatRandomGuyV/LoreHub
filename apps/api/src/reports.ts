@@ -185,6 +185,10 @@ export interface ReportLookups {
    * job store, the report store or the cache is read; a throw ends the lookup.
    */
   lookup(server: string, repository: string, revision: string, authorize?: (repositoryId: string) => void): Promise<ReportResponse>;
+  /** The id of `name` from a fresh listing (read-only MCP; the caller authorizes it). */
+  resolveId?(server: string, name: string): Promise<string>;
+  /** `lookup` for an id the caller resolved with `resolveId` and authorized (read-only MCP). */
+  lookupById?(server: string, repositoryId: string, revision: string): Promise<ReportResponse>;
   /**
    * A graph index or view of the report the summary lookup would serve, by the same fresh listing
    * and authorization; answered only from the report of `request.generation`.
@@ -295,6 +299,25 @@ export class ReportService implements ReportLookups {
   async lookup(server: string, repository: string, revision: string, authorize?: (repositoryId: string) => void): Promise<ReportResponse> {
     const repositoryId = await this.freshId(server, repository);
     authorize?.(repositoryId);
+    return this.lookupById(server, repositoryId, revision);
+  }
+
+  /**
+   * The repository id a fresh listing gives `name` now (never the name map's cached one). For a
+   * caller that authorizes that id itself and then looks up several revisions of it (read-only MCP
+   * search, docs/mcp.md): one listing per call rather than one per revision.
+   */
+  resolveId(server: string, name: string): Promise<string> {
+    return this.freshId(server, name);
+  }
+
+  /**
+   * The lookup of `lookup`, for a repository id the caller has just resolved with `resolveId` and
+   * authorized. The same store checks, compatible versions, cache and read queue.
+   */
+  async lookupById(server: string, repositoryId: string, revision: string): Promise<ReportResponse> {
+    if (!this.serverKeys.has(server)) throw new BrowseError("unknown_server", "unknown server");
+    if (!PATTERNS.repositoryId.test(repositoryId)) throw new BrowseError("bad_request", "invalid repository id");
     const key: ReportKey = { server: this.serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION };
     // The job first, then the report (stage 5): a job read as `succeeded` has published before
     // this read, so the report found below is that one or a newer one, never an older one.
