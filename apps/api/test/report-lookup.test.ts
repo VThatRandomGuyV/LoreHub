@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FileReport } from "@lorehub/core";
 import { BrowseError, LoreBrowser } from "@lorehub/lore-client";
-import { MAX_OTHER_VERSIONS, MAX_VERSION_ENTRIES, keyDirSegments, PROCESSOR_VERSION } from "@lorehub/report-store";
+import { COMPATIBLE_PROCESSOR_VERSIONS, MAX_OTHER_VERSIONS, MAX_VERSION_ENTRIES, keyDirSegments, PROCESSOR_VERSION } from "@lorehub/report-store";
 import { buildServer } from "../src/server.ts";
 import {
   BASE, ID, KEY, OTHER_ID, PORT, REV, SERVERS, available, diffed, envelope, everyOutcome, gen, linkDir, listingBrowser, report, rev, setup,
@@ -19,25 +19,32 @@ import { cleanupStack } from "./cleanup.ts";
 
 const revisionDir = (root: string) => join(root, ...keyDirSegments(KEY));
 
+// Versions that are neither this one nor compatible with it, derived from the constant so that a
+// processor bump cannot collide with them: "1" (below every compatible version) and two above.
+const CURRENT = Number(PROCESSOR_VERSION);
+const unrelated = (offset: number) => String(CURRENT + offset);
+const OTHER_VERSIONS = ["1", unrelated(2), unrelated(1)];
+
 // ---------------------------------------------------------------- 14
 
 describe("criterion 14: missing and available", () => {
   const missing = { state: "missing", repositoryId: ID, revision: REV, otherProcessorVersions: [] };
 
   test("missing: no store, an empty store, or only other versions", async t => {
+    for (const v of OTHER_VERSIONS) assert.ok(v !== PROCESSOR_VERSION && !COMPATIBLE_PROCESSOR_VERSIONS.includes(v), `${v} is unrelated`);
     assert.deepEqual(await setup(t, { noStore: true }).lookup(), missing);
 
     const { lookup, store, publish } = setup(t);
     assert.deepEqual(await lookup(), missing);
-    for (const v of ["1", "11", "10"]) await publish(envelope(), { ...KEY, processorVersion: v });
+    for (const v of OTHER_VERSIONS) await publish(envelope(), { ...KEY, processorVersion: v });
     const dir = revisionDir(store.root);
-    // "55.JSON": a mis-cased name, numbered clear of the current and compatible versions (on a
+    // A mis-cased name, numbered clear of the current, compatible and other versions (on a
     // case-insensitive file system, "<current>.JSON" would be the current version's report).
-    for (const name of ["0.json", "01.json", "1234567.json", "x.json", "3.json.tmp-1", "4", "55.JSON"]) writeFileSync(join(dir, name), "{}");
-    // Directories, numbered clear of the current version.
-    mkdirSync(join(dir, "17.json"));
-    linkDir(join(dir, "17.json"), join(dir, "18.json"));
-    assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: ["11", "10", "1"] }, "only regular files named <version>.json, highest first");
+    for (const name of ["0.json", "01.json", "1234567.json", "x.json", "3.json.tmp-1", "4", `${unrelated(45)}.JSON`]) writeFileSync(join(dir, name), "{}");
+    // Directories, numbered clear of the current and other versions.
+    mkdirSync(join(dir, `${unrelated(7)}.json`));
+    linkDir(join(dir, `${unrelated(7)}.json`), join(dir, `${unrelated(8)}.json`));
+    assert.deepEqual(await lookup(), { ...missing, otherProcessorVersions: [unrelated(2), unrelated(1), "1"] }, "only regular files named <version>.json, highest first");
   });
 
   test("a lookup never creates the store; a store created after startup is found", async t => {

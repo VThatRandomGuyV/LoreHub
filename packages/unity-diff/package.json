@@ -2,7 +2,7 @@
   "name": "@lorehub/unity-diff",
   "version": "0.0.0",
   "private": true,
-  "description": "Readable, structured diffs of Unity text-serialized scenes, prefabs, assets and materials (.unity, .prefab, .asset, .mat). Standalone: no editor, no VCS.",
+  "description": "Readable, structured diffs of Unity text-serialized scenes, prefabs, assets, materials, animation clips and animator controllers (.unity, .prefab, .asset, .mat, .anim, .controller). Standalone: no editor, no VCS.",
   "type": "module",
   "license": "AGPL-3.0-only",
   "exports": {

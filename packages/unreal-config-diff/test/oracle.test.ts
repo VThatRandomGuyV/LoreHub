@@ -43,3 +43,13 @@ test("an empty key is read, not a crash; a line a comment may take in is uncheck
   const a = "[S]\n; note \\\nA=1\nB=1\n", b = "[S]\n; note \\\nA=2\nB=2\n";
   assert.deepEqual(run(a, b), { ...emptyCoverage(), changedKeys: 2, matched: 1, uncheckable: 1, records: 1 });
 });
+
+test("a comment after a setting that continues makes the lines it takes in uncheckable, not missing", () => {
+  // `A=1 // note {` and `A=1 // note \` join the next lines into A's comment (the engine joins
+  // every line, not only comment lines), so the engine reads no B: the differ has no row for it.
+  for (const opener of ["{", "\\"]) {
+    const close = opener === "{" ? "}\n" : "";
+    const a = `[S]\nA=1 // note ${opener}\nB=1\n${close}C=1\n`, b = `[S]\nA=1 // note ${opener}\nB=2\n${close}C=2\n`;
+    assert.deepEqual(run(a, b), { ...emptyCoverage(), changedKeys: 2, matched: 1, uncheckable: 1, records: 1 }, opener);
+  }
+});

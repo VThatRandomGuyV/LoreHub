@@ -1,7 +1,7 @@
-# unity-diff: Unity text-serialized scenes, prefabs, assets and materials
+# unity-diff: Unity text-serialized scenes, prefabs, assets, materials, clips and controllers
 
 `packages/unity-diff` compares two versions of a Unity `.unity`, `.prefab` (variants included),
-`.asset` or `.mat` file saved as text (Force Text serialization). It reports one line per
+`.asset`, `.mat`, `.anim` or `.controller` file saved as text (Force Text serialization). It reports one line per
 change. It is Track Y2. The contract it implements, and the evidence behind it, are in
 [design/unity-diff-research.md](design/unity-diff-research.md), section 9 (owner decisions
 Y-D1 to Y-D14).
@@ -24,7 +24,8 @@ LoreHub registers it as the `unity-diff` handler (`apps/cli/src/report/handlers.
 processor version 5. Processor version 6 (G1.5 PR 1, design
 [replay-findings-bulk-plan.md](design/replay-findings-bulk-plan.md) section 8) reads quoted values
 whose closing quote is at column 0, and nested sequences; see "Reader rules" and "Nested
-sequences".
+sequences". Processor version 10 (G1.5 PR 4c) compares animation clips and animator controllers;
+see "Animation clips and animator controllers".
 
 **Engine versions.** Only files saved by Unity 6000.3.19f1 were verified (the committed
 fixtures). Other Unity 6 and 2022.3 files use the same format as far as the research could
@@ -37,9 +38,9 @@ versions is unknown.
 
 | Read | Not read |
 |---|---|
-| `.unity`, `.prefab`, `.asset`, `.mat` in Unity's text format: `%YAML 1.1` and `%TAG !u! tag:unity3d.com,2011:` lines, then `--- !u!<class> &<fileID> [stripped]` documents | Binary serialization under these extensions (a NUL in the first 8 KiB, or no directive lines): `unsupported` |
+| `.unity`, `.prefab`, `.asset`, `.mat`, `.anim`, `.controller` in Unity's text format: `%YAML 1.1` and `%TAG !u! tag:unity3d.com,2011:` lines, then `--- !u!<class> &<fileID> [stripped]` documents | Binary serialization under these extensions (a NUL in the first 8 KiB, or no directive lines): `unsupported` |
 | Every document's properties: block mappings and sequences, flow references and vectors, plain, single- and double-quoted scalars | The prefab format from before Unity 2018.3 (`Prefab:` documents, `m_PrefabParentObject` / `m_PrefabInternal` engine fields): `unsupported` |
-| Modelled classes (below) and every other class, compared generically by property | `.meta`, `.anim`, `.controller`, `.overrideController`, `.mask`, `.asmdef`, scripts and every other file: no handler, so their existing text diff is unchanged |
+| Modelled classes (below) and every other class, compared generically by property | `.meta`, `.overrideController`, `.mask`, `.playable`, `.asmdef`, scripts and every other file: no handler, so their existing text diff is unchanged |
 | References as written: `{fileID: N}` and `{fileID: N, guid: G, type: T}` | Other files' contents: prefab sources, scripts, materials referenced by guid (no cross-file resolution) |
 
 Statuses (precedence `error` > `unsupported` > `partial` > `ok`, so a file takes the stronger of
@@ -104,7 +105,10 @@ It refuses what Unity never writes instead of skipping it.
 
 ## Identity and matching
 
-Nothing is matched by name, position, class or content, and no rename or move is inferred.
+Nothing is matched by name, position, class or content, and no rename or move is inferred. The
+exceptions are the lists inside animation clips and animator controllers whose entries Unity
+itself identifies by a name, a binding or a position; they are listed in "Animation clips and
+animator controllers".
 
 **Documents** are matched by exact fileID text. A fileID that appears in more than one
 document on either side leaves every document with it out on both sides (`partial`). Nothing is
@@ -277,6 +281,143 @@ fixed reason `field not compared: <class>.<field path> (<cause>)`, cause `over 1
 the rest. A partial result with no changes reads "No semantic changes in what was compared (the
 comparison is partial)".
 
+## Animation clips and animator controllers
+
+Processor version 10 (G1.5 PR 4c, design
+[replay-findings-bulk-plan.md](design/replay-findings-bulk-plan.md) section 8) compares `.anim`
+and `.controller` files. They are Unity YAML, so the same reader, limits, statuses and records
+apply. The classes below are compared by structure wherever they are, so a clip or controller
+saved as `.asset` is compared the same way. `before.class` / `after.class` is `AnimationClip` or
+`AnimatorController` for these two extensions.
+
+### What is compared
+
+| Class | List | Identity of an entry | Rows (kind) |
+|---|---|---|---|
+| AnimationClip (74) | `m_FloatCurves`, `m_PPtrCurves`, `m_EditorCurves`, `m_EulerEditorCurves` | the curve's binding: `path`, `attribute`, `classID` and `script` (the fields of Unity's `EditorCurveBinding`) | curve added or removed with its key count, a curve field, a matched curve's key count where it changed (`curve`); keys (`key`) |
+| | `m_RotationCurves`, `m_EulerCurves`, `m_PositionCurves`, `m_ScaleCurves` | `path` (one Transform curve per path); any other binding field written beside it is compared as a curve field | as above |
+| | a curve's keys (`m_Curve`, or the `curve` list of an object reference curve) | the key's exact `time` (Unity keeps one key per time, in time order) | key added or removed with its value, or a key field: `value`, `inSlope`, `outSlope`, `tangentMode`, `weightedMode`, `inWeight`, `outWeight` |
+| | `m_Events` | `time` and `functionName` | event added or removed with its parameters, or an event field (`event`) |
+| AnimatorController (91) | `m_AnimatorParameters` | `m_Name` (Unity keeps names unique; conditions name parameters) | parameter added or removed with its type, or a parameter field (`entry`) |
+| | `m_AnimatorLayers` | its position (Unity addresses layers by index), under its `m_Name` when certain (below) | `entry` |
+| AnimatorStateMachine (1107) | `m_ChildStates`, `m_ChildStateMachines` | the fileID they reference (`m_State`, `m_StateMachine`) | membership and the graph position `m_Position` (`entry`) |
+| | `m_AnyStateTransitions`, `m_EntryTransitions`, `m_StateMachineBehaviours` | reference lists (as `m_Children`) | membership, with the position of each added member; order (`list`) |
+| AnimatorState (1102) | `m_Transitions`, `m_StateMachineBehaviours` | reference lists | as above: the order of transitions is their priority |
+| AnimatorStateTransition (1101), AnimatorTransition (1109) | `m_Conditions` | its position (conditions have no other identity), under its parameter `m_ConditionEvent` when certain | `entry` |
+| BlendTree (206) | `m_Childs` | its position, checked by its `m_Motion` | `entry` |
+
+States, state machines, transitions and blend trees are documents, so they are matched by fileID
+like every other object. Their other fields, and every other field of these classes
+(`m_SampleRate`, `m_AnimationClipSettings`, `m_DefaultState`, `m_Motion`, `m_TransitionDuration`
+and so on), are compared as ordinary properties. Changed and reordered entries name what moved;
+added and removed entries are described, cut at 200 characters.
+
+**Positional lists** (layers, conditions, blend tree children; R60-2). An entry is compared field
+by field under its name only when the correspondence is certain: at every position both sides
+have, the same name (a layer's `m_Name`, a condition's `m_ConditionEvent`, a child's `m_Motion`),
+and, when the lengths differ, no name repeated in the longer list. So a threshold edit beside a
+condition appended at the end reads `m_Conditions[0] (Speed) m_EventTreshold 0.1 → 0.2`. Otherwise
+(an entry inserted or removed before the end, or replaced) each position that differs is shown
+whole, old entry → new entry, and positions past the shorter list as added or removed, under the
+position alone: prepending Jump to Speed and Crouch gives
+`m_Conditions[0] {… Speed …} → {… Jump …}`, `m_Conditions[1] {… Crouch …} → {… Speed …}` and
+`m_Conditions added [2] {… Crouch …}`, and no condition is said to have changed.
+
+**Key counts** (R60-5). A matched curve whose number of keys changed gets a row before its key
+edits, such as `m_PositionCurves Body 3 keys → 4 keys`; a key edit that keeps the count gives no
+count row. The row counts against the change limit like any other.
+
+A list not of the expected form on either side (an entry without its identity fields, a repeated
+key) is compared whole and the file is `partial` (`compared_as_whole`). So is a curve without one
+key list where Unity writes one (an `m_PPtrCurves` curve not a sequence, another curve without a
+single `m_Curve` sequence; R60-3): the whole curve is one row, every field kept, and the file is
+`partial` ("animation curves have no single list of keys"). Entries that share an
+identity on either side are left out on both sides, and the file is `partial`
+(`duplicate_identity`: "entries of animation lists … share an identity").
+
+### Labels
+
+Display only, from the containers' own lists: `State Base Layer/Idle`, `State machine Base
+Layer/Air`, `Transition Base Layer/Idle → Base Layer/Run` (`Any State (Base Layer) →`, `Entry
+(…) →`, `→ Exit`), `Blend tree Locomotion`, `Animator controller Player`. A transition listed by
+no state or by more than one shows `?` as its source; a state or machine listed by more than one
+machine shows `…/` instead of its machine. A clip is `AnimationClip <name>`.
+
+### Representative output
+
+From the committed fixtures (Unity 6000.3.19f1):
+
+```
+# 01-resave → 02-key-value (Walk.anim)
+AnimationClip Walk: m_FloatCurves Body/Sprite m_Color.a (classID 212) key at 0.5 value 0.5 → 0.25
+AnimationClip Walk: m_EditorCurves Body/Sprite m_Color.a (classID 212) key at 0.5 value 0.5 → 0.25
+# 02 → 03-keys (Walk.anim), first two lines
+AnimationClip Walk: m_PositionCurves Body 3 keys → 4 keys
+AnimationClip Walk: m_PositionCurves Body added key at 0.25 (value {x: 0.75, y: 0.125, z: 0})
+# 05 → 06-events (Walk.anim), first line
+AnimationClip Walk: m_Events Footstep at 0.5 floatParameter 1 → 2
+# 08 → 09-parameters (Player.controller)
+Animator controller Player: m_AnimatorParameters Speed m_DefaultFloat 0 → 1
+Animator controller Player: m_AnimatorParameters added Crouch (Bool)
+Animator controller Player: m_AnimatorParameters removed Grounded (Bool)
+# 11 → 12-transition-edit (Player.controller)
+Transition Base Layer/Idle → Base Layer/Sprint: m_Conditions[0] (Speed) m_EventTreshold 0.1 → 0.2
+Transition Base Layer/Idle → Base Layer/Sprint: m_Conditions added [1] (Crouch) {m_ConditionMode: 2, m_ConditionEvent: Crouch, m_EventTreshold: 0}
+Transition Base Layer/Idle → Base Layer/Sprint: m_TransitionDuration 0.25 → 0.1
+# 12 → 13-transitions (Player.controller), one line
+State Base Layer/Idle: m_Transitions added Transition Base Layer/Idle → Base Layer/Attack (1 of 2)
+```
+
+Unity writes a clip's curves twice: the runtime curves (`m_FloatCurves`, `m_PositionCurves`…)
+and the editor's (`m_EditorCurves`, one per component). Both are shown, so one edit in the
+Animation window usually gives two rows; `m_PositionCurves` combines x, y and z, so removing a
+y key can show as a changed value at that time. `m_ClipBindingConstant` and `m_Bounds`, which
+the editor derives, are compared as ordinary properties (whole lists).
+
+### Records
+
+Sections are the matched document, by fileID, as for every Unity object. The field holds the
+entry's identity as exact segments: a key row of a float curve is
+`[<list>, <path>, <attribute>, <classID>, <script>, "curve", "m_Curve", <time>, <field>]` (the
+script as `none` or `{fileID: N, guid: G, type: T}`), a parameter row
+`["m_AnimatorParameters", <name>, <field>]`, a child state row
+`["m_ChildStates", <reference>, …]`, a condition row `["m_Conditions", "[i]", <field>]`. The kinds
+are `curve`, `key`, `event` and `entry`, which the change view shows with their original text.
+A key count row is display only. A value longer than the store's 200-character record text (an
+event's `data`, for example) is kept as 199 characters and "…", marked `cut` (R60-4): the store
+refuses a longer text, and with it every record of the file.
+
+### Reuse research
+
+No existing library compares these files. Unity's Smart Merge (UnityYAMLMerge) merges scenes
+and prefabs and leaves `.controller` alone by default. The npm packages that read Unity YAML
+(`unity-yaml-parser` 0.1.7, MIT, on the `yaml` package Y1 rejected; `ast-grep-unity-yaml`;
+`@inxep/unityimporter`) give documents, not curves, keys or states. So unity-diff's own reader is
+reused, and the semantics come from Unity's scripting reference (`EditorCurveBinding`,
+`AnimationUtility`, `AnimatorControllerParameterType`: Float 1, Int 3, Bool 4, Trigger 9) and the
+editor-saved fixtures.
+
+### Not done
+
+- Marking `m_EditorCurves` and `m_EulerEditorCurves` editor-only (design section 6 needs a cited
+  engine source; Unity's AnimationClip is native code).
+- `m_CompressedRotationCurves`, `m_StateMachineTransitions`, muscle clip data and
+  `m_ClipBindingConstant` are compared as ordinary properties (whole lists).
+- Curve keys are matched by exact time text: a key moved in time is a removal and an addition.
+- An entry inserted or removed before the end of a layer, condition or blend tree child list is
+  not matched to its old position: the positions that differ are shown whole (R60-2).
+- No cross-file resolution: motions, masks and object reference keys stay as guids.
+- `.overrideController`, `.mask`, `.playable` (Timeline) and humanoid (`.fbx`-imported) clips.
+
+### Fixtures
+
+`packages/unity-diff/test/fixtures/unity-6000.3.19f1-anim` (see the fixtures README): `Walk.anim`
+and `Player.controller` as Unity 6000.3.19f1 saved them after each of sixteen edits and a
+second-session resave, made by
+[`scripts/g15/unity-anim-generator`](../scripts/g15/unity-anim-generator/Assets/LoreHubAnim/Editor/LoreHubAnimGenerator.cs).
+The replay check is `scripts/g15/unity-animation-check.ts` with its oracle
+`unity-animation-oracle.ts` (aggregates only).
+
 ## Result shape
 
 `UnityDiffResult` follows the shared engine-handler contract
@@ -334,7 +475,7 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 | Nested-sequence rows | 50 per field, fewer near the change limit | One line counts the rest; not partial (rows the change limit leaves out are `omittedChanges`) |
 | Nested-sequence comparison | 10,000 leaf elements per side | Field not compared, `partial` |
 | `field not compared` reasons | 10 per file | One more reason counts the rest |
-| Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe) |
+| Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe); a cut record value or segment is at most 200 characters with its "…" |
 
 ### Measurements
 
@@ -459,11 +600,14 @@ steps. Malformed and adversarial inputs are derived in the tests.
   and large real scenes were not exercised.
 - No cross-file resolution: override targets, script guids and prefab sources stay as written,
   and the effective contents of an instance or variant are never shown.
-- Arrays and binary blobs inside documents (mesh data, curves) are compared whole: one line,
-  values cut at 200 characters. Nested sequences are the exception (see "Nested sequences").
+- Arrays and binary blobs inside documents (mesh data) are compared whole: one line, values
+  cut at 200 characters. Animation curves, keys and events are the exception (see "Animation
+  clips and animator controllers"). Nested sequences are the exception (see "Nested sequences").
 - Nested sequences are compared by position, so inserting a point early in a path shows every
   later point as changed. Matching points by value was not attempted.
-- Animator, animation and other formats, binary assets and `.meta` files have no handler.
+- Override controllers, avatar masks, Timeline assets and other formats, binary assets and
+  `.meta` files have no handler. The limits of the animation comparison are listed in its own
+  section.
 - Scenes larger than about 2 million values (about 32 MiB of typical scene text) are `error`
   under the current limits. The measurements show both versions at that limit within 512 MiB
   of heap, so a higher limit would need a new measurement and owner approval.

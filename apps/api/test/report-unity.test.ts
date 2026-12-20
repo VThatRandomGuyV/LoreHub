@@ -10,7 +10,7 @@ import { godotHandler, acceptsPath as godotAccepts } from "@lorehub/godot-diff";
 import { uassetHandler } from "@lorehub/uasset-diff";
 import { acceptsPath, MAX_CHANGES, unityHandler } from "@lorehub/unity-diff";
 import {
-  COMPATIBLE_PROCESSOR_VERSIONS, HANDLED_SINCE_COMPATIBLE, PROCESSING_MESSAGES, PROCESSOR_VERSION, handlerErrorSummary, servableAsCurrent,
+  COMPATIBLE_PROCESSOR_VERSIONS, HANDLED_SINCE_COMPATIBLE, PROCESSING_MESSAGES, PROCESSOR_VERSION, UNITY_ANIMATION_PATH, handlerErrorSummary, servableAsCurrent,
   validateStoredReport, type StoredReport,
 } from "@lorehub/report-store";
 import { HANDLERS, reportHandlers } from "../../cli/src/report/handlers.ts";
@@ -65,7 +65,7 @@ function changes(): FileChange[] {
     modified("Assets/Same.prefab", unity("04-props/Crate.prefab"), unity("04-props/Crate.prefab")),
     modified("Assets/Texture.asset", text("\x00\x01binary"), text("\x00\x02binary")),
     modified("Assets/Variant.prefab", unity("09-variant/CrateVariant.prefab"), unity("10-variant-edit/CrateVariant.prefab")),
-    modified("Assets/Walk.anim", text("%YAML 1.1\n"), text("%YAML 1.1\n\n")),
+    modified("Assets/Walk.overrideController", text("%YAML 1.1\n"), text("%YAML 1.1\n\n")),
     modified("levels/main.tscn", godot("godot-4.6.3/main-04-reorder.tscn"), godot("godot-4.6.3/main-05-props-signal.tscn")),
   ];
 }
@@ -110,7 +110,7 @@ describe("unity-diff in commit reports", () => {
     assert.deepEqual(outcomeOf("Assets/Texture.asset"), ["unsupported", "handler_unsupported"], "binary serialization");
     assert.deepEqual(outcomeOf("Assets/Legacy.prefab"), ["unsupported", "handler_unsupported"], "the pre-2018.3 prefab format");
     assert.deepEqual(outcomeOf("Assets/Main.unity.meta"), ["unsupported", "no_handler"], ".meta files keep their text diff");
-    assert.deepEqual(outcomeOf("Assets/Walk.anim"), ["unsupported", "no_handler"], "animation formats are out of scope");
+    assert.deepEqual(outcomeOf("Assets/Walk.overrideController"), ["unsupported", "no_handler"], "override controllers are out of scope (clips and controllers: report-unity-animation.test.ts)");
 
     const godotScene = semantic("levels/main.tscn");
     assert.deepEqual([godotScene.status, godotScene.eventCount, godotScene.assetClass], ["ok", 6, "PackedScene"], "Godot files are unchanged");
@@ -138,9 +138,10 @@ describe("unity-diff in commit reports", () => {
   });
 
   test("the store's list of newly handled paths matches the Godot and Unity handlers", () => {
-    const paths = ["a.unity", "b/c.PREFAB", "d.asset", "e.mat", "a.tscn", "b.TRES", "project.godot", "g/project.godot", "a.unity.meta", "a.anim", "a.controller", "a.uasset", "a.umap", "a.scn", "a.cs", "a.assets"];
+    const paths = ["a.unity", "b/c.PREFAB", "d.asset", "e.mat", "a.tscn", "b.TRES", "project.godot", "g/project.godot", "a.unity.meta", "a.anim", "a.controller", "a.overrideController", "a.uasset", "a.umap", "a.scn", "a.cs", "a.assets"];
     for (const path of paths) {
-      assert.equal(HANDLED_SINCE_COMPATIBLE.test(path), acceptsPath(path) || godotAccepts(path), path);
+      // .anim / .controller since version 10 (UNITY_ANIMATION_PATH); the rest since versions 4, 5 and 8.
+      assert.equal(HANDLED_SINCE_COMPATIBLE.test(path) || UNITY_ANIMATION_PATH.test(path), acceptsPath(path) || godotAccepts(path), path);
       assert.equal(unityHandler.accepts(path), acceptsPath(path), path);
     }
     // No two handlers take one path, so registering unity-diff changed no other file's handler.
@@ -150,8 +151,8 @@ describe("unity-diff in commit reports", () => {
 
 describe("processor versions 6, 7 and 8: older reports", () => {
   test("versions 5, 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
-    assert.equal(PROCESSOR_VERSION, "9");
-    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["8", "7", "6", "5", "4", "3", "2"]);
+    assert.equal(PROCESSOR_VERSION, "10");
+    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["9", "8", "7", "6", "5", "4", "3", "2"]);
     const sorted = (files: ReturnType<typeof outcome>[]) => files.sort((a, b) => (a.path < b.path ? -1 : 1)); // stored reports list files in path order
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
 
@@ -180,11 +181,14 @@ describe("processor versions 6, 7 and 8: older reports", () => {
   });
 
   test("a version-5 report is not served where version 6 compares differently (G1.5 PR 1), from stored fields only", () => {
-    const out = (status: string, changes: object[]) => ({ status, summary: [], warnings: [], result: { identical: false, changes } });
-    const unityError = { path: "a.unity", processing: { code: "handler_error", handler: "unity-diff" } };
-    const unityPartialNone = { path: "a.prefab", processing: { handler: "unity-diff", output: out("partial", []) } };
-    const unityPartial = { path: "a.prefab", processing: { handler: "unity-diff", output: out("partial", [{ text: "x" }]) } };
-    const unityOk = { path: "a.unity", processing: { handler: "unity-diff", output: out("ok", []) } };
+    // One MonoBehaviour document on each side: version 10 excludes an animation object (R60-1), so
+    // these exercise the version-6 rules alone.
+    const one = { class: "MonoBehaviour Data", documents: 1 };
+    const out = (status: string, changes: object[]) => ({ status, summary: [], warnings: [], result: { identical: false, changes, before: one, after: one } });
+    const unityError = { path: "a.asset", processing: { code: "handler_error", handler: "unity-diff" } };
+    const unityPartialNone = { path: "b.asset", processing: { handler: "unity-diff", output: out("partial", []) } };
+    const unityPartial = { path: "c.asset", processing: { handler: "unity-diff", output: out("partial", [{ text: "x" }]) } };
+    const unityOk = { path: "d.asset", processing: { handler: "unity-diff", output: out("ok", []) } };
     const tiles = { path: "l.tscn", processing: { handler: "godot-diff", output: out("ok", [{ field: "position", text: "x" }, { field: "tile_map_data", text: "y" }]) } };
     const godotOk = { path: "l.tscn", processing: { handler: "godot-diff", output: out("ok", [{ field: "position", text: "x" }]) } };
     const godotOmitted = { path: "l.tscn", processing: { handler: "godot-diff", output: { ...out("partial", [{ field: "position", text: "x" }]), result: { identical: false, changes: [{ field: "position", text: "x" }], omittedChanges: 3 } } } };
@@ -197,6 +201,9 @@ describe("processor versions 6, 7 and 8: older reports", () => {
     for (const f of [unityPartial, unityOk, unityNestedWhole, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }, "5"), true, f.path);
     // Version 7 only adds limitations and records: a version-6 report with those same files is
     // what version 7 says (its records state is legacy), so it is served.
-    for (const f of [unityError, unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "6"), true, f.path);
+    for (const f of [unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "6"), true, f.path);
+    // A failed unity-diff file stores no result, so nothing excludes an animation object that
+    // version 10 compares differently (R60-1): not served, at any older version.
+    assert.equal(servableAsCurrent({ files: [godotOk, unityError] }, "6"), false);
   });
 });

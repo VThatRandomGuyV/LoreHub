@@ -487,7 +487,7 @@ test("the handler returns the shared engine-handler contract", () => {
   const result = out.result as UnityDiffResult;
   assert.deepEqual([out.status, out.summary, result.identical, result.changes.length, result.before!.class], ["ok", ["Boss: m_Name Enemy → Boss"], false, 1, "Scene"]);
   assert.equal(unityHandler.id, "unity-diff");
-  for (const [path, accepted] of [["a.unity", true], ["b/c.PREFAB", true], ["d.asset", true], ["e.mat", true], ["a.uasset", false], ["a.unity.meta", false], ["a.controller", false], ["a.anim", false]] as const) {
+  for (const [path, accepted] of [["a.unity", true], ["b/c.PREFAB", true], ["d.asset", true], ["e.mat", true], ["a.uasset", false], ["a.unity.meta", false], ["a.controller", true], ["Walk.ANIM", true], ["a.overrideController", false], ["a.anim.meta", false]] as const) {
     assert.equal(unityHandler.accepts(path), accepted, path);
   }
 });

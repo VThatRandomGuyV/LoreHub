@@ -219,9 +219,11 @@ revision metadata or Git commit id is shown.
 ![Godot scene: Nodes, Resources and Connections](images/change-view-godot.png)
 ![Godot project.godot: one Settings group, by section](images/change-view-godot-project.png)
 ![Unreal config files: one Settings group, by section; array commands keep their text](images/change-view-unreal-config.png)
+![Unity animation clip: key counts and keys by curve and time; curve, key and event rows keep their text](images/change-view-unity-animation-clip.png)
+![Unity animator controller: states, transitions and conditions by name](images/change-view-unity-animation-controller.png)
 
 **Screenshots and checks.** `scripts/g15/change-view-serve.ts` serves a synthetic
-processor-9 report (committed fixtures and synthetic edits, real handlers, real
+processor-10 report (committed fixtures and synthetic edits, real handlers, real
 API and CSP) for screenshots. `scripts/g15/change-view-check.ts` reads a running
 API's reports for a list of revisions and prints aggregate counts only: files by
 mode and reason, rows placed against `eventCount`, folds, reworded rows, signals,

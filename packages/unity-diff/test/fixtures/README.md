@@ -56,3 +56,35 @@ or from short literal text, and never write them to disk. Examples: a duplicate 
 negative fileID (an editor id rewritten everywhere), reference variants, `-0` in each position,
 the legacy prefab format, and inputs at each reader limit. Each test says what it changes and
 asserts that the change was applied.
+
+## Animation clips and controllers (G1.5 PR 4c)
+
+`unity-6000.3.19f1-anim/` is the output of the PR 4c generator,
+[`scripts/g15/unity-anim-generator/`](../../../../scripts/g15/unity-anim-generator/Assets/LoreHubAnim/Editor/LoreHubAnimGenerator.cs),
+committed unchanged, from the same editor and the same kind of project as above. The generator
+ran in batch mode, `LoreHubAnimGenerator.Base` (steps `00` to `16`) then
+`LoreHubAnimGenerator.Resave` in a second session (step `20`), as the Y1 commands with those
+method names. Each step copies every `.anim`, `.controller` and `.meta` file of its output folder.
+The two materials the clip's object reference curve uses (`Blue.mat`, `Green.mat`) are not copied:
+only their `.meta` files, so their guids can be read. Every edit is made through the editor's own
+API (`AnimationUtility`, `AnimatorController`, `AnimatorState`, `BlendTree`). No step was refused.
+The files are kept byte for byte (`.gitattributes`: `-text`; Unity writes LF line breaks).
+
+| Step | Edit |
+|---|---|
+| `00-created`, `01-resave` | `Walk.anim`: position x/y/z, `SpriteRenderer m_Color.a`, a material curve, events Footstep and Shout. `Player.controller`: parameters Speed, Jump, Grounded; states Idle, Run, Jump; Idle ↔ Run transitions with conditions; an any-state transition to Jump; Jump → Idle. Then an unchanged resave |
+| `02-key-value` | Alpha key at 0.5: 0.5 → 0.25 |
+| `03-keys` | Position x key added at 0.25; position y key at 1 removed; alpha key 0 out tangent 0 → -2 |
+| `04-curves-added`, `05-curve-removed` | Scale curves and `m_Color.r` added; then `m_Color.r` removed |
+| `06-events` | Footstep float 1 → 2; Shout removed; Land added at 0.9 with an object |
+| `07-settings` | Loop time on; sample rate 30 → 60 |
+| `08-pptr-rotation` | Material key at 0.5 changed, one added at 1; rotation curves added |
+| `09-parameters` | Speed default 0 → 1; Crouch added; Grounded removed |
+| `10-state-edit` | Run renamed Sprint, speed 1.5, tag Fast |
+| `11-states-added-removed` | Attack added; Jump removed (with its transitions) |
+| `12-transition-edit` | Idle → Sprint: threshold 0.1 → 0.2, duration 0.25 → 0.1, Crouch condition added |
+| `13-transitions` | Idle → Attack added and put first; Sprint → Idle removed |
+| `14-default-layer` | Default state Sprint; layer Upper added (weight 0.5) |
+| `15-blendtree-substate` | Blend tree state Locomotion (two children) and sub-state machine Air added |
+| `16-threshold-position` | Locomotion: automatic thresholds off, child 1 threshold 1 → 2; Idle moved in the graph |
+| `20-session2-resave` | Both files resaved in a second editor session |

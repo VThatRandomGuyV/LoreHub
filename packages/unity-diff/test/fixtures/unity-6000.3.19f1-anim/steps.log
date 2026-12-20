@@ -1,0 +1,38 @@
+unity 6000.3.19f1; serialization ForceText
+snapshot 00-created
+snapshot 01-resave
+  Walk: alpha key at 0.5 value 0.5 -> 0.25
+snapshot 02-key-value
+  Walk: position x key added at 0.25
+  Walk: position y key at 1 removed
+  Walk: alpha key at 0 out tangent 0 -> -2
+snapshot 03-keys
+  Walk: scale and red curves added
+snapshot 04-curves-added
+  Walk: red curve removed
+snapshot 05-curve-removed
+  Walk: Footstep float 1 -> 2, Shout removed, Land added at 0.9
+snapshot 06-events
+  Walk: loop time on, sample rate 30 -> 60
+snapshot 07-settings
+  Walk: material key at 0.5 green -> blue, key added at 1 green
+  Walk: rotation curves added
+snapshot 08-pptr-rotation
+  Player: Speed default 0 -> 1, Crouch added, Grounded removed
+snapshot 09-parameters
+  Player: Run renamed Sprint, speed 1 -> 1.5, tag Fast
+snapshot 10-state-edit
+  Player: Attack added, Jump removed
+snapshot 11-states-added-removed
+  Player: Idle -> Sprint threshold 0.1 -> 0.2, duration 0.25 -> 0.1, Crouch condition added
+snapshot 12-transition-edit
+  Player: Idle -> Attack added, Idle transitions reordered, Sprint -> Idle removed
+snapshot 13-transitions
+  Player: default state Sprint, layer Upper added
+snapshot 14-default-layer
+  Player: blend tree Locomotion and sub-state machine Air added
+snapshot 15-blendtree-substate
+  Player: Locomotion child 1 threshold 1 -> 2; Idle moved in the graph
+snapshot 16-threshold-position
+unity 6000.3.19f1; serialization ForceText
+snapshot 20-session2-resave
