@@ -565,6 +565,17 @@ seconds, an offset of at most ±14:00, and the time both as recorded and shifted
 its offset inside the Date range (F176). No email,
 revision metadata or Git commit id is shown.
 
+**Merges imported from Git** (owner walkthrough W1; `src/lib/merge.ts`,
+`src/components/MergeOrigin.tsx`). The byline names whoever made the merge. A panel under the
+header says so in plain words and names the authors of the merged commits: "Imported from a Git
+merge of 3 commits from another branch, written by Bea Example. Alex Example made the merge."
+It lists the merged commits (short Git id, author, time, subject; open when there are at most 10)
+and, folded, where each changed file came from: written in the merge itself, or taken from the
+merged branch with the commit and author that made that version. For a merge from an older import
+that did not record its merged commits, the panel says who wrote the merged changes is not known
+here. The history list notes "merge of N commits by …" or "merge · merged commits not recorded".
+Names follow the same rules as the byline. See docs/git-import.md, "Merges".
+
 ![Byline, panel signals and the first files](images/change-view-revision.png)
 
 ![Unreal level compared generically](images/change-view-unreal.png)

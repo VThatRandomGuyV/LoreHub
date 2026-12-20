@@ -242,3 +242,18 @@ test("stage 5: the status endpoint: its URL, an exact answer about the revision 
   identities.recordConflict("local", "my game", ID, OTHER);
   await assert.rejects(api.processing("local", "my game", h(1), ID), IdentityMismatchError);
 });
+
+test("W1: a revision's Git origin and merge record are read when well formed, and dropped (not refused) when not", async () => {
+  const G = (c: string) => c.repeat(40);
+  const base = { revision: h(1), number: 4, parents: [h(2)], message: "Merge", timestamp: 0, author: "Alex Example", repositoryId: ID, base: h(2), changes: [], warnings: [], incomplete: false };
+  const git = { commit: G("a"), parents: [G("b"), G("c")], merge: { state: "recorded", commits: 1, commitsListed: 1, authors: [{ name: "Bea Example", commits: 1 }] } };
+  const mergeDetail = { commits: [{ commit: G("c"), author: "Bea Example", authored: { seconds: 1, offset: "+0100" }, subject: "Fix the build", merge: false }], paths: [{ path: "a.cs", origin: "merged_branch", commits: [0], source: 0 }], pathsTotal: 1 };
+  const good = fakeApi({ [apiPaths.revision("local", "g", h(1))]: { body: { ...base, git, mergeDetail } } });
+  const d = await good.api.revision("local", "g", h(1));
+  assert.deepEqual([d.git, d.mergeDetail], [git, mergeDetail]);
+  const bad = fakeApi({ [apiPaths.revision("local", "g", h(1))]: { body: { ...base, git: { ...git, commit: "nope" }, mergeDetail: { ...mergeDetail, paths: [{ ...mergeDetail.paths[0], source: 5 }] } } } });
+  const b = await bad.api.revision("local", "g", h(1));
+  assert.deepEqual([b.git, b.mergeDetail, b.author], [null, null, "Alex Example"]);
+  const old = fakeApi({ [apiPaths.revision("local", "g", h(1))]: { body: { ...base, git: { ...git, merge: { state: "not_recorded" } } } } });
+  assert.deepEqual((await old.api.revision("local", "g", h(1))).git?.merge, { state: "not_recorded" });
+});

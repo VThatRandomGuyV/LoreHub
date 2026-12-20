@@ -24,6 +24,7 @@ import { isRevisionHash } from "../lib/api.ts";
 import { shortHash } from "../lib/format.ts";
 import { timesOf } from "../lib/authors.ts";
 import { Byline } from "../components/Byline.tsx";
+import { mergeNote } from "../lib/merge.ts";
 import { historyPager } from "../lib/refstate.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage } from "../lib/text.ts";
@@ -99,7 +100,7 @@ function HistoryView({ server, repo, rev, cursor, branch, following = false }: {
                   {r.message === null ? <span className="font-normal text-muted italic">No message</span> : visibleMessage(firstLine(r.message)) || <span className="font-normal text-muted italic">Empty message</span>}
                 </Link>
                 <p className="mt-1 text-xs text-muted">
-                  <Byline revision={r} /> · #{r.number}{r.parents.length > 1 ? " · merge" : ""}
+                  <Byline revision={r} /> · #{r.number}{mergeNote(r) !== null && <> · {mergeNote(r)}</>}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">

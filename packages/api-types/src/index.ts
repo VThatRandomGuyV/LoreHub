@@ -86,10 +86,77 @@ export interface RevisionSummary {
    * API servers.
    */
   gitDates?: { authored: GitDate; committed: GitDate } | null;
+  /**
+   * Where an imported revision came from in Git (docs/git-import.md, "Merges"): null for a
+   * revision the Git importer did not make, or whose record can't be read. Optional for older
+   * API servers.
+   */
+  git?: GitOrigin | null;
 }
 
 /** A time as Git recorded it. */
 export interface GitDate { seconds: number; offset: string }
+
+/**
+ * The Git commit an imported revision was made from. Recorded by the importer in the revision's
+ * metadata, by whoever pushed it: claims, like the author names.
+ */
+export interface GitOrigin {
+  /** The Git commit id. */
+  commit: string;
+  /** All its Git parents. More than one: a merge, imported as one revision against the first. */
+  parents: string[];
+  /** For a merge: what is known about the commits it brought in. null for any other commit. */
+  merge: MergeSummary | null;
+}
+
+/**
+ * A merge's merged commits, in brief:
+ * - `recorded`: the importer recorded the commits the merge brought in (reachable from a later
+ *   parent, not from the first) and their authors. `commitsListed` < `commits` when only the
+ *   first ones fitted; `authors` counts the listed ones.
+ * - `not_recorded`: imported before LoreHub recorded merged commits. Who made the merged changes
+ *   is unknown here: the revision's author is the person who made the merge.
+ * - `unreadable`: a record is there but is not one LoreHub can read.
+ */
+export type MergeSummary =
+  | { state: "recorded"; commits: number; commitsListed: number; authors: MergeAuthor[] }
+  | { state: "not_recorded" }
+  | { state: "unreadable" };
+
+/** One author of a merge's merged commits. `name` null: not recorded or not shown (an email address, control characters). */
+export interface MergeAuthor { name: string | null; commits: number }
+
+/** One commit a merge brought in. */
+export interface MergedCommit {
+  commit: string;
+  /** The recorded Git author name, by the same rules as a revision's author. */
+  author: string | null;
+  authored: GitDate | null;
+  /** The first line of its message, shortened by the importer. */
+  subject: string;
+  /** The commit is itself a merge (on the merged branch). */
+  merge: boolean;
+}
+
+/**
+ * One file the merge changed against its first parent, and where its new version came from:
+ * - `merged_branch`: the merge took a later parent's version. `commits` changed it on the merged
+ *   branch (indexes into `MergeDetail.commits`); `source` made the exact version the merge kept,
+ *   when one listed commit did.
+ * - `made_in_merge`: the merge's version is none of its parents' versions: whoever made the merge
+ *   wrote it (a conflict resolution or an edit in the merge). `commits` still lists merged-branch
+ *   commits that changed the file.
+ */
+export interface MergedPath { path: string; origin: "merged_branch" | "made_in_merge"; commits: number[]; source: number | null }
+
+/** The full record of a merge's merged commits, on a revision's details when the summary is `recorded`. */
+export interface MergeDetail {
+  commits: MergedCommit[];
+  /** The files the merge changed against its first parent, by path; the first ones when `pathsTotal` is larger. */
+  paths: MergedPath[];
+  pathsTotal: number;
+}
 
 /**
  * A page of history, newest first. `anchor` is the revision the history started from;
@@ -113,6 +180,8 @@ export interface RevisionDetail extends RevisionSummary {
   warnings: string[];
   /** Some entry could not be classified. */
   incomplete: boolean;
+  /** A merge's full record when `git.merge.state` is `recorded`; null otherwise. Optional for older API servers. */
+  mergeDetail?: MergeDetail | null;
 }
 
 export type EntryKind = "directory" | "file" | "link";

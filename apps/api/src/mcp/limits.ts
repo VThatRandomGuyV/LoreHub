@@ -8,6 +8,12 @@ export interface McpLimits {
   searchRowsPerCall: number;
   /** Bytes of projected reports one search call reads (checked between revisions). */
   searchReportBytesPerCall: number;
+  /** Changed text files one `search_text` call diffs (checked between files). */
+  textSearchFilesPerCall: number;
+  /** Bytes of file content one `search_text` call reads (checked between files). */
+  textSearchBytesPerCall: number;
+  /** Milliseconds one `search_text` call spends before it stops with a cursor (checked between files). */
+  textSearchMsPerCall: number;
   /** Bytes of matches, rows or files in one answer. */
   answerBytes: number;
   /** Tool calls running at once in this process; one more answers `busy`. */
@@ -21,6 +27,9 @@ export const MCP_LIMITS: Readonly<McpLimits> = {
   searchRangeRevisions: 1000,
   searchRowsPerCall: 200_000,
   searchReportBytesPerCall: 256 * 1024 * 1024,
+  textSearchFilesPerCall: 200,
+  textSearchBytesPerCall: 64 * 1024 * 1024,
+  textSearchMsPerCall: 20_000,
   answerBytes: 64 * 1024,
   concurrentCalls: 4,
   numberWalk: 1000,
@@ -28,5 +37,5 @@ export const MCP_LIMITS: Readonly<McpLimits> = {
 
 /** The smallest configurable value of each limit. */
 export const MIN_MCP_LIMITS: Readonly<McpLimits> = {
-  searchRevisionsPerCall: 1, searchRangeRevisions: 1, searchRowsPerCall: 1, searchReportBytesPerCall: 1024, answerBytes: 4096, concurrentCalls: 1, numberWalk: 1,
+  searchRevisionsPerCall: 1, searchRangeRevisions: 1, searchRowsPerCall: 1, searchReportBytesPerCall: 1024, textSearchFilesPerCall: 1, textSearchBytesPerCall: 1024, textSearchMsPerCall: 1000, answerBytes: 4096, concurrentCalls: 1, numberWalk: 1,
 };

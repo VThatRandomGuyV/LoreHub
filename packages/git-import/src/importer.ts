@@ -24,6 +24,7 @@ import { compareTree, walkTree, ZERO_CONTEXT, ZERO_HASH, type FileNode } from ".
 import { ContentResolver, planCommit, type Content, type OmitPolicy, type PlannedCommit } from "./plan.ts";
 import { overlapProblems } from "./paths.ts";
 import { ImportState, STATE_VERSION, type ContentRecord, type Manifest, type MappingRecord, type OmittedRecord } from "./state.ts";
+import { MERGED_KEY, mergedMetadata, mergeRecord } from "./provenance.ts";
 
 /** Metadata keys on every imported revision besides Lore's own `message`, `timestamp`, `created-by` and `committed-by`. */
 export const METADATA = {
@@ -32,6 +33,7 @@ export const METADATA = {
   gitAuthorDate: "git.author-date",
   gitCommitterDate: "git.committer-date",
   gitMessageRaw: "git.message-raw-base64",
+  gitMerged: MERGED_KEY,
   importId: "lorehub.import",
   importIndex: "lorehub.import-index",
   omitted: "lorehub.omitted",
@@ -116,6 +118,7 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
         source: { path: repo.path, branch: o.branch, head, objectFormat: repo.objectFormat, commits: chain.length },
         target: { serverUrl: target.serverUrl, repository: target.name, repositoryId: info.id, branchId: branch.id, branchName: branch.name },
         policy: { omitUnsupported: o.policy.unsupported, omitMissingLfs: o.policy.missingLfs },
+        provenance: 1,
       };
       state.create(manifest, chain);
       log(`new import ${manifest.importId}: ${chain.length} commit(s) → ${o.targetUrl} (${info.id})`);
@@ -153,6 +156,8 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
       if (planned.problems.length) throw new ImportRefused([`commit ${chain[index]} and its recorded omissions disagree: ${planned.problems.slice(0, 5).join("; ")}`]);
       return planned;
     };
+    /** The merge provenance a revision records, when this import records it. */
+    const merged = (commit: Commit) => mergedFor(manifest, repo, git, trees, commit);
 
     let tip = await remoteTip(session, store, repositoryId, manifest.target.branchName);
     let expected = mapping.at(-1)?.lore ?? null;
@@ -168,7 +173,7 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
       for (const a of adopted) {
         const planned = await replan(mapping.length, a.omitted);
         const where = `revision ${a.revision} (published by an interrupted run)`;
-        const metaProblems = metadataProblems(a.metadata, metadata(planned.commit, manifest, mapping.length + 1, planned));
+        const metaProblems = metadataProblems(a.metadata, metadata(planned.commit, manifest, mapping.length + 1, planned, await merged(planned.commit)));
         if (metaProblems.length) throw new ImportRefused([`${where} has other metadata than Git commit ${planned.commit.oid} gives: ${metaProblems.slice(0, 5).join("; ")}`]);
         const t = await session.treeLoad(store, repositoryId, a.revision);
         try {
@@ -205,7 +210,7 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
       if (o.shouldStop?.()) { log("stopping: interrupted"); break; }
       const planned = await plan(i);
       await applyCommit(session, store, tree, repositoryId, repo, git, planned, maps, keys, contents, state);
-      const meta = metadata(planned.commit, manifest, i + 1, planned);
+      const meta = metadata(planned.commit, manifest, i + 1, planned, await merged(planned.commit));
       if (i === 0) meta.branch = { context: manifest.target.branchId };
       await session.treeMetadataSet(tree, meta);
       const revision = await session.treeCommit(tree);
@@ -314,8 +319,18 @@ export function metadataProblems(actual: Record<string, MetadataValue>, expected
     if (k === "branch") continue;
     if (actual[k] !== v) problems.push(`${k} is ${actual[k] === undefined ? "missing" : JSON.stringify(String(actual[k]).slice(0, 80))}, expected ${JSON.stringify(String(v).slice(0, 80))}`);
   }
-  for (const k of [METADATA.omitted, METADATA.gitMessageRaw]) if (!(k in expected) && actual[k] !== undefined) problems.push(`${k} is set, expected none`);
+  for (const k of [METADATA.omitted, METADATA.gitMessageRaw, METADATA.gitMerged]) if (!(k in expected) && actual[k] !== undefined) problems.push(`${k} is set, expected none`);
   return problems;
+}
+
+/**
+ * The `git.merged` value for a commit: its merge record (provenance.ts) for a merge in an import
+ * that records them (manifest `provenance: 1`), else null. Imports started before LoreHub recorded
+ * merges never write it, so their revisions stay exactly as they were made.
+ */
+export async function mergedFor(manifest: Manifest, repo: GitRepository, objects: GitObjects, trees: TreeReader, commit: Commit): Promise<string | null> {
+  if (manifest.provenance !== 1 || commit.parents.length < 2) return null;
+  return mergedMetadata(await mergeRecord(repo, objects, trees, commit));
 }
 
 interface Adoptable { revision: string; metadata: Record<string, MetadataValue>; omitted: OmittedRecord[] }
@@ -384,7 +399,7 @@ function mappingRecord(index: number, planned: PlannedCommit, lore: string, lore
  * The revision's metadata. Lore shows `message` and `timestamp` (the Git author time, as `git
  * log` shows it). Names, not email addresses, go to Lore; the addresses stay in the local mapping.
  */
-export function metadata(c: Commit, manifest: Manifest, index: number, planned: PlannedCommit): Record<string, string | number | { context: string }> {
+export function metadata(c: Commit, manifest: Manifest, index: number, planned: PlannedCommit, merged: string | null = null): Record<string, string | number | { context: string }> {
   const m: Record<string, string | number | { context: string }> = {
     message: c.message,
     timestamp: (c.author.parsed ? c.author.seconds : c.committer.seconds) * 1000,
@@ -398,6 +413,7 @@ export function metadata(c: Commit, manifest: Manifest, index: number, planned: 
     [METADATA.importIndex]: index,
   };
   if (c.messageLossy) m[METADATA.gitMessageRaw] = c.messageRaw.toString("base64");
+  if (merged !== null) m[METADATA.gitMerged] = merged;
   if (planned.omitted.length) {
     let json = JSON.stringify(planned.omitted.map(u => [u.path, u.reason]));
     if (json.length > MAX_OMITTED_METADATA) json = JSON.stringify({ count: planned.omitted.length, truncated: true, first: planned.omitted.slice(0, 200).map(u => [u.path, u.reason]) });

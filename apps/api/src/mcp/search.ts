@@ -13,6 +13,7 @@ import {
   compactFileOut, compactRowOut, cut, fileCoverage, fileOut, fileSelected, hasFieldFilters, pathNamesQuery, rowOut, rowsOf, rowVerdict,
   type FileCoverage, type FileOut, type Filters, type RowOut, type UndeterminedReason,
 } from "./evidence.ts";
+import { mergeBrief } from "./provenance.ts";
 
 export interface SearchSource {
   /** A page of the pinned history starting at `start` (included), newest first. */
@@ -93,6 +94,8 @@ export interface RevisionMatch {
   author: string | null;
   message: string | null;
   link: string;
+  /** For a merge imported from Git: who wrote the merged commits, apart from `author`, who made the merge. */
+  merge?: ReturnType<typeof mergeBrief>;
   files: FileMatch[];
 }
 
@@ -190,6 +193,7 @@ function revisionHeader(summary: RevisionSummary, base: string | null, link: str
     author: summary.author === null ? null : cut(summary.author, 100),
     message: firstLine === null ? null : cut(firstLine, 160),
     link,
+    ...(mergeBrief(summary) && { merge: mergeBrief(summary) }),
   };
 }
 
@@ -329,6 +333,7 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
             // A file-level match: path/engine only, or a query that names the path.
             if (startRow === -1 && !add(meta, null, filters.query === undefined ? "file" : "path")) {
               noteGaps(file, cov, meta, undetermined);
+              if (incomplete) coverage.reportsIncomplete++;
               stopped = matches >= limits.maxMatches ? "match_limit" : "answer_size"; next = here(e, -1, report.generation); break scan;
             }
             noteGaps(file, cov, meta, undetermined);
@@ -339,6 +344,7 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
             const verdict = rowVerdict(row, filters, queryOnPath);
             if (verdict.verdict === "match" && !add(meta, rowOut(row), "rows")) {
               noteGaps(file, cov, meta, undetermined);
+              if (incomplete) coverage.reportsIncomplete++;
               stopped = matches >= limits.maxMatches ? "match_limit" : "answer_size"; next = here(e, i, report.generation); break scan;
             }
             coverage.rowsExamined++;
@@ -356,8 +362,10 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
       remaining--;
       const reachedFrom = end.hash !== null ? summary.revision === end.hash : end.number !== null && summary.number === end.number;
       if (reachedFrom) { rangeEnded = "from_revision"; remaining = 0; break scan; }
-      if (remaining === 0) { rangeEnded = end.countIsLimit ? "range_limit" : "revision_count"; break scan; }
+      // The history's first revision ends the range before the count does: a range limit reached
+      // exactly there cut nothing short.
       if (following === null) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break scan; }
+      if (remaining === 0) { rangeEnded = end.countIsLimit ? "range_limit" : "revision_count"; break scan; }
       cursor = following;
     }
     if (page.revisions.length === 0) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break; }

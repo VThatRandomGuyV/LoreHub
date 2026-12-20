@@ -16,7 +16,7 @@ import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
-  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeDetail, MergeSummary,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
 import { entryKey, validLimitations } from "./report.ts";
@@ -198,6 +198,50 @@ function revisionSummary(v: unknown): RevisionSummary {
     author: typeof o.author === "string" ? o.author : null,
     committer: typeof o.committer === "string" ? o.committer : null,
     gitDates: lenient(() => gitDates(o.gitDates)),
+    // Git provenance of an imported revision (docs/git-import.md, "Merges"): optional; a wrong shape reads as absent.
+    git: lenient(() => gitOrigin(o.git)),
+  };
+}
+
+const GIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const gitId = (v: unknown, what: string): string => GIT_ID.test(str(v, what)) ? v as string : fail(`${what} is not a Git commit id`);
+const count = (v: unknown, what: string): number => Number.isSafeInteger(num(v, what)) && (v as number) >= 0 ? v as number : fail(`${what} is not a count`);
+
+function mergeSummary(v: unknown): MergeSummary | null {
+  if (v === null) return null;
+  const o = obj(v, "merge");
+  if (o.state === "not_recorded" || o.state === "unreadable") return { state: o.state };
+  if (o.state !== "recorded") return fail("merge state");
+  return {
+    state: "recorded", commits: count(o.commits, "merged commits"), commitsListed: count(o.commitsListed, "merged commits listed"),
+    authors: arr(o.authors, "merge authors").map(a => { const x = obj(a, "merge author"); return { name: nullableStr(x.name, "author name"), commits: count(x.commits, "author commits") }; }),
+  };
+}
+
+function gitOrigin(v: unknown): GitOrigin | null {
+  if (v === undefined || v === null) return null;
+  const o = obj(v, "git");
+  return { commit: gitId(o.commit, "git commit"), parents: arr(o.parents, "git parents").map(p => gitId(p, "git parent")), merge: mergeSummary(o.merge) };
+}
+
+function mergeDetail(v: unknown): MergeDetail | null {
+  if (v === undefined || v === null) return null;
+  const o = obj(v, "merge detail");
+  const commits = arr(o.commits, "merged commits").map(c => {
+    const x = obj(c, "merged commit");
+    return {
+      commit: gitId(x.commit, "merged commit"), author: nullableStr(x.author, "author"), authored: x.authored === null ? null : gitDate(x.authored, "authored"),
+      subject: str(x.subject, "subject"), merge: bool(x.merge, "merge"),
+    };
+  });
+  const index = (i: unknown) => { const n = count(i, "commit index"); return n < commits.length ? n : fail("commit index out of range"); };
+  return {
+    commits,
+    paths: arr(o.paths, "merged paths").map(p => {
+      const x = obj(p, "merged path");
+      return { path: str(x.path, "path"), origin: oneOf(x.origin, ["merged_branch", "made_in_merge"] as const, "origin"), commits: arr(x.commits, "commits").map(index), source: x.source === null ? null : index(x.source) };
+    }),
+    pathsTotal: count(o.pathsTotal, "files total"),
   };
 }
 
@@ -811,6 +855,7 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
           changes: arr(o.changes, "changes").map(changedPath),
           warnings: arr(o.warnings, "warnings").map(w => str(w, "warning")),
           incomplete: bool(o.incomplete, "incomplete"),
+          mergeDetail: lenient(() => mergeDetail(o.mergeDetail)),
         };
       });
       if (d.revision !== rev) throw mismatch("revision");
