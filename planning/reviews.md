@@ -4,11 +4,13 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 20, 2026 · [main at 1ece9a8](https://github.com/VThatRandomGuyV/LoreHub/commit/1ece9a84e73f9a5f24c4e474238855f5b69993c5) · processor 10 · [#64](https://github.com/VThatRandomGuyV/LoreHub/pull/64) merged.
+December 20, 2026 · main at [c3a2256](https://github.com/VThatRandomGuyV/LoreHub/commit/c3a22561154e7c770e2c75a53e5f7f3a245e9e69) · processor 10 · [#65](https://github.com/VThatRandomGuyV/LoreHub/pull/65) merged.
 
 ### PR 65 — Revision page cleanup
 
-**December 20, 2026 · Recommend merge** at [8a76811](https://github.com/VThatRandomGuyV/LoreHub/commit/8a768118a86d56a08b1a00fe1ea8f753a236695c) against 1ece9a8. Open, awaiting owner approval.
+**December 20, 2026 · Recommend merge** at [8a76811](https://github.com/VThatRandomGuyV/LoreHub/commit/8a768118a86d56a08b1a00fe1ea8f753a236695c) against 1ece9a8. Merged as c3a2256.
+
+- **Walkthrough findings.** The owner still finds individual change rows hard to follow. The implementer reports 2,180 undecoded native changes and 1,962 object additions or removals among 5,932 rows in 98 Unreal level comparisons. Unity script GUIDs obscure 1,049 of 4,009 rows. These are aggregate observations from the three private histories. No independent replay or deployment verification. The proposed grouping and handler changes await owner direction.
 
 - **F1 and F2 resolved.** Explicit Godot attribute maps exclude inherited names. Blueprint context headings now retain the node ID when labels collide, including in previews. Repeated headings get distinct React keys.
 - **Independent verification.** Both new regression tests failed against 9564353 and passed at 8a76811. All 38 changeview and unified tests passed locally on Node 24.24.0. Reviewed the complete four-file correction. No independent web build or browser run.
