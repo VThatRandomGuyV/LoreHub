@@ -436,7 +436,7 @@ occur once in each version, and a warning says how many entries this concerns.
 |---|---|
 | Added, removed | `scene added: <path> (enabled, position 2 of 6)`, `scene removed: <path> (was enabled, position 4 of 6)` |
 | `enabled` 0 ↔ 1 | `scene disabled: <path> (enabled 1 → 0)`, `scene enabled: …` |
-| Order | `scene reordered: <path> (position 5 of 5 → position 1 of 5)`, one row per scene that moved |
+| Order | `scene reordered: <path> (position 5 of 5, after <scene> → position 1 of 5, before <scene>)`, one row per scene that moved |
 | Same guid, another path | `scene file moved or renamed: <old> → <new>` |
 | Any other field | `scene <path> <field> <old> → <new>` |
 
@@ -446,6 +446,11 @@ occur once in each version, and a warning says how many entries this concerns.
   removed gets no row. The scenes named are the fewest that explain the new order (as in "Ordered
   reference lists"): when two neighbours swap, one of them is named, which is not a claim about
   which one was dragged.
+- A reordered scene can have the same position in both versions (`[A, B, C]` → `[C, B, A]`, or an
+  addition and a removal around it). So each side also names the nearest scene before it among
+  those that kept their order, or, when there is none, the first of them after it. That reference
+  always differs between the two sides. It is named by its current path, and need not be next to
+  the reordered scene. A path over 110 characters is shown by its end, with its guid.
 - The record's field is `["m_Scenes", <guid, or path without one>, <field>]`; `enabled` and `path`
   values are exact, positions and added or removed entries are display text.
 

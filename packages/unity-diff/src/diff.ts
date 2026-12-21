@@ -25,7 +25,7 @@ import type { Doc, Mapping, Node, Ref, Scalar, Sequence } from "./read.ts";
 import { canonicalRef, docSection, RECORD_TEXT, fieldOf, labelSection, nodeValue, refValue, scalarValue, shownValue } from "./records.ts";
 import { ambiguousScenes, matchScenes, sceneEntries, type SceneEntry } from "./scenes.ts";
 import {
-  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey,
+  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey, cutTail,
 } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "membership" | "reordered";
@@ -978,7 +978,7 @@ class Comparer {
    * EditorBuildSettings `m_Scenes`, matched as scenes.ts says: a row per scene added, removed,
    * enabled or disabled, one per other changed field (its path, when the scene file was moved or
    * renamed), and one per scene that moved among the scenes both versions list, with its position in
-   * each whole list. A shift that only follows from an addition or removal is not a move. A list not
+   * each whole list and the scene it follows among those that kept their order. A shift that only follows from an addition or removal is not a move. A list not
    * of the expected form is compared whole; one with an ambiguous scene, position by position, each
    * position shown whole, so no change is attributed to a scene it may not concern.
    */
@@ -1023,12 +1023,42 @@ class Comparer {
     }
     // Scenes of both versions, by their index in the previous one: the moved ones are the fewest
     // that explain the new order (movedMembers), as in every other ordered list.
-    const after = m.pairs.map(p => String(p.before.index));
-    const moved = new Set(movedMembers([...after].sort((x, y) => Number(x) - Number(y)), after));
+    type Pair = (typeof m.pairs)[number];
+    const key = (p: Pair) => String(p.before.index);
+    const previous = [...m.pairs].sort((x, y) => x.before.index - y.before.index);
+    const moved = new Set(movedMembers(previous.map(key), m.pairs.map(key)));
+    if (!moved.size) return;
+    // A position in the whole list can be the same in both versions although the order changed
+    // (PR #69 review F1), and so can the rank among the scenes of both. The scene a moved one
+    // follows among those that kept their order cannot: with the same one in both versions, the
+    // moved scene would have kept its order too, and movedMembers keeps as many as possible.
+    const anchors = (list: readonly Pair[]) => {
+      const out = new Map<Pair, { side: "after" | "before"; kept: Pair }>();
+      const first = list.find(p => !moved.has(key(p)))!;
+      let last: Pair | undefined;
+      for (const p of list) {
+        if (!moved.has(key(p))) last = p;
+        else out.set(p, last ? { side: "after", kept: last } : { side: "before", kept: first });
+      }
+      return out;
+    };
+    const was = anchors(previous), is = anchors(m.pairs);
+    // The kept scene has its current name on both sides. A long path keeps its end, and its guid.
+    const where = (p: Pair, side: "before" | "after"): { text: string; long: boolean } => {
+      const a = (side === "before" ? was : is).get(p)!, e = a.kept.after;
+      const long = e.path.length > MAX_ANCHOR_TEXT;
+      const shown = long ? `${showScalar(cutTail(e.path, MAX_ANCHOR_TEXT))}${e.guid !== undefined ? ` (guid ${e.guid})` : ""}` : name(e);
+      return { text: `${side === "before" ? place(p.before, la) : place(p.after, lb)}, ${a.side} ${shown}`, long };
+    };
     for (const p of m.pairs) {
-      if (!moved.has(String(p.before.index))) continue;
-      const x = place(p.before, la), y = place(p.after, lb);
-      line("reordered", "reordered", p.after, x, y, `${x} → ${y}`);
+      if (!moved.has(key(p))) continue;
+      if (this.full) {
+        this.omitted++;
+        continue;
+      }
+      const x = where(p, "before"), y = where(p, "after");
+      const value = (w: typeof x): RecordValue => ({ ...shownValue(w.text), ...(w.long && { cut: true as const }) });
+      this.add({ op: "reordered", kind: "scene", target, field: path, before: x.text, after: y.text, text: `${target}: scene reordered: ${name(p.after)} (${x.text} → ${y.text})`, rec: { field: at(p.after), values: { before: value(x), after: value(y) } } });
     }
   }
 
@@ -1274,6 +1304,8 @@ const scalarOf = (m: Mapping, key: string): string | undefined => {
   const v = get(m, key);
   return v?.k === "s" ? v.text : undefined;
 };
+/** A scene's path where a reordered scene's place names it, so that the whole place fits a record value. */
+const MAX_ANCHOR_TEXT = 110;
 /** A flag as Unity writes it. */
 const isFlag = (v: string | undefined): v is "0" | "1" => v === "0" || v === "1";
 /** A build scene's state in words; anything but 0 or 1 as written. */

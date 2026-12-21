@@ -37,7 +37,7 @@ describe("Unity build scene list (processor version 11, W5)", () => {
     assert.deepEqual(file.semantic!.records!.items.map(r => [r?.op, r?.kind, r?.field?.at(-1), r?.after?.text]), [
       ["changed", "scene", "enabled", "0"],
       ["added", "scene", "0d5afea78e1da42438b1d72742aaed5b", "Assets/LoreHubScenes/Out/Secret.unity (enabled, position 6 of 6)"],
-      ["reordered", "scene", "21bdf80480240c543aefa7c68938691d", "position 2 of 6"],
+      ["reordered", "scene", "21bdf80480240c543aefa7c68938691d", "position 2 of 6, after Assets/LoreHubScenes/Out/Credits.unity"],
     ]);
   });
 

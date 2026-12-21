@@ -33,11 +33,11 @@ test("the editor's own edits: one row per scene added, removed, enabled, disable
     ["01-created", "02-resave", []],
     ["02-resave", "03-disable", ["scene disabled: Level2.unity (enabled 1 → 0)"]],
     ["03-disable", "04-enable", ["scene enabled: Credits.unity (enabled 0 → 1)"]],
-    ["04-enable", "05-reorder", ["scene reordered: Credits.unity (position 5 of 5 → position 1 of 5)"]],
+    ["04-enable", "05-reorder", ["scene reordered: Credits.unity (position 5 of 5, after Boss.unity → position 1 of 5, before Menu.unity)"]],
     // Scenes that only shift because of an insertion or a removal did not move.
     ["05-reorder", "06-insert", ["scene added: Bonus.unity (enabled, position 2 of 6)"]],
     ["06-insert", "07-remove", ["scene removed: Level1.unity (was enabled, position 4 of 6)"]],
-    ["07-remove", "08-combined", ["scene disabled: Boss.unity (enabled 1 → 0)", "scene added: Secret.unity (enabled, position 6 of 6)", "scene reordered: Boss.unity (position 5 of 5 → position 2 of 6)"]],
+    ["07-remove", "08-combined", ["scene disabled: Boss.unity (enabled 1 → 0)", "scene added: Secret.unity (enabled, position 6 of 6)", "scene reordered: Boss.unity (position 5 of 5, after Level2.unity → position 2 of 6, after Credits.unity)"]],
     // The guid is the scene's identity: a renamed file is not a removal and an addition.
     ["08-combined", "09-rename-scene", ["scene file moved or renamed: Bonus.unity → FinalBonus.unity"]],
     ["13-cleared", "20-session2-resave", []],
@@ -54,7 +54,7 @@ test("records: the scene's guid is the field's identity, flags and paths are exa
   assert.deepEqual(r.records!.map(x => [x.op, x.kind, x.field, x.before, x.after]), [
     ["changed", "scene", ["m_Scenes", boss, "enabled"], { type: "int", text: "1", exact: true }, { type: "int", text: "0", exact: true }],
     ["added", "scene", ["m_Scenes", "0d5afea78e1da42438b1d72742aaed5b"], undefined, { type: "other", text: "Assets/LoreHubScenes/Out/Secret.unity (enabled, position 6 of 6)" }],
-    ["reordered", "scene", ["m_Scenes", boss], { type: "other", text: "position 5 of 5" }, { type: "other", text: "position 2 of 6" }],
+    ["reordered", "scene", ["m_Scenes", boss], { type: "other", text: "position 5 of 5, after Assets/LoreHubScenes/Out/Level2.unity" }, { type: "other", text: "position 2 of 6, after Assets/LoreHubScenes/Out/Credits.unity" }],
   ]);
   assert.deepEqual(r.records![0]!.section, [{ label: "EditorBuildSettings", id: "1" }]);
 });
@@ -65,13 +65,52 @@ test("an all-zero or absent guid is no identity: the path is, and the result say
   assert.match(added.warnings.join(), /entries without a scene guid \(0 in the previous version, 1 in the current one\) are matched by path/);
   // Two paths without a scene file are two entries, though both have the zero guid.
   assert.deepEqual(lines(diff(settings(["A.unity", ZERO], ["B.unity", ZERO]), settings(["B.unity", ZERO, 0], ["A.unity", ZERO]))),
-    ["scene disabled: B.unity (enabled 1 → 0)", "scene reordered: B.unity (position 2 of 2 → position 1 of 2)"]);
+    ["scene disabled: B.unity (enabled 1 → 0)", "scene reordered: B.unity (position 2 of 2, after A.unity → position 1 of 2, before A.unity)"]);
   // A guid written for a path that had none: the same entry, its guid shown.
   assert.deepEqual(lines(diff(settings(["A.unity", null], ["B.unity", ZERO]), settings(["A.unity", G("a")], ["B.unity", G("b")]))),
     [`scene A.unity guid (not stored) → ${G("a")}`, `scene B.unity guid ${ZERO} → ${G("b")}`]);
   // The scene with guid a now has path A: it is that scene, not the old guid-less entry at A.
   assert.deepEqual(lines(diff(settings(["A.unity", ZERO], ["B.unity", G("a")]), settings(["A.unity", G("a")]))),
     ["scene file moved or renamed: B.unity → A.unity", `scene removed: A.unity (was enabled, position 1 of 2)`]);
+});
+
+const named = (names: string): Scene[] => [...names].map((n): Scene => [`${n}.unity`, G(n.toLowerCase())]);
+const reorders = (r: UnityDiffResult) => r.records!.filter(x => x.op === "reordered").map(x => [x.field![1], x.before!.text, x.after!.text]);
+
+test("F1: a reordered scene at the same list position says what it is now before or after", () => {
+  // Mixed: D added, C removed, A and B swapped. B is second of three in both versions.
+  const mixed = diff(settings(...named("ABC")), settings(...named("DBA")));
+  assert.deepEqual(lines(mixed), [
+    "scene added: D.unity (enabled, position 1 of 3)",
+    "scene removed: C.unity (was enabled, position 3 of 3)",
+    "scene reordered: B.unity (position 2 of 3, after A.unity → position 2 of 3, before A.unity)",
+  ]);
+  assert.deepEqual(reorders(mixed), [[G("b"), "position 2 of 3, after A.unity", "position 2 of 3, before A.unity"]]);
+  // Reversed: B is also second of the scenes both versions list, so a rank would not show it.
+  const reversed = diff(settings(...named("ABC")), settings(...named("CBA")));
+  assert.deepEqual(lines(reversed), [
+    "scene reordered: C.unity (position 3 of 3, after A.unity → position 1 of 3, before A.unity)",
+    "scene reordered: B.unity (position 2 of 3, after A.unity → position 2 of 3, before A.unity)",
+  ]);
+  assert.deepEqual(reorders(reversed), [[G("c"), "position 3 of 3, after A.unity", "position 1 of 3, before A.unity"], [G("b"), "position 2 of 3, after A.unity", "position 2 of 3, before A.unity"]]);
+});
+
+test("F1: every order of four scenes, with scenes added or removed around them, gives rows whose two sides differ, and none when the order is kept", () => {
+  const orders = (s: string): string[] => (s.length < 2 ? [s] : [...s].flatMap((c, i) => orders(s.slice(0, i) + s.slice(i + 1)).map(r => c + r)));
+  for (const order of orders("ABCD")) for (const [before, after] of [["ABCD", order], ["ABCD", `EF${order}`], ["EFABCD", order], ["ABECD", `${order.slice(0, 2)}F${order.slice(2)}`]] as const) {
+    const rows = reorders(diff(settings(...named(before)), settings(...named(after))));
+    assert.equal(rows.length === 0, order === "ABCD", `${before} → ${after}`);
+    for (const [, x, y] of rows) assert.notEqual(x!.replace(/^.*?, /, ""), y!.replace(/^.*?, /, ""), `${before} → ${after}`);
+  }
+});
+
+test("F1: the scene named beside a position keeps the end of a long path, its guid, and a cut mark", () => {
+  const long = (n: string): Scene => [`Assets/${"x".repeat(300)}/${n}.unity`, G(n.toLowerCase())];
+  const r = diff(settings(long("A"), long("C"), long("B")), settings(long("B"), long("A"), long("C"))).records!.find(x => x.op === "reordered")!;
+  for (const [v, want] of [[r.before!, /^position 3 of 3, after …\/x+\/C\.unity \(guid c{32}\)$/], [r.after!, /^position 1 of 3, before …\/x+\/A\.unity \(guid a{32}\)$/]] as const) {
+    assert.match(v.text, want);
+    assert.ok(v.text.length <= 200 && v.cut === true && v.exact === undefined);
+  }
 });
 
 test("two guids at one path are two scenes, named apart", () => {
