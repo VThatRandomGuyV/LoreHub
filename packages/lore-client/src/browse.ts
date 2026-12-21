@@ -20,13 +20,14 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { FileChangeKind } from "@lorehub/core";
+import { LoreFileAction } from "./classify.ts";
 import { BrowseError, OperationAbandoned } from "./errors.ts";
 import { Limiter, type LimiterEvent, type LimiterStats, type Operation } from "./limiter.ts";
 import { MirrorIdentityError, MirrorStore, canonicalServerUrl, type Cloner, type LockEnvironment, type Mirror, type ServerTarget } from "./mirrors.ts";
 import { listChanges, sdkVersion } from "./revision.ts";
 import {
   BranchLocation, LoreCallError, LoreErrorCodes, LoreSession, createRepository, listRepositories,
-  type RepositoryListing, type RepositorySpec, type RevisionWithMetadata, type TreeNode,
+  type FileRevisionData, type RepositoryListing, type RepositorySpec, type RevisionWithMetadata, type TreeNode,
 } from "./sdk.ts";
 import { withRevisionTree } from "./tree.ts";
 
@@ -59,6 +60,12 @@ export const DEFAULT_LIMITS: BrowseLimits = {
 
 export const MAX_HISTORY_LIMIT = 100;
 export const DEFAULT_HISTORY_LIMIT = 30;
+/**
+ * How many revisions back a file history looks for a path that has no file at the revision it
+ * starts from: a removed file, or an earlier file at the same path. Lore reads each of them (about
+ * 1 ms on a local server), and looks back only 10 unless told otherwise.
+ */
+export const FILE_SEARCH_REVISIONS = 500;
 
 export interface BrowserOptions {
   /** The server-owned data directory (clones, lock, temp files). Only one process may use it. */
@@ -99,7 +106,7 @@ export interface CreateCall { outcome: Promise<CreateOutcome>; settled: Promise<
 
 /** The LoreSession calls browsing makes on a clone. */
 export type BrowseSession = Pick<LoreSession,
-  | "repository" | "branches" | "resolveRemoteBranch" | "history" | "revisionWithMetadata" | "delta" | "diff" | "writeContent"
+  | "repository" | "branches" | "resolveRemoteBranch" | "history" | "fileHistory" | "revisionWithMetadata" | "delta" | "diff" | "writeContent"
   | "storageOpen" | "storageClose" | "treeLoad" | "treeClose" | "treeResolve" | "treeNodeInfo" | "treeChildren">;
 
 // ---------------------------------------------------------------- results
@@ -175,6 +182,19 @@ export interface MergeDetail { commits: MergedCommit[]; paths: MergedPath[]; pat
  * ancestor of the anchor. Any cursor still yields the true history of that revision.
  */
 export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null }
+
+/** See @lorehub/api-types FileHistoryEntry: one revision that changed the file, and what it did to it. */
+export interface FileHistoryEntry { revision: RevisionSummary; path: string; previousPath?: string; kind: FileChangeKind }
+
+/** See @lorehub/api-types FileHistoryPage. */
+export interface FileHistoryPage {
+  repositoryId: string;
+  revision: string;
+  path: string;
+  entries: FileHistoryEntry[];
+  next: { revision: string; path: string } | null;
+  end: "added" | "search_limit" | "copied" | "unknown" | null;
+}
 
 export interface ChangedPath { path: string; previousPath?: string; kind: FileChangeKind; contentChanged: boolean }
 
@@ -382,6 +402,16 @@ export function toHistoryPage(repositoryId: string, anchor: string, entries: Rev
     revisions: entries.slice(0, limit).map(toRevisionSummary),
     nextCursor: entries.length > limit ? entries[limit].revision : null,
   };
+}
+
+const FILE_ACTIONS: Record<number, FileChangeKind> = {
+  [LoreFileAction.KEEP]: "modified", [LoreFileAction.ADD]: "added", [LoreFileAction.DELETE]: "removed", [LoreFileAction.MOVE]: "moved", [LoreFileAction.COPY]: "copied",
+};
+
+export function toFileHistoryEntry(r: FileRevisionData): FileHistoryEntry {
+  const kind = FILE_ACTIONS[r.action];
+  if (kind === undefined) throw new BrowseError("lore_error", "Lore returned an unknown file action", { detail: `action: ${r.action}` });
+  return { revision: toRevisionSummary(r), path: r.path, ...((kind === "moved" || kind === "copied") && r.fromPath !== "" && { previousPath: r.fromPath }), kind };
 }
 
 const ENTRY_KINDS: Record<number, EntryKind> = { 0: "directory", 1: "file", 2: "link" };
@@ -645,6 +675,52 @@ export class LoreBrowser {
       const entries = await session.history(cursor ?? anchor, limit + 1);
       if (entries.length === 0) throw new BrowseError("revision_not_found", "revision not found");
       return toHistoryPage(repositoryId, anchor, entries, limit);
+    }));
+  }
+
+  /**
+   * The revisions that changed one file, newest first, up to `revision` (included): `fileHistory`.
+   * `path` is the file's path at `revision`, or one it had before (Lore follows moves).
+   *
+   * Lore's answer ends at the file's latest addition. When an earlier file had the same path, the
+   * page goes on with that one's history, read from the addition's first parent, so a file that was
+   * removed and added again isn't cut short without a word. That search is bounded
+   * (FILE_SEARCH_REVISIONS); `search_limit` says it found nothing without reaching the first
+   * revision. `next` continues the page (this call again, with that revision and path); without
+   * it, `end` says why the history stops.
+   */
+  async fileHistory(serverId: string, name: string, revision: string, path: string, options: { limit?: number } = {}, guard?: RepositoryGuard): Promise<FileHistoryPage> {
+    requireHash(revision, "revision");
+    validatePath(path, false);
+    const limit = options.limit ?? DEFAULT_HISTORY_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HISTORY_LIMIT) throw new BrowseError("bad_request", `limit must be an integer from 1 to ${MAX_HISTORY_LIMIT}`);
+    return this.run("file history", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+      const read = async (at: string, where: string, length: number) => {
+        try {
+          return await session.fileHistory(where, at, length, FILE_SEARCH_REVISIONS);
+        } catch (e) {
+          if (e instanceof LoreCallError && e.code === LoreErrorCodes.FILE_NOT_FOUND) return [];
+          throw e;
+        }
+      };
+      const found = await read(revision, path, limit + 1);
+      if (found.length === 0) throw new BrowseError("path_not_found", `no file has this path at this revision or in the ${FILE_SEARCH_REVISIONS} before it`);
+      // One read per earlier file at the path, each adding at least one entry: at most `limit` reads.
+      let end: FileHistoryPage["end"] = null;
+      while (found.length <= limit) {
+        const last = found.at(-1)!;
+        if (last.action !== LoreFileAction.ADD) { end = last.action === LoreFileAction.COPY ? "copied" : "unknown"; break; }
+        const [parent] = nonZero(last.parents);
+        const earlier = parent === undefined ? [] : await read(parent, last.path, limit + 1 - found.length);
+        // A revision's number is at least its distance from the first one, so a small one was searched whole.
+        if (earlier.length === 0) { end = last.revisionNumber <= FILE_SEARCH_REVISIONS ? "added" : "search_limit"; break; }
+        found.push(...earlier);
+      }
+      const extra = found[limit];
+      return {
+        repositoryId, revision, path, entries: found.slice(0, limit).map(toFileHistoryEntry),
+        next: extra === undefined ? null : { revision: extra.revision, path: extra.path }, end,
+      };
     }));
   }
 

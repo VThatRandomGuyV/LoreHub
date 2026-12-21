@@ -66,7 +66,7 @@ class FakeLore {
           revisions: revs.slice(0, limit).map(rev => ({ revision: rev, number: 0, parents: r.parents.get(rev) ? [r.parents.get(rev)!] : [], message: null, timestamp: null, author: null })),
         };
       },
-      branches: unused, revision: unused, tree: unused, blob: unused,
+      branches: unused, fileHistory: unused, revision: unused, tree: unused, blob: unused,
     } as RepositoryBrowser;
   }
 

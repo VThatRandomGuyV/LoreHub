@@ -179,6 +179,35 @@ export interface HistoryPage { repositoryId: string; anchor: string; revisions: 
 
 export type ChangeKind = "added" | "removed" | "modified" | "moved" | "copied";
 
+/** One revision that changed a file, against its first parent. `path` is the file's path as of that revision (a removed file's last path). */
+export interface FileHistoryEntry { revision: RevisionSummary; path: string; previousPath?: string; kind: ChangeKind }
+
+/**
+ * `GET /api/repos/{server}/{repo}/file-history/{rev}?path=&limit=`: the revisions that changed one
+ * file, newest first, up to `revision`. `revision` and `path` are the request's, echoed.
+ *
+ * - Moves recorded in Lore are followed. An `added` entry that isn't the last one (or is followed
+ *   by `next`) means an earlier, separate file had the same path: the older entries are that file's.
+ * - A Lore merge that changed the file is one entry, and the merged branch's own revisions of it are
+ *   not listed. A file the merged branch added is the opposite: the branch's revisions, not the
+ *   merge. A merge imported from Git (`revision.git.merge`) is always the entry, additions included:
+ *   its branch's commits are not in Lore.
+ * - `next` continues the history: the same request with its revision and path. Without it, `end`
+ *   says why the history stops: `added` (the first file at the path was added there),
+ *   `search_limit` (added there, and no earlier file at the path within the 500 revisions searched
+ *   before it, which don't reach the repository's first), `copied`
+ *   (copied from `previousPath`, whose history isn't included) or `unknown` (Lore's history of the
+ *   file stopped without its addition, so older changes may be missing).
+ */
+export interface FileHistoryPage {
+  repositoryId: string;
+  revision: string;
+  path: string;
+  entries: FileHistoryEntry[];
+  next: { revision: string; path: string } | null;
+  end: "added" | "search_limit" | "copied" | "unknown" | null;
+}
+
 export interface ChangedPath { path: string; previousPath?: string; kind: ChangeKind; contentChanged: boolean }
 
 export interface RevisionDetail extends RevisionSummary {

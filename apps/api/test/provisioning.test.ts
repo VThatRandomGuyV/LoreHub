@@ -67,6 +67,7 @@ function fakeLore() {
     branches: async () => { throw new Error("unused"); },
     resolveBranch: async () => { throw new Error("unused"); },
     history: async () => { throw new Error("unused"); },
+    fileHistory: async () => { throw new Error("unused"); },
     revision: async () => { throw new Error("unused"); },
     tree: async () => { throw new Error("unused"); },
     blob: async () => { throw new Error("unused"); },

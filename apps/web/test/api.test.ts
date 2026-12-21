@@ -107,6 +107,19 @@ test("a response must answer the request: revision, folder, anchor and start of 
   }
 });
 
+test("a file's history must answer the request and either go on or say why it stops", async () => {
+  const revision = { revision: h(1), number: 1, parents: [], message: "m", timestamp: 1, author: null, committer: null, gitDates: null, git: null };
+  const page = { repositoryId: ID, revision: h(2), path: "a.txt", entries: [{ revision, path: "a.txt", kind: "added" }], next: null, end: "added" };
+  const url = apiPaths.fileHistory("local", "g", h(2), "a.txt", 30);
+  assert.equal(url, `/api/repos/local/g/file-history/${h(2)}?path=a.txt&limit=30`);
+  const ask = (body: object) => fakeApi({ [url]: { body } }).api.fileHistory("local", "g", h(2), "a.txt", 30);
+  assert.deepEqual(await ask(page), page);
+  assert.deepEqual((await ask({ ...page, end: null, next: { revision: h(1), path: "old.txt" } })).next, { revision: h(1), path: "old.txt" });
+  for (const wrong of [{ revision: h(3) }, { path: "b.txt" }, { end: null }, { next: { revision: h(1), path: "a.txt" } }, { end: "complete" }]) {
+    await assert.rejects(ask({ ...page, ...wrong }), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", JSON.stringify(wrong));
+  }
+});
+
 test("F051: /resolve is checked: its branch must be the one asked for (regardless of case), its head a revision hash, its id the repository's", async () => {
   assert.equal(apiPaths.resolve("local", "my game", "feature/a b"), "/api/repos/local/my%20game/resolve?branch=feature%2Fa+b");
   let id = ID;

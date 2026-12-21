@@ -9,7 +9,7 @@ import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
 import type { LoreEvent } from "@lore-vcs/sdk/types/events";
 import { LoreBrowser, toBrowseError, toHistoryPage, toTreeEntries, validatePath, type BrowseSession, type BrowserOptions } from "../src/browse.ts";
 import { BrowseError } from "../src/errors.ts";
-import { LoreCallError, revisionsWithMetadata, type BranchData, type RevisionWithMetadata, type TreeNode } from "../src/sdk.ts";
+import { fileRevisions, LoreCallError, revisionsWithMetadata, type BranchData, type FileRevisionData, type RevisionWithMetadata, type TreeNode } from "../src/sdk.ts";
 import type { Cloner } from "../src/mirrors.ts";
 import { cleanupAll } from "./cleanup.ts";
 
@@ -116,6 +116,8 @@ interface FakeRepo {
   /** The server's branches now, as a single-branch lookup sees them; defaults to the list's location-1 entries. */
   remote?: BranchData[];
   history?: RevisionWithMetadata[];
+  /** Lore's own `fileHistory` answers, by `<path>@<revision number>`; none: file not found. */
+  files?: Record<string, FileRevisionData[]>;
   /** path → node; "" is the root (a directory). */
   nodes?: Record<string, { kind: number; size: number; children?: string[] }>;
   content?: Record<string, string>;
@@ -165,6 +167,14 @@ function fakeSession(repo: () => FakeRepo, fake: Fake): (path: string, guard: ()
         const i = all.findIndex(e => e.revision === revision);
         if (i < 0) throw new LoreCallError("revision history", 79, "Not found");
         return all.slice(i, i + length);
+      },
+      async fileHistory(path, revision, length, depth) {
+        assert.equal(depth, 500, "looks further back than Lore's own 10 revisions");
+        const n = parseInt(revision.replace(/^a+/, ""), 16);
+        await step(`file history ${path}@${n} ${length}`);
+        const all = repo().files?.[`${path}@${n}`];
+        if (!all) throw new LoreCallError("file history", 82, `file not found: ${path}`);
+        return all.slice(0, length + 1); // Lore returns one more than asked
       },
       async revisionWithMetadata(revision) {
         await step("revision info");
@@ -346,6 +356,78 @@ test("a name recreated as another repository: the lookup's not-found re-checks t
   assert.deepEqual(await browser.resolveBranch("local", "game", "main"), { repositoryId: ID_B, branch: "main", revision: h(7) });
   assert.deepEqual(listed, [ID_A, ID_B]);
   assert.deepEqual(fake.calls.filter(c => c.startsWith("storage")), ["storage open", "storage close", "storage open", "storage close"]);
+});
+
+const KEEP = 0, ADD = 1, DELETE = 2, MOVE = 3;
+/** Revision `n` changing `path`; its first parent is `n - 1`, none for 1. */
+const change = (n: number, action: number, path: string, fromPath = "", parents: [string, string] = [n > 1 ? h(n - 1) : ZERO, ZERO]): FileRevisionData =>
+  ({ revision: h(n), revisionNumber: n, parents, metadata: { message: `r${n}` }, path, fromPath, action });
+const withFiles = (files: Record<string, FileRevisionData[]>) => (): FakeRepo => ({ id: ID_A, name: "game", files });
+
+test("file history events: path, action and origin, each with its own revision's metadata", () => {
+  const events = [
+    { tag: LoreEventTag.FILE_HISTORY, data: { path: "b.txt", fromPath: "a.txt", action: 3, repository: ID_A, revision: R2, revisionNumber: 2, parent: [R1, ZERO], size: 3, address: {} } },
+    meta("message", { tag: 6, tagName: "string", data: "move" }),
+    { tag: LoreEventTag.FILE_HISTORY, data: { path: "a.txt", fromPath: "", action: 1, repository: ID_A, revision: R1, revisionNumber: 1, parent: [ZERO, ZERO], size: 3, address: {} } },
+    meta("message", { tag: 6, tagName: "string", data: "first" }),
+  ] as unknown as LoreEvent[];
+  assert.deepEqual(fileRevisions(events).map(e => [e.path, e.fromPath, e.action, e.revision, e.metadata.message]), [["b.txt", "a.txt", 3, R2, "move"], ["a.txt", "", 1, R1, "first"]]);
+});
+
+test("a file's history follows moves and says it starts where the file was added", async t => {
+  const { browser, fake } = setup(t, { repo: withFiles({ "new/a.txt@9": [change(8, KEEP, "new/a.txt"), change(6, MOVE, "new/a.txt", "a.txt"), change(2, KEEP, "a.txt"), change(1, ADD, "a.txt")] }) });
+  const page = await browser.fileHistory("local", "game", h(9), "new/a.txt");
+  assert.deepEqual(page.entries.map(e => [e.revision.number, e.kind, e.path, e.previousPath]),
+    [[8, "modified", "new/a.txt", undefined], [6, "moved", "new/a.txt", "a.txt"], [2, "modified", "a.txt", undefined], [1, "added", "a.txt", undefined]]);
+  assert.deepEqual([page.revision, page.path, page.next, page.end, page.repositoryId], [h(9), "new/a.txt", null, "added", ID_A]);
+  assert.deepEqual(fake.calls, ["file history new/a.txt@9 31"], "the first revision has no parent to look before");
+});
+
+test("a file added again goes on with the earlier file at that path, across pages", async t => {
+  // Added in 1, changed in 2, removed in 4, added again in 6, changed in 7. Lore's answer at 9 stops at 6.
+  const files = {
+    "a.txt@9": [change(7, KEEP, "a.txt"), change(6, ADD, "a.txt")],
+    "a.txt@7": [change(7, KEEP, "a.txt"), change(6, ADD, "a.txt")],
+    "a.txt@6": [change(6, ADD, "a.txt")],
+    "a.txt@5": [change(4, DELETE, "a.txt"), change(2, KEEP, "a.txt"), change(1, ADD, "a.txt")],
+    "a.txt@4": [change(4, DELETE, "a.txt"), change(2, KEEP, "a.txt"), change(1, ADD, "a.txt")],
+    "a.txt@2": [change(2, KEEP, "a.txt"), change(1, ADD, "a.txt")],
+    "a.txt@1": [change(1, ADD, "a.txt")],
+  };
+  const { browser } = setup(t, { repo: withFiles(files) });
+  const whole = await browser.fileHistory("local", "game", h(9), "a.txt");
+  assert.deepEqual([whole.entries.map(e => [e.revision.number, e.kind]), whole.next, whole.end], [[[7, "modified"], [6, "added"], [4, "removed"], [2, "modified"], [1, "added"]], null, "added"]);
+  for (const limit of [1, 2, 3, 5]) {
+    const seen: number[] = [];
+    let at: { revision: string; path: string } | null = { revision: h(9), path: "a.txt" };
+    let end = null;
+    while (at) {
+      const p: Awaited<ReturnType<typeof browser.fileHistory>> = await browser.fileHistory("local", "game", at.revision, at.path, { limit });
+      assert.ok(p.entries.length <= limit && (p.next === null) !== (p.end === null), "a page either continues or says why it ends");
+      seen.push(...p.entries.map(e => e.revision.number));
+      at = p.next; end = p.end;
+    }
+    assert.deepEqual([seen, end], [[7, 6, 4, 2, 1], "added"], `limit ${limit}`);
+  }
+});
+
+test("a file history that stops without the file's addition is not called complete; unknown paths and bad input are refused", async t => {
+  const { browser, fake } = setup(t, { repo: withFiles({
+    "cut.txt@9": [change(8, KEEP, "cut.txt")],
+    "late.txt@601": [change(601, ADD, "late.txt")],
+    "copy.txt@9": [change(8, KEEP, "copy.txt"), change(5, 4, "copy.txt", "source.txt")],
+  }) });
+  assert.equal((await browser.fileHistory("local", "game", h(9), "cut.txt")).end, "unknown");
+  assert.equal((await browser.fileHistory("local", "game", h(601), "late.txt")).end, "search_limit", "the search before it can't reach revision 1");
+  const copied = await browser.fileHistory("local", "game", h(9), "copy.txt");
+  assert.deepEqual([copied.end, copied.entries.at(-1)!.previousPath], ["copied", "source.txt"]);
+  await rejectsWith(browser.fileHistory("local", "game", h(9), "never.txt"), "path_not_found");
+  fake.calls.length = 0;
+  await rejectsWith(browser.fileHistory("local", "game", h(9), "../x"), "bad_request");
+  await rejectsWith(browser.fileHistory("local", "game", h(9), ""), "bad_request");
+  await rejectsWith(browser.fileHistory("local", "game", "main", "a.txt"), "bad_request");
+  await rejectsWith(browser.fileHistory("local", "game", h(9), "a.txt", { limit: 101 }), "bad_request");
+  assert.deepEqual(fake.calls, []);
 });
 
 test("history is read by hash with limit + 1 entries and pages by cursor", async t => {

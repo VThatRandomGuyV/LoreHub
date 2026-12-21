@@ -1,11 +1,12 @@
 /**
- * `/:server/:repo/revision/:rev?branch=`: one revision's metadata, its semantic report if
+ * `/:server/:repo/revision/:rev?branch=&file=`: one revision's metadata, its semantic report if
  * there is one, and the paths it changed against its first parent, grouped by kind. Moves show
  * `old → new`.
  *
  * The revision's details are authoritative. The report is looked up on every visit and only
  * adds summaries to the changed paths it agrees with (lib/report.ts). The changed paths never
- * wait for it, and text diffs don't depend on it.
+ * wait for it, and text diffs don't depend on it. `file` (a link from a file's history, W6) opens
+ * that changed path and brings it into view, or says that the revision doesn't list it.
  */
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
@@ -26,6 +27,7 @@ import { isRevisionHash } from "../lib/api.ts";
 import { shortHash } from "../lib/format.ts";
 import { isEngineHandler } from "../lib/changeview.ts";
 import { AUTO_TEXT_DIFFS, mayBeText, sidecarOwners } from "../lib/sidecars.ts";
+import { linkedFile } from "../lib/filehistory.ts";
 import { fileTree, treeFolderId, type TreeNode } from "../lib/filetree.ts";
 import { classifyPaths, GENERATED_WORD, type Generated } from "../lib/generated.ts";
 import { classifyFile, type FileType } from "../lib/filetypes.ts";
@@ -48,6 +50,7 @@ export function RevisionPage() {
   const { server, repo, rev } = useParams() as { server: string; repo: string; rev: string };
   const [search] = useSearchParams();
   const branch = search.get("branch");
+  const file = search.get("file");
   const valid = isRevisionHash(rev);
   const entry = useEntry();
   const detail = useRevision(server, repo, rev, valid);
@@ -99,7 +102,7 @@ export function RevisionPage() {
       <MergeOrigin detail={d} />
 
       {/* Keyed by entry: messages, opened files and the filters of one visit never appear on the next. */}
-      <RevisionBody key={`body:${entry}`} server={server} repo={repo} branch={branch} detail={d} report={report} reconciled={reconciled} counts={counts} />
+      <RevisionBody key={`body:${entry}`} server={server} repo={repo} branch={branch} detail={d} report={report} reconciled={reconciled} counts={counts} file={file} />
     </>
   );
 }
@@ -127,9 +130,11 @@ const events = (r: Row) => (r.file?.semantic ? changesFound(r.file.semantic) : 0
  * the report's reload button sits with the list's own buttons. The tree opens a file through
  * `reveal`, so the state of the boxes lives here.
  */
-function RevisionBody({ server, repo, branch, detail: d, report, reconciled, counts }: {
+function RevisionBody({ server, repo, branch, detail: d, report, reconciled, counts, file: linked }: {
   server: string; repo: string; branch: string | null; detail: RevisionDetail; report: ReturnType<typeof useReport>; reconciled: Reconciled | undefined;
   counts: Array<{ kind: ChangeKind; n: number }>;
+  /** The changed path a link asked for (`?file=`). */
+  file: string | null;
 }) {
   const available = reconciled?.state === "available" ? reconciled : null;
   const classes = useMemo(() => classifyPaths(d.changes), [d.changes]);
@@ -202,6 +207,10 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
     if (plan.clearFilter) relax(without(filters, hiddenBy(filterRows[index]!, filters)), visibleName(r.change.path));
     setTarget(t => ({ id: r.id, n: (t?.n ?? 0) + 1 }));
   };
+  const link = linked === null ? null : linkedFile(d.changes.map(c => c.path), linked);
+  // Once per visit (the body is keyed by it): later choices of the reader are never undone.
+  useEffect(() => { if (link && "index" in link) reveal(rows[link.index]!); }, []);
+  useHeldAtTop(link && "index" in link ? rows[link.index]!.id : null);
   const openGenerated = () => {
     setGeneratedOpen(true);
     if (rows.some((r, i) => inGenerated(r) && hiddenBy(filterRows[i]!, filters).length > 0)) relax(NO_FILTERS, "every generated or local file");
@@ -225,6 +234,12 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
   return (
     <>
       {panel}
+
+      {link && "problem" in link && (
+        <p role="note" className="mb-6 rounded-md border border-chg/40 bg-chg-soft px-4 py-3 text-sm text-fg">
+          The link names <span className="font-mono break-all">{visibleName(linked!)}</span>, which {link.problem === "missing" ? "isn't among the files listed for this revision" : "is listed more than once for this revision"}, so no file was opened.
+        </p>
+      )}
 
       {(warnings.length > 0 || d.incomplete) && (
         <div role="note" className="mb-6 rounded-md border border-chg/40 bg-chg-soft px-4 py-3 text-sm text-fg">
@@ -386,6 +401,25 @@ function ChangedFiles({ server, repo, branch, detail: d, reconciled, counts, row
     </section>
   );
 }
+
+/**
+ * Keeps the file a link opened at the top of the screen while the page above it is still growing
+ * (the report and the text diffs arrive after the list), until the reader does anything.
+ */
+function useHeldAtTop(id: string | null): void {
+  useEffect(() => {
+    if (id === null) return;
+    const hold = new ResizeObserver(() => {
+      const el = document.getElementById(id);
+      if (el && el.offsetParent !== null) el.scrollIntoView({ block: "start" });
+    });
+    const release = () => { hold.disconnect(); for (const e of INPUT) window.removeEventListener(e, release, true); };
+    for (const e of INPUT) window.addEventListener(e, release, { capture: true, passive: true });
+    hold.observe(document.body);
+    return release;
+  }, [id]);
+}
+const INPUT = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 
 /**
  * The id of the file box at the top of the screen (the deepest box, a sidecar inside its asset's,
@@ -633,6 +667,7 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
           {signals?.generic && <Label variant="secondary" title="Compared generically: this class is not yet on the verified list. Nothing is known to be missing.">Generic comparison</Label>}
           {notes > 0 && <span className="text-xs text-muted">{plural(notes, "note")}</span>}
           {graphs && <LinkButton as={Link} to={graphs} size="small">View graphs</LinkButton>}
+          <LinkButton as={Link} to={routes.fileHistory(server, repo, detail.revision, change.path, branch)} size="small" aria-label={`History of ${label}`}>History</LinkButton>
           {at && <LinkButton as={Link} to={routes.blob(server, repo, at, change.path, branch)} size="small">View file</LinkButton>}
         </span>
       </div>

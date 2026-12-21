@@ -127,6 +127,7 @@ parameter may be given once.
 | `GET /repos/{server}/{repo}/branches` | `BranchList`: `{ repositoryId, branches }`, default branch first. Enumeration: heads may be about a second old (below) |
 | `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch`: the branch's head now (authoritative); name compared regardless of case, answered in the branch's own spelling |
 | `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) |
+| `GET /repos/{server}/{repo}/file-history/{rev}?path=&limit=` | `FileHistoryPage`: the revisions up to `{rev}` that changed one file (W6, below; limit 1 to 100, default 30) |
 | `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` |
 | `GET /repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup`: the stored semantic report, if any, and with processing on its job's state ([report-api.md](report-api.md)) |
 | `GET /repos/{server}/{repo}/revisions/{rev}/processing?repositoryId=` | `ProcessingLookup`: the job state of the report's key, from the job store only (stage 5; only with processing on; [report-api.md](report-api.md#processing-stage-5)) |
@@ -171,6 +172,23 @@ names, and `anchor` only echoes `rev`. A hand-made cursor therefore shows that
 revision's true history, not the anchor's; it can't show anything that isn't
 in the repository. A branch's history is
 `/resolve?branch=` followed by `/history/{revision}`.
+
+**File history (W6):** newest first, from Lore's own history of the file; nothing is indexed or
+stored. An entry's `path` is the file's path as of that revision, and `previousPath` is set for a
+move or copy recorded in Lore. For an older page, ask again with `next.revision` as `{rev}` and
+`next.path` as `path`. When `next` is null, `end` says why the list stops:
+
+| `end` | Meaning |
+|---|---|
+| `added` | The last entry added the file, and no earlier file had the path. |
+| `search_limit` | The last entry added the file. No earlier file at the path was found in the 500 revisions before it, and older ones were not searched. |
+| `copied` | The last entry copied the file; the original's history is not followed. |
+| `unknown` | Lore's list stopped without an addition: older changes may be missing. |
+
+An `added` entry followed by older ones means that an earlier, separate file had the same path.
+What a merge entry leaves out, and why a Git import's renames are not followed, is in
+[lore-sdk-browsing.md](lore-sdk-browsing.md#per-path-history). A path with no file at `{rev}` or
+in the 500 revisions before it is 404 `path_not_found`.
 
 **Repository identity:** every response about one repository carries its Lore
 repository id: `id` in `RepositorySummary` and `RepositoryDetail`;

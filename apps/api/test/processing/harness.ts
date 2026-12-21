@@ -48,7 +48,7 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
         repositoryId: lore.repositoryId, base: lore.base, changes: [], warnings: [], incomplete: false,
       };
     },
-    repository: unavailable, branches: unavailable, resolveBranch: unavailable, history: unavailable, tree: unavailable, blob: unavailable,
+    repository: unavailable, branches: unavailable, resolveBranch: unavailable, history: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
   } as RepositoryBrowser;
 }
 

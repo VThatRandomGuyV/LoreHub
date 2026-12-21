@@ -75,6 +75,7 @@ export const useResolvedBranch = (server: string, repo: string, branch: string, 
 export const useTree = (server: string, repo: string, rev: string, path: string, enabled = true) => useQuery({ ...useServices().q.tree(server, repo, rev, path), enabled });
 export const useBlob = (server: string, repo: string, rev: string, path: string, enabled = true) => useQuery({ ...useServices().q.blob(server, repo, rev, path), enabled });
 export const useHistory = (server: string, repo: string, rev: string, cursor: string | null, enabled = true) => useQuery({ ...useServices().q.history(server, repo, rev, cursor), enabled });
+export const useFileHistory = (server: string, repo: string, rev: string, path: string) => useQuery(useServices().q.fileHistory(server, repo, rev, path));
 export const useRevision = (server: string, repo: string, rev: string, enabled = true) => useQuery({ ...useServices().q.revision(server, repo, rev), enabled });
 export const useReport = (server: string, repo: string, rev: string, entry: string, enabled = true) => useQuery({ ...useServices().q.report(server, repo, rev, entry), enabled });
 /** Graph views of one report entry (generation-bound, and about the entry's path); disabled until the report lookup gave the generation. */

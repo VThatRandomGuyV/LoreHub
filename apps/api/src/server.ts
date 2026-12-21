@@ -56,7 +56,7 @@
  */
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, AutomaticReports, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, Health, HistoryPage, Me, MutationHeader, ProcessingLookup,
+  ApiError, AutomaticReports, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MutationHeader, ProcessingLookup,
   ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail,
   ServerSummary, TreeListing,
 } from "@lorehub/api-types";
@@ -100,6 +100,7 @@ export interface RepositoryBrowser {
   branches(server: string, name: string, guard?: RepositoryGuard): Promise<BranchList>;
   resolveBranch(server: string, name: string, branch: string, guard?: RepositoryGuard): Promise<ResolvedBranch>;
   history(server: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number }, guard?: RepositoryGuard): Promise<HistoryPage>;
+  fileHistory(server: string, name: string, revision: string, path: string, options: { limit?: number }, guard?: RepositoryGuard): Promise<FileHistoryPage>;
   revision(server: string, name: string, revision: string, guard?: RepositoryGuard): Promise<RevisionDetail>;
   tree(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<TreeListing>;
   blob(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<{ repositoryId: string; size: number; bytes: Uint8Array }>;
@@ -645,6 +646,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const { server, repo } = params(req);
     const guard = authorize(req, server);
     const page = await browser.history(server, repo, rev, { cursor, limit }, guard);
+    return answered(guard, page.repositoryId, page);
+  });
+
+  app.get("/api/repos/:server/:repo/file-history/:rev", async (req): Promise<FileHistoryPage> => {
+    const rev = hashParam(params(req).rev, "revision");
+    const path = pathQuery(query(req).path, false);
+    const limit = limitQuery(query(req).limit);
+    const { server, repo } = params(req);
+    const guard = authorize(req, server);
+    const page = await browser.fileHistory(server, repo, rev, path, { limit }, guard);
     return answered(guard, page.repositoryId, page);
   });
 

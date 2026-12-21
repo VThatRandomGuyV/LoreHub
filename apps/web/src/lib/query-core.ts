@@ -101,6 +101,12 @@ export function queries(api: Api) {
         queryFn: ({ signal }) => api.history(server, repo, rev, cursor, HISTORY_LIMIT, signal),
       }),
 
+    fileHistory: (server: string, repo: string, rev: string, path: string) =>
+      queryOptions({
+        queryKey: [...repoKey(server, repo), "rev", rev, "file-history", path],
+        queryFn: ({ signal }) => api.fileHistory(server, repo, rev, path, HISTORY_LIMIT, signal),
+      }),
+
     revision: (server: string, repo: string, rev: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "rev", rev, "revision"], queryFn: ({ signal }) => api.revision(server, repo, rev, signal) }),
 
