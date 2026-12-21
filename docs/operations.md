@@ -215,6 +215,14 @@ Nothing regenerates them automatically.
   stays on disk, is not served, and the page shows that a report of another version exists. The new files count toward `maxHandledFiles`, as any
   compared file does. Regenerate only the revisions you choose; the job and runner steps below
   apply: stop every version-9 runner and drain or cancel version-9 jobs first.
+- **Version 11 (Unity build scene list, W5).** `unity-diff`
+  ([unity-diff.md](unity-diff.md#build-scene-list)) compares the scenes of
+  `ProjectSettings/EditorBuildSettings.asset` one by one instead of as one whole list. Nothing else
+  changes. Every version-10 report is served as current unless `unity-diff` compared such a file in it
+  (by its path, or by the recorded class `EditorBuildSettings`); versions 9 to 2 keep the rules above,
+  plus the same one. Such a report stays on disk, is not served, and the page shows that a report of
+  another version exists. Regenerate only the revisions you choose; the job and runner steps below
+  apply: stop every version-10 runner and drain or cancel version-10 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

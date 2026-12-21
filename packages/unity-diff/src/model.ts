@@ -18,6 +18,8 @@ export const MONO_BEHAVIOUR = "114";
 export const MATERIAL = "21";
 export const PREFAB_INSTANCE = "1001";
 export const SCENE_ROOTS = "1660057539";
+/** The build's scene list (docs/unity-diff.md, "Build scene list"): the one object of ProjectSettings/EditorBuildSettings.asset. */
+export const EDITOR_BUILD_SETTINGS = "1045";
 // Animation (G1.5 PR 4c; docs/unity-diff.md, "Animation clips and animator controllers").
 export const ANIMATION_CLIP = "74";
 export const ANIMATOR_CONTROLLER = "91";
@@ -30,7 +32,7 @@ export const ANIMATOR_TRANSITION = "1109";
 /** The type line each modelled class must have (9.5.1). */
 export const MODELLED_TYPES: ReadonlyMap<string, string> = new Map([
   [GAME_OBJECT, "GameObject"], [TRANSFORM, "Transform"], [RECT_TRANSFORM, "RectTransform"], [MONO_BEHAVIOUR, "MonoBehaviour"],
-  [MATERIAL, "Material"], [PREFAB_INSTANCE, "PrefabInstance"], [SCENE_ROOTS, "SceneRoots"],
+  [MATERIAL, "Material"], [PREFAB_INSTANCE, "PrefabInstance"], [SCENE_ROOTS, "SceneRoots"], [EDITOR_BUILD_SETTINGS, "EditorBuildSettings"],
   [ANIMATION_CLIP, "AnimationClip"], [ANIMATOR_CONTROLLER, "AnimatorController"], [BLEND_TREE, "BlendTree"],
   [ANIMATOR_STATE_TRANSITION, "AnimatorStateTransition"], [ANIMATOR_STATE, "AnimatorState"],
   [ANIMATOR_STATE_MACHINE, "AnimatorStateMachine"], [ANIMATOR_TRANSITION, "AnimatorTransition"],

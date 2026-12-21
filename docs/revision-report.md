@@ -452,7 +452,7 @@ A row keeps its original text when:
 - an addition or removal has a value that is not exact, or a value is untyped
   display text (`other`, such as "(3 elements)" or a tilemap summary);
 - its kind or field shape has no template (list and set rows, connections,
-  other external resource and file header fields, Blueprint events outside a
+  build scene rows, other external resource and file header fields, Blueprint events outside a
   node, component or defaults section, animation curves and controller rows,
   config array commands);
 - or both values would read the same.
