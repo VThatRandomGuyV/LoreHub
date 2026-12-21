@@ -14,7 +14,7 @@ test("a recorded merge names the authors of its merged commits, not only the mer
   assert.equal(authorList([{ name: "A", commits: 4 }, { name: "B", commits: 3 }, { name: "C", commits: 2 }, { name: "D", commits: 1 }, { name: null, commits: 1 }]), "A, B, C and 2 others");
   assert.equal(authorList([{ name: "a@b.example", commits: 1 }]), "unrecorded authors", "an email address is never shown");
   const lead = mergeLead(recorded([{ name: "Bea Example", commits: 3 }]).git.merge, "Alex Example", 2);
-  assert.match(lead, /written by Bea Example\. Alex Example made the merge\./);
+  assert.match(lead, /written by Bea Example\. Alex Example made the merge, not necessarily its changes\./);
 });
 
 test("an older import's merge says the merged commits were not recorded; other revisions get no note", () => {

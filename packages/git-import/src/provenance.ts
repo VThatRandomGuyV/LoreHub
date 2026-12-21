@@ -7,14 +7,18 @@
  *   (`git rev-list --topo-order --reverse <p2>… ^<p1>`), oldest first, each with its author name,
  *   author time, the start of its subject and whether it is itself a merge;
  * - for each file the merge changes against its first parent: whether the merge kept a later
- *   parent's version (`b`) or wrote a version none of its parents has (`m`: made in the merge,
- *   such as a conflict resolution); which merged commits changed the file; and which of them made
- *   the exact version the merge kept.
+ *   parent's version (`b`) or has a version none of its parents has (`m`: a combined result, from
+ *   Git merging both sides' edits automatically, a conflict resolution or an edit in the merge;
+ *   the record does not tell these apart, nor who wrote it); which merged commits changed the
+ *   file; and, for `b`, the one merged commit that produced the exact version the merge kept, when
+ *   exactly one did (SOURCE_SEVERAL when more than one did, SOURCE_NONE when none did or the
+ *   commits are not all listed).
  *
- * A merged commit "changed" a file when its version differs from each of its own parents'
- * versions (for a merge on the merged branch: an edit made in that merge). Email addresses are
- * never recorded. The record is bounded (MAX_MERGED_COMMITS, MAX_MERGED_BYTES): what does not fit
- * is counted, never silently dropped. Reads Git objects only.
+ * These are file-version facts, not line authorship: a commit that produced a version did not
+ * necessarily write each of its lines. A merged commit "changed" a file when its version differs
+ * from each of its own parents' versions (for a merge on the merged branch: a combined result in
+ * that merge). Email addresses are never recorded. The record is bounded (MAX_MERGED_COMMITS,
+ * MAX_MERGED_BYTES): what does not fit is counted, never silently dropped. Reads Git objects only.
  */
 import { runGit, type GitObjects, type GitRepository } from "./git.ts";
 import { readCommit, type Commit, type GitEntry, type TreeReader } from "./history.ts";
@@ -30,7 +34,11 @@ const MAX_SUBJECT = 100;
 
 /** [commit, author name, author seconds, author offset, subject, parent count] */
 export type MergedCommitRecord = [string, string, number, string, string, number];
-/** [path, "b" (a later parent's version) | "m" (made in the merge), indexes of the merged commits that changed it, index of the one that made the kept version or -1] */
+/** `source` when no single listed merged commit is established as having produced the kept version. */
+export const SOURCE_NONE = -1;
+/** `source` when several merged commits produced that exact version (a version reintroduced, for example). */
+export const SOURCE_SEVERAL = -2;
+/** [path, "b" (a later parent's version) | "m" (none of the parents' versions), indexes of the merged commits that changed it, index of the one that produced the kept version, SOURCE_NONE or SOURCE_SEVERAL] */
 export type MergedPathRecord = [string, "b" | "m", number[], number];
 
 export interface MergedRecord {
@@ -60,23 +68,32 @@ export async function mergedCommitIds(repo: GitRepository, merge: Commit): Promi
 }
 
 /** The record for a merge commit, or null for any other commit. */
-export async function mergeRecord(repo: GitRepository, objects: GitObjects, trees: TreeReader, merge: Commit): Promise<MergedRecord | null> {
+export async function mergeRecord(repo: GitRepository, objects: GitObjects, trees: TreeReader, merge: Commit, maxCommits = MAX_MERGED_COMMITS): Promise<MergedRecord | null> {
   if (merge.parents.length < 2) return null;
   const ids = await mergedCommitIds(repo, merge);
-  const listed = ids.slice(0, MAX_MERGED_COMMITS);
+  const listed = ids.slice(0, maxCommits);
+  const complete = listed.length === ids.length;
+  // With several later parents (an octopus merge), a version's source must be reachable from a
+  // later parent that has that version, not merely from some later parent.
+  const [first, ...later] = merge.parents;
+  const reachable: Set<string>[] = [];
+  if (later.length > 1) {
+    for (const l of later) reachable.push(new Set((await runGit(repo.path, ["rev-list", l, `^${first}`, "--"], repo.gitDir)).toString("utf8").split(/\r?\n/).filter(Boolean)));
+  }
   const commits: Commit[] = [];
   for (const id of listed) commits.push(await readCommit(objects, id));
 
   // The files the merge changed against its first parent, and how.
   const after = (await trees.snapshot(merge.tree)).entries;
-  const parentTrees = [];
+  const parentTrees: Array<Map<string, GitEntry>> = [];
   for (const p of merge.parents) parentTrees.push((await trees.snapshot((await readCommit(objects, p)).tree)).entries);
   const firstTree = parentTrees[0]!;
   const changed = [...new Set([...after.keys(), ...firstTree.keys()])].filter(p => !sameEntry(after.get(p), firstTree.get(p))).sort();
-  const attribution = new Map<string, { how: "b" | "m"; by: number[]; source: number }>();
+  const attribution = new Map<string, { how: "b" | "m"; by: number[]; candidates: number[]; from: number[] }>();
   for (const p of changed) {
-    const kept = parentTrees.slice(1).some(t => sameEntry(after.get(p), t.get(p)));
-    attribution.set(p, { how: kept ? "b" : "m", by: [], source: -1 });
+    // The later parents (by position among `later`) whose version the merge kept.
+    const from = later.map((_, i) => i).filter(i => sameEntry(after.get(p), parentTrees[i + 1]!.get(p)));
+    attribution.set(p, { how: from.length > 0 ? "b" : "m", by: [], candidates: [], from });
   }
 
   // Which merged commits changed each of those files.
@@ -90,16 +107,19 @@ export async function mergeRecord(repo: GitRepository, objects: GitObjects, tree
       const changedHere = parents.length === 0 ? mine !== undefined : parents.every(t => !sameEntry(mine, t.get(p)));
       if (!changedHere) continue;
       a.by.push(i);
-      if (a.how === "b" && sameEntry(mine, after.get(p))) a.source = i;
+      if (a.how === "b" && sameEntry(mine, after.get(p)) && (reachable.length === 0 || a.from.some(l => reachable[l]!.has(c.oid)))) a.candidates.push(i);
     }
   }
+  // A unique source only when every merged commit was examined and exactly one produced the version.
+  const sourceOf = (a: { how: "b" | "m"; candidates: number[] }) =>
+    a.how !== "b" ? SOURCE_NONE : a.candidates.length > 1 ? SOURCE_SEVERAL : a.candidates.length === 1 && complete ? a.candidates[0]! : SOURCE_NONE;
 
   const record: MergedRecord = {
     v: MERGED_VERSION,
     total: ids.length,
     commits: commits.map(c => [c.oid, c.author.name, c.author.parsed ? c.author.seconds : 0, c.author.parsed ? c.author.offset : "+0000", subjectOf(c.message), c.parents.length]),
     pathsTotal: changed.length,
-    paths: changed.map(p => { const a = attribution.get(p)!; return [p, a.how, a.by, a.source]; }),
+    paths: changed.map(p => { const a = attribution.get(p)!; return [p, a.how, a.by, sourceOf(a)]; }),
   };
   return fit(record);
 }

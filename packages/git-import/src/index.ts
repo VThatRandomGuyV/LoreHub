@@ -13,7 +13,7 @@ export { inventory, isoDate } from "./inventory.ts";
 export type { Inventory } from "./inventory.ts";
 export { runImport, ImportRefused, METADATA, chainProblems, mappingProblems, metadataProblems, mergedFor, metadata } from "./importer.ts";
 export type { ImportOptions, ImportResult } from "./importer.ts";
-export { MERGED_KEY, MERGED_VERSION, MAX_MERGED_COMMITS, MAX_MERGED_BYTES, mergeRecord, mergedCommitIds, fit as fitMergeRecord } from "./provenance.ts";
+export { MERGED_KEY, MERGED_VERSION, MAX_MERGED_COMMITS, MAX_MERGED_BYTES, SOURCE_NONE, SOURCE_SEVERAL, mergeRecord, mergedCommitIds, fit as fitMergeRecord } from "./provenance.ts";
 export type { MergedRecord, MergedCommitRecord, MergedPathRecord } from "./provenance.ts";
 export { verifyImport } from "./verify.ts";
 export type { VerifyOptions, VerifyResult } from "./verify.ts";

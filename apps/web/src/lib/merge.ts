@@ -47,7 +47,7 @@ export function mergeLead(m: MergeSummary, merger: string | null, parents: numbe
   const who = merger === null ? "The person who made the merge" : visibleName(merger);
   if (m.state === "recorded") {
     return `Imported from a Git merge of ${plural(m.commits, "commit")} from another branch, written by ${authorList(m.authors, 6)}${unlisted(m)}. `
-      + `${who} made the merge. This revision shows the merged branch's whole change against the first parent.`;
+      + `${who} made the merge, not necessarily its changes. This revision shows the merged branch's whole change against the first parent.`;
   }
   if (m.state === "not_recorded") {
     return `Imported from a Git merge with ${parents} parents. This import did not record the merged commits, so who wrote the merged changes is not known here: `

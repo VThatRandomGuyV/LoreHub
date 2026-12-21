@@ -100,10 +100,16 @@ changes (owner walkthrough W1), the importer records in `git.merged`, for each m
   time, the first 100 characters of the subject, and the number of parents (a merge on the merged
   branch has two). At most 150 are listed; `total` counts them all.
 - **Where each changed file came from:** for every file the merge changes against its first
-  parent, whether the merge kept a later parent's version (`b`) or wrote a version none of its
-  parents has (`m`: made in the merge, such as a conflict resolution); which listed merged commits
-  changed the file; and which of them made the exact version the merge kept. A merged commit
-  "changed" a file when its version differs from each of its own parents' versions.
+  parent, whether the merge kept a later parent's version (`b`) or has a version none of its
+  parents has (`m`: a combined result; Git may have merged both sides' edits to the file
+  automatically, or the merge resolved a conflict or edited it, and the record does not tell these
+  apart or say who wrote it); which listed merged commits changed the file; and for `b`, the merged
+  commit that produced the exact version the merge kept. That source is recorded only when exactly
+  one merged commit produced the version, it is reachable from a later parent that has the version,
+  and every merged commit is listed; otherwise it is `-2` (several produced it, such as a version
+  reintroduced) or `-1` (none established). A merged commit "changed" a file when its version
+  differs from each of its own parents' versions. These are facts about whole file versions: the
+  commit that produced a version did not necessarily write each of its lines.
 - **Bounds:** the record is at most 48 KiB of JSON. Files are left out from the end first, then
   commits; `pathsTotal` and `total` still count them all.
 

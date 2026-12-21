@@ -85,15 +85,24 @@ test("W1: a merge names the authors of its merged commits apart from the merger,
   const r4 = added.data.revisions[0];
   assert.equal(r4.author, "Sam Example");
   assert.deepEqual([r4.merge.mergedCommits, r4.merge.authorsOfMergedCommits], [2, [{ name: "Bea Example", commits: 2 }]]);
-  assert.deepEqual(r4.files[0].origin, { origin: "merged_branch", versionFrom: { commit: BEA_COMMITS[0]!.slice(0, 12), author: "Bea Example" }, changedOnBranchBy: [{ commit: BEA_COMMITS[0]!.slice(0, 12), author: "Bea Example" }] });
+  assert.doesNotMatch(r4.merge.note, /wrote its changes\./, "the merge's author is not said to have written its changes");
+  const bea = { commit: BEA_COMMITS[0]!.slice(0, 12), author: "Bea Example" };
+  assert.deepEqual(r4.files[0].origin, { origin: "merged_branch", fileVersion: { producedBy: bea, note: r4.files[0].origin.fileVersion.note }, changedOnBranchBy: [bea] });
+  assert.match(r4.files[0].origin.fileVersion.note, /whole file version, not each line/);
 
   const overview = await callTool(app, "get_revision", { repository: "game", revision: "4" });
   assert.deepEqual(overview.data.merge.commits.map((c: any) => [c.commit, c.author, c.subject]), [[BEA_COMMITS[0], "Bea Example", "Faster player"], [BEA_COMMITS[1], "Bea Example", "Rebalance jump"]]);
-  assert.deepEqual([overview.data.merge.filesMadeInMerge, overview.data.merge.filesFromMergedBranch], [1, 1]);
+  assert.deepEqual([overview.data.merge.filesCombinedInMerge, overview.data.merge.filesFromMergedBranch], [1, 1]);
+  assert.match(overview.data.merge.note, /does not show that they wrote its changes/);
   const origins = Object.fromEntries(overview.data.files.map((f: any) => [f.path, f.origin.origin]));
-  assert.deepEqual(origins, { "scenes/main.tscn": "made_in_merge", "scripts/player.gd": "merged_branch" });
+  assert.deepEqual(origins, { "scenes/main.tscn": "combined_in_merge", "scripts/player.gd": "merged_branch" });
+  // Review F1: a version none of the parents had (Git may have combined both sides on its own) is attributed to no one.
   const fileDiff = await callTool(app, "get_file_diff", { repository: "game", revision: "4", path: "scenes/main.tscn" });
-  assert.equal(fileDiff.data.file.origin.origin, "made_in_merge");
+  const combined = fileDiff.data.file.origin;
+  assert.equal(combined.origin, "combined_in_merge");
+  assert.match(combined.note, /combined both sides' edits automatically/);
+  assert.match(combined.note, /not evidence that the merge's author did/);
+  assert.equal(JSON.stringify(combined).includes("Sam Example"), false, "the merger is not named as its author");
 
   // An older import's merge: acknowledged, never attributed.
   const list = await callTool(app, "list_revisions", { repository: "game", limit: 8 });
@@ -122,11 +131,86 @@ test("search_text: the time budget stops between files with a cursor that contin
   const limits = { maxMatches: 25, maxRevisions: 50, maxFiles: 100, maxReadBytes: 1 << 30, maxMs: 10, maxAnswerBytes: 65536, now: () => (clock += 11) };
   const filters = { query: "using X", matchCase: false, direction: "both" as const, context: 0 };
   const end = { hash: null, number: null, countIsLimit: false };
-  const first = await searchText(source, filters, { revision: hashOf(2), file: 0, row: 0, remaining: 1 }, end, limits);
+  const first = await searchText(source, filters, { revision: hashOf(2), file: 0, row: 0, remaining: 1, matchesBefore: 0, gapsBefore: 0 }, end, limits);
   assert.equal(first.stopped, "time_limit");
   assert.deepEqual(first.revisions[0]!.files.map(f => f.path), ["a.cs"]);
   clock = 0;
   const rest = await searchText(source, filters, first.next!, end, { ...limits, maxMs: 1000 });
   assert.deepEqual(rest.revisions[0]!.files.map(f => f.path), ["b.cs", "c.cs"]);
   assert.deepEqual([rest.outcome, rest.rangeEnded, rest.next], ["matches", "first_revision", null]);
+});
+
+/** A synthetic history for the search core: revisions newest first, each with its changed files and their new content. */
+function textHistory(revisions: { number: number; files: Record<string, string> }[], onRevision: () => void = () => {}) {
+  const enc = (s: string) => new TextEncoder().encode(s);
+  const summaries = revisions.map(r => ({ revision: hashOf(r.number), number: r.number, parents: r.number > 1 ? [hashOf(r.number - 1)] : [], message: "m", timestamp: 0, author: "Bea Example" }));
+  return {
+    history: async (from: string, limit: number) => {
+      const i = summaries.findIndex(s => s.revision === from);
+      return { repositoryId: "0".repeat(32), anchor: summaries[0]!.revision, revisions: summaries.slice(i, i + limit), nextCursor: summaries[i + limit]?.revision ?? null };
+    },
+    revision: async (revision: string) => {
+      onRevision();
+      const r = revisions.find(x => hashOf(x.number) === revision)!;
+      const changes = Object.keys(r.files).sort().map(path => ({ path, kind: "modified" as const, contentChanged: true }));
+      return { ...summaries.find(s => s.revision === revision)!, repositoryId: "0".repeat(32), base: r.number > 1 ? hashOf(r.number - 1) : null, changes, warnings: [], incomplete: false };
+    },
+    blob: async (revision: string, path: string) => enc(revisions.find(x => hashOf(x.number) === revision)?.files[path] ?? ""),
+    link: (r: string) => r,
+  };
+}
+
+const LIMITS = { maxMatches: 25, maxRevisions: 50, maxFiles: 100, maxReadBytes: 1 << 30, maxMs: 60_000, maxAnswerBytes: 65536 };
+const NO_END = { hash: null, number: null, countIsLimit: false };
+const FIRST = (number: number, remaining = 1) => ({ revision: hashOf(number), file: 0, row: 0, remaining, matchesBefore: 0, gapsBefore: 0 });
+const textFilters = (query: string) => ({ query, matchCase: false, direction: "both" as const, context: 0 });
+
+test("F2: a later page never claims a complete negative after an earlier page skipped a file or found a match", async () => {
+  const { searchText } = await import("../src/mcp/textsearch.ts");
+  const src = textHistory([{ number: 2, files: { "a.png": "PNG", "b.cs": "using X;\n", "c.cs": "class C {}\n" } }]);
+  const oneFile = { ...LIMITS, maxFiles: 1 };
+
+  // The review's case: a.png is skipped as binary, b.cs searched, the file limit stops before c.cs.
+  const p1 = await searchText(src, textFilters("absent"), FIRST(2), NO_END, oneFile);
+  assert.deepEqual([p1.outcome, p1.stopped, p1.next], ["no_matches_stopped", "file_limit", { ...FIRST(2), file: 2, gapsBefore: 1 }]);
+  const p2 = await searchText(src, textFilters("absent"), p1.next!, NO_END, oneFile);
+  assert.deepEqual([p2.outcome, p2.rangeComplete, p2.search], ["no_matches_partial", true, { matches: 0, gaps: 1, complete: false }]);
+  assert.deepEqual(p2.coverage.filesNotSearched, {}, "coverage counts this page only");
+
+  // An earlier page found the text: the last page has none, but the search did.
+  const m1 = await searchText(src, textFilters("using X"), FIRST(2), NO_END, oneFile);
+  assert.equal(m1.matchesReturned, 1);
+  const m2 = await searchText(src, textFilters("using X"), m1.next!, NO_END, oneFile);
+  assert.deepEqual([m2.outcome, m2.search], ["no_more_matches", { matches: 1, gaps: 1, complete: false }]);
+});
+
+test("F2: a file split by the match limit is counted once, by the page that finishes it, and continues at its exact row", async () => {
+  const { searchText } = await import("../src/mcp/textsearch.ts");
+  const src = textHistory([{ number: 1, files: { "a.cs": "x1\nx2\nx3\n", "b.cs": "y\n" } }]);
+  const two = { ...LIMITS, maxMatches: 2 };
+  const p1 = await searchText(src, textFilters("x"), FIRST(1), NO_END, two);
+  assert.deepEqual([p1.stopped, p1.next?.file, p1.next?.row, p1.next?.matchesBefore], ["match_limit", 0, 2, 2]);
+  assert.deepEqual([p1.coverage.filesSelected, p1.coverage.filesSearched], [0, 0], "a.cs is not searched whole yet");
+  const p2 = await searchText(src, textFilters("x"), p1.next!, NO_END, two);
+  assert.deepEqual(matches(p2), [[1, "a.cs", "added", 3, "x3"]]);
+  assert.deepEqual([p2.coverage.filesSelected, p2.coverage.filesSearched, p2.outcome, p2.search], [2, 2, "matches", { matches: 3, gaps: 0, complete: true }]);
+});
+
+test("F3: the time budget also stops between revisions whose files are all filtered out, and resumes exactly", async () => {
+  const { searchText } = await import("../src/mcp/textsearch.ts");
+  let clock = 0, reads = 0;
+  const src = textHistory([5, 4, 3, 2, 1].map(number => ({ number, files: { "a.png": "PNG" } })), () => { clock += 21_000; reads++; });
+  const limits = { ...LIMITS, maxMs: 20_000, now: () => clock };
+  const filters = { ...textFilters("absent"), path: ".cs" };
+  let position = FIRST(5, 5);
+  const calls: [number, string | null, number][] = [];
+  for (let i = 0; i < 10; i++) {
+    const before = reads;
+    const page = await searchText(src, filters, position, NO_END, limits);
+    calls.push([reads - before, page.stopped, page.coverage.revisionsExamined]);
+    if (page.next === null) { assert.deepEqual([page.outcome, page.rangeEnded, page.search.complete], ["no_matches_complete", "first_revision", true]); break; }
+    assert.deepEqual(page.next, { ...FIRST(4 - i, 4 - i) }, "the next revision, from its first file");
+    position = page.next;
+  }
+  assert.deepEqual(calls, [[1, "time_limit", 1], [1, "time_limit", 1], [1, "time_limit", 1], [1, "time_limit", 1], [1, null, 1]]);
 });

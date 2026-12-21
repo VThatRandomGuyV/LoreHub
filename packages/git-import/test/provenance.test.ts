@@ -1,6 +1,6 @@
 // Merge provenance (docs/git-import.md, "Merges"): a merge's merged commits, their authors, and
-// for each file the merge changed whether it kept the merged branch's version or was written in
-// the merge. A synthetic repository with made-up names; no Lore server.
+// for each file the merge changed whether it kept the merged branch's version or has a combined
+// version none of its parents had. A synthetic repository with made-up names; no Lore server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { GitObjects, openRepository } from "../src/git.ts";
 import { readCommit, TreeReader } from "../src/history.ts";
 import { mergedFor, metadata, metadataProblems } from "../src/importer.ts";
 import { ContentResolver, planCommit } from "../src/plan.ts";
-import { fit, mergeRecord, type MergedRecord } from "../src/provenance.ts";
+import { fit, mergeRecord, SOURCE_NONE, SOURCE_SEVERAL, type MergedRecord } from "../src/provenance.ts";
 import type { Manifest } from "../src/state.ts";
 import { GitFixture, hasGit } from "./git-fixture.ts";
 
@@ -61,7 +61,7 @@ test("a merge records its merged commits, their authors, and where each changed 
   assert.equal(JSON.stringify(record).includes("@"), false, "no email address is recorded");
   assert.equal(record.pathsTotal, 2);
   assert.deepEqual(record.paths, [
-    ["Assets/Scripts/Player.cs", "m", [1], -1], // written in the merge: the merger's own version
+    ["Assets/Scripts/Player.cs", "m", [1], -1], // none of the parents' versions (here a hand resolution, which the record does not tell apart)
     ["ProjectSettings/EditorBuildSettings.asset", "b", [0], 0], // the merged branch's version, made by b1
   ]);
 
@@ -85,6 +85,54 @@ test("a merge records its merged commits, their authors, and where each changed 
   assert.deepEqual(metadataProblems(withProvenance as Record<string, string>, withProvenance), []);
   assert.match(metadataProblems(withProvenance as Record<string, string>, without).join(), /git\.merged is set, expected none/);
   assert.match(metadataProblems(without as Record<string, string>, withProvenance).join(), /git\.merged is missing/);
+});
+
+/**
+ * Review F1. main:  c1 (Alex) ── c2 (Alex: speed) ───────────────────────────────────── M (Sam, automatic: no conflict)
+ *            feature: └─ b1 (Bea: health) ── b2 (Bea: mode=b) ── b3 (Bea: mode=c) ── b4 (Bea: mode=b again) ─┘
+ */
+test("F1: an automatic same-file merge is a combined version, not the merger's; a reintroduced or partly listed version names no single source", { skip }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "lorehub-gi-prov-f1-"));
+  const g = new GitFixture(root);
+  const player = (speed: number, health: number) => `class Player {\n  int speed = ${speed};\n  // a\n  // b\n  // c\n  // d\n  int health = ${health};\n}\n`;
+  g.put("Assets/Scripts/Player.cs", player(5, 10));
+  g.put("Assets/Config.txt", "mode=a\n");
+  g.commit("Start");
+  g.git("checkout", "-q", "-b", "feature");
+  g.author = "Bea Example";
+  g.put("Assets/Scripts/Player.cs", player(5, 20));
+  const b1 = g.commit("More health");
+  g.put("Assets/Config.txt", "mode=b\n");
+  const b2 = g.commit("Mode b");
+  g.put("Assets/Config.txt", "mode=c\n");
+  const b3 = g.commit("Mode c");
+  g.put("Assets/Config.txt", "mode=b\n");
+  const b4 = g.commit("Back to mode b");
+  g.git("checkout", "-q", "main");
+  g.author = "Alex Example";
+  g.put("Assets/Scripts/Player.cs", player(6, 10));
+  g.commit("Faster player");
+  g.git("-c", "user.name=Sam Example", "-c", "user.email=sam@example.test", "merge", "-q", "--no-ff", "--no-commit", "feature"); // no conflict
+  g.author = "Sam Example";
+  const merge = g.commit("Merge feature");
+  const repo = await openRepository(g.dir);
+  const objects = new GitObjects(repo.path, repo.gitDir);
+  t.after(async () => { await objects.close(); rmSync(root, { recursive: true, force: true }); });
+  const trees = new TreeReader(objects, repo.objectFormat);
+  const m = await readCommit(objects, merge);
+  assert.equal(g.git("show", `${merge}:Assets/Scripts/Player.cs`), player(6, 20).trim(), "Git combined both edits on its own");
+
+  const record = (await mergeRecord(repo, objects, trees, m))!;
+  assert.deepEqual(record.commits.map(c => c[0]), [b1, b2, b3, b4]);
+  assert.deepEqual(record.paths, [
+    ["Assets/Config.txt", "b", [1, 2, 3], SOURCE_SEVERAL], // b2 and b4 both produced "mode=b": no single source
+    ["Assets/Scripts/Player.cs", "m", [0], SOURCE_NONE], // combined by Git: recorded as none of the parents', with no author
+  ]);
+
+  // Listing only the first two merged commits: b2 is the only one seen, but b4 is not listed, so no source is claimed.
+  const capped = (await mergeRecord(repo, objects, trees, m, 2))!;
+  assert.deepEqual([capped.total, capped.commits.length], [4, 2]);
+  assert.deepEqual(capped.paths, [["Assets/Config.txt", "b", [1], SOURCE_NONE], ["Assets/Scripts/Player.cs", "m", [0], SOURCE_NONE]]);
 });
 
 test("the record stays within its byte budget: files go first, then commits, and the totals stay", () => {

@@ -162,7 +162,10 @@ export type MergeSummary =
   | { state: "not_recorded" }
   | { state: "unreadable" };
 export interface MergedCommit { commit: string; author: string | null; authored: GitDate | null; subject: string; merge: boolean }
-export interface MergedPath { path: string; origin: "merged_branch" | "made_in_merge"; commits: number[]; source: number | null }
+export interface MergedPath {
+  path: string; origin: "merged_branch" | "combined_in_merge"; commits: number[]; source: number | null;
+  version: "one_commit" | "several_commits" | "branch_did_not_change" | "not_established";
+}
 export interface MergeDetail { commits: MergedCommit[]; paths: MergedPath[]; pathsTotal: number }
 
 /**
@@ -319,8 +322,14 @@ export function parseMergeRecord(raw: unknown): MergeDetail & { total: number } 
     const [path, how, by, source] = p as unknown[];
     if (typeof path !== "string" || path === "" || path.length > 4096 || path.includes("\0") || (how !== "b" && how !== "m")) return null;
     if (!Array.isArray(by) || !by.every(i => isCount(i) && i < commits.length)) return null;
-    if (typeof source !== "number" || !Number.isSafeInteger(source) || source < -1 || source >= commits.length) return null;
-    paths.push({ path, origin: how === "b" ? "merged_branch" : "made_in_merge", commits: by as number[], source: source < 0 ? null : source });
+    // source: a merged commit's index, -1 (none established) or -2 (several produced the version); "m" files have none.
+    if (typeof source !== "number" || !Number.isSafeInteger(source) || source < -2 || source >= commits.length || (how === "m" && source !== -1)) return null;
+    const complete = commits.length === r.total;
+    if (how === "m") { paths.push({ path, origin: "combined_in_merge", commits: by as number[], source: null, version: "not_established" }); continue; }
+    // A single source is claimed only when every merged commit is listed: an unlisted one may have produced the version too.
+    const version = source >= 0 ? (complete ? "one_commit" : "not_established") : source === -2 ? "several_commits"
+      : complete && by.length === 0 ? "branch_did_not_change" : "not_established";
+    paths.push({ path, origin: "merged_branch", commits: by as number[], source: version === "one_commit" ? source : null, version });
   }
   return { total: r.total, commits, paths, pathsTotal: r.pathsTotal };
 }

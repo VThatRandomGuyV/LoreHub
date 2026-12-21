@@ -11,7 +11,12 @@
  * only ever complete when everything in the range was searched.
  *
  * Every call stops at the first limit it reaches and says which, with a cursor at the exact
- * position (revision, file, diff row) to continue from. Counts describe this call only.
+ * position (revision, file, diff row) to continue from. The time limit is checked between files and
+ * before each history page and revision, once the call has diffed a file or finished a revision,
+ * so every call moves forward. `coverage` counts this call only; a file split between calls is
+ * counted by the call that finishes it. `search` adds up the earlier calls of the same search,
+ * whose matches and gaps the cursor carries, so a later page never claims a complete negative
+ * after an earlier one skipped a file or found a match.
  */
 import type { HistoryPage, RevisionDetail, RevisionSummary } from "@lorehub/api-types";
 import { BrowseError } from "@lorehub/lore-client";
@@ -49,15 +54,19 @@ export interface TextSearchLimits {
   maxFiles: number;
   /** Bytes of file content read in one call; checked between files. */
   maxReadBytes: number;
-  /** Milliseconds one call may spend; checked between files. */
+  /** Milliseconds one call may spend; checked between files and before each history page and revision, once the call has made progress. */
   maxMs: number;
   maxAnswerBytes: number;
   /** Tests only: the clock, in milliseconds. */
   now?: () => number;
 }
 
-/** Where to continue: the revision, the file (index in its path-sorted changes) and the diff row in it. */
-export interface TextPosition { revision: string; file: number; row: number; remaining: number }
+/**
+ * Where to continue: the revision, the file (index in its path-sorted changes) and the diff row in
+ * it; and what the earlier calls of the same search returned (matches) and could not search whole
+ * (gaps: files and revisions).
+ */
+export interface TextPosition { revision: string; file: number; row: number; remaining: number; matchesBefore: number; gapsBefore: number }
 
 export type TextStopReason = "match_limit" | "answer_size" | "revision_limit" | "file_limit" | "read_bytes" | "time_limit" | "busy";
 
@@ -111,7 +120,22 @@ export interface TextCoverage {
   partlySearched: { revision: string; number: number; files: { path: string; reason: NotSearchedReason }[]; filesNotListed?: number }[];
 }
 
-export type TextOutcome = "matches" | "no_matches_complete" | "no_matches_partial" | "no_matches_stopped";
+/**
+ * `matches`: this call returned some. `no_matches_stopped`: none in this call, which stopped at a
+ * limit (continue with the cursor). Once the range ends: `no_more_matches` (earlier calls of this
+ * search found some), `no_matches_complete` (every file and revision of the whole range was
+ * searched whole, in this call and the earlier ones) or `no_matches_partial`.
+ */
+export type TextOutcome = "matches" | "no_matches_complete" | "no_matches_partial" | "no_matches_stopped" | "no_more_matches";
+
+/** The whole search so far: this call and the earlier ones its cursor continues. */
+export interface TextSearchTotals {
+  matches: number;
+  /** Files and revisions not searched whole. */
+  gaps: number;
+  /** Whether the whole requested range was searched whole; null until the range ends. */
+  complete: boolean | null;
+}
 
 export interface TextSearchAnswer {
   outcome: TextOutcome;
@@ -119,6 +143,7 @@ export interface TextSearchAnswer {
   revisions: TextRevisionMatch[];
   matchesReturned: number;
   coverage: TextCoverage;
+  search: TextSearchTotals;
   stopped: TextStopReason | null;
   rangeEnded: RangeEnded | null;
   rangeComplete: boolean | null;
@@ -202,27 +227,33 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
   const wanted = (r: DiffRow) => r.type !== "context" && (filters.direction === "both" || r.type === filters.direction);
   const coverage: TextCoverage = { revisionsExamined: 0, filesSelected: 0, filesSearched: 0, filesNotSearched: {}, bytesRead: 0, unsearched: [], partlySearched: [] };
   const revisions: TextRevisionMatch[] = [];
-  let matches = 0, answerBytes = 0, filesDiffed = 0, incomplete = false;
+  let matches = 0, answerBytes = 0, filesDiffed = 0, gaps = 0, revisionsDone = 0;
   let stopped: TextStopReason | null = null;
   let rangeEnded: RangeEnded | null = null;
   let next: TextPosition | null = null;
   const fromGiven = end.hash !== null || end.number !== null;
   const now = limits.now ?? (() => performance.now());
   const deadline = now() + limits.maxMs;
+  // Out of time, once this call has moved forward (a file diffed or a revision finished).
+  const outOfTime = () => (filesDiffed > 0 || revisionsDone > 0) && now() > deadline;
+  const at = (revision: string, file: number, row: number, left: number): TextPosition =>
+    ({ revision, file, row, remaining: left, matchesBefore: start.matchesBefore + matches, gapsBefore: start.gapsBefore + gaps });
 
   let cursor: string | null = start.revision;
   let remaining = start.remaining;
   let resume: TextPosition | null = start;
 
   scan: while (cursor !== null && remaining > 0) {
-    if (coverage.revisionsExamined >= limits.maxRevisions) { stopped = "revision_limit"; next = { revision: cursor, file: 0, row: 0, remaining }; break; }
+    if (coverage.revisionsExamined >= limits.maxRevisions) { stopped = "revision_limit"; next = at(cursor, 0, 0, remaining); break; }
+    if (outOfTime()) { stopped = "time_limit"; next = at(cursor, 0, 0, remaining); break; }
     const page = await source.history(cursor, Math.min(remaining, limits.maxRevisions - coverage.revisionsExamined, MAX_HISTORY_PAGE));
     for (let p = 0; p < page.revisions.length; p++) {
       const summary = page.revisions[p]!;
       const following = page.revisions[p + 1]?.revision ?? page.nextCursor;
-      const here = (file: number, row: number): TextPosition => ({ revision: summary.revision, file, row, remaining });
+      const here = (file: number, row: number): TextPosition => at(summary.revision, file, row, remaining);
       if (end.number !== null && summary.number < end.number) { rangeEnded = "from_revision_not_reached"; remaining = 0; break scan; }
       if (coverage.revisionsExamined >= limits.maxRevisions) { stopped = "revision_limit"; next = here(0, 0); break scan; }
+      if (outOfTime()) { stopped = "time_limit"; next = here(0, 0); break scan; }
       const resumed = resume !== null && resume.revision === summary.revision ? resume : null;
       resume = null;
 
@@ -233,7 +264,7 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
         if (e instanceof BrowseError && e.code === "busy") { stopped = "busy"; next = here(resumed?.file ?? 0, resumed?.row ?? 0); break scan; }
         if (!(e instanceof BrowseError)) throw e;
         coverage.revisionsExamined++;
-        incomplete = true;
+        gaps++;
         if (coverage.unsearched.length < MAX_LISTED) coverage.unsearched.push({ revision: summary.revision, number: summary.number, reason: `changed paths unavailable (${e.code})` });
       }
       if (detail !== null) {
@@ -241,8 +272,9 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
         let holder: TextRevisionMatch | null = null;
         let partly: TextCoverage["partlySearched"][number] | null = null;
         const notSearched = (path: string, reason: NotSearchedReason) => {
+          coverage.filesSelected++;
           coverage.filesNotSearched[reason] = (coverage.filesNotSearched[reason] ?? 0) + 1;
-          incomplete = true;
+          gaps++;
           if (partly === null) {
             partly = { revision: summary.revision, number: summary.number, files: [] };
             if (coverage.partlySearched.length < MAX_LISTED) coverage.partlySearched.push(partly);
@@ -251,7 +283,7 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
           else partly.filesNotListed = (partly.filesNotListed ?? 0) + 1;
         };
         if (detail.incomplete) {
-          incomplete = true;
+          gaps++;
           if (coverage.unsearched.length < MAX_LISTED) coverage.unsearched.push({ revision: summary.revision, number: summary.number, reason: "some changed entries could not be classified" });
         }
 
@@ -264,21 +296,20 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
           if (startRow === 0) {
             if (filesDiffed >= limits.maxFiles) { stopped = "file_limit"; next = here(f, 0); break scan; }
             if (coverage.bytesRead >= limits.maxReadBytes) { stopped = "read_bytes"; next = here(f, 0); break scan; }
-            if (filesDiffed > 0 && now() > deadline) { stopped = "time_limit"; next = here(f, 0); break scan; }
+            if (outOfTime()) { stopped = "time_limit"; next = here(f, 0); break scan; }
           }
-          coverage.filesSelected++;
+          // A file is counted (selected, searched or not) by the call that finishes it.
           if (BINARY_EXTENSIONS.has(extension(c.path))) { notSearched(c.path, "binary_type"); continue; }
           let diffed: Awaited<ReturnType<typeof diffFile>>;
           try {
             diffed = await diffFile(source, detail, c);
           } catch (e) {
-            if (e instanceof BrowseError && e.code === "busy") { coverage.filesSelected--; stopped = "busy"; next = here(f, startRow); break scan; }
+            if (e instanceof BrowseError && e.code === "busy") { stopped = "busy"; next = here(f, startRow); break scan; }
             throw e;
           }
           filesDiffed++;
           coverage.bytesRead += diffed.bytes;
           if ("reason" in diffed) { notSearched(c.path, diffed.reason); continue; }
-          if (diffed.cut) notSearched(c.path, "lines_cut"); else coverage.filesSearched++;
 
           let file: TextFileMatch | null = null;
           for (let i = startRow; i < diffed.rows.length; i++) {
@@ -306,10 +337,13 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
             if (freshFile) { file = freshFile; holder!.files.push(freshFile); }
             file!.matches.push(m);
           }
+          // Every row examined: only now is the file searched (or, with lines cut, searched in part).
+          if (diffed.cut) notSearched(c.path, "lines_cut"); else { coverage.filesSelected++; coverage.filesSearched++; }
         }
       }
 
       remaining--;
+      revisionsDone++;
       const reachedFrom = end.hash !== null ? summary.revision === end.hash : end.number !== null && summary.number === end.number;
       if (reachedFrom) { rangeEnded = "from_revision"; remaining = 0; break scan; }
       if (following === null) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break scan; }
@@ -320,8 +354,13 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
   }
 
   const rangeComplete = rangeEnded === null ? null : COMPLETE_ENDS.has(rangeEnded);
+  const search: TextSearchTotals = {
+    matches: start.matchesBefore + matches, gaps: start.gapsBefore + gaps,
+    complete: next !== null || rangeEnded === null ? null : start.gapsBefore + gaps === 0 && rangeComplete === true,
+  };
   const outcome: TextOutcome = matches > 0 ? "matches"
     : stopped !== null ? "no_matches_stopped"
-      : incomplete || rangeComplete === false ? "no_matches_partial" : "no_matches_complete";
-  return { outcome, evidence: "text", revisions, matchesReturned: matches, coverage, stopped, rangeEnded, rangeComplete, moreHistory: next !== null, next };
+      : search.matches > 0 ? "no_more_matches"
+        : search.complete === true ? "no_matches_complete" : "no_matches_partial";
+  return { outcome, evidence: "text", revisions, matchesReturned: matches, coverage, search, stopped, rangeEnded, rangeComplete, moreHistory: next !== null, next };
 }

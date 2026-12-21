@@ -239,7 +239,12 @@ function mergeDetail(v: unknown): MergeDetail | null {
     commits,
     paths: arr(o.paths, "merged paths").map(p => {
       const x = obj(p, "merged path");
-      return { path: str(x.path, "path"), origin: oneOf(x.origin, ["merged_branch", "made_in_merge"] as const, "origin"), commits: arr(x.commits, "commits").map(index), source: x.source === null ? null : index(x.source) };
+      const version = oneOf(x.version, ["one_commit", "several_commits", "branch_did_not_change", "not_established"] as const, "file version");
+      // A source is kept only where the API says exactly one merged commit produced the version.
+      return {
+        path: str(x.path, "path"), origin: oneOf(x.origin, ["merged_branch", "combined_in_merge"] as const, "origin"), commits: arr(x.commits, "commits").map(index),
+        source: version === "one_commit" && x.source !== null ? index(x.source) : null, version: version === "one_commit" && x.source === null ? "not_established" : version,
+      };
     }),
     pathsTotal: count(o.pathsTotal, "files total"),
   };

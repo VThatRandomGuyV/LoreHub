@@ -2,7 +2,8 @@
  * Git merge provenance in MCP answers (docs/mcp.md, "Merges"; owner walkthrough W1). A merge
  * imported from Git is one revision against its first parent, recorded under the name of whoever
  * made the merge. These answers keep that person apart from the authors of the merged commits,
- * per revision and per file, and say plainly when the import did not record them.
+ * per revision and per file, and say plainly when the import did not record them. What they state
+ * is what Git shows about whole file versions; none of it says who wrote a given line.
  */
 import type { MergeDetail, RevisionDetail, RevisionSummary } from "@lorehub/api-types";
 import { cut } from "./evidence.ts";
@@ -13,7 +14,12 @@ const MAX_COMMITS_OUT = 50;
 const MAX_FILE_AUTHORS = 10;
 
 const NOT_RECORDED_NOTE = "This import did not record the merged commits: `author` made the merge, and who wrote the merged changes is unknown. Do not attribute them to the merge's author.";
-const RECORDED_NOTE = "`author` made the merge. The changes came from the merged commits below (and, for files with origin made_in_merge, from the merge itself). Attribute each file by its `origin`.";
+const RECORDED_NOTE = "`author` made the merge, which does not show that they wrote its changes. The changes come from the merged commits below and from how the merge combined both sides. "
+  + "Each file's `origin` says what Git shows about its whole version (merged_branch: the merge kept the merged branch's version; combined_in_merge: a version none of the parents had, whose author is not established). "
+  + "A commit that produced a file version did not necessarily write each of its lines: use search_text to trace a line.";
+const COMBINED_NOTE = "The merge's version of this file matches none of its parents: Git may have combined both sides' edits automatically, or the merge resolved a conflict or edited it. "
+  + "The record does not show which, or who wrote these lines; it is not evidence that the merge's author did.";
+const LINES_NOTE = "This is about the whole file version, not each line: lines in it may have been written earlier, by others.";
 
 const name = (n: string | null) => (n === null ? null : cut(n, 100));
 const shortId = (id: string) => id.slice(0, 12);
@@ -26,7 +32,7 @@ export function mergeBrief(s: Pick<RevisionSummary, "git">) {
     return {
       mergedCommits: m.commits, authorsOfMergedCommits: m.authors.slice(0, MAX_FILE_AUTHORS).map(a => ({ name: name(a.name), commits: a.commits })),
       ...(m.commitsListed < m.commits && { authorsKnownFor: m.commitsListed }),
-      note: "A merge: `author` made the merge; the merged commits' authors wrote its changes. get_revision gives each file's origin.",
+      note: "A merge: `author` made the merge, which does not show that they wrote its changes; the merged commits' authors are listed. get_revision gives what is known about each file.",
     };
   }
   if (m.state === "not_recorded") return { mergedCommits: "not_recorded", note: NOT_RECORDED_NOTE };
@@ -48,7 +54,7 @@ export function mergeFull(d: Pick<RevisionDetail, "git" | "mergeDetail">) {
     })),
     ...(r.commits.length > MAX_COMMITS_OUT && { commitsNotShown: r.commits.length - MAX_COMMITS_OUT }),
     ...(m.commitsListed < m.commits && { commitsNotRecorded: m.commits - m.commitsListed }),
-    filesMadeInMerge: r.paths.filter(p => p.origin === "made_in_merge").length,
+    filesCombinedInMerge: r.paths.filter(p => p.origin === "combined_in_merge").length,
     filesFromMergedBranch: r.paths.filter(p => p.origin === "merged_branch").length,
     ...(r.paths.length < r.pathsTotal && { filesNotRecorded: r.pathsTotal - r.paths.length }),
     note: RECORDED_NOTE,
@@ -56,9 +62,10 @@ export function mergeFull(d: Pick<RevisionDetail, "git" | "mergeDetail">) {
 }
 
 /**
- * Where one file of a merge revision came from, or undefined for any other revision:
- * `merged_branch` (the version a merged commit made, by whom), `made_in_merge` (written by whoever
- * made the merge), or `not_recorded`.
+ * What is known about one file of a merge revision, or undefined for any other revision:
+ * `merged_branch` (the merge kept the merged branch's version; which merged commit produced that
+ * exact version, when exactly one did), `combined_in_merge` (none of the parents' versions; who
+ * wrote it is not established), or `not_recorded`.
  */
 export function fileOrigin(d: Pick<RevisionDetail, "git" | "mergeDetail">, path: string) {
   const m = d.git?.merge;
@@ -69,8 +76,12 @@ export function fileOrigin(d: Pick<RevisionDetail, "git" | "mergeDetail">, path:
   if (!p) return { origin: "not_recorded" as const, ...(r.paths.length < r.pathsTotal && { note: "the merge record lists only its first files" }) };
   const commit = (i: number) => ({ commit: shortId(r.commits[i]!.commit), author: name(r.commits[i]!.author) });
   const changedBy = p.commits.slice(-MAX_FILE_AUTHORS).map(commit);
-  if (p.origin === "made_in_merge") {
-    return { origin: "made_in_merge" as const, note: "this version is none of the merge's parents' versions: whoever made the merge wrote it", ...(changedBy.length > 0 && { alsoChangedOnBranchBy: changedBy }) };
-  }
-  return { origin: "merged_branch" as const, ...(p.source !== null ? { versionFrom: commit(p.source) } : { versionFrom: null }), changedOnBranchBy: changedBy };
+  const changed = { changedOnBranchBy: changedBy, ...(p.commits.length > changedBy.length && { changedOnBranchByNotShown: p.commits.length - changedBy.length }) };
+  if (p.origin === "combined_in_merge") return { origin: "combined_in_merge" as const, ...changed, note: COMBINED_NOTE };
+  const fileVersion = p.version === "one_commit" && p.source !== null
+    ? { producedBy: commit(p.source), note: LINES_NOTE }
+    : p.version === "several_commits" ? { producedBy: null, note: "Several merged commits produced this exact version (a version reintroduced, for example): which one the merge kept is not established." }
+    : p.version === "branch_did_not_change" ? { producedBy: null, note: "No merged commit changed this file: the merge kept the merged branch's older version instead of the first parent's. Who chose that is not recorded." }
+    : { producedBy: null, note: m.commitsListed < m.commits ? "The merge record does not list every merged commit, so which one produced this version is not established." : "Which merged commit produced this version is not established." };
+  return { origin: "merged_branch" as const, fileVersion, ...changed };
 }

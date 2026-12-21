@@ -357,16 +357,33 @@ rest), and `before`/`after` context lines.
 | `unreadable` | Lore did not give one of the sides. |
 | `lines_cut` | Lines over 20,000 characters were searched only in their first 20,000. |
 
-A revision whose changed paths couldn't be read is listed in `unsearched`. `outcome` is `matches`,
-`no_matches_complete` (every selected file of every revision in the range searched whole, and the
-range ended as asked), `no_matches_partial`, or `no_matches_stopped` (a per-call limit stopped the
-call: continue with the cursor). Unchanged moves and copies have no changed lines and are skipped.
+A revision whose changed paths couldn't be read is listed in `unsearched`. Unchanged moves and
+copies have no changed lines and are skipped.
 
-**Limits per call**, checked between files so a file is never split: `searchRevisionsPerCall`
-revisions, `textSearchFilesPerCall` files diffed, `textSearchBytesPerCall` bytes read,
-`textSearchMsPerCall` milliseconds, `limit` matches and `answerBytes`. `stopped` says which one
-ended the call (`match_limit`, `answer_size`, `revision_limit`, `file_limit`, `read_bytes`,
-`time_limit` or `busy`); the cursor continues at the exact revision, file and diff line. Each file
+**Pages and outcome.** `coverage` counts this call only. A file that a match or answer-size limit
+splits between calls is counted (selected, searched or not) by the call that finishes it. `search`
+adds up the whole search so far, the earlier calls of the cursor included: `matches`, `gaps` (files
+and revisions not searched whole) and `complete` (the whole range searched whole; `null` until the
+range ends). `outcome` is:
+
+| Outcome | Meaning |
+|---|---|
+| `matches` | This call returned matches. |
+| `no_matches_stopped` | None in this call, which a limit stopped: continue with `next_cursor`. |
+| `no_more_matches` | The range ended with no match in this call, but earlier calls of this search found some. |
+| `no_matches_complete` | The range ended as asked and nothing matched, with every selected file of every revision searched whole, in this call and every earlier one. |
+| `no_matches_partial` | Nothing matched, but some file or revision, in this call or an earlier one, was not searched whole, or the range didn't end as asked. **Not** proof the text was never there. |
+
+**Limits per call**: `searchRevisionsPerCall` revisions, `textSearchFilesPerCall` files diffed,
+`textSearchBytesPerCall` bytes read, `textSearchMsPerCall` milliseconds, `limit` matches and
+`answerBytes`. The file and byte limits are checked between files, so a file is never split by
+them; the time limit between files and before each history page and revision, once the call has
+diffed a file or finished a revision, so revisions whose files are all filtered out count against
+it too, and every call moves forward. A read already under way finishes first, so a call can run
+past the limit by one read. `stopped` says which limit ended the call (`match_limit`,
+`answer_size`, `revision_limit`, `file_limit`, `read_bytes`, `time_limit` or `busy`); the cursor
+continues at the exact revision, file and diff line, and carries the earlier calls' matches and
+gaps. Each file
 is read from Lore, so the first call over a history the API hasn't read yet is the slowest: on the
 Unity replay, 50 revisions with 136 selected files (0.2 MiB) took about 60 s on a cold API before
 this budget existed, and the following 10 revisions (35 files) 4 s.
@@ -376,19 +393,29 @@ this budget existed, and the following 10 revisions (35 files) 4 s.
 The [Git importer](git-import.md#merges) flattens a Git merge into **one revision** against its
 first parent, recorded under the name of **whoever made the merge**. Its changes usually come from
 the merged branch's commits, by other people. Owner walkthrough W1 found that an agent attributed a
-teammate's build fix to the merger this way. So for an imported merge the answers say who wrote
-what, as far as the import recorded it:
+teammate's build fix to the merger this way. So for an imported merge the answers keep the merger
+apart from the merged commits' authors, and say what Git shows about each file. That is about whole
+file versions: a commit that produced a version did not necessarily write each of its lines (trace
+a line with `search_text`).
+
 
 - `list_revisions`, `search_changes` and `search_text` revisions have `merge`: `mergedCommits` (a
-  count) and `authorsOfMergedCommits` (names and commit counts), with a `note`. `authorsKnownFor`
-  appears when only the first merged commits were recorded.
+  count) and `authorsOfMergedCommits` (names and commit counts), with a `note` that making the merge
+  does not show its author wrote its changes. `authorsKnownFor` appears when only the first merged
+  commits were recorded.
 - `get_revision` has `merge` with the merged commits (Git id, author, time, subject, `mergeOnBranch`
   for a merge on the merged branch; first 50, the rest counted), and every file an `origin`:
-  - `merged_branch`: the merge kept the merged branch's version. `versionFrom` is the merged commit
-    that made that exact version (Git id and author); `changedOnBranchBy` lists the merged commits
-    that changed the file.
-  - `made_in_merge`: the merge's version is none of its parents' versions. Whoever made the merge
-    wrote it, for example while resolving a conflict.
+  - `merged_branch`: the merge kept the merged branch's version. `fileVersion.producedBy` is the
+    merged commit that produced that exact version (Git id and author) when exactly one did and
+    every merged commit is recorded; otherwise it is `null`, and `fileVersion.note` says why
+    (several merged commits produced it, as when a version is reintroduced; no merged commit
+    changed the file, so the merge kept the branch's older version over the first parent's; or
+    not every merged commit is recorded). `changedOnBranchBy` lists the merged commits that changed
+    the file (the last 10; `changedOnBranchByNotShown` counts the rest).
+  - `combined_in_merge`: the merge's version is none of its parents' versions. Git may have
+    combined both sides' edits to the file automatically, or the merge resolved a conflict or edited
+    it: the record does not tell these apart, nor who wrote the result, so no author is given, and
+    the merger is not one. `changedOnBranchBy` as above.
   - `not_recorded`: no record for this file.
 - `get_file_diff` and `search_text` give the same `origin` for their file.
 - **Older imports** recorded only the merge's Git parents. Their merges answer
@@ -437,7 +464,7 @@ The defaults are the maximum; `mcp.limits` can lower each one.
 | `searchReportBytesPerCall` | 268435456 (256 MiB) | Bytes of projected reports one search call reads (checked between revisions). |
 | `textSearchFilesPerCall` | 200 | Changed files one `search_text` call diffs (checked between files). |
 | `textSearchBytesPerCall` | 67108864 (64 MiB) | Bytes of file content one `search_text` call reads (checked between files). |
-| `textSearchMsPerCall` | 20000 (20 s) | Time one `search_text` call spends reading and diffing before it stops with a cursor (checked between files). |
+| `textSearchMsPerCall` | 20000 (20 s) | Time one `search_text` call spends reading and diffing before it stops with a cursor (checked between files and before each history page and revision, once the call has moved forward). |
 | `answerBytes` | 65536 (64 KiB) | Bytes of rows, files or matches in one answer. |
 | `concurrentCalls` | 4 | Tool calls running at once in this process; one more answers `busy`. |
 | `numberWalk` | 1000 | Revisions walked back to find a revision given by its number. |
