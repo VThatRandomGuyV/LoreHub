@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { GitObjects, openRepository } from "./git.ts";
 import { gitBlobId, readCommit, TreeReader, type Commit } from "./history.ts";
-import { chainProblems, freshInstance, ImportRefused, mappingProblems, metadata, metadataProblems, remoteTip } from "./importer.ts";
+import { chainProblems, freshInstance, ImportRefused, mappingProblems, mergedFor, metadata, metadataProblems, remoteTip } from "./importer.ts";
 import { compareTree, walkTree, ZERO_HASH } from "./lore-tree.ts";
 import { overlapProblems } from "./paths.ts";
 import { ContentResolver, planCommit, type Content } from "./plan.ts";
@@ -124,7 +124,7 @@ export async function verifyImport(o: VerifyOptions): Promise<VerifyResult> {
       add(recordProblems(r, commit));
       const planned = await planCommit(commit, trees, resolver, policy, r.omitted);
       add(planned.problems);
-      add(metadataProblems(rev.metadata, metadata(commit, manifest, r.index, planned)));
+      add(metadataProblems(rev.metadata, metadata(commit, manifest, r.index, planned, await mergedFor(manifest, repo, objects, trees, commit))));
       const tree = await session.treeLoad(store, info.id, r.lore);
       try {
         const maps = await walkTree(session, tree);

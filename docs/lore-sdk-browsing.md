@@ -54,7 +54,10 @@ these: `author` and `committer` (trimmed, 1 to 256 characters, no control charac
 overrides, not shaped like an email address; otherwise null) and `gitDates` (both times, when
 both are valid; otherwise null), under the same authorization as the revision's message. They
 are recorded claims, not verified identities (docs/design/replay-findings-bulk-plan.md,
-section 9). No other metadata key is sent.
+section 9). The importer's Git provenance is also read: `git.commit`, `git.parents` and, on a
+merge, `git.merged` (docs/git-import.md, "Merges"), checked field by field and sent as `git` (on
+every revision) and `mergeDetail` (on a revision's details). A merge without `git.merged` is sent
+as `not_recorded`, one whose record can't be read as `unreadable`. No other metadata key is sent.
 
 ## History paging, branches and revision numbers
 

@@ -13,13 +13,17 @@
 //   6  Boss instance and Hud added                       — NO REPORT is stored for this revision
 //   7  Boss body colour overridden                                                (main-06 → main-07)
 //   8  the collision shape grows again (20, 24) → (24, 24); scenes/dupes.tscn compared partly (duplicate ids)
+// Git provenance (docs/git-import.md, "Merges"), as the importer records it in metadata:
+//   4  a Git merge made by Sam Example of two commits by Bea Example: player.gd is Bea's version,
+//      main.tscn was written in the merge
+//   7  a Git merge from an import that did not record its merged commits
 // Repository "secret": one revision whose report mentions "savable" too, in vault/TOPSECRET.tscn.
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RepositorySummary, RevisionDetail, RevisionSummary } from "@lorehub/api-types";
 import { buildCommitReport, type FileChange } from "@lorehub/core";
-import { BrowseError, serverKey, type RepositoryGuard } from "@lorehub/lore-client";
+import { BrowseError, gitOrigin, serverKey, type RepositoryGuard } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, ReportStore, STORED_REPORT_SCHEMA, publishReport, type StoredReport } from "@lorehub/report-store";
 import { HANDLERS } from "../../cli/src/report/handlers.ts";
 import { storedCommitReport } from "../../cli/src/report/sanitize.ts";
@@ -106,6 +110,21 @@ async function publish(store: ReportStore, repositoryId: string, name: string, r
   publishReport(store, key, generation, outcome.kind === "records" ? outcome.bytes : Buffer.from(JSON.stringify(e1), "utf8"), { replace: true });
 }
 
+const G = (n: number) => n.toString(16).repeat(40).slice(0, 40);
+/** Bea's two commits on the merged branch, as the importer records them in `git.merged`. */
+export const BEA_COMMITS = [G(0xb1), G(0xb2)];
+const GIT_METADATA: Record<number, Record<string, string>> = {
+  4: {
+    "git.commit": G(4), "git.parents": `${G(3)} ${BEA_COMMITS[1]}`,
+    "git.merged": JSON.stringify({
+      v: 1, total: 2,
+      commits: [[BEA_COMMITS[0], "Bea Example", 1765000000, "+0100", "Faster player", 1], [BEA_COMMITS[1], "Bea Example", 1765003600, "+0100", "Rebalance jump", 1]],
+      pathsTotal: 2, paths: [["scenes/main.tscn", "m", [], -1], ["scripts/player.gd", "b", [0], 0]],
+    }),
+  },
+  7: { "git.commit": G(7), "git.parents": `${G(6)} ${G(0xc7)}` },
+};
+
 export interface McpWorld {
   browser: RepositoryBrowser;
   reportsDir: string;
@@ -143,6 +162,7 @@ export async function mcpWorld(dir: string): Promise<McpWorld> {
     return {
       revision: hashIn(id, r), number: r.n, parents: parent ? [hashIn(id, parent)] : [], message: r.message,
       timestamp: Date.UTC(2026, 11, r.n, 12), author: "Sam Example",
+      ...(id === GAME_ID && GIT_METADATA[r.n] && { git: gitOrigin(GIT_METADATA[r.n]!).origin }),
     };
   };
   const find = (id: string, chain: Rev[], revision: string) => {
@@ -174,7 +194,8 @@ export async function mcpWorld(dir: string): Promise<McpWorld> {
       const i = find(id, chain, revision);
       const s = summary(id, chain, i);
       const changes = chain[i]!.changes.map(c => ({ path: c.path, kind: c.kind, contentChanged: true })).sort((a, b) => (a.path < b.path ? -1 : 1));
-      return { ...s, repositoryId: id, base: s.parents[0] ?? null, changes, warnings: [], incomplete: false } satisfies RevisionDetail;
+      const mergeDetail = id === GAME_ID && GIT_METADATA[chain[i]!.n] ? gitOrigin(GIT_METADATA[chain[i]!.n]!).detail : null;
+      return { ...s, repositoryId: id, base: s.parents[0] ?? null, changes, warnings: [], incomplete: false, mergeDetail } satisfies RevisionDetail;
     },
     tree: async (_s, name, revision, path, guard) => ({ repositoryId: open("tree", name, guard).id, revision, path, entries: [] }),
     blob: async (_s, name, revision, path, guard) => {

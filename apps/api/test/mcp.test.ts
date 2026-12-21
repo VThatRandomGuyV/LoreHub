@@ -1,4 +1,4 @@
-// Read-only MCP (docs/mcp.md): the five tools through the real /api/mcp route, over reports the
+// Read-only MCP (docs/mcp.md): the six tools through the real /api/mcp route, over reports the
 // registered Godot handler built from committed fixtures (mcp-fixtures.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -43,11 +43,11 @@ test("disabled by default: no /api/mcp route, and the browser API is unchanged",
   assert.equal((await app.inject({ method: "GET", url: `/api/repos/local/game/revisions/${hashOf(5)}`, headers: HOST })).statusCode, 200);
 });
 
-test("tools/list: the five read-only tools with strict input schemas", async t => {
+test("tools/list: the six read-only tools with strict input schemas", async t => {
   const { app } = await setup(t);
   const list = await rpc(app, "tools/list", {});
   const tools = list.body!.result!.tools!;
-  assert.deepEqual(tools.map(x => x.name).sort(), ["get_file_diff", "get_revision", "get_semantic_diff", "list_revisions", "search_changes"]);
+  assert.deepEqual(tools.map(x => x.name).sort(), ["get_file_diff", "get_revision", "get_semantic_diff", "list_revisions", "search_changes", "search_text"]);
   for (const tool of tools) {
     assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
     assert.equal((tool.inputSchema as { additionalProperties?: unknown }).additionalProperties, false, tool.name);
@@ -96,7 +96,7 @@ test("across revisions: newest first, exact values, the revision without a repor
   assert.match(sizes.data.revisions[0].link, new RegExp(`/local/game/revision/${hashOf(8)}$`));
   assert.deepEqual(sizes.data.coverage.unsearched, [{ revision: hashOf(MISSING_REPORT), number: MISSING_REPORT, reason: "report missing" }]);
   assert.equal(sizes.data.coverage.reportsMissing, 1);
-  assert.equal(sizes.data.rangeEnded, "revision_count");
+  assert.equal(sizes.data.rangeEnded, "first_revision", "last_revisions 8 covers the whole history: it ends at the first revision");
 
   // A range by numbers, and a file tracked by path alone (one file-level match per revision, supported or not).
   const range = await callTool(app, "search_changes", { repository: "game", path: "scenes/main.tscn", from_revision: "3", to_revision: "7" });
@@ -234,7 +234,7 @@ test("access: only granted repositories, checked on every call and page; cross-s
   for (const [tool, args] of [
     ["search_changes", { repository: "secret", query: "savable" }], ["get_revision", { repository: "secret", revision: "1" }],
     ["list_revisions", { repository: "secret" }], ["get_semantic_diff", { repository: "secret", revision: "1" }],
-    ["get_file_diff", { repository: "secret", revision: "1", path: "vault/TOPSECRET.tscn" }],
+    ["get_file_diff", { repository: "secret", revision: "1", path: "vault/TOPSECRET.tscn" }], ["search_text", { repository: "secret", query: "savable" }],
   ] as const) {
     const r = await callTool(app, tool, args, alice);
     assert.equal(r.data.error.code, "repository_not_found", tool);

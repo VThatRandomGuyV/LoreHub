@@ -56,8 +56,9 @@ failure.
   file (they become revisions with no file change). Commits are never skipped.
 - **Merges are flattened.** A merge commit becomes one revision whose parent is its first parent's
   revision; its files are the merge result. The commits of the merged branch are not imported, and
-  Lore does not record the merge. The merge's Git parents are kept in `git.parents`. LoreHub's
-  report for that revision therefore shows the merged branch's whole change at once.
+  Lore does not record the merge. The merge's Git parents are kept in `git.parents`, and its
+  merged commits and their authors in `git.merged` ([Merges](#merges)). LoreHub's report for that
+  revision therefore shows the merged branch's whole change at once.
 - **Files:** every tracked regular file (`100644`, `100755`; the old `100664` is read as
   `100644`), with exactly the blob bytes Git committed. No checkout happens, so no filters, no
   end-of-line conversion and no `.gitattributes` processing. The executable bit is kept (Lore mode
@@ -79,6 +80,7 @@ failure.
   | `git.parents` | all Git parent ids, space-separated |
   | `git.author-date`, `git.committer-date` | seconds and offset as Git stores them (`1712944800 +0200`) |
   | `git.message-raw-base64` | only when the message bytes are not valid in their declared encoding: the original bytes |
+  | `git.merged` | only on a merge, in imports that record merges ([Merges](#merges)): its merged commits and where each changed file came from, as JSON |
   | `lorehub.import` | the import's random id |
   | `lorehub.import-index` | the commit's 1-based position in the chain |
   | `lorehub.omitted` | only when files were omitted (below): JSON list of `[path, reason]` |
@@ -86,6 +88,48 @@ failure.
   **Email addresses are not written to Lore**; they stay in the local mapping. GPG signatures and
   `mergetag` headers are not kept (the inventory counts them): they sign the Git commit, which a
   Lore revision is not.
+
+## Merges
+
+A merge revision carries the name of whoever made the merge, but its changes usually come from the
+merged branch, written by other people. So that the merger isn't mistaken for the author of those
+changes (owner walkthrough W1), the importer records in `git.merged`, for each merge commit:
+
+- **The merged commits:** those reachable from a later parent and not from the first
+  (`git rev-list --topo-order --reverse <p2>… ^<p1>`), oldest first: Git id, author **name**, author
+  time, the first 100 characters of the subject, and the number of parents (a merge on the merged
+  branch has two). At most 150 are listed; `total` counts them all.
+- **Where each changed file came from:** for every file the merge changes against its first
+  parent, whether the merge kept a later parent's version (`b`) or has a version none of its
+  parents has (`m`: a combined result; Git may have merged both sides' edits to the file
+  automatically, or the merge resolved a conflict or edited it, and the record does not tell these
+  apart or say who wrote it); which listed merged commits changed the file; and for `b`, the merged
+  commit that produced the exact version the merge kept. That source is recorded only when exactly
+  one merged commit produced the version, it is reachable from a later parent that has the version,
+  and every merged commit is listed; otherwise it is `-2` (several produced it, such as a version
+  reintroduced) or `-1` (none established). A merged commit "changed" a file when its version
+  differs from each of its own parents' versions. These are facts about whole file versions: the
+  commit that produced a version did not necessarily write each of its lines.
+- **Bounds:** the record is at most 48 KiB of JSON. Files are left out from the end first, then
+  commits; `pathsTotal` and `total` still count them all.
+
+```json
+{ "v": 1, "total": 2, "pathsTotal": 2,
+  "commits": [["<git id>", "Bea Example", 1765000000, "+0100", "Fix the build", 1], …],
+  "paths": [["Assets/Scripts/Player.cs", "m", [1], -1], ["ProjectSettings/EditorBuildSettings.asset", "b", [0], 0]] }
+```
+
+Email addresses are never recorded. Everything is read from Git objects; the first-parent chain,
+the revisions' files and their comparisons are unchanged.
+
+**Older imports.** Imports started before LoreHub recorded merges (their `import.json` has no
+`"provenance": 1`) are continued and verified exactly as before, without `git.merged`. Their merge
+revisions still have `git.parents`, so LoreHub shows them as merges whose merged commits were not
+recorded, and does not guess who wrote them. To get the record for an existing history, import it
+again into a new repository; nothing is reimported automatically.
+
+The browser shows the record on the revision page, and the [MCP tools](mcp.md#merges-imported-from-git)
+give it to agents.
 
 ## What stops an import (blockers)
 

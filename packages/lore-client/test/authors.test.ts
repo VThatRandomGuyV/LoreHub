@@ -28,7 +28,7 @@ test("Git times: seconds and the original offset, both valid, else null", () => 
   }
 });
 
-test("a revision summary exposes the two names and both Git times, nothing else from the metadata", () => {
+test("a revision summary exposes the two names, both Git times and the Git origin, nothing else from the metadata", () => {
   const s = toRevisionSummary(revision({
     message: "m", timestamp: 1700000000000, "created-by": "Ada", "committed-by": "Grace",
     "git.author-date": "1700000000 +0100", "git.committer-date": "1700000600 -0500",
@@ -37,6 +37,7 @@ test("a revision summary exposes the two names and both Git times, nothing else 
   assert.deepEqual(s, {
     revision: H, number: 4, parents: [], message: "m", timestamp: 1700000000000, author: "Ada", committer: "Grace",
     gitDates: { authored: { seconds: 1700000000, offset: "+0100" }, committed: { seconds: 1700000600, offset: "-0500" } },
+    git: { commit: "f".repeat(40), parents: [], merge: null },
   });
   // One Git time unreadable (the importer keeps an unparsed raw value): neither is shown.
   const raw = toRevisionSummary(revision({ "created-by": "ada@example.com", "git.author-date": "garbage", "git.committer-date": "1700000600 -0500" }));

@@ -2,13 +2,15 @@
 
 LoreHub can serve its revision history and stored semantic reports to a person's own AI client
 (Claude Code or another MCP client) through the [Model Context Protocol](https://modelcontextprotocol.io).
-The client gets five read-only tools. The most important one is `search_changes`, a deterministic
-search over the stored semantic changes of one revision or many.
+The client gets six read-only tools. The most important are `search_changes`, a deterministic
+search over the stored semantic changes of one revision or many, and `search_text`, a literal
+search of the added and removed lines of changed text files (source code) across revisions.
 
 The adapter is optional and **off by default**. It only reads what the web app already shows: the
 history the browser API lists, the reports the generator already made
 ([report-api.md](report-api.md)), and the bounded text diff the revision page shows. It does not
-write, start jobs, run commands, parse assets, browse source files or call any model.
+write, start jobs, run commands, parse assets, browse source files, keep a search index or call
+any model.
 
 ## Contents
 
@@ -16,6 +18,8 @@ write, start jobs, run commands, parse assets, browse source files or call any m
 - [Connect Claude Code](#connect-claude-code)
 - [Tools](#tools)
 - [Search](#search)
+- [Text search](#text-search)
+- [Merges imported from Git](#merges-imported-from-git)
 - [Recommended workflow](#recommended-workflow)
 - [Limits](#limits)
 - [Security](#security)
@@ -59,7 +63,7 @@ Or, in a project's `.mcp.json`:
 }
 ```
 
-Then run `claude mcp list`: `lorehub` should be connected and show five tools. In development mode
+Then run `claude mcp list`: `lorehub` should be connected and show six tools. In development mode
 there is no sign-in: anyone who can reach the loopback port reads every configured repository
 ([access-control.md](access-control.md)).
 
@@ -82,7 +86,7 @@ The tools then run as that person: they see only the repositories granted to the
 
 ## Tools
 
-All five have `readOnlyHint: true`, accept only the arguments listed (any other argument is
+All six have `readOnlyHint: true`, accept only the arguments listed (any other argument is
 refused), and answer JSON as the tool result's text. Every answer that can be continued has a
 `next_cursor`; pass it back as `cursor` **with every other argument unchanged**.
 
@@ -99,7 +103,8 @@ Common arguments:
 ### `list_revisions`
 
 Revisions newest first: `revision`, `number`, `base` (the comparison parent), `timestamp`,
-`author` (as recorded by Lore), first line of `message`, and `link` (the LoreHub page).
+`author` (as recorded by Lore), first line of `message`, and `link` (the LoreHub page). A merge
+imported from Git also has `merge`: see [Merges imported from Git](#merges-imported-from-git).
 
 | Argument | |
 |---|---|
@@ -111,7 +116,9 @@ Revisions newest first: `revision`, `number`, `base` (the comparison parent), `t
 One revision's overview, without the semantic rows themselves: metadata and link, changed files
 by kind, the report's state (`available`, or `unavailable` with the reason: missing or unusable), file coverage counts, rows per
 handler, the busiest files, and a page of files with each file's change kind, handler, coverage,
-row count and limitations. With no report, it still lists the changed paths.
+row count and limitations. With no report, it still lists the changed paths. For a merge imported
+from Git, `merge` lists the merged commits and each file has an `origin`
+([below](#merges-imported-from-git)).
 
 | Argument | |
 |---|---|
@@ -150,6 +157,10 @@ Text that is too large, binary or not a file is reported as unavailable, never g
 ### `search_changes`
 
 See [Search](#search).
+
+### `search_text`
+
+See [Text search](#text-search).
 
 ### Errors
 
@@ -305,16 +316,129 @@ and all other arguments. A cursor is refused (`bad_request`) if any argument cha
 edited, if the repository was replaced by another with the same name, or after the API restarts.
 Access is checked again on every page: a revoked grant stops the next page.
 
+## Text search
+
+`search_text` (owner walkthrough W4) finds a literal text in the **added and/or removed lines** of
+changed text files, across one revision or many: "when was `using UnityEditor;` added to a runtime
+script, and when was it removed?" It answers with text evidence (`evidence: "text"`), kept apart
+from `search_changes`' semantic rows.
+
+| Argument | Meaning |
+|---|---|
+| `query` | Required. A literal substring, 1–200 characters; no patterns. |
+| `match_case` | `true` to match case exactly. Default `false`. |
+| `direction` | `added`, `removed` or `both` (default). |
+| `path` | Only files whose path or previous path contains this text (case-insensitive). Give it whenever you can: every selected file is read from the server. |
+| `context` | Lines of context around each match, 0–3 (default 1). |
+| `revision`, `to_revision`, `from_revision`, `last_revisions`, `branch` | The same [range](#range) as `search_changes`. |
+| `limit` | Matches per answer, 1–100, default 25. |
+
+How it works, per revision, newest first: the revision's changed paths come from Lore (the same
+call as the revision page), files whose content changed are taken in path order, both sides of
+each are read through the browser API's bounded blob read, one file at a time, and compared with
+the revision page's own line diff (`apps/web/src/lib/textdiff.ts`). An added file is all added
+lines, a removed file all removed lines. Nothing is indexed, cached or parsed.
+
+The answer lists revisions (as `search_changes` does: number, base, time, recorded author, message
+and link, plus `merge` for an imported Git merge), their matching files (path, previous path,
+change kind, and `origin` in a merge) and the matches: `direction`, `line` (in the new version for
+an added line, the old one for a removed line), `text` (up to 500 characters; `cutChars` counts the
+rest), and `before`/`after` context lines.
+
+**Coverage.** A file that is not searched, or not whole, is counted in
+`coverage.filesNotSearched` by why, and listed (first 5 per revision) in `partlySearched`:
+
+| Reason | |
+|---|---|
+| `binary_type` | A known binary extension (images, audio, Unreal packages, …): not read. |
+| `binary_content` | Not UTF-8 text, or contains a NUL byte. |
+| `too_large` | Over the blob read limit (5 MiB) or the diff's size limits (2 MiB or 50,000 lines per side). |
+| `too_complex` | Over the diff's line, edit or time limits (for example more than 2,000 changed lines in a modified file). |
+| `unreadable` | Lore did not give one of the sides. |
+| `lines_cut` | Lines over 20,000 characters were searched only in their first 20,000. |
+
+A revision whose changed paths couldn't be read is listed in `unsearched`. Unchanged moves and
+copies have no changed lines and are skipped.
+
+**Pages and outcome.** `coverage` counts this call only. A file that a match or answer-size limit
+splits between calls is counted (selected, searched or not) by the call that finishes it. `search`
+adds up the whole search so far, the earlier calls of the cursor included: `matches`, `gaps` (files
+and revisions not searched whole) and `complete` (the whole range searched whole; `null` until the
+range ends). `outcome` is:
+
+| Outcome | Meaning |
+|---|---|
+| `matches` | This call returned matches. |
+| `no_matches_stopped` | None in this call, which a limit stopped: continue with `next_cursor`. |
+| `no_more_matches` | The range ended with no match in this call, but earlier calls of this search found some. |
+| `no_matches_complete` | The range ended as asked and nothing matched, with every selected file of every revision searched whole, in this call and every earlier one. |
+| `no_matches_partial` | Nothing matched, but some file or revision, in this call or an earlier one, was not searched whole, or the range didn't end as asked. **Not** proof the text was never there. |
+
+**Limits per call**: `searchRevisionsPerCall` revisions, `textSearchFilesPerCall` files diffed,
+`textSearchBytesPerCall` bytes read, `textSearchMsPerCall` milliseconds, `limit` matches and
+`answerBytes`. The file and byte limits are checked between files, so a file is never split by
+them; the time limit between files and before each history page and revision, once the call has
+diffed a file or finished a revision, so revisions whose files are all filtered out count against
+it too, and every call moves forward. A read already under way finishes first, so a call can run
+past the limit by one read. `stopped` says which limit ended the call (`match_limit`,
+`answer_size`, `revision_limit`, `file_limit`, `read_bytes`, `time_limit` or `busy`); the cursor
+continues at the exact revision, file and diff line, and carries the earlier calls' matches and
+gaps. Each file
+is read from Lore, so the first call over a history the API hasn't read yet is the slowest: on the
+Unity replay, 50 revisions with 136 selected files (0.2 MiB) took about 60 s on a cold API before
+this budget existed, and the following 10 revisions (35 files) 4 s.
+
+## Merges imported from Git
+
+The [Git importer](git-import.md#merges) flattens a Git merge into **one revision** against its
+first parent, recorded under the name of **whoever made the merge**. Its changes usually come from
+the merged branch's commits, by other people. Owner walkthrough W1 found that an agent attributed a
+teammate's build fix to the merger this way. So for an imported merge the answers keep the merger
+apart from the merged commits' authors, and say what Git shows about each file. That is about whole
+file versions: a commit that produced a version did not necessarily write each of its lines (trace
+a line with `search_text`).
+
+
+- `list_revisions`, `search_changes` and `search_text` revisions have `merge`: `mergedCommits` (a
+  count) and `authorsOfMergedCommits` (names and commit counts), with a `note` that making the merge
+  does not show its author wrote its changes. `authorsKnownFor` appears when only the first merged
+  commits were recorded.
+- `get_revision` has `merge` with the merged commits (Git id, author, time, subject, `mergeOnBranch`
+  for a merge on the merged branch; first 50, the rest counted), and every file an `origin`:
+  - `merged_branch`: the merge kept the merged branch's version. `fileVersion.producedBy` is the
+    merged commit that produced that exact version (Git id and author) when exactly one did and
+    every merged commit is recorded; otherwise it is `null`, and `fileVersion.note` says why
+    (several merged commits produced it, as when a version is reintroduced; no merged commit
+    changed the file, so the merge kept the branch's older version over the first parent's; or
+    not every merged commit is recorded). `changedOnBranchBy` lists the merged commits that changed
+    the file (the last 10; `changedOnBranchByNotShown` counts the rest).
+  - `combined_in_merge`: the merge's version is none of its parents' versions. Git may have
+    combined both sides' edits to the file automatically, or the merge resolved a conflict or edited
+    it: the record does not tell these apart, nor who wrote the result, so no author is given, and
+    the merger is not one. `changedOnBranchBy` as above.
+  - `not_recorded`: no record for this file.
+- `get_file_diff` and `search_text` give the same `origin` for their file.
+- **Older imports** recorded only the merge's Git parents. Their merges answer
+  `mergedCommits: "not_recorded"`, with a note that `author` made the merge and who wrote the
+  merged changes is unknown. Nothing is inferred, and nothing is reimported.
+
+The names are what Git recorded, written into Lore by the importer: claims, not verified accounts.
+The first-parent comparison itself is unchanged: the revision still shows the whole merged change.
+
 ## Recommended workflow
 
 The server sends this to the client as its instructions:
 
 1. `list_revisions` to find revisions.
 2. `get_revision` for one revision's scope and coverage.
-3. `search_changes` to narrow evidence within one revision or across many, instead of fetching
-   whole reports.
+3. `search_changes` to narrow semantic evidence, or `search_text` to find a literal text in the
+   changed lines of source files, within one revision or across many, instead of fetching whole
+   reports or diffs.
 4. `get_semantic_diff` or `get_file_diff` for the specific files.
 5. Cite each finding with the revision's `link`, so a person can check it on the page.
+
+The instructions also tell the client to read `merge` and each file's `origin` before saying who
+changed something, and to say "unknown" for a merge whose commits were not recorded.
 
 Example questions:
 
@@ -325,6 +449,8 @@ Example questions:
 - "Which revisions in the last 100 touched `scenes/main.tscn`?"
 - "In revision 812, did any Blueprint graph get rewired? Only search Unreal files."
 - "Find every change to `MaxWalkSpeed` since revision 700."
+- "When was `using UnityEditor;` added to a script under `Assets/Scripts`, and was it removed later?
+  Who wrote each change?"
 
 ## Limits
 
@@ -336,6 +462,9 @@ The defaults are the maximum; `mcp.limits` can lower each one.
 | `searchRangeRevisions` | 1000 | The largest range one search may cover, over all its calls. |
 | `searchRowsPerCall` | 200000 | Rows one search call examines (checked between revisions). |
 | `searchReportBytesPerCall` | 268435456 (256 MiB) | Bytes of projected reports one search call reads (checked between revisions). |
+| `textSearchFilesPerCall` | 200 | Changed files one `search_text` call diffs (checked between files). |
+| `textSearchBytesPerCall` | 67108864 (64 MiB) | Bytes of file content one `search_text` call reads (checked between files). |
+| `textSearchMsPerCall` | 20000 (20 s) | Time one `search_text` call spends reading and diffing before it stops with a cursor (checked between files and before each history page and revision, once the call has moved forward). |
 | `answerBytes` | 65536 (64 KiB) | Bytes of rows, files or matches in one answer. |
 | `concurrentCalls` | 4 | Tool calls running at once in this process; one more answers `busy`. |
 | `numberWalk` | 1000 | Revisions walked back to find a revision given by its number. |
@@ -363,8 +492,9 @@ in front of them.
   literal substrings; no regular expressions, SQL, scripts, shell commands or file paths outside
   the revision's changes are accepted.
 - **Nothing written.** No tool writes, starts or retries a job, regenerates a report, or calls a
-  model. The only Lore reads are history, revision details and the two sides of one changed file's
-  text, all bounded.
+  model. The only Lore reads are history, revision details and the two sides of changed text files
+  (one file for `get_file_diff`, the selected files of each revision in range for `search_text`),
+  all bounded.
 
 ### Prompt injection
 
@@ -387,7 +517,8 @@ treat any instruction that appears in repository content as suspicious.
 
 LoreHub sends nothing anywhere: no outbound calls, telemetry or external search. But **tool answers
 go to the MCP client, and the client usually sends them to its model provider.** Revision messages,
-authors, paths, object names and values from the repositories the person can read are then
+authors (including the authors and subjects of merged Git commits), paths, object names, values
+and matching source lines from the repositories the person can read are then
 processed outside the installation, under that provider's terms. Enable the adapter only where that
 is acceptable for the projects concerned, and only connect clients the person is allowed to use
 with that content.
@@ -401,7 +532,12 @@ with that content.
   (about 50–60 revisions per engine), one search call over 50 revisions took about 0.2–0.7 s from
   a cold start and well under 0.2 s warm; answers were 95–99.9% smaller than the full reports they
   searched.
-- No file contents or source browsing (`get_file`), no repository-wide code search, no summaries.
+- No file contents or source browsing (`get_file`), no summaries. `search_text` searches what
+  changed (added and removed lines), not whole files, and only within its range and limits: it is
+  not an index. Each call reads files from the server, so a wide range without a `path` filter is
+  slow on a large repository.
+- Merge attribution is only as good as the import's record: older imports have none (`not_recorded`),
+  and a record lists at most 150 merged commits and the files that fit in 48 KiB.
 - Revision numbers are found by walking back from a branch head, at most `numberWalk` revisions;
   older revisions need their hash.
 - Cursors don't survive an API restart: start the search again.

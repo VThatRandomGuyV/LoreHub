@@ -22,6 +22,8 @@ export class GitFixture {
   readonly dir: string;
   #env: NodeJS.ProcessEnv;
   #clock = 1712944800;
+  /** The author and committer name of the next commits (the email is derived from it). */
+  author = "Alex Example";
 
   constructor(root: string, name = "repo") {
     this.dir = join(root, name);
@@ -71,7 +73,7 @@ export class GitFixture {
     const date = `${this.#clock} +0200`;
     execFileSync("git", ["commit", "-q", "-m", message, ...extra], {
       cwd: this.dir,
-      env: { ...this.#env, GIT_AUTHOR_NAME: "Alex Example", GIT_AUTHOR_EMAIL: "alex@example.test", GIT_COMMITTER_NAME: "Alex Example", GIT_COMMITTER_EMAIL: "alex@example.test", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+      env: { ...this.#env, GIT_AUTHOR_NAME: this.author, GIT_AUTHOR_EMAIL: `${this.author.split(" ")[0]!.toLowerCase()}@example.test`, GIT_COMMITTER_NAME: this.author, GIT_COMMITTER_EMAIL: `${this.author.split(" ")[0]!.toLowerCase()}@example.test`, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
     });
     return this.git("rev-parse", "HEAD");
   }

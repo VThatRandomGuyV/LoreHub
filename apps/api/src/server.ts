@@ -133,7 +133,7 @@ export interface ServerOptions {
    */
   automaticReports?: ((server: string, repositoryId: string) => AutomaticReports) | null;
   /**
-   * Read-only MCP (docs/mcp.md): with it, `/api/mcp` serves the five tools as the signed-in person.
+   * Read-only MCP (docs/mcp.md): with it, `/api/mcp` serves the six tools as the signed-in person.
    * Absent (the default): the route does not exist.
    */
   mcp?: { limits?: Partial<McpLimits>; cursorKey?: Buffer } | null;

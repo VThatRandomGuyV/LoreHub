@@ -36,6 +36,11 @@ export interface Manifest {
   source: { path: string; branch: string; head: string; objectFormat: string; commits: number };
   target: { serverUrl: string; repository: string; repositoryId: string; branchId: string; branchName: string };
   policy: { omitUnsupported: boolean; omitMissingLfs: boolean };
+  /**
+   * 1: merge revisions record their merged commits (`git.merged`, docs/git-import.md). Absent in
+   * imports started before LoreHub recorded them: they are continued and verified without it.
+   */
+  provenance?: 1;
 }
 
 export interface PersonRecord { name: string; email: string; seconds: number; offset: string; raw?: string }
@@ -306,7 +311,8 @@ function validateManifest(m: Manifest, path: string): void {
     && typeof m.target.branchId === "string" && HEX(32).test(m.target.branchId)
     && typeof m.target.branchName === "string"
     && typeof m.policy === "object" && m.policy !== null
-    && typeof m.policy.omitUnsupported === "boolean" && typeof m.policy.omitMissingLfs === "boolean";
+    && typeof m.policy.omitUnsupported === "boolean" && typeof m.policy.omitMissingLfs === "boolean"
+    && (m.provenance === undefined || m.provenance === 1);
   if (!ok) throw new StateError(`${path} is not a valid import manifest: the state is refused and nothing in it is changed`);
 }
 

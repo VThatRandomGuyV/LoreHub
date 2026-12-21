@@ -196,8 +196,19 @@ test("F4: range endpoints: reached, not on this history, or cut short by the ran
   assert.deepEqual([counted.rangeEnded, counted.rangeComplete, counted.outcome], ["revision_count", true, "no_matches_complete"]);
   const all = await run(NO_END, 1000);
   assert.deepEqual([all.rangeEnded, all.rangeComplete, all.coverage.revisionsExamined], ["first_revision", true, 5]);
+  // #67 follow-up: the whole history ending exactly at the configured range limit cut nothing short.
+  const exact = await run({ hash: null, number: null, countIsLimit: true }, 5);
+  assert.deepEqual([exact.rangeEnded, exact.rangeComplete, exact.outcome], ["first_revision", true, "no_matches_complete"]);
 
   // Across pages the range result is given once, at the end.
   const pages = await allPages(src, nothing, from(5, 1000), { hash: hash(2), number: 2, countIsLimit: true }, { ...LIMITS, maxRevisions: 2 });
   assert.deepEqual(pages.map(p => [p.rangeEnded, p.rangeComplete]), [[null, null], ["from_revision", true]]);
+});
+
+test("#67 follow-up: a match-limit stop inside a partly compared report still counts the report as incomplete", async () => {
+  const partial = report([file("scenes/Player.tscn", [sizeRow(), sizeRow("Enemy")], { partial: true })]);
+  const src = source([1].map(number => ({ number, report: partial })));
+  const page = await searchChanges(src, { property: "size" }, from(1, 1), NO_END, { ...LIMITS, maxMatches: 1 });
+  assert.equal(page.stopped, "match_limit");
+  assert.deepEqual([page.coverage.filesPartial, page.coverage.partlySearched.length, page.coverage.reportsIncomplete], [1, 1, 1]);
 });

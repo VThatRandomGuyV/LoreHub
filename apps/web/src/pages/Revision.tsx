@@ -15,6 +15,7 @@ import type { ChangeKind, ChangedPath, ReportFile, RevisionDetail, SemanticDiff 
 import { CodeIcon, ChevronIcon } from "../components/Icons.tsx";
 import { RepoHeader } from "../components/Layout.tsx";
 import { Byline } from "../components/Byline.tsx";
+import { MergeOrigin } from "../components/MergeOrigin.tsx";
 import { ChangeView, type ViewMode } from "../components/ChangeView.tsx";
 import { useReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
@@ -94,6 +95,8 @@ export function RevisionPage() {
           </span>
         </div>
       </section>
+
+      <MergeOrigin detail={d} />
 
       {/* Keyed by entry: messages, opened files and the filters of one visit never appear on the next. */}
       <RevisionBody key={`body:${entry}`} server={server} repo={repo} branch={branch} detail={d} report={report} reconciled={reconciled} counts={counts} />

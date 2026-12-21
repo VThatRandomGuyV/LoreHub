@@ -151,7 +151,22 @@ export interface RevisionSummary {
   committer: string | null;
   /** Both Git times, when both are recorded and valid; otherwise null (the page shows `timestamp`). */
   gitDates: { authored: GitDate; committed: GitDate } | null;
+  /** The Git commit an imported revision was made from (`git.commit`, `git.parents`, `git.merged`); null otherwise. */
+  git: GitOrigin | null;
 }
+
+/** See @lorehub/api-types GitOrigin: the Git commit, its parents, and for a merge its merged commits in brief. */
+export interface GitOrigin { commit: string; parents: string[]; merge: MergeSummary | null }
+export type MergeSummary =
+  | { state: "recorded"; commits: number; commitsListed: number; authors: Array<{ name: string | null; commits: number }> }
+  | { state: "not_recorded" }
+  | { state: "unreadable" };
+export interface MergedCommit { commit: string; author: string | null; authored: GitDate | null; subject: string; merge: boolean }
+export interface MergedPath {
+  path: string; origin: "merged_branch" | "combined_in_merge"; commits: number[]; source: number | null;
+  version: "one_commit" | "several_commits" | "branch_did_not_change" | "not_established";
+}
+export interface MergeDetail { commits: MergedCommit[]; paths: MergedPath[]; pathsTotal: number }
 
 /**
  * A page of history, newest first. `anchor` is the revision the browsing started from;
@@ -172,6 +187,8 @@ export interface RevisionDetail extends RevisionSummary {
   warnings: string[];
   /** Some entry could not be classified. */
   incomplete: boolean;
+  /** A merge's full record when `git.merge.state` is `recorded`; null otherwise. */
+  mergeDetail: MergeDetail | null;
 }
 
 export type EntryKind = "directory" | "file" | "link";
@@ -267,6 +284,78 @@ export function gitDate(value: unknown): GitDate | null {
   return { seconds, offset: `${m[2]}${m[3]}${m[4]}` };
 }
 
+// ---------------------------------------------------------------- Git provenance (docs/git-import.md, "Merges")
+
+const GIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+/** A `git.merged` value longer than this is not read (the importer writes at most 48 KiB). */
+const MAX_MERGED_CHARS = 256 * 1024;
+const MAX_SUBJECT_CHARS = 200;
+const UNSHOWN_GLOBAL = new RegExp(UNSHOWN_CHARACTERS.source, "g");
+
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+/** A merged commit's subject as it may be shown: control and bidi characters replaced, at most 200 characters. */
+function shownSubject(v: string): string {
+  const s = v.replace(UNSHOWN_GLOBAL, "\uFFFD");
+  return s.length > MAX_SUBJECT_CHARS ? `${s.slice(0, MAX_SUBJECT_CHARS - 1)}…` : s;
+}
+
+/** The importer's `git.merged` record, checked field by field; null when any part is not what the importer writes. */
+export function parseMergeRecord(raw: unknown): MergeDetail & { total: number } | null {
+  if (typeof raw !== "string" || raw.length > MAX_MERGED_CHARS) return null;
+  let v: unknown;
+  try { v = JSON.parse(raw); } catch { return null; }
+  if (typeof v !== "object" || v === null) return null;
+  const r = v as Record<string, unknown>;
+  if (r.v !== 1 || !isCount(r.total) || !isCount(r.pathsTotal) || !Array.isArray(r.commits) || !Array.isArray(r.paths)) return null;
+  if (r.commits.length > r.total || r.paths.length > r.pathsTotal) return null;
+  const commits: MergedCommit[] = [];
+  for (const c of r.commits as unknown[]) {
+    if (!Array.isArray(c) || c.length !== 6) return null;
+    const [commit, name, seconds, offset, subject, parents] = c as unknown[];
+    if (typeof commit !== "string" || !GIT_ID.test(commit) || typeof name !== "string" || typeof seconds !== "number" || typeof offset !== "string" || typeof subject !== "string" || !isCount(parents)) return null;
+    commits.push({ commit, author: recordedName(name), authored: seconds === 0 ? null : gitDate(`${seconds} ${offset}`), subject: shownSubject(subject), merge: parents > 1 });
+  }
+  const paths: MergedPath[] = [];
+  for (const p of r.paths as unknown[]) {
+    if (!Array.isArray(p) || p.length !== 4) return null;
+    const [path, how, by, source] = p as unknown[];
+    if (typeof path !== "string" || path === "" || path.length > 4096 || path.includes("\0") || (how !== "b" && how !== "m")) return null;
+    if (!Array.isArray(by) || !by.every(i => isCount(i) && i < commits.length)) return null;
+    // source: a merged commit's index, -1 (none established) or -2 (several produced the version); "m" files have none.
+    if (typeof source !== "number" || !Number.isSafeInteger(source) || source < -2 || source >= commits.length || (how === "m" && source !== -1)) return null;
+    const complete = commits.length === r.total;
+    if (how === "m") { paths.push({ path, origin: "combined_in_merge", commits: by as number[], source: null, version: "not_established" }); continue; }
+    // A single source is claimed only when every merged commit is listed: an unlisted one may have produced the version too.
+    const version = source >= 0 ? (complete ? "one_commit" : "not_established") : source === -2 ? "several_commits"
+      : complete && by.length === 0 ? "branch_did_not_change" : "not_established";
+    paths.push({ path, origin: "merged_branch", commits: by as number[], source: version === "one_commit" ? source : null, version });
+  }
+  return { total: r.total, commits, paths, pathsTotal: r.pathsTotal };
+}
+
+/**
+ * Where an imported revision came from in Git, from the importer's metadata: null when there is
+ * no valid `git.commit` (not imported, or not by LoreHub). For a merge, `detail` is the record of
+ * its merged commits when one was recorded and can be read.
+ */
+export function gitOrigin(metadata: Record<string, unknown>): { origin: GitOrigin | null; detail: MergeDetail | null } {
+  const commit = metadata["git.commit"], parentsRaw = metadata["git.parents"];
+  if (typeof commit !== "string" || !GIT_ID.test(commit) || typeof parentsRaw !== "string") return { origin: null, detail: null };
+  const parents = parentsRaw === "" ? [] : parentsRaw.split(" ");
+  if (!parents.every(p => GIT_ID.test(p))) return { origin: null, detail: null };
+  if (parents.length < 2) return { origin: { commit, parents, merge: null }, detail: null };
+  if (metadata["git.merged"] === undefined) return { origin: { commit, parents, merge: { state: "not_recorded" } }, detail: null };
+  const record = parseMergeRecord(metadata["git.merged"]);
+  if (record === null) return { origin: { commit, parents, merge: { state: "unreadable" } }, detail: null };
+  const tally = new Map<string | null, number>();
+  for (const c of record.commits) tally.set(c.author, (tally.get(c.author) ?? 0) + 1);
+  const authors = [...tally].map(([name, commits]) => ({ name, commits }))
+    .sort((a, b) => b.commits - a.commits || (a.name === null ? 1 : b.name === null ? -1 : a.name.localeCompare(b.name)));
+  const { total, ...detail } = record;
+  return { origin: { commit, parents, merge: { state: "recorded", commits: total, commitsListed: record.commits.length, authors } }, detail };
+}
+
 export function toRevisionSummary(r: RevisionWithMetadata): RevisionSummary {
   const message = r.metadata.message;
   const timestamp = r.metadata.timestamp;
@@ -277,10 +366,11 @@ export function toRevisionSummary(r: RevisionWithMetadata): RevisionSummary {
     parents: nonZero(r.parents),
     message: typeof message === "string" ? message : null,
     timestamp: typeof timestamp === "number" ? timestamp : null,
-    // Only these two names and the two times are read from the metadata; no other key is exposed.
+    // Only these names, the two times and the importer's Git provenance are read from the metadata; no other key is exposed.
     author: recordedName(r.metadata["created-by"]),
     committer: recordedName(r.metadata["committed-by"]),
     gitDates: authored && committed ? { authored, committed } : null,
+    git: gitOrigin(r.metadata).origin,
   };
 }
 
@@ -577,7 +667,7 @@ export class LoreBrowser {
         ? { path: c.path, kind: "added", contentChanged: true }
         : { path: c.path, ...(c.previousPath !== undefined && { previousPath: c.previousPath }), kind: c.kind, contentChanged: c.contentChanged });
       changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-      return { ...summary, repositoryId, base, changes, warnings, incomplete: listed.incomplete };
+      return { ...summary, repositoryId, base, changes, warnings, incomplete: listed.incomplete, mergeDetail: gitOrigin(r.metadata).detail };
     }));
   }
 
