@@ -13,38 +13,18 @@
  * across branches and are shown for orientation only; links use the full hash.
  */
 import { Link, useParams, useSearchParams } from "react-router";
-import type { RevisionSummary } from "@lorehub/api-types";
 import { branchHeadProblem, useBranchHead } from "../components/BranchHead.tsx";
-import { CodeIcon, CommitIcon } from "../components/Icons.tsx";
-import { Button, ButtonGroup, IconButton } from "@primer/react";
+import { CodeIcon } from "../components/Icons.tsx";
+import { Button, ButtonGroup } from "@primer/react";
 import { PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { RefBar } from "../components/RefBar.tsx";
+import { RevisionList } from "../components/RevisionList.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { isRevisionHash } from "../lib/api.ts";
 import { shortHash } from "../lib/format.ts";
-import { timesOf } from "../lib/authors.ts";
-import { Byline } from "../components/Byline.tsx";
-import { mergeNote } from "../lib/merge.ts";
 import { historyPager } from "../lib/refstate.ts";
 import { routes } from "../lib/routes.ts";
-import { firstLine, visibleMessage } from "../lib/text.ts";
 import { useHistory } from "../queries.ts";
-
-const day = (ms: number | null) => ms === null ? "an unknown date" : new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-
-/** Consecutive revisions of the same day, in the given order. */
-function byDay(revisions: RevisionSummary[]): Array<{ day: string; revisions: RevisionSummary[] }> {
-  const groups: Array<{ day: string; revisions: RevisionSummary[] }> = [];
-  for (const r of revisions) {
-    // The time the page shows for the revision: Git's authored time when valid, else Lore's.
-    const t = timesOf(r);
-    const d = day(t.kind === "git" ? t.authored.ms : t.dated);
-    const last = groups.at(-1);
-    if (last && last.day === d) last.revisions.push(r);
-    else groups.push({ day: d, revisions: [r] });
-  }
-  return groups;
-}
 
 /** `/:server/:repo/history?branch=`: the branch's current head, resolved on this visit. */
 export function HistoryAtBranch() {
@@ -85,33 +65,12 @@ function HistoryView({ server, repo, rev, cursor, branch, following = false }: {
   else if (history.isError) body = <ErrorView error={history.error} onRetry={() => history.refetch()} />;
   else if (history.data.revisions.length === 0) body = <Empty>No revisions.</Empty>;
   else {
-    body = byDay(history.data.revisions).map(g => (
-      <div key={g.day} className="relative mb-2 pb-4 pl-7">
-        <span aria-hidden="true" className="absolute top-6 bottom-0 left-[7px] w-0.5 bg-line" />
-        <h2 className="mb-2 flex items-center gap-2 text-sm text-muted">
-          <CommitIcon className="absolute left-0 bg-canvas text-muted" />
-          Commits on {g.day}
-        </h2>
-        <ol className="divide-y divide-line rounded-md border border-line">
-          {g.revisions.map(r => (
-            <li key={r.revision} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 hover:bg-subtle">
-              <div className="min-w-0 grow">
-                <Link to={routes.revision(server, repo, r.revision, branch)} className="text-base font-semibold break-words text-fg hover:text-link hover:underline">
-                  {r.message === null ? <span className="font-normal text-muted italic">No message</span> : visibleMessage(firstLine(r.message)) || <span className="font-normal text-muted italic">Empty message</span>}
-                </Link>
-                <p className="mt-1 text-xs text-muted">
-                  <Byline revision={r} /> · #{r.number}{mergeNote(r) !== null && <> · {mergeNote(r)}</>}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Button as={Link} to={routes.revision(server, repo, r.revision, branch)} size="small" className="font-mono" title={r.revision}>{shortHash(r.revision)}</Button>
-                <IconButton as={Link} to={routes.tree(server, repo, r.revision, "", branch)} size="small" icon={CodeIcon} aria-label="Browse files at this revision" />
-              </div>
-            </li>
-          ))}
-        </ol>
-      </div>
-    ));
+    body = (
+      <RevisionList title="Commits" rows={history.data.revisions.map(r => ({
+        revision: r, to: routes.revision(server, repo, r.revision, branch),
+        open: { to: routes.tree(server, repo, r.revision, "", branch), icon: CodeIcon, label: "Browse files at this revision" },
+      }))} />
+    );
   }
 
   return (

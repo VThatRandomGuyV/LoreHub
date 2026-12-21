@@ -13,7 +13,7 @@
  * repository data: pages render them as text only.
  */
 import type {
-  AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeDetail, MergeSummary,
@@ -77,6 +77,8 @@ export const apiPaths = {
   resolve: (server: string, repo: string, branch: string) => withQuery(`${apiPaths.repository(server, repo)}/resolve`, { branch }),
   history: (server: string, repo: string, rev: string, cursor: string | null, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
+  fileHistory: (server: string, repo: string, rev: string, path: string, limit: number) =>
+    withQuery(`${apiPaths.repository(server, repo)}/file-history/${seg(rev)}`, { path, limit }),
   revision: (server: string, repo: string, rev: string) => `${apiPaths.repository(server, repo)}/revisions/${seg(rev)}`,
   report: (server: string, repo: string, rev: string) => `${apiPaths.revision(server, repo, rev)}/report`,
   /** Graph views (docs/report-api.md, "Graph views"): bound to the report's generation and the entry's index. */
@@ -846,6 +848,32 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       });
       if (page.anchor !== rev) throw mismatch("revision");
       if (page.revisions[0] && page.revisions[0].revision !== (cursor ?? rev)) throw mismatch("starting revision");
+      identities.check(server, repo, page.repositoryId, ticket);
+      return page;
+    },
+
+    fileHistory: async (server: string, repo: string, rev: string, path: string, limit: number, signal?: AbortSignal): Promise<FileHistoryPage> => {
+      const ticket = identities.ticket(server);
+      const page = await json(apiPaths.fileHistory(server, repo, rev, path, limit), signal, v => {
+        const o = obj(v, "file history");
+        const next = o.next === null ? null : obj(o.next, "next page");
+        return {
+          repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision"), path: str(o.path, "path"),
+          entries: arr(o.entries, "entries").map((e): FileHistoryEntry => {
+            const x = obj(e, "entry");
+            return {
+              revision: revisionSummary(x.revision), path: str(x.path, "entry path"), kind: oneOf(x.kind, CHANGE_KINDS, "change kind"),
+              ...(x.previousPath !== undefined && { previousPath: str(x.previousPath, "previous path") }),
+            };
+          }),
+          next: next && { revision: hash(next.revision, "next revision"), path: str(next.path, "next path") },
+          end: o.end === null ? null : oneOf(o.end, ["added", "search_limit", "copied", "unknown"] as const, "end"),
+        };
+      });
+      if (page.revision !== rev) throw mismatch("revision");
+      if (page.path !== path) throw mismatch("path");
+      // Every page either goes on or says why it stops; one that does neither can't be shown as complete.
+      if ((page.next === null) === (page.end === null)) throw mismatch("end of the history");
       identities.check(server, repo, page.repositoryId, ticket);
       return page;
     },

@@ -36,11 +36,13 @@ export function usePageRef(server: string, repo: string, rev: string, branch: st
   return { state, number: first?.revision === rev ? first.number : undefined };
 }
 
-export function RefBar({ server, repo, rev, branch, following = false, area, children }: {
+export function RefBar({ server, repo, rev, branch, following = false, area, latestTo, children }: {
   server: string; repo: string; rev: string; branch: string | null;
   /** A branch route: `rev` is the head of `branch`, resolved on this visit. */
   following?: boolean;
   area: Area;
+  /** Where View latest leads, given the branch's current head; the area's latest view when absent. */
+  latestTo?: (head: string) => string;
   /** Shown on the row after the picker (breadcrumbs, actions). */
   children?: ReactNode;
 }) {
@@ -51,7 +53,7 @@ export function RefBar({ server, repo, rev, branch, following = false, area, chi
         <Banner
           variant="warning" className="mb-4" title="Historical revision" hideTitle
           description={<span className="font-semibold">{behindMessage({ ...state, branch: visibleName(state.branch) }, number)}</span>}
-          primaryAction={<LinkButton as={Link} to={latestLink(server, repo, area, state.branch)} size="small">View latest</LinkButton>}
+          primaryAction={<LinkButton as={Link} to={latestTo ? latestTo(state.head) : latestLink(server, repo, area, state.branch)} size="small">View latest</LinkButton>}
         />
       )}
       <div className="mb-4 flex flex-wrap items-center gap-2">

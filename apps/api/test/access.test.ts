@@ -47,6 +47,7 @@ function fakeLore() {
     branches: async (_s, name, guard) => ({ repositoryId: read("branches", name, guard), branches: [] }),
     resolveBranch: async (_s, name, branch, guard) => ({ repositoryId: read("resolve", name, guard), branch, revision: REV }),
     history: async (_s, name, anchor, _page, guard) => ({ repositoryId: read("history", name, guard), anchor, revisions: [], nextCursor: null }),
+    fileHistory: async (_s, name, revision, path, _o, guard) => ({ repositoryId: read("file history", name, guard), revision, path, entries: [], next: null, end: "added" }),
     revision: async (_s, name, revision, guard) => ({
       revision, number: 1, parents: [], message: "m", timestamp: 0, author: null, repositoryId: read("revision", name, guard), base: null, changes: [], warnings: [], incomplete: false,
     }),
@@ -76,7 +77,7 @@ async function world(t: { after(fn: () => unknown): void }, auth: Partial<Extrac
 /** Every route that reads a repository, for repository `repo`. */
 const repositoryRoutes = (repo: string) => [
   `/api/repos/local/${repo}`, `/api/repos/local/${repo}/branches`, `/api/repos/local/${repo}/resolve?branch=main`,
-  `/api/repos/local/${repo}/history/${REV}`, `/api/repos/local/${repo}/revisions/${REV}`, `/api/repos/local/${repo}/revisions/${REV}/report`,
+  `/api/repos/local/${repo}/history/${REV}`, `/api/repos/local/${repo}/file-history/${REV}?path=a.txt`, `/api/repos/local/${repo}/revisions/${REV}`, `/api/repos/local/${repo}/revisions/${REV}/report`,
   `/api/repos/local/${repo}/tree/${REV}`, `/api/repos/local/${repo}/blob/${REV}?path=a.txt`,
 ];
 

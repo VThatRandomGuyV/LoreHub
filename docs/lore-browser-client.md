@@ -38,6 +38,7 @@ problem.
 | `branches(server, name)` → `{ repositoryId, branches }` | Enumeration: `repositoryInfo` (default branch name, local) and `branchList` with the global `remote` flag, keeping server entries (location 1) only, archived excluded. Heads not authoritative (a 0.15 server may answer from a read up to about 1 s old) |
 | `resolveBranch(server, name, branch)` → `{ repositoryId, branch, revision }` | Resolution: storage handle on the clone (with the server as remote), `revisionGraphBranchResolve` with `remote` (one branch, current, read-only), storage close. Name compared regardless of case; the answer has the branch's own spelling. 87 → the repository name is looked up again, and the lookup retried once if it now maps to another id, else `branch_not_found`; archived → `branch_not_found`; zero head → `branch_empty` |
 | `history(server, name, anchor, { cursor, limit })` | `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })` |
+| `fileHistory(server, name, hash, path, { limit })` | `fileHistory({ path, revision, length: limit + 1, depth: 500 })`. When the list ends at an addition: once more from the addition's first parent at the same path, for an earlier file there (82 → none) |
 | `revision(server, name, hash)` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (`revisionInfo` with delta for a first revision). No content. |
 | `tree(server, name, hash, path)` | storage handle (with the server as remote), tree load, `revisionTreeResolvePath`, `revisionTreeNodeInfo` (not for the root), `revisionTreeListChildren` |
 | `blob(server, name, hash, path)` | the same up to `revisionTreeNodeInfo`, then, after the tree is closed, `fileWrite` by the node's content address into the data directory's temp folder |
@@ -202,7 +203,7 @@ logs and never put in `message`.
 | Code 79 for a revision (history, revision info, tree load) | `revision_not_found` |
 | Code 87 from the branch lookup (after the name re-check), or an archived branch | `branch_not_found` |
 | A branch whose head is the zero hash (no revisions yet) | `branch_empty` |
-| Path does not resolve (Lore code 3 from resolve) | `path_not_found` |
+| Path does not resolve (Lore code 3 from resolve), or no file had it (code 82 from the file history) | `path_not_found` |
 | Wrong node kind | `not_a_directory` / `not_a_file` |
 | Limits, or shutting down | `too_large`, `busy`, `timeout` |
 | Invalid input; unknown server id | `bad_request`; `unknown_server` |

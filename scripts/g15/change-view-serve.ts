@@ -395,6 +395,12 @@ const browser = {
   branches: async () => ({ repositoryId: ID, branches: [{ name: "main", id: "1", latestRevision: REV, createdAt: null, isDefault: true }] }),
   resolveBranch: async () => ({ repositoryId: ID, branch: "main", revision: REV }),
   history: async () => ({ repositoryId: ID, anchor: REV, revisions: [...details.values()], nextCursor: null }),
+  // The rig's revisions are separate examples, not one history: every one that changed the path.
+  fileHistory: async (_s: string, _n: string, rev: string, path: string) => {
+    const entries = [...details.values()].flatMap(d => d.changes.filter(c => c.path === path).map(c => ({ revision: d, path: c.path, kind: c.kind })));
+    if (entries.length === 0) throw notFound();
+    return { repositoryId: ID, revision: rev, path, entries, next: null, end: "unknown" as const };
+  },
   revision: async (_s: string, _n: string, rev: string) => { const d = details.get(rev); if (!d) throw notFound(); return d; },
   tree: async (_s: string, _n: string, rev: string, path: string) => fakeTree(rev, path),
   blob: async (_s: string, _n: string, rev: string, path: string) => {

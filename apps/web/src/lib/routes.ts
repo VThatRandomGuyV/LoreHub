@@ -25,8 +25,12 @@ export const routes = {
     withQuery(`${base(server, repo)}/history`, { branch: opt(branch) }),
   history: (server: string, repo: string, rev: string, cursor?: string | null, branch?: string | null) =>
     withQuery(`${base(server, repo)}/history/${rev}`, { cursor: opt(cursor), branch: opt(branch) }),
-  revision: (server: string, repo: string, rev: string, branch?: string | null) =>
-    withQuery(`${base(server, repo)}/revision/${rev}`, { branch: opt(branch) }),
+  /** `file`: a path the revision changed, to open and bring into view. */
+  revision: (server: string, repo: string, rev: string, branch?: string | null, file?: string | null) =>
+    withQuery(`${base(server, repo)}/revision/${rev}`, { file: opt(file), branch: opt(branch) }),
+  /** The revisions up to `rev` that changed the file at `path` (W6). `older`: where an older page starts (the API's `next`). */
+  fileHistory: (server: string, repo: string, rev: string, path: string, branch?: string | null, older?: { revision: string; path: string } | null) =>
+    withQuery(`${base(server, repo)}/file-history/${rev}`, { path, from: older?.revision, at: older?.path, branch: opt(branch) }),
   /**
    * Blueprint graph views of one report entry (Stage 3). `entry` is the entry's index in the report
    * and `path` its path, which the page checks against the report it looks up; `graph` a graph

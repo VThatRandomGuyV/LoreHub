@@ -13,6 +13,7 @@ import { formatSize } from "../lib/format.ts";
 import { baseName, isValidPath, parentPath, routes } from "../lib/routes.ts";
 import { decodeText, splitLines, visibleName } from "../lib/text.ts";
 import { useBlob } from "../queries.ts";
+import { LinkButton } from "@primer/react";
 
 export function BlobPage() {
   const { server, repo, rev } = useParams() as { server: string; repo: string; rev: string };
@@ -74,6 +75,7 @@ export function BlobPage() {
       <RepoHeader server={server} repo={repo} active="file" rev={rev} branch={branch} repositoryId={blob.data?.repositoryId} />
       <RefBar server={server} repo={repo} rev={rev} branch={branch} area="code">
         <div className="grow"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
+        <LinkButton as={Link} to={routes.fileHistory(server, repo, rev, path, branch)} size="small" aria-label={`History of ${visibleName(name)}`}>History</LinkButton>
       </RefBar>
       <div className="mb-3"><PinNotice server={server} repo={repo} rev={rev} branch={branch} /></div>
       {body}

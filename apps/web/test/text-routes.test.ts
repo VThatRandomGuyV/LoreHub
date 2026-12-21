@@ -53,6 +53,9 @@ test("app URLs: the files and branch commits pages take a branch; every other pa
   assert.equal(routes.blob("local", "g", h, "a b.txt"), `/local/g/blob/${h}?path=a+b.txt`);
   assert.equal(routes.history("local", "g", h, null, "main"), `/local/g/history/${h}?branch=main`);
   assert.equal(routes.revision("local", "g", h), `/local/g/revision/${h}`);
+  assert.equal(routes.revision("local", "g", h, "main", "Assets/a b.cs"), `/local/g/revision/${h}?file=Assets%2Fa+b.cs&branch=main`);
+  assert.equal(routes.fileHistory("local", "g", h, "a.txt", "main"), `/local/g/file-history/${h}?path=a.txt&branch=main`);
+  assert.equal(routes.fileHistory("local", "g", h, "new.txt", null, { revision: "c".repeat(64), path: "old.txt" }), `/local/g/file-history/${h}?path=new.txt&from=${"c".repeat(64)}&at=old.txt`);
   assert.equal(routes.commits("local", "g"), "/local/g/history");
   assert.equal(routes.commits("local", "g", "feature/x"), "/local/g/history?branch=feature%2Fx");
 });

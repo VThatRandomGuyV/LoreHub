@@ -10,7 +10,8 @@
  *   /:server/:repo/blob/:rev?path=       one file
  *   /:server/:repo/history?branch=       commits of a branch, resolved (/resolve) to its current head on every visit
  *   /:server/:repo/history/:rev?cursor=  history from a revision
- *   /:server/:repo/revision/:rev         one revision and its changed paths
+ *   /:server/:repo/file-history/:rev?path=&from=&at=   the revisions that changed one file (W6)
+ *   /:server/:repo/revision/:rev?file=   one revision and its changed paths
  *   /:server/:repo/revision/:rev/graph?entry=&path=&graph=   Blueprint graph views of one report entry (Stage 3; loaded on first use)
  *   /:server/:repo/collaborators         who can view it in LoreHub (its owners only; self-service S1)
  * `branch` on a pinned route is context only. Every repository route is wrapped in RepoGuard,
@@ -22,6 +23,7 @@ import { Layout } from "./components/Layout.tsx";
 import { RepoGuard } from "./components/RepoGuard.tsx";
 import { Loading } from "./components/States.tsx";
 import { BlobPage } from "./pages/Blob.tsx";
+import { FileHistoryPage } from "./pages/FileHistory.tsx";
 import { CollaboratorsPage } from "./pages/Collaborators.tsx";
 import { FilesAtBranch, FilesAtRevision } from "./pages/Files.tsx";
 import { HistoryAtBranch, HistoryPage } from "./pages/History.tsx";
@@ -67,6 +69,7 @@ export function AppRoutes() {
           <Route path="blob/:rev" element={<BlobPage />} />
           <Route path="history" element={<HistoryAtBranch />} />
           <Route path="history/:rev" element={<HistoryPage />} />
+          <Route path="file-history/:rev" element={<FileHistoryPage />} />
           <Route path="revision/:rev" element={<RevisionPage />} />
           <Route path="revision/:rev/graph" element={<ChunkBoundary><Suspense fallback={<Loading label="Loading the graph viewer…" />}><GraphPage /></Suspense></ChunkBoundary>} />
           <Route path="collaborators" element={<CollaboratorsPage />} />

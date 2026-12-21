@@ -156,6 +156,12 @@ export type MetadataValue = string | number | boolean;
 
 export interface RevisionWithMetadata extends RevisionData { metadata: Record<string, MetadataValue> }
 
+/**
+ * One revision that changed a file (`fileHistory`): the file's path as of that revision, what
+ * happened to it (LoreFileAction) and, for a move or copy, the path it came from ("" otherwise).
+ */
+export interface FileRevisionData extends RevisionWithMetadata { path: string; fromPath: string; action: number }
+
 /** A node of a loaded revision tree. kind: 0 directory, 1 file, 2 link (lore_node_type_t). */
 export interface TreeNode { nodeId: number; name: string; kind: number; size: number; address: Address }
 /** A tree node with its mode bits (Lore reads bit 0 as the executable bit). */
@@ -179,13 +185,26 @@ function metadataValue(value: { tagName: string; data: unknown }): MetadataValue
  * whose metadata events come right after the revision event, before any delta entries.
  */
 export function revisionsWithMetadata(events: LoreEvent[], tag: LoreEventTag.REVISION_HISTORY_ENTRY | LoreEventTag.REVISION_INFO): RevisionWithMetadata[] {
-  const out: RevisionWithMetadata[] = [];
+  return withMetadata(events, tag, () => ({}));
+}
+
+/** `fileHistory` entries (FILE_HISTORY), each with its revision's metadata, which follows it as above. */
+export function fileRevisions(events: LoreEvent[]): FileRevisionData[] {
+  return withMetadata(events, LoreEventTag.FILE_HISTORY, data => {
+    const d = data as { path: string; fromPath: string; action: number };
+    return { path: d.path, fromPath: d.fromPath, action: d.action };
+  });
+}
+
+function withMetadata<T extends object>(events: LoreEvent[], tag: LoreEventTag, more: (data: unknown) => T): Array<RevisionWithMetadata & T> {
+  const out: Array<RevisionWithMetadata & T> = [];
   let current: RevisionWithMetadata | null = null;
   for (const e of events) {
     if (e.tag === tag) {
       const d = e.data as { revision: string; revisionNumber: number; parent: [string, string] };
-      current = { revision: d.revision, revisionNumber: d.revisionNumber, parents: [d.parent[0], d.parent[1]], metadata: {} };
-      out.push(current);
+      const entry = { revision: d.revision, revisionNumber: d.revisionNumber, parents: [d.parent[0], d.parent[1]] as [string, string], metadata: {}, ...more(e.data) };
+      current = entry;
+      out.push(entry);
     } else if (e.tag === LoreEventTag.METADATA && current) {
       const v = metadataValue(e.data.value as { tagName: string; data: unknown });
       if (v !== undefined) current.metadata[e.data.key] = v;
@@ -325,6 +344,17 @@ export class LoreSession {
   async history(revision: string, length: number): Promise<RevisionWithMetadata[]> {
     const events = await this.call("revision history", () => lore.revisionHistory(this.globals, { revision, length }));
     return revisionsWithMetadata(events, LoreEventTag.REVISION_HISTORY_ENTRY);
+  }
+
+  /**
+   * `lore_file_history`: the revisions up to `revision` that changed the file at `path`, newest
+   * first, each with its metadata. Lore may return one more than `length`. It follows moves and
+   * stops at the file's latest addition, even when an earlier file had the same path. A path with
+   * no file at `revision` is looked for in the `depth` revisions before it (10 when not given);
+   * FILE_NOT_FOUND (82) when none had it. Merges: docs/lore-sdk-browsing.md, "Per-path history".
+   */
+  async fileHistory(path: string, revision: string, length: number, depth: number): Promise<FileRevisionData[]> {
+    return fileRevisions(await this.call("file history", () => lore.fileHistory(this.globals, { path, revision, length, depth })));
   }
 
   /**

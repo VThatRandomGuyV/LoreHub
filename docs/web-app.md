@@ -59,8 +59,9 @@ There is no authentication, so both servers serve this machine only:
 | `/{server}/{repo}/tree/{rev}?path=&branch=` | Files pinned to a revision | `/branches` (for the selector), `/tree/{rev}`, the root README; with `branch`, `/resolve` (ref state) and `/history/{rev}` (revision number) |
 | `/{server}/{repo}/blob/{rev}?path=&branch=` | One file | `/blob/{rev}`, `/branches`; with `branch`, as above |
 | `/{server}/{repo}/history?branch=` | Commits of a branch (default branch when none), from its current head | `/repos/…`, `/resolve`, `/branches`, `/history/{hash}` |
+| `/{server}/{repo}/file-history/{rev}?path=&from=&at=&branch=` | The revisions up to `rev` that changed one file (W6) | `/file-history/{rev}?path=`, `/branches`; with `branch`, `/resolve` and `/history/{rev}` |
 | `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve` |
-| `/{server}/{repo}/revision/{rev}?branch=` | A revision, its changed paths and its semantic report | `/revisions/{rev}`, `/revisions/{rev}/report`; `/blob` twice per opened text diff |
+| `/{server}/{repo}/revision/{rev}?branch=&file=` | A revision, its changed paths and its semantic report; `file` opens that changed path (W6) | `/revisions/{rev}`, `/revisions/{rev}/report`; `/blob` twice per opened text diff |
 | `/{server}/{repo}/revision/{rev}/graph?entry=&path=&graph=&branch=` | Stage 3: the stored Blueprint graph views of one report entry, drawn read-only before and after (see "Graph views") | `/revisions/{rev}/report`, then `/report/graphs?generation=&entry=` and `/report/graphs/{graphId}?generation=&entry=` |
 | `/{server}/{repo}/collaborators` | An owner's repository: its collaborators (S1) and, since S3, a warning when its reports are not automatic | `/servers/{s}/repositories/{id}/collaborators` |
 
@@ -133,6 +134,14 @@ What this means for navigation:
   stable address. On the branch Commits route the first page is read at the
   head resolved on that visit, and Newer/Older link to the pinned
   `/history/{head}?cursor=` route, so a push can't shift the pages being read.
+- **File history (W6).** `/file-history/{hash}?path=` lists the revisions up to that hash that
+  changed one file. It opens from **History** on a file's page and on each file of a revision. An
+  entry opens its revision with `?file=`: that file is opened, scrolled to and kept in place while
+  the page loads, until the reader scrolls, clicks or types. If the revision doesn't list the path,
+  a note says so and nothing is opened. "Older" puts the API's `next` in the URL (`from`, `at`).
+  The page states each gap where it occurs: an earlier file at the same path, a merge shown as one
+  change, and why the list ends ([browser-api.md](browser-api.md)). It doesn't detect reverts or
+  infer authors.
 - **Invalid addresses.** A hash, cursor or path that isn't valid is reported
   before any request is made.
 
@@ -282,6 +291,7 @@ configured `webDir`.
 | `src/lib/text.ts` | UTF-8 or binary decisions, line splitting, invisible-character display, bidi detection. |
 | `src/lib/routes.ts` | The app's URLs and the API's path rules. |
 | `src/lib/refstate.ts` | Branch-following versus pinned ref state, the historical banner text, the Commits tab and history page links (item 3a). |
+| `src/lib/filehistory.ts` | W6: what the file history page says about gaps and the end of its list; which changed file a `?file=` link opens. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
 | `src/lib/filetree.ts` | The changed-files tree of the revision page. |
 | `src/lib/changeview.ts`, `src/lib/valueformat.ts`, `src/lib/sidecars.ts`, `src/lib/authors.ts` | G1.5: the change view's sections, folds, wording and values; sidecars and text diff headlines; recorded names and times ([revision-report.md](revision-report.md)). |
@@ -292,7 +302,7 @@ configured `webDir`.
 | `public/third-party-notices.txt` | The renderer's licence notices, served as `/third-party-notices.txt`. |
 | `src/index.css` | Primer tokens and Tailwind; the CSS layer order (see "Look and known UI issues"). |
 | `src/components/` | Layout, repository header and tabs, breadcrumbs, states, file text, and the revision page's parts ([revision-report.md](revision-report.md)). |
-| `src/pages/` | Home, Files (branch and pinned), Blob, History (branch and pinned), Revision. |
+| `src/pages/` | Home, Files (branch and pinned), Blob, History (branch and pinned), FileHistory, Revision. |
 | `dev-loopback.ts`, `vite.config.ts` | Loopback enforcement and the dev proxy. |
 
 `src/lib` has no React or DOM dependency, so `node --test` can test it.
