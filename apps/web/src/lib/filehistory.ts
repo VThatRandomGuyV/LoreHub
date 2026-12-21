@@ -7,21 +7,48 @@ import type { FileHistoryEntry, FileHistoryPage } from "@lorehub/api-types";
 import { mergeOf } from "./merge.ts";
 import { visibleName } from "./text.ts";
 
+/**
+ * Whether the opened path is a file at the opened revision, from the newest entry of its history
+ * (the first page's, whichever page is shown). `null`: not known, so nothing is claimed or linked.
+ */
+export function fileAt(newest: FileHistoryEntry | undefined, path: string):
+  { state: "present" } | { state: "removed"; number: number } | { state: "moved"; number: number; to: string } | null {
+  if (newest === undefined) return null;
+  const number = newest.revision.number;
+  if (newest.kind === "removed") return { state: "removed", number };
+  if (newest.path === path) return { state: "present" };
+  return newest.kind === "moved" && newest.previousPath === path ? { state: "moved", number, to: newest.path } : null;
+}
+
 /** The entry adds the file and older entries follow: they belong to an earlier, separate file at the same path. */
 export const startsOverAt = (page: Pick<FileHistoryPage, "entries" | "next">, i: number): boolean =>
   page.entries[i]!.kind === "added" && (i < page.entries.length - 1 || page.next !== null);
 
 export const EARLIER_FILE = "An earlier file had the same path. The file above was added as a new one; the changes below are the earlier file's.";
 
-/** A merge is one entry: what the merged branch did to the file on the way isn't in the list. `branch`: its last revision, when Lore has it. */
+/**
+ * What a merge entry leaves out. A Lore merge keeps the merged branch: `branch` is its last
+ * revision. A Git import flattens a merge into one revision, and the merged commits aren't in Lore.
+ */
 export function mergeGap(e: FileHistoryEntry): { text: string; branch: string | null } | null {
   const native = e.revision.parents[1] ?? null;
-  if (native === null && mergeOf(e.revision) === null) return null;
-  return { text: "This is the merge's whole change to the file; the merged branch's own changes to it aren't listed separately.", branch: native };
+  if (native !== null) return { text: "This is the merge's whole change to the file; the merged branch's own changes to it aren't listed separately.", branch: native };
+  if (mergeOf(e.revision) === null) return null;
+  return { text: "This is the Git merge's whole change to the file. The merged branch's own commits weren't imported, so its separate changes can't be listed.", branch: null };
 }
 
-/** Always shown: Lore leaves such a merge out, and nothing in the list tells where. */
-export const ABOUT_MERGES = "From Lore's own history of the file. When a merge brought in a file that the merged branch had added, that branch's revisions are listed and the merge isn't.";
+/**
+ * How merges appear among these entries. Lore leaves out a merge that brought in a file its
+ * branch had added, and nothing in the list tells where; an imported Git merge is always listed.
+ * Each rule is given only when entries of its kind are shown, and named when both are.
+ */
+export function aboutMerges(entries: readonly FileHistoryEntry[]): string[] {
+  const git = entries.some(e => e.revision.git !== null), lore = entries.some(e => e.revision.git === null);
+  return [
+    ...(lore ? [`${git ? "For revisions made in Lore: when" : "When"} a merge brought in a file that the merged branch had added, that branch's revisions are listed and the merge isn't.`] : []),
+    ...(git ? [`${lore ? "For revisions imported from Git: a" : "Imported from Git: a"} merge is listed as one revision, also when it added the file. The merged branch's own commits weren't imported.`] : []),
+  ];
+}
 
 /** Why the list stops, or null when it goes on (`next`). `gap`: older changes are, or may be, missing. */
 export function endOfHistory(page: Pick<FileHistoryPage, "entries" | "end">): { text: string; gap: boolean } | null {

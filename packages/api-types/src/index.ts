@@ -188,8 +188,10 @@ export interface FileHistoryEntry { revision: RevisionSummary; path: string; pre
  *
  * - Moves recorded in Lore are followed. An `added` entry that isn't the last one (or is followed
  *   by `next`) means an earlier, separate file had the same path: the older entries are that file's.
- * - A merge that changed the file is one entry, and the merged branch's own revisions of it are not
- *   listed. A file the merged branch added is the opposite: the branch's revisions, not the merge.
+ * - A Lore merge that changed the file is one entry, and the merged branch's own revisions of it are
+ *   not listed. A file the merged branch added is the opposite: the branch's revisions, not the
+ *   merge. A merge imported from Git (`revision.git.merge`) is always the entry, additions included:
+ *   its branch's commits are not in Lore.
  * - `next` continues the history: the same request with its revision and path. Without it, `end`
  *   says why the history stops: `added` (the first file at the path was added there),
  *   `search_limit` (added there, and no earlier file at the path within the 500 revisions searched

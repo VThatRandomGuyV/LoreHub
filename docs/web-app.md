@@ -139,8 +139,11 @@ What this means for navigation:
   entry opens its revision with `?file=`: that file is opened, scrolled to and kept in place while
   the page loads, until the reader scrolls, clicks or types. If the revision doesn't list the path,
   a note says so and nothing is opened. "Older" puts the API's `next` in the URL (`from`, `at`).
-  The page states each gap where it occurs: an earlier file at the same path, a merge shown as one
-  change, and why the list ends ([browser-api.md](browser-api.md)). It doesn't detect reverts or
+  The page states each gap where it occurs: an earlier file at the same path, what a merge leaves
+  out (different for Lore merges and imported Git merges), and why the list ends
+  ([browser-api.md](browser-api.md)). "View file" shows on every page only when the first page's
+  newest entry says that the path is a file at `{hash}`; for a removed or moved file the page says
+  so instead. It doesn't detect reverts or
   infer authors.
 - **Invalid addresses.** A hash, cursor or path that isn't valid is reported
   before any request is made.

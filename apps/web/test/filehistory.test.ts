@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { FileHistoryEntry } from "@lorehub/api-types";
-import { endOfHistory, linkedFile, mergeGap, startsOverAt } from "../src/lib/filehistory.ts";
+import { aboutMerges, endOfHistory, fileAt, linkedFile, mergeGap, startsOverAt } from "../src/lib/filehistory.ts";
 
 const h = (n: number) => n.toString(16).padStart(64, "a");
 const C = "c".repeat(40);
@@ -29,12 +29,36 @@ test("the end of the list says what may be missing", () => {
   assert.equal(end(entry(5, "modified"), null), null, "older changes follow");
 });
 
+test("the newest entry says whether the opened path is a file at the opened revision", () => {
+  assert.deepEqual(fileAt(entry(9, "modified"), "a.txt"), { state: "present" });
+  assert.deepEqual(fileAt(entry(9, "moved", {}, "old.txt"), "a.txt"), { state: "present" }, "moved to this path");
+  assert.deepEqual(fileAt(entry(9, "removed"), "a.txt"), { state: "removed", number: 9 });
+  assert.deepEqual(fileAt(entry(9, "moved", {}, "old.txt"), "old.txt"), { state: "moved", number: 9, to: "a.txt" }, "moved away from this path");
+  assert.equal(fileAt(entry(9, "modified"), "other.txt"), null);
+  assert.equal(fileAt(undefined, "a.txt"), null, "not read yet, or failed");
+});
+
+test("a file added by a merged branch: native Lore lists the branch, a Git import lists the merge", () => {
+  // As read from Lore 0.15 for the same branch, made in Lore and imported from Git.
+  const native = [entry(42, "modified"), entry(41, "added")];
+  const merge = entry(3, "added", { git: { commit: C, parents: [C, C], merge: { state: "recorded", commits: 2, commitsListed: 2, authors: [] } } });
+  const git = [entry(4, "modified", imported), merge];
+  assert.deepEqual(native.map(mergeGap), [null, null]);
+  assert.equal(aboutMerges(native).length, 1);
+  assert.match(aboutMerges(native)[0]!, /branch's revisions are listed and the merge isn't/);
+  assert.match(mergeGap(merge)!.text, /own commits weren't imported/);
+  assert.equal(aboutMerges(git).length, 1);
+  assert.match(aboutMerges(git)[0]!, /^Imported from Git: a merge is listed as one revision, also when it added the file/);
+  const both = aboutMerges([...native, ...git]);
+  assert.deepEqual([both.length, /^For revisions made in Lore/.test(both[0]!), /^For revisions imported from Git/.test(both[1]!)], [2, true, true]);
+});
+
 test("a merge says the branch's own changes aren't listed, and leads to them only when Lore has them", () => {
   assert.equal(mergeGap(entry(5, "modified")), null);
   assert.equal(mergeGap(entry(5, "modified", { parents: [h(4), h(3)] }))!.branch, h(3));
   const git = mergeGap(entry(5, "modified", { git: { commit: C, parents: [C, C], merge: { state: "not_recorded" } } }));
   assert.equal(git!.branch, null);
-  assert.match(git!.text, /aren't listed separately/);
+  assert.match(git!.text, /weren't imported, so its separate changes can't be listed/);
 });
 
 test("a link opens one listed file; a missing or repeated path opens none", () => {

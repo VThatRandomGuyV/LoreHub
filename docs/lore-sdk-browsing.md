@@ -99,11 +99,16 @@ From `history` on the scratch repository:
   `depth` says more. Beyond that the answer is code 82, the same as for a path that never
   existed. Code 82 therefore doesn't prove that there was no such file. LoreHub passes 500. Lore
   reads each of those revisions, about 1 ms each on a local server.
-- **Merges.** A file that existed on the first parent's side and was changed by the merge is
+- **Lore merges.** A file that existed on the first parent's side and was changed by the merge is
   listed once, at the merge; the merged branch's own revisions of it are left out. A file the
   merged branch added is listed by that branch's revisions, and the merge is left out.
 - **Git imports.** The importer writes a rename as a removal and an addition, so the history
-  under the old name isn't connected. A Git merge is one revision with one Lore parent.
+  under the old name isn't connected. A Git merge is one ordinary revision with one Lore parent
+  ([git-import.md](git-import.md#what-is-imported)), so the rule above doesn't apply: the merge is
+  always listed, and a file its branch added is listed as added by the merge. The branch's own
+  commits aren't in Lore.
+- **Asked by a path the file was moved away from**, the list starts at that move; changes after it
+  are only in the new path's history.
 - **Errors:** 82 no file found, 79 unknown revision, 4 an absolute Windows path.
 
 ## Freshness of a bare clone

@@ -17,7 +17,7 @@ import { RefBar, usePageRef } from "../components/RefBar.tsx";
 import { RevisionList } from "../components/RevisionList.tsx";
 import { ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { isRevisionHash } from "../lib/api.ts";
-import { ABOUT_MERGES, EARLIER_FILE, endOfHistory, mergeGap, startsOverAt } from "../lib/filehistory.ts";
+import { aboutMerges, EARLIER_FILE, endOfHistory, fileAt, mergeGap, startsOverAt } from "../lib/filehistory.ts";
 import { classifyFile } from "../lib/filetypes.ts";
 import { shortHash } from "../lib/format.ts";
 import { isValidPath, routes } from "../lib/routes.ts";
@@ -51,8 +51,9 @@ function FileHistoryView({ server, repo, rev, path, branch, older }: {
   const type = classifyFile(path);
   const page = history.data;
   const end = page ? endOfHistory(page) : null;
-  // The first page's newest entry says whether the file is still there at `rev`.
-  const removed = older === null && page?.entries[0]?.kind === "removed" ? page.entries[0] : null;
+  // Whether `path` is a file at `rev` is the first page's to say: the same read on that page, and
+  // on an older one its cached answer, or one more read when the address was opened directly.
+  const file = fileAt(useFileHistory(server, repo, rev, path).data?.entries[0], path);
 
   const row = (e: FileHistoryEntry, i: number) => {
     const gap = mergeGap(e);
@@ -89,13 +90,16 @@ function FileHistoryView({ server, repo, rev, path, branch, older }: {
           <span title={typeTitle(type)} className="inline-flex pt-1"><FileTypeIcon type={type} /></span>
           <span className="min-w-0 break-all">History of <span className="font-mono text-sm font-semibold">{visibleName(path)}</span></span>
         </h1>
-        {page && !removed && <LinkButton as={Link} to={routes.blob(server, repo, rev, path, branch)} size="small">View file</LinkButton>}
+        {file?.state === "present" && <LinkButton as={Link} to={routes.blob(server, repo, rev, path, branch)} size="small">View file</LinkButton>}
       </RefBar>
       <p className="mb-4 text-sm text-muted">
         Revisions that changed this file, up to{" "}
         <Link to={routes.revision(server, repo, rev, branch)} className="font-mono text-fg hover:text-link hover:underline" title={rev}>{shortHash(rev)}</Link>
         {state.kind === "pinned" && state.atHead ? <>, the latest on {visibleName(state.branch!)}.</> : ". Later changes aren't listed."}
-        {removed && <> The file was removed in #{removed.revision.number}.</>}
+        {file?.state === "removed" && <> The file was removed in #{file.number}.</>}
+        {file?.state === "moved" && (
+          <> The file was moved in #{file.number}; later changes are in the <Link to={routes.fileHistory(server, repo, rev, file.to, branch)} className="text-link hover:underline">history of <span className="font-mono break-all">{visibleName(file.to)}</span></Link>.</>
+        )}
         {older && <> Older changes, from <span className="font-mono" title={older.revision}>{shortHash(older.revision)}</span>.</>}
       </p>
       {history.isPending ? <Loading label="Loading the file's history…" />
@@ -104,7 +108,7 @@ function FileHistoryView({ server, repo, rev, path, branch, older }: {
       {end && (
         <p role="note" className={`mb-4 text-sm ${end.gap ? "rounded-md border border-chg/40 bg-chg-soft px-4 py-3 text-fg" : "text-muted"}`}>{end.text}</p>
       )}
-      {page && <p className="mb-4 text-xs text-muted">{ABOUT_MERGES}</p>}
+      {page && aboutMerges(page.entries).map(t => <p key={t} className="mb-2 text-xs text-muted">{t}</p>)}
       {page?.next && <p className="mb-2 text-center text-sm text-muted">This file has older changes.</p>}
       <nav className="mt-2 flex justify-center" aria-label="History pages">
         <ButtonGroup>
