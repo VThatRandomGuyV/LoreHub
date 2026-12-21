@@ -20,7 +20,7 @@ Use this page for current boundaries. [Main](https://github.com/VThatRandomGuyV/
 | `packages/uasset-diff` | Unreal Blueprint, AnimBlueprint, Blackboard, generic packages and optional graph snapshots. Preserve verified identities and byte-level fallbacks. |
 | `packages/unreal-config-diff` | Unreal configuration commands in a single file. The CLI accepts `.ini` pairs. Reports target files below a directory named `Config`. Keep file edits distinct from runtime values. |
 | `packages/godot-diff` | Text scenes, resources, tile data and `project.godot`. |
-| `packages/unity-diff` | Unity text-serialized scenes, prefabs, assets, materials, animation clips and animator controllers. |
+| `packages/unity-diff` | Unity text-serialized scenes, prefabs, assets, materials, animation clips and animator controllers, and the EditorBuildSettings scene list. |
 | `packages/lore-client` and `packages/git-import` | Centralize Lore SDK calls. The optional importer replays one Git branch's first-parent history into a new repository and verifies content. No ongoing mirroring. |
 | `packages/jobs`, `packages/jobs-sqlite`, `packages/report-store` | Job lifecycle, persistent checkpoints, immutable keys, safe report publication, validation and compatibility. |
 | `apps/cli`, `apps/runner` | Standalone two-file diff, report worker, operator tools and fixed-purpose job execution. |
