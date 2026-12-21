@@ -88,3 +88,27 @@ The files are kept byte for byte (`.gitattributes`: `-text`; Unity writes LF lin
 | `15-blendtree-substate` | Blend tree state Locomotion (two children) and sub-state machine Air added |
 | `16-threshold-position` | Locomotion: automatic thresholds off, child 1 threshold 1 → 2; Idle moved in the graph |
 | `20-session2-resave` | Both files resaved in a second editor session |
+
+## Build scene list (W5)
+
+`unity-6000.3.19f1-build-scenes/` is the output of
+[`scripts/unity-build-scenes/generator/`](../../../../scripts/unity-build-scenes/generator/Assets/LoreHubScenes/Editor/LoreHubScenesGenerator.cs),
+committed unchanged, from the same editor and the same kind of project as above:
+`LoreHubScenesGenerator.Base` (steps `00` to `13`), then `LoreHubScenesGenerator.Resave` in a second
+session (step `20`). Each step holds `ProjectSettings/EditorBuildSettings.asset` as the editor saved
+it after one edit through `EditorBuildSettings.scenes` or `AssetDatabase`. `steps.log` also lists the
+scenes the editor's API returned after each step. The scenes themselves are empty and not copied.
+No step was refused.
+
+| Step | Edit |
+|---|---|
+| `00-empty`, `01-created`, `02-resave` | No scenes; then Menu, Level1, Level2, Boss, and Credits disabled; then the same list assigned again |
+| `03-disable`, `04-enable` | Level2 disabled; Credits enabled |
+| `05-reorder` | Credits moved to the front |
+| `06-insert`, `07-remove` | Bonus inserted second; Level1 removed |
+| `08-combined` | Boss moved second and disabled; Secret appended |
+| `09-rename-scene` | Bonus.unity renamed FinalBonus.unity: the editor updates the path and keeps the guid |
+| `10-missing-path` | A path without a scene file appended: the editor writes an all-zero guid |
+| `11-duplicate` | Menu listed a second time: the editor keeps both |
+| `12-delete-scene` | The second Menu removed; Secret.unity deleted, which leaves its entry in the list |
+| `13-cleared`, `20-session2-resave` | Every scene removed; the same list in a second session |

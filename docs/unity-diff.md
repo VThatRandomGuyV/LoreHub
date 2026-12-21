@@ -25,7 +25,8 @@ processor version 5. Processor version 6 (G1.5 PR 1, design
 [replay-findings-bulk-plan.md](design/replay-findings-bulk-plan.md) section 8) reads quoted values
 whose closing quote is at column 0, and nested sequences; see "Reader rules" and "Nested
 sequences". Processor version 10 (G1.5 PR 4c) compares animation clips and animator controllers;
-see "Animation clips and animator controllers".
+see "Animation clips and animator controllers". Processor version 11 (W5) compares the build's
+scene list scene by scene; see "Build scene list".
 
 **Engine versions.** Only files saved by Unity 6000.3.19f1 were verified (the committed
 fixtures). Other Unity 6 and 2022.3 files use the same format as far as the research could
@@ -108,7 +109,7 @@ It refuses what Unity never writes instead of skipping it.
 Nothing is matched by name, position, class or content, and no rename or move is inferred. The
 exceptions are the lists inside animation clips and animator controllers whose entries Unity
 itself identifies by a name, a binding or a position; they are listed in "Animation clips and
-animator controllers".
+animator controllers". The build's scene list is matched by scene guid ("Build scene list").
 
 **Documents** are matched by exact fileID text. A fileID that appears in more than one
 document on either side leaves every document with it out on both sides (`partial`). Nothing is
@@ -418,6 +419,56 @@ second-session resave, made by
 The replay check is `scripts/g15/unity-animation-check.ts` with its oracle
 `unity-animation-oracle.ts` (aggregates only).
 
+## Build scene list
+
+Processor version 11 (W5) compares `m_Scenes` of `EditorBuildSettings` (class 1045), which Unity
+keeps in `ProjectSettings/EditorBuildSettings.asset`. Before, a changed list was one row with both
+whole lists, cut at 200 characters, so a reorder or a disabled scene could be hidden.
+
+**Identity.** An entry is `{enabled, path, guid}`. The guid is the scene asset's own: it stays the
+same when the scene file is moved or renamed, so entries are matched by it and by nothing else when
+both versions have one. Two guids at one path are two scenes (a removal and an addition, each named
+with its guid). The editor writes an all-zero guid for a path that has no scene file; that, an absent
+guid or malformed text identifies nothing. Such an entry is matched by its exact path, which must
+occur once in each version, and a warning says how many entries this concerns.
+
+| Change | Row (`kind: scene`) |
+|---|---|
+| Added, removed | `scene added: <path> (enabled, position 2 of 6)`, `scene removed: <path> (was enabled, position 4 of 6)` |
+| `enabled` 0 ↔ 1 | `scene disabled: <path> (enabled 1 → 0)`, `scene enabled: …` |
+| Order | `scene reordered: <path> (position 5 of 5, after <scene> → position 1 of 5, before <scene>)`, one row per scene that moved |
+| Same guid, another path | `scene file moved or renamed: <old> → <new>` |
+| Any other field | `scene <path> <field> <old> → <new>` |
+
+- Positions count every entry of that version's list from 1. **They are not Unity's build index**,
+  which leaves disabled scenes out.
+- Only scenes in both versions can be reordered. A scene that shifts because another was added or
+  removed gets no row. The scenes named are the fewest that explain the new order (as in "Ordered
+  reference lists"): when two neighbours swap, one of them is named, which is not a claim about
+  which one was dragged.
+- A reordered scene can have the same position in both versions (`[A, B, C]` → `[C, B, A]`, or an
+  addition and a removal around it). So each side also names the nearest scene before it among
+  those that kept their order, or, when there is none, the first of them after it. That reference
+  always differs between the two sides. It is named by its current path, and need not be next to
+  the reordered scene. A path over 110 characters is shown by its end, with its guid.
+- The record's field is `["m_Scenes", <guid, or path without one>, <field>]`; `enabled` and `path`
+  values are exact, positions and added or removed entries are display text.
+
+**Coverage.** A scene listed twice (the editor saves such a list), or an entry without a guid whose
+path is empty or repeated, cannot be told apart from another. No scene is then matched: each position
+that differs is shown whole (`m_Scenes[7] added {…}`, counted from 0), and the file is `partial`
+(`duplicate_identity`), also when the list did not change. A list that is missing, or has an entry
+that is not a mapping with a `path`, is compared whole and `partial` (`compared_as_whole`). The
+source text diff and the Raw view are unchanged.
+
+**Not done.** The build index; `m_configObjects` and the other fields, which are compared as ordinary
+properties; Unity 6 build profiles (`Assets/Settings/Build Profiles`), which can hold scene lists of
+their own and are compared as any other `.asset`; whether a listed scene exists in the revision.
+
+**Fixtures.** `packages/unity-diff/test/fixtures/unity-6000.3.19f1-build-scenes` (see the fixtures
+README), made by [`scripts/unity-build-scenes/generator`](../scripts/unity-build-scenes/generator/Assets/LoreHubScenes/Editor/LoreHubScenesGenerator.cs).
+Tests: `packages/unity-diff/test/build-scenes.test.ts`, `apps/api/test/report-unity-build-scenes.test.ts`.
+
 ## Result shape
 
 `UnityDiffResult` follows the shared engine-handler contract
@@ -602,7 +653,7 @@ steps. Malformed and adversarial inputs are derived in the tests.
   and the effective contents of an instance or variant are never shown.
 - Arrays and binary blobs inside documents (mesh data) are compared whole: one line, values
   cut at 200 characters. Animation curves, keys and events are the exception (see "Animation
-  clips and animator controllers"). Nested sequences are the exception (see "Nested sequences").
+  clips and animator controllers"), and so is the build's scene list (see "Build scene list"). Nested sequences are the exception (see "Nested sequences").
 - Nested sequences are compared by position, so inserting a point early in a path shows every
   later point as changed. Matching points by value was not attempted.
 - Override controllers, avatar masks, Timeline assets and other formats, binary assets and

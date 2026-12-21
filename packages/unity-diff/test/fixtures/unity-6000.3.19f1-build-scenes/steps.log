@@ -1,0 +1,102 @@
+unity 6000.3.19f1; serialization ForceText
+snapshot 00-empty
+  list Menu, Level1, Level2, Boss; Credits disabled
+snapshot 01-created
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    on  e4716d78e9d531b4cbfbf934d8b38ec4 Assets/LoreHubScenes/Out/Level1.unity
+    on  bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    off cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+  the same list assigned again
+snapshot 02-resave
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    on  e4716d78e9d531b4cbfbf934d8b38ec4 Assets/LoreHubScenes/Out/Level1.unity
+    on  bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    off cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+  Level2 disabled
+snapshot 03-disable
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    on  e4716d78e9d531b4cbfbf934d8b38ec4 Assets/LoreHubScenes/Out/Level1.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    off cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+  Credits enabled
+snapshot 04-enable
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    on  e4716d78e9d531b4cbfbf934d8b38ec4 Assets/LoreHubScenes/Out/Level1.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+  Credits moved to the front
+snapshot 05-reorder
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    on  e4716d78e9d531b4cbfbf934d8b38ec4 Assets/LoreHubScenes/Out/Level1.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+  Bonus inserted at index 1
+snapshot 06-insert
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    on  0b49471f7fff87c48b4834c72823bcd7 Assets/LoreHubScenes/Out/Bonus.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    on  e4716d78e9d531b4cbfbf934d8b38ec4 Assets/LoreHubScenes/Out/Level1.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+  Level1 removed
+snapshot 07-remove
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    on  0b49471f7fff87c48b4834c72823bcd7 Assets/LoreHubScenes/Out/Bonus.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+  Boss moved to index 1 and disabled; Secret appended
+snapshot 08-combined
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    off 21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    on  0b49471f7fff87c48b4834c72823bcd7 Assets/LoreHubScenes/Out/Bonus.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  0d5afea78e1da42438b1d72742aaed5b Assets/LoreHubScenes/Out/Secret.unity
+  Bonus.unity renamed FinalBonus.unity (the list not touched)
+snapshot 09-rename-scene
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    off 21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    on  0b49471f7fff87c48b4834c72823bcd7 Assets/LoreHubScenes/Out/FinalBonus.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  0d5afea78e1da42438b1d72742aaed5b Assets/LoreHubScenes/Out/Secret.unity
+  a path with no scene file appended
+snapshot 10-missing-path
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    off 21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    on  0b49471f7fff87c48b4834c72823bcd7 Assets/LoreHubScenes/Out/FinalBonus.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  0d5afea78e1da42438b1d72742aaed5b Assets/LoreHubScenes/Out/Secret.unity
+    on  00000000000000000000000000000000 Assets/LoreHubScenes/Out/Missing.unity
+  Menu listed a second time
+snapshot 11-duplicate
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    off 21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    on  0b49471f7fff87c48b4834c72823bcd7 Assets/LoreHubScenes/Out/FinalBonus.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  0d5afea78e1da42438b1d72742aaed5b Assets/LoreHubScenes/Out/Secret.unity
+    on  00000000000000000000000000000000 Assets/LoreHubScenes/Out/Missing.unity
+    off da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+  the second Menu removed
+  Secret.unity deleted (the list not touched)
+snapshot 12-delete-scene
+    on  cb786a8edbbfe8b4eac582d5a2122e96 Assets/LoreHubScenes/Out/Credits.unity
+    off 21bdf80480240c543aefa7c68938691d Assets/LoreHubScenes/Out/Boss.unity
+    on  0b49471f7fff87c48b4834c72823bcd7 Assets/LoreHubScenes/Out/FinalBonus.unity
+    on  da299ff4fe2c8bc4b9904c5d6624ef9a Assets/LoreHubScenes/Out/Menu.unity
+    off bb50a0586d174854cb1a7dadc891e1e7 Assets/LoreHubScenes/Out/Level2.unity
+    on  0d5afea78e1da42438b1d72742aaed5b Assets/LoreHubScenes/Out/Secret.unity
+    on  00000000000000000000000000000000 Assets/LoreHubScenes/Out/Missing.unity
+  every scene removed
+snapshot 13-cleared
+unity 6000.3.19f1; serialization ForceText
+  the same list assigned again, in a second session
+snapshot 20-session2-resave

@@ -18,18 +18,19 @@ import {
 } from "./limits.ts";
 import {
   ANIMATION_CLIP, ANIMATOR_CONTROLLER, ANIMATOR_STATE, ANIMATOR_STATE_MACHINE, ANIMATOR_STATE_TRANSITION, ANIMATOR_TRANSITION, BLEND_TREE,
-  GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
+  EDITOR_BUILD_SETTINGS, GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
 } from "./model.ts";
 import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Doc, Mapping, Node, Ref, Scalar, Sequence } from "./read.ts";
 import { canonicalRef, docSection, RECORD_TEXT, fieldOf, labelSection, nodeValue, refValue, scalarValue, shownValue } from "./records.ts";
+import { ambiguousScenes, matchScenes, sceneEntries, type SceneEntry } from "./scenes.ts";
 import {
-  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey,
+  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey, cutTail,
 } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "membership" | "reordered";
-/** `curve`, `key`, `event` and `entry`: animation clips and animator controllers (G1.5 PR 4c). */
-export type ChangeKind = "object" | "placeholder" | "property" | "override" | "set" | "list" | "curve" | "key" | "event" | "entry";
+/** `curve`, `key`, `event` and `entry`: animation clips and animator controllers (G1.5 PR 4c). `scene`: the build's scene list (W5). */
+export type ChangeKind = "object" | "placeholder" | "property" | "override" | "set" | "list" | "curve" | "key" | "event" | "entry" | "scene";
 
 /** One change. `text` is its summary line; the other texts are bounded display (F127), never matched. */
 export interface UnityChange {
@@ -395,6 +396,14 @@ class Comparer {
         case BLEND_TREE:
           this.checkIndexed(d.body, "m_Childs", at);
           break;
+        case EDITOR_BUILD_SETTINGS: {
+          if (d.body.dups?.has("m_Scenes")) break; // a repeated key: already a problem, and not compared
+          const list = sceneEntries(get(d.body, "m_Scenes"));
+          const n = list && ambiguousScenes(list);
+          if (!list) this.partial.add("sceneList", at("m_Scenes"));
+          else if (n) this.partial.add("sceneIdentity", at("m_Scenes"), n);
+          break;
+        }
       }
     }
   }
@@ -601,6 +610,9 @@ class Comparer {
         return;
       case BLEND_TREE:
         this.props(a.body, b.body, target, "", { special: new Map([["m_Childs", (x, y, p, s) => this.indexedList(target, p, x, y, s, "m_Motion", false)]]) });
+        return;
+      case EDITOR_BUILD_SETTINGS:
+        this.props(a.body, b.body, target, "", { special: new Map([["m_Scenes", (x, y, p, s) => this.scenes(target, p, x, y, s)]]) });
         return;
       default:
         this.props(a.body, b.body, target, "", {});
@@ -960,6 +972,134 @@ class Comparer {
     }
   }
 
+  // ---- Build scene list (W5) ------------------------------------------------------------------
+
+  /**
+   * EditorBuildSettings `m_Scenes`, matched as scenes.ts says: a row per scene added, removed,
+   * enabled or disabled, one per other changed field (its path, when the scene file was moved or
+   * renamed), and one per scene that moved among the scenes both versions list, with its position in
+   * each whole list and the scene it follows among those that kept their order. A shift that only follows from an addition or removal is not a move. A list not
+   * of the expected form is compared whole; one with an ambiguous scene, position by position, each
+   * position shown whole, so no change is attributed to a scene it may not concern.
+   */
+  private scenes(target: Target, path: string, va: Node, vb: Node, segs: readonly string[]): void {
+    if (equal(va, vb)) return;
+    const la = sceneEntries(va), lb = sceneEntries(vb);
+    if (!la || !lb) return this.nodeField(target, path, va, vb, segs, "scene"); // counted by validate
+    const m = matchScenes(la, lb);
+    if (!m) {
+      // An ambiguity only the two versions together show; one within a version is counted by validate.
+      if (!ambiguousScenes(la) && !ambiguousScenes(lb)) this.partial.add("sceneIdentity", `${target}: ${path}`, ambiguousScenes(la, lb) + ambiguousScenes(lb, la));
+      return this.scenePositions(target, path, la, lb, segs);
+    }
+    const na = la.filter(e => e.guid === undefined).length, nb = lb.filter(e => e.guid === undefined).length;
+    if (na || nb) this.notes.push(`${path}: entries without a scene guid (${na} in the previous version, ${nb} in the current one) are matched by path, so a renamed scene there reads as a removal and an addition`);
+    // A scene is named by its path; also by its guid when another scene of either version has that path.
+    const current = new Map(m.pairs.map(p => [p.before, p.after]));
+    const owners = new Map<string, Set<SceneEntry>>();
+    for (const e of [...la, ...lb]) owners.set(e.path, (owners.get(e.path) ?? new Set()).add(current.get(e) ?? e));
+    const name = (e: SceneEntry) => {
+      const shown = showScalar(e.path);
+      return e.guid !== undefined && (e.path === "" || owners.get(e.path)!.size > 1) ? `${shown} (guid ${e.guid})` : shown;
+    };
+    const at = (e: SceneEntry, ...rest: string[]) => [...segs, e.guid ?? e.path, ...rest];
+    const place = (e: SceneEntry, list: SceneEntry[]) => `position ${e.index + 1} of ${list.length}`;
+    const line = (op: ChangeOp, what: string, e: SceneEntry, before: string | undefined, after: string | undefined, detail: string) => {
+      if (this.full) this.omitted++;
+      else this.add({ op, kind: "scene", target, field: path, ...(before !== undefined && { before }), ...(after !== undefined && { after }), text: `${target}: scene ${what}: ${name(e)} (${detail})`,
+        rec: { field: at(e), values: { ...(before !== undefined && { before: shownValue(before) }), ...(after !== undefined && { after: shownValue(after) }) } } });
+    };
+    const before = new Map(m.pairs.map(p => [p.after, p.before])), isNew = new Set(m.added);
+    for (const e of lb) {
+      const x = before.get(e);
+      if (isNew.has(e)) {
+        const detail = `${sceneState(e)}, ${place(e, lb)}`;
+        line("added", "added", e, undefined, `${name(e)} (${detail})`, detail);
+      } else if (x && !equal(x.body, e.body)) this.sceneFields(target, path, x, e, name(e), at(e));
+    }
+    for (const e of m.removed) {
+      const detail = `${sceneState(e)}, ${place(e, la)}`;
+      line("removed", "removed", e, `${name(e)} (${detail})`, undefined, `was ${detail}`);
+    }
+    // Scenes of both versions, by their index in the previous one: the moved ones are the fewest
+    // that explain the new order (movedMembers), as in every other ordered list.
+    type Pair = (typeof m.pairs)[number];
+    const key = (p: Pair) => String(p.before.index);
+    const previous = [...m.pairs].sort((x, y) => x.before.index - y.before.index);
+    const moved = new Set(movedMembers(previous.map(key), m.pairs.map(key)));
+    if (!moved.size) return;
+    // A position in the whole list can be the same in both versions although the order changed
+    // (PR #69 review F1), and so can the rank among the scenes of both. The scene a moved one
+    // follows among those that kept their order cannot: with the same one in both versions, the
+    // moved scene would have kept its order too, and movedMembers keeps as many as possible.
+    const anchors = (list: readonly Pair[]) => {
+      const out = new Map<Pair, { side: "after" | "before"; kept: Pair }>();
+      const first = list.find(p => !moved.has(key(p)))!;
+      let last: Pair | undefined;
+      for (const p of list) {
+        if (!moved.has(key(p))) last = p;
+        else out.set(p, last ? { side: "after", kept: last } : { side: "before", kept: first });
+      }
+      return out;
+    };
+    const was = anchors(previous), is = anchors(m.pairs);
+    // The kept scene has its current name on both sides. A long path keeps its end, and its guid.
+    const where = (p: Pair, side: "before" | "after"): { text: string; long: boolean } => {
+      const a = (side === "before" ? was : is).get(p)!, e = a.kept.after;
+      const long = e.path.length > MAX_ANCHOR_TEXT;
+      const shown = long ? `${showScalar(cutTail(e.path, MAX_ANCHOR_TEXT))}${e.guid !== undefined ? ` (guid ${e.guid})` : ""}` : name(e);
+      return { text: `${side === "before" ? place(p.before, la) : place(p.after, lb)}, ${a.side} ${shown}`, long };
+    };
+    for (const p of m.pairs) {
+      if (!moved.has(key(p))) continue;
+      if (this.full) {
+        this.omitted++;
+        continue;
+      }
+      const x = where(p, "before"), y = where(p, "after");
+      const value = (w: typeof x): RecordValue => ({ ...shownValue(w.text), ...(w.long && { cut: true as const }) });
+      this.add({ op: "reordered", kind: "scene", target, field: path, before: x.text, after: y.text, text: `${target}: scene reordered: ${name(p.after)} (${x.text} → ${y.text})`, rec: { field: at(p.after), values: { before: value(x), after: value(y) } } });
+    }
+  }
+
+  /** A matched scene's changed fields: `enabled` 0 or 1 and `path` in words, everything else as written. */
+  private sceneFields(target: Target, path: string, x: SceneEntry, y: SceneEntry, name: string, segs: readonly string[]): void {
+    const from = scalarOf(x.body, "enabled"), to = scalarOf(y.body, "enabled");
+    const skip = new Set<string>();
+    if (from !== to && isFlag(from) && isFlag(to)) {
+      skip.add("enabled");
+      if (this.full) this.omitted++;
+      else this.add({ op: "changed", kind: "scene", target, field: `${path} ${name} enabled`, before: from, after: to, text: `${target}: scene ${to === "1" ? "enabled" : "disabled"}: ${name} (enabled ${from} → ${to})`,
+        rec: { field: [...segs, "enabled"], values: { before: scalarValue(from), after: scalarValue(to) } } });
+    }
+    // Another path under the same guid: the scene file was moved or renamed.
+    if (x.path !== y.path) {
+      skip.add("path");
+      if (this.full) this.omitted++;
+      else this.add({ op: "changed", kind: "scene", target, field: `${path} ${name} path`, before: showScalar(x.path), after: showScalar(y.path), text: `${target}: scene file moved or renamed: ${showScalar(x.path)} → ${showScalar(y.path)}`,
+        rec: { field: [...segs, "path"], values: { before: scalarValue(x.path), after: scalarValue(y.path) } } });
+    }
+    this.props(x.body, y.body, target, `scene ${name} `, { kind: "scene", skip }, segs);
+  }
+
+  /** A list with an ambiguous scene: each position that differs, shown whole. */
+  private scenePositions(target: Target, path: string, la: SceneEntry[], lb: SceneEntry[], segs: readonly string[]): void {
+    for (let i = 0; i < Math.max(la.length, lb.length); i++) {
+      const x = la[i]?.body, y = lb[i]?.body, at = [...segs, `[${i}]`], field = `${path}[${i}]`;
+      if (x && y) {
+        if (!equal(x, y)) this.nodeField(target, field, x, y, at, "scene");
+        continue;
+      }
+      if (this.full) {
+        this.omitted++;
+        continue;
+      }
+      const text = render((y ?? x)!, y ? this.B : this.A), v = shownValue(text);
+      if (y) this.add({ op: "added", kind: "scene", target, field, after: text, text: `${target}: ${field} added ${text}`, rec: { field: at, values: { after: v } } });
+      else this.add({ op: "removed", kind: "scene", target, field, before: text, text: `${target}: ${field} removed (was ${text})`, rec: { field: at, values: { before: v } } });
+    }
+  }
+
   // ---- Prefab instances (9.5) -----------------------------------------------------------------
 
   private instance(a: Doc, b: Doc, target: Target): void {
@@ -1102,6 +1242,8 @@ const PARTIAL_TEXT: Readonly<Record<string, (n: number, ex: string) => string>> 
   duplicateMembers: (n, ex) => `${plural(n, "ordered list has", "ordered lists have")} a repeated member; compared as ${n === 1 ? "a whole list" : "whole lists"}${ex}`,
   list: (n, ex) => `${plural(n, "list has", "lists have")} an unrecognized structure; compared as ${n === 1 ? "a whole value" : "whole values"}${ex}`,
   curveShape: (n, ex) => `${plural(n, "animation curve has", "animation curves have")} no single list of keys where Unity writes one; compared as ${n === 1 ? "a whole value" : "whole values"}${ex}`,
+  sceneList: (n, ex) => `${plural(n, "build scene list is", "build scene lists are")} missing or not a list of entries with a path; compared as ${n === 1 ? "a whole value" : "whole values"}${ex}`,
+  sceneIdentity: (n, ex) => `${plural(n, "entry", "entries")} of the build's scene list cannot be told apart from another (the same scene listed twice, or no guid and no path of its own); the list was compared position by position, not scene by scene${ex}`,
 };
 const PARTIAL_ORDER = Object.keys(PARTIAL_TEXT);
 
@@ -1121,6 +1263,8 @@ export const PARTIAL_CODE: Readonly<Record<string, LimitationCode>> = {
   duplicateMembers: "compared_as_whole",
   list: "compared_as_whole",
   curveShape: "compared_as_whole",
+  sceneList: "compared_as_whole",
+  sceneIdentity: "duplicate_identity",
 };
 export const PARTIAL_CAUSES: readonly string[] = PARTIAL_ORDER;
 
@@ -1159,6 +1303,15 @@ const entry = (item: Node): Mapping | undefined => (item.k === "m" && !item.dups
 const scalarOf = (m: Mapping, key: string): string | undefined => {
   const v = get(m, key);
   return v?.k === "s" ? v.text : undefined;
+};
+/** A scene's path where a reordered scene's place names it, so that the whole place fits a record value. */
+const MAX_ANCHOR_TEXT = 110;
+/** A flag as Unity writes it. */
+const isFlag = (v: string | undefined): v is "0" | "1" => v === "0" || v === "1";
+/** A build scene's state in words; anything but 0 or 1 as written. */
+const sceneState = (e: SceneEntry): string => {
+  const v = scalarOf(e.body, "enabled");
+  return v === "1" ? "enabled" : v === "0" ? "disabled" : v === undefined ? "enabled not stored" : `enabled: ${showScalar(v)}`;
 };
 const pathText = (path: string) => (path === "" ? "(root)" : showScalar(path));
 

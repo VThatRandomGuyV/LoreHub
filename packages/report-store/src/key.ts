@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "10";
+export const PROCESSOR_VERSION = "11";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -58,8 +58,13 @@ export const PROCESSOR_VERSION = "10";
  *   repeated entry is now a partial cause). A stored result names only the class of a file's main
  *   object and counts its documents, so `unityAnimationExcluded` decides which older results
  *   cannot hold such an object.
+ * - Version 11 (W5) has unity-diff compare the build's scene list scene by scene
+ *   (docs/unity-diff.md, "Build scene list"): added, removed, reordered, enabled and disabled scenes,
+ *   where version 10 gave one row with the whole list, cut at 200 characters. Everything else is
+ *   unchanged, so `servableAsCurrent` leaves out only the reports with such a file
+ *   (`buildScenesCompared`).
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["9", "8", "7", "6", "5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["10", "9", "8", "7", "6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -125,6 +130,21 @@ function unityAnimationExcluded(f: CompatibleFile): boolean {
 /** A unity-diff file that version 10 may compare differently (it may hold an animation object). */
 const animationCompared = (f: CompatibleFile): boolean => f.processing.handler === "unity-diff" && !unityAnimationExcluded(f);
 
+/** Unity's build settings file: the only file the editor writes an EditorBuildSettings object to, as its one object. */
+const BUILD_SETTINGS_PATH = /(?:^|\/)EditorBuildSettings\.asset$/i;
+
+/**
+ * A unity-diff file with the build's scene list, which version 11 compares scene by scene: by its
+ * path, or by the class of its main object on either side when it was saved under another name.
+ */
+function buildScenesCompared(f: CompatibleFile): boolean {
+  if (f.processing.handler !== "unity-diff") return false;
+  if (BUILD_SETTINGS_PATH.test(f.path)) return true;
+  const output = isRecord(f.processing.output) ? f.processing.output : undefined;
+  const result = output && isRecord(output.result) ? output.result : undefined;
+  return [result?.before, result?.after].some(side => isRecord(side) && side.class === "EditorBuildSettings");
+}
+
 /** A stored file, as far as `servableAsCurrent` reads it. */
 export interface CompatibleFile {
   path: string;
@@ -132,7 +152,8 @@ export interface CompatibleFile {
 }
 
 /**
- * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. No
+ * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. None
+ * does with a compared build scene list (version 11); besides that, a version-10 report does. No
  * report of version 9 or older does when it left a changed `.anim` / `.controller` file
  * `no_handler`, or has a unity-diff file that its stored fields cannot show to be free of
  * animation objects (`unityAnimationExcluded`; version 10). Besides that, a
@@ -156,6 +177,8 @@ export interface CompatibleFile {
  * automatically.
  */
 export function servableAsCurrent(report: { files: CompatibleFile[] }, version: string): boolean {
+  if (report.files.some(buildScenesCompared)) return false;
+  if (version === "10") return true;
   if (["9", "8", "7", "6"].includes(version)) return !report.files.some(f => newlyHandled(f, version) || animationCompared(f));
   return !report.files.some(f => {
     const p = f.processing;

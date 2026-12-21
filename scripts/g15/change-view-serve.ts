@@ -7,7 +7,7 @@
  *
  * Runs the real LoreHub API (buildServer, development access, loopback only) serving the built web
  * app under its real Content-Security-Policy, over a temporary report store holding processor
- * version 10 reports built by the real handlers and the report generator's own steps
+ * version 11 reports built by the real handlers and the report generator's own steps
  * (storedCommitReport, attachRecords). Its inputs are only committed test fixtures and synthetic
  * edits of them, plus a synthetic Unreal level package (as in packages/uasset-diff/test/generic.test.ts).
  *
