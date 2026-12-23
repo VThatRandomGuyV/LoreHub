@@ -10,7 +10,7 @@
 import type { HistoryPage, ReportFile, ReportLookup, RevisionSummary } from "@lorehub/api-types";
 import { BrowseError } from "@lorehub/lore-client";
 import {
-  compactFileOut, compactRowOut, cut, fileCoverage, fileOut, fileSelected, hasFieldFilters, pathNamesQuery, rowOut, rowsOf, rowVerdict,
+  compactFileOut, compactRowOut, cut, fileCoverage, fileOut, fileSelected, hasFieldFilters, mayHoldMatch, pathNamesQuery, rowOut, rowsOf, rowVerdict,
   type FileCoverage, type FileOut, type Filters, type RowOut, type UndeterminedReason,
 } from "./evidence.ts";
 import { mergeBrief } from "./provenance.ts";
@@ -105,6 +105,8 @@ export interface Unsearched { revision: string; number: number; reason: string }
 export interface PartlySearched {
   revision: string;
   number: number;
+  /** Some of the revision's changed entries could not be classified, so files may be missing from its report. */
+  changedFilesIncomplete?: true;
   files: {
     path: string; coverage: FileCoverage; code?: string; rowsNotSearched?: number; changesNotStored?: number;
     /** Rows the filters could not decide, by why (see Verdict): neither matches nor non-matches. */
@@ -123,7 +125,7 @@ export interface SearchCoverage {
   reportsSearched: number;
   reportsMissing: number;
   reportsInvalid: number;
-  /** Searched reports in which some file was compared only partly or not at all, or the response left rows out. */
+  /** Searched reports that may miss a match: a selected file compared only partly or not at all, undecided rows, or something left out of the report or the response. */
   reportsIncomplete: number;
   filesSearched: number;
   /** Files that passed the path and engine filters but have no semantic rows to search, by why. */
@@ -135,7 +137,8 @@ export interface SearchCoverage {
   rowsWithoutRecords: number;
   /**
    * Rows the filters could not decide: a filter needs a field the row's evidence doesn't have
-   * (no record) or has only shortened. They are not matches and not evidence of no change.
+   * (no record) or has only shortened, or the row stands for more than it lists (a whole added
+   * node: its properties are not rows). They are not matches and not evidence of no change.
    */
   rowsUndetermined: number;
   /** Rows stored for the selected files but not in the projected report (its response limit): not searched. */
@@ -173,7 +176,7 @@ export interface SearchAnswer {
   rangeEnded: RangeEnded | null;
   /** Whether the range ended as asked: true, false (from_revision not reached, or cut by the range limit), or null while `next` remains. */
   rangeComplete: boolean | null;
-  /** Revisions of the range not examined yet: continue with `next`. */
+  /** Whether the history has revisions older than the ones searched: in the range (continue with `next`) or beyond it. */
   moreHistory: boolean;
   /** Where to continue (null: nothing left). */
   next: SearchPosition | null;
@@ -220,6 +223,8 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
   let stopped: StopReason | null = null;
   let rangeEnded: RangeEnded | null = null;
   let next: SearchPosition | null = null;
+  // Whether the history goes on past the revisions examined so far.
+  let older = false;
   const unsearched = (summary: RevisionSummary, reason: string) => {
     if (coverage.unsearched.length < MAX_UNSEARCHED_LISTED) coverage.unsearched.push({ revision: summary.revision, number: summary.number, reason });
     else coverage.unsearchedNotListed = (coverage.unsearchedNotListed ?? 0) + 1;
@@ -237,6 +242,7 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
       const summary = page.revisions[p]!;
       const following = page.revisions[p + 1]?.revision ?? page.nextCursor;
       const here = (entry: number, row: number, generation: string | null): SearchPosition => ({ revision: summary.revision, entry, row, generation, remaining });
+      older = true; // this revision, until it is examined
       // Past where from_revision would be without having met it: it is not on this history.
       if (end.number !== null && summary.number < end.number) { rangeEnded = "from_revision_not_reached"; remaining = 0; break scan; }
       // Limits checked between revisions only, so one revision is never split by them.
@@ -266,9 +272,20 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
         coverage.reportsSearched++;
         // A replaced report (new generation) is searched again from its start.
         const from = resumed !== null && resumed.generation === report.generation ? { entry: resumed.entry, row: resumed.row } : { entry: 0, row: -1 };
-        let incomplete = report.limited;
         let partly: PartlySearched | null = null;
         let header: RevisionMatch | null = null;
+        const partlySearched = (): PartlySearched => {
+          if (partly === null) {
+            partly = { revision: summary.revision, number: summary.number, files: [] };
+            if (coverage.partlySearched.length < MAX_UNSEARCHED_LISTED) coverage.partlySearched.push(partly);
+            else coverage.partlySearchedNotListed = (coverage.partlySearchedNotListed ?? 0) + 1;
+          }
+          return partly;
+        };
+        // Partial, yet no file in it is: the list of changed files itself is not complete.
+        const filesMissing = report.status === "partial" && !report.files.some(f => f.processing === "error" || f.semantic?.status === "partial");
+        if (filesMissing) partlySearched().changedFilesIncomplete = true;
+        let incomplete = report.limited || filesMissing;
 
         /** Adds a file-level match (`row` null) or a row match; false when the answer is full. */
         const add = (meta: FileOut, row: RowOut | null, match: FileMatch["match"]): boolean => {
@@ -296,16 +313,12 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
 
         /** Records a selected file's evidence gaps on this revision's `partlySearched` entry. */
         const noteGaps = (file: ReportFile, cov: FileCoverage, meta: FileOut, undetermined: Partial<Record<UndeterminedReason, number>>) => {
-          const undecided = (undetermined.no_record ?? 0) + (undetermined.cut ?? 0);
-          if (cov === "complete" && !meta.rowsNotSent && !meta.changesNotStored && undecided === 0) return;
+          const undecided = Object.values(undetermined).reduce((a, b) => a + b, 0);
+          if ((cov === "complete" || !mayHoldMatch(file, filters)) && !meta.rowsNotSent && !meta.changesNotStored && undecided === 0) return;
           incomplete = true;
-          if (partly === null) {
-            partly = { revision: summary.revision, number: summary.number, files: [] };
-            if (coverage.partlySearched.length < MAX_UNSEARCHED_LISTED) coverage.partlySearched.push(partly);
-            else coverage.partlySearchedNotListed = (coverage.partlySearchedNotListed ?? 0) + 1;
-          }
-          if (partly.files.length >= MAX_PARTLY_FILES_LISTED) { partly.filesNotListed = (partly.filesNotListed ?? 0) + 1; return; }
-          partly.files.push({
+          const gaps = partlySearched();
+          if (gaps.files.length >= MAX_PARTLY_FILES_LISTED) { gaps.filesNotListed = (gaps.filesNotListed ?? 0) + 1; return; }
+          gaps.files.push({
             path: cut(file.path, 300), coverage: cov, ...(meta.code !== undefined && { code: meta.code }),
             ...(meta.rowsNotSent && { rowsNotSearched: meta.rowsNotSent }), ...(meta.changesNotStored && { changesNotStored: meta.changesNotStored }),
             ...(undecided > 0 && { rowsUndetermined: undetermined }),
@@ -360,6 +373,7 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
       }
 
       remaining--;
+      older = following !== null;
       const reachedFrom = end.hash !== null ? summary.revision === end.hash : end.number !== null && summary.number === end.number;
       if (reachedFrom) { rangeEnded = "from_revision"; remaining = 0; break scan; }
       // The history's first revision ends the range before the count does: a range limit reached
@@ -368,15 +382,14 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
       if (remaining === 0) { rangeEnded = end.countIsLimit ? "range_limit" : "revision_count"; break scan; }
       cursor = following;
     }
-    if (page.revisions.length === 0) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break; }
+    if (page.revisions.length === 0) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; older = false; break; }
   }
 
-  const moreHistory = next !== null;
   const rangeComplete = rangeEnded === null ? null : COMPLETE_ENDS.has(rangeEnded);
   const incompleteEvidence = coverage.reportsMissing + coverage.reportsInvalid > 0 || coverage.reportsIncomplete > 0;
   const outcome: Outcome = matches > 0 ? "matches"
     : coverage.reportsSearched === 0 && coverage.revisionsExamined > 0 ? "evidence_unavailable"
       : stopped !== null ? "no_matches_stopped"
         : incompleteEvidence || rangeComplete === false ? "no_matches_partial" : "no_matches_complete";
-  return { outcome, revisions, matchesReturned: matches, coverage, stopped, rangeEnded, rangeComplete, moreHistory, next };
+  return { outcome, revisions, matchesReturned: matches, coverage, stopped, rangeEnded, rangeComplete, moreHistory: next !== null || older, next };
 }

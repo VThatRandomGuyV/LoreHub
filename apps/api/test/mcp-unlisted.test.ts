@@ -1,0 +1,192 @@
+// What a stored row stands for without listing it (src/mcp/unlisted.ts, issue #82), checked against rows
+// the handlers really write. Each case is one thing in three versions of a small file: not there, there,
+// and changed inside. The rows of the change inside it say which filters a row for the whole thing,
+// added or removed, must not answer with "no".
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import type { ProjectedRecord, ReportFile } from "@lorehub/api-types";
+import { diffSnapshots, type Snapshot } from "@lorehub/uasset-diff";
+import { eventRecord } from "../../../packages/uasset-diff/src/records.ts";
+import { HANDLERS } from "../../cli/src/report/handlers.ts";
+import { ENGINE_HANDLERS, fileSelected, rowVerdict, type Engine, type Filters, type Row } from "../src/mcp/evidence.ts";
+import { ENTRY_ROWS, WHOLE_ROWS } from "../src/mcp/unlisted.ts";
+
+interface Case {
+  handler: string;
+  kind: string;
+  /** Not there, there, and changed inside (absent: nothing can change inside it). */
+  versions: [unknown, unknown, unknown?];
+  rows: (before: unknown, after: unknown) => Promise<Row[]>;
+}
+const enc = (s: string) => new TextEncoder().encode(s);
+
+const textRows = (path: string) => async (before: unknown, after: unknown): Promise<Row[]> => {
+  const handler = HANDLERS.find(h => h.accepts(path))!;
+  const out = await handler.diff(enc(before as string), enc(after as string), path);
+  assert.ok(out.status === "ok" || out.status === "partial", out.summary.join("\n"));
+  return (out.records as ProjectedRecord[]).map((record, index) => ({ index, handler: handler.id, text: out.summary[index]!, event: null, record }));
+};
+const snapshotRows = async (before: unknown, after: unknown): Promise<Row[]> => diffSnapshots(before as Snapshot, after as Snapshot).map((c, index) => ({
+  index, handler: "uasset-diff", text: c.text, record: eventRecord(c),
+  event: { op: c.op, kind: c.kind, name: c.name, text: c.text, graph: c.graph ?? null },
+}));
+
+// ---------------------------------------------------------------- Godot
+
+const godot = (kind: string, path: string, frame: (thing: string) => string, there: string, changed?: string): Case =>
+  ({ handler: "godot-diff", kind, versions: [frame(""), frame(there), ...(changed === undefined ? [] : [frame(changed)])] as Case["versions"], rows: textRows(path) });
+const MAIN = `[node name="Main" type="Node2D"]\n`;
+const scene = (before: string, after = "") => (thing: string) => `[gd_scene format=3]\n\n${before && thing}${MAIN}${after || !before ? thing : ""}`;
+const inScene = scene(""), beforeNodes = scene("x");
+
+const GODOT: Case[] = [
+  godot("node", "a.tscn", inScene, `\n[node name="Music" type="AudioStreamPlayer" parent="." groups=["sounds"]]\nvolume_db = -30.0\n`,
+    `\n[node name="Music" type="AudioStreamPlayer" parent="." groups=["loud"]]\nvolume_db = -12.0\n`),
+  godot("sub_resource", "a.tscn", beforeNodes, `[sub_resource type="CircleShape2D" id="Circle_1"]\nradius = 4.0\n\n`, `[sub_resource type="CircleShape2D" id="Circle_1"]\nradius = 8.0\n\n`),
+  godot("connection", "a.tscn", inScene, `\n[connection signal="hit" from="." to="." method="_on_hit" flags=3 binds=[1]]\n`, `\n[connection signal="hit" from="." to="." method="_on_hit" flags=6 binds=[2]]\n`),
+  godot("ext_resource", "a.tscn", beforeNodes, `[ext_resource type="Script" uid="uid://b0ru75t64g0ix" path="res://a.gd" id="1"]\n\n`, `[ext_resource type="Resource" uid="uid://b0ru75t64g0ix" path="res://b.gd" id="1"]\n\n`),
+  godot("editable", "a.tscn", inScene, `\n[editable path="Enemy"]\n`),
+  godot("input_action", "project.godot", t => `config_version=5\n\n[input]\n\n${t}`, `jump={\n"deadzone": 0.5,\n"events": []\n}\n`, `jump={\n"deadzone": 0.2,\n"events": [Object(InputEventKey,"physical_keycode":32)]\n}\n`),
+];
+
+// ---------------------------------------------------------------- Unity
+
+const G = "704f4cb2e17c4a34bbcefcfaffe6172d";
+const yaml = (...docs: string[]) => `%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n${docs.join("")}`;
+const behaviour = (id: number, body: string) => `--- !u!114 &${id}\nMonoBehaviour:\n${body}`;
+const unity = (kind: string, path: string, frame: (thing: string) => string, there: string, changed: string): Case =>
+  ({ handler: "unity-diff", kind, versions: [frame(""), frame(there), frame(changed)], rows: textRows(path) });
+const list = (name: string, thing: string) => (thing ? `  ${name}:\n${thing}` : `  ${name}: []\n`);
+const key = (time: number, slope: number) => `      - serializedVersion: 3\n        time: ${time}\n        value: 1\n        inSlope: ${slope}\n`;
+const curve = (keys: string) => `  - curve:\n      serializedVersion: 2\n      m_Curve:\n${keys}      m_PreInfinity: 2\n      m_PostInfinity: 2\n      m_RotationOrder: 4\n    attribute: m_Alpha\n    path: Body\n    classID: 212\n    script: {fileID: 0}\n`;
+const clip = (curves: string, events = "") => yaml(`--- !u!74 &7400000\nAnimationClip:\n  m_Name: Walk\n${list("m_FloatCurves", curves)}${list("m_Events", events)}`);
+const event = (value: number) => `  - time: 0.5\n    functionName: Step\n    floatParameter: ${value}\n`;
+const instance = (overrides: string, added = "") => yaml(`--- !u!1001 &100\nPrefabInstance:\n  m_ObjectHideFlags: 0\n  serializedVersion: 2\n  m_Modification:\n    serializedVersion: 3\n    m_TransformParent: {fileID: 0}\n`
+  + `  ${list("m_Modifications", overrides)}    m_RemovedComponents: []\n    m_RemovedGameObjects: []\n    m_AddedGameObjects: []\n  ${list("m_AddedComponents", added)}  m_SourcePrefab: {fileID: 100100000, guid: ${G}, type: 3}\n`);
+
+const UNITY: Case[] = [
+  unity("object", "a.unity", t => yaml(behaviour(1, "  m_Name: A\n"), t), behaviour(2, "  m_Name: B\n  speed: 1\n"), behaviour(2, "  m_Name: B\n  speed: 2\n")),
+  unity("placeholder", "a.unity", t => yaml(behaviour(1, "  m_Name: A\n"), t),
+    `--- !u!1 &3 stripped\nGameObject:\n  m_CorrespondingSourceObject: {fileID: 5, guid: ${G}, type: 3}\n  m_PrefabInstance: {fileID: 4}\n  m_PrefabAsset: {fileID: 0}\n`,
+    `--- !u!1 &3 stripped\nGameObject:\n  m_CorrespondingSourceObject: {fileID: 6, guid: ${G}, type: 3}\n  m_PrefabInstance: {fileID: 7}\n  m_PrefabAsset: {fileID: 0}\n`),
+  unity("curve", "a.anim", t => clip(t), curve(key(0, 1)), curve(key(0, 2) + key(1, 0))),
+  unity("key", "a.anim", t => clip(curve(key(0, 1) + t)), key(1, 1), key(1, 2)),
+  unity("event", "a.anim", t => clip("", t), event(1), event(2)),
+  unity("entry", "a.controller", t => yaml(`--- !u!91 &9100000\nAnimatorController:\n  m_Name: P\n${list("m_AnimatorParameters", t)}`),
+    "  - m_Name: Speed\n    m_Type: 1\n    m_DefaultFloat: 0\n", "  - m_Name: Speed\n    m_Type: 1\n    m_DefaultFloat: 3\n"),
+  unity("scene", "ProjectSettings/EditorBuildSettings.asset", t => yaml(`--- !u!1045 &1\nEditorBuildSettings:\n  serializedVersion: 2\n${list("m_Scenes", t)}`),
+    `  - enabled: 1\n    path: Assets/Menu.unity\n    guid: ${G}\n`, `  - enabled: 0\n    path: Assets/Start.unity\n    guid: ${G}\n`),
+  unity("override", "a.unity", t => instance(t),
+    `    - target: {fileID: 7, guid: ${G}, type: 3}\n      propertyPath: m_Material\n      value: A\n      objectReference: {fileID: 0}\n`,
+    `    - target: {fileID: 7, guid: ${G}, type: 3}\n      propertyPath: m_Material\n      value: B\n      objectReference: {fileID: 9}\n`),
+  unity("set", "a.unity", t => instance("", t),
+    `    - targetCorrespondingSourceObject: {fileID: 8, guid: ${G}, type: 3}\n      insertIndex: -1\n      addedObject: {fileID: 11}\n`,
+    `    - targetCorrespondingSourceObject: {fileID: 9, guid: ${G}, type: 3}\n      insertIndex: 2\n      addedObject: {fileID: 11}\n`),
+];
+
+// ---------------------------------------------------------------- Unreal
+
+const pin = (name: string, value: string, links: string[] = [], direction = "in") => ({ name, direction, type: "string", defaultValue: value, links });
+const node = (id: string, title: string, pins: unknown[], props = {}) => ({ id, class: "K2Node_CallFunction", title, pos: [0, 0], comment: "", enabled: true, pins, props });
+const graph = (id: string, name: string, nodes: unknown[]) => ({ id, name, kind: "function", nodes });
+const blueprint = (over: object) => ({
+  asset: { path: "/Game/BP_Test", class: "Blueprint", engine: "5.8.4" }, errors: [], warnings: [],
+  blueprint: { parentClass: "Actor", interfaces: [], variables: [], components: [], graphs: [], defaults: {}, ...over },
+});
+const nodes = (...n: unknown[]) => blueprint({ graphs: [graph("G1", "EventGraph", [node("N1", "Begin", [pin("Out", "", [], "out")]), node("N2", "Print", [pin("In", "")]), ...n])] });
+const blackboard = (...keys: unknown[]) => ({ asset: { path: "/Game/BB", class: "BlackboardData", engine: "5.8.4" }, blackboard: { parent: null, keys }, errors: [], warnings: [] });
+const bbKey = (enumType: string) => ({ id: "K1", index: 0, keyName: "Mode", keyType: "Enum", baseClass: null, enumType, isInstanceSynced: false, category: "", description: "" });
+const component = (radius: number) => ({ id: "C1", name: "Sight", class: "AIPerceptionComponent", parent: null, props: { Radius: radius } });
+const variable = (type: string, category: string) => ({ id: "V1", name: "Health", type, defaultValue: "", category, props: { Tooltip: category } });
+const wired = (link: boolean) => blueprint({ graphs: [graph("G1", "EventGraph", [node("N1", "Begin", [pin("Out", "", link ? ["N2/In"] : [], "out")]), node("N2", "Print", [pin("In", "", link ? ["N1/Out"] : [])])])] });
+const withPin = (...p: unknown[]) => blueprint({ graphs: [graph("G1", "EventGraph", [node("N1", "Print", p)])] });
+const unreal = (kind: string, ...versions: Case["versions"]): Case => ({ handler: "uasset-diff", kind, versions, rows: snapshotRows });
+
+const UNREAL: Case[] = [
+  unreal("graph", blueprint({}), blueprint({ graphs: [graph("G2", "Fire", [node("N9", "Spawn", [pin("Class", "A")])])] }), blueprint({ graphs: [graph("G2", "Fire", [node("N9", "Spawn", [pin("Class", "B")]), node("N8", "Delay", [])])] })),
+  unreal("node", nodes(), nodes(node("N3", "Delay", [pin("Duration", "1.0")], { Latent: true })), nodes(node("N3", "Delay", [pin("Duration", "2.0"), pin("Extra", "")], { Latent: false }))),
+  unreal("component", blueprint({}), blueprint({ components: [component(1)] }), blueprint({ components: [component(2)] })),
+  unreal("variable", blueprint({}), blueprint({ variables: [variable("int", "Stats")] }), blueprint({ variables: [variable("float", "Combat")] })),
+  unreal("key", blackboard(), blackboard(bbKey("EMode")), blackboard(bbKey("EState"))),
+  unreal("object", { ...blueprint({}), otherObjects: {} }, { ...blueprint({}), otherObjects: { "BP_Test.Timeline": { Length: 5 } } }, { ...blueprint({}), otherObjects: { "BP_Test.Timeline": { Length: 6 } } }),
+  unreal("pin", withPin(), withPin(pin("Text", "a")), withPin({ ...pin("Text", "b"), type: "name" })),
+  unreal("interface", blueprint({}), blueprint({ interfaces: ["BPI_Use"] })),
+  unreal("link", wired(false), wired(true)),
+];
+
+// ---------------------------------------------------------------- the checks
+
+const CASES = [...GODOT, ...UNITY, ...UNREAL];
+const answer = (row: Row, f: Filters): string => { const v = rowVerdict(row, f, false); return v.verdict === "undetermined" ? v.reason : v.verdict; };
+/** Rows whose text, ids and values show all there is, so `query` is decided. */
+const SHOWN = new Set(["input_action", "scene", "override", "set", "editable", "interface", "link", "ext_resource added"]);
+
+test("a row for a whole thing never says no to what a change inside it is listed under, and still decides every other filter", async () => {
+  for (const c of CASES) {
+    const [without, there, changed] = c.versions;
+    const inside = changed === undefined ? [] : await c.rows(there, changed);
+    assert.equal(inside.length > 0, changed !== undefined, `${c.handler} ${c.kind}: a change inside it`);
+    for (const op of ["added", "removed"]) {
+      const at = `${c.handler} ${c.kind} ${op}`;
+      const rows = op === "added" ? await c.rows(without, there) : await c.rows(there, without);
+      const whole = rows.find(r => r.record!.op === op && r.record!.kind === c.kind);
+      assert.ok(whole, `${at}: ${rows.map(r => r.text).join("\n")}`);
+
+      const possible = (f: Filters) => assert.ok(["match", "not_itemized"].includes(answer(whole, f)), `${at}: ${JSON.stringify(f)}`);
+      for (const { record } of inside) {
+        possible({ kind: record!.kind });
+        if (record!.field !== undefined) possible({ property: record!.field.at(-1)!.toLowerCase() });
+      }
+      // Decided whatever is inside: its operation, and its object unless other objects are in it too.
+      assert.equal(answer(whole, { property: "speed", operation: "changed" }), "no", at);
+      const nested = c.kind === "graph" || (c.handler === "uasset-diff" && c.kind === "node");
+      assert.equal(answer(whole, { object: "nowhere" }), nested ? "not_itemized" : "no", at);
+      assert.equal(answer(whole, { query: "nowhere" }), SHOWN.has(c.kind) || SHOWN.has(`${c.kind} ${op}`) ? "no" : "not_itemized", at);
+      if (changed === undefined) assert.equal(answer(whole, { property: "speed" }), "no", at);
+    }
+  }
+  // Every kind in the tables has a case, and every case is in them.
+  const listed = [WHOLE_ROWS, ENTRY_ROWS].flatMap(t => Object.entries(t).flatMap(([handler, kinds]) => Object.keys(kinds).map(kind => `${handler} ${kind}`)));
+  assert.deepEqual(CASES.map(c => `${c.handler} ${c.kind}`).sort(), listed.sort());
+});
+
+test("a row that only counts what a display cap left out never says no to it", async () => {
+  // Unity: a nested list with 60 changed elements lists 50 of them and counts the rest.
+  const grid = (v: number) => yaml(behaviour(1, `  grid:\n${`  - - ${v}\n    - 7\n`.repeat(60)}`));
+  const nested = await textRows("a.asset")(grid(1), grid(2));
+  const count = nested.at(-1)!;
+  assert.match(count.text, /grid: 10 more element changes not listed \(50 of 60 listed\)$/);
+  for (const f of [{ property: "[55]" }, { kind: "property" }, { operation: "added" }, { query: "nowhere" }] as Filters[]) assert.equal(answer(count, f), "not_itemized", JSON.stringify(f));
+  assert.equal(answer(count, { object: "nowhere", property: "[55]" }), "no", "another object's elements are not in it");
+  assert.equal(answer(nested[0]!, { property: "[55]" }), "no", "a listed element decides");
+
+  // Unity: a member list names ten of its members.
+  const roots = (n: number) => yaml(`--- !u!1660057539 &9223372036854775807\nSceneRoots:\n  m_ObjectHideFlags: 0\n  m_Roots:\n${Array.from({ length: n }, (_, i) => `  - {fileID: ${100 + i}}\n`).join("")}`);
+  const [many] = await textRows("a.unity")(roots(1), roots(20)), [few] = await textRows("a.unity")(roots(1), roots(5));
+  assert.deepEqual([answer(many!, { query: "fileid: 118" }), answer(many!, { property: "nowhere" })], ["not_itemized", "no"]);
+  assert.equal(answer(few!, { query: "fileid: 118" }), "no");
+
+  // Godot: a tile map layer with 60 new cells lists 50 of them; the same row with all of them listed says it all.
+  const level = (name: string) => readFileSync(new URL(`../../../packages/godot-diff/test/fixtures/tiles/godot-4.6.3/level-${name}.tscn`, import.meta.url), "utf8");
+  const layer = async (before: string, after: string) => (await textRows("level.tscn")(level(before), level(after))).filter(r => r.record!.field?.length === 1);
+  const [ground] = await layer("33-clear-deco", "34-fill"), [painted] = await layer("30-editor-save", "32-paint");
+  assert.match(ground!.text, /50 of 60 listed\)$/);
+  for (const f of [{ property: "(5, 15)" }, { operation: "added" }, { query: "(5, 15): " }] as Filters[]) assert.equal(answer(ground!, f), "not_itemized", JSON.stringify(f));
+  assert.equal(answer(ground!, { property: "volume_db" }), "no", "only cells are left out");
+  for (const f of [{ property: "(5, 15)" }, { operation: "added" }, { query: "(5, 15): " }] as Filters[]) assert.equal(answer(painted!, f), "no", JSON.stringify(f));
+});
+
+test("a file without a recorded handler belongs to the engine whose handler takes its path", () => {
+  const paths = [
+    "a.tscn", "A.TRES", "project.godot", "game/project.godot", "myproject.godot", "a.gd", "a.unity", "a.prefab", "a.asset", "a.MAT", "a.anim", "a.controller", "a.cs", "a.meta",
+    "a.uasset", "a.umap", "a.uexp", "Config/DefaultGame.ini", "Game/Config/Windows/Engine.INI", "config/a.ini", "Config/readme.txt", "a.ini",
+  ];
+  for (const path of paths) {
+    const handler = HANDLERS.find(h => h.accepts(path))?.id;
+    for (const [engine, handlers] of Object.entries(ENGINE_HANDLERS)) {
+      const file: ReportFile = { path, kind: "added", contentChanged: true, processing: "skipped", code: "added", handler: null, semantic: null };
+      assert.equal(fileSelected(file, { engine: engine as Engine }), handler !== undefined && handlers.includes(handler), `${path} ${engine}`);
+    }
+  }
+});

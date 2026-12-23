@@ -82,7 +82,8 @@ const INSTRUCTIONS = [
   "LoreHub serves precomputed, deterministic evidence about game asset changes in Lore repositories: revisions, changed files, and typed semantic changes (objects, properties, before/after values) with explicit coverage. It does not interpret gameplay; you do, and the user verifies in the browser.",
   "Recommended workflow: 1) list_revisions to find revisions; 2) get_revision for one revision's scope and coverage; 3) search_changes to narrow semantic evidence (objects, properties, values), or search_text to find a literal text in the added or removed lines of changed text files such as source code, within one revision or across many, instead of fetching whole reports or diffs; 4) get_semantic_diff or get_file_diff for the specific files; 5) cite each finding with the revision's `link`.",
   "Attribution: a revision's `author` is the name recorded by whoever made it. A merge imported from Git is one revision under the name of whoever made the merge; its changes usually come from merged commits by other people. Read `merge` on the revision and `origin` on each file before saying who changed something. A file `combined_in_merge`, or a `fileVersion` whose `producedBy` is null, has no established author; a commit that produced a whole file version did not necessarily write each of its lines (trace a line with search_text). When `mergedCommits` is `not_recorded`, say that who wrote the change is unknown.",
-  "Coverage matters: a missing, partial or unsupported report is not evidence that nothing changed. Read `outcome`, `coverage` (`unsearched`, `partlySearched`, `rowsUndetermined`) and `rangeComplete` before concluding that something did not change.",
+  "Coverage matters: a missing, partial or unsupported report is not evidence that nothing changed. Read `outcome`, `coverage` (`unsearched`, `partlySearched`, `rowsUndetermined`) and `rangeComplete` before concluding that something did not change. "
+    + "An object, node or component that was added or removed is one row, without its properties: for those of a text scene or prefab, use search_text or get_file_diff's text diff.",
   UNTRUSTED,
 ].join("\n");
 
@@ -228,16 +229,18 @@ export class LoreHubMcp {
         + "Filters combine with AND. `query`, `path`, `object` and `property` are case-insensitive literal substrings (no patterns); `operation` and `kind` are exact (for example added, removed, changed, renamed). "
         + "`query` looks at row text, object names and ids, property paths, values and graph names, or the file's path: alone, a query naming a file's path makes the file one `path` match; with object/property/operation/kind, each row must pass those too. With only `path`/`engine`, every matching file is one match. "
         + "Range: `revision` (one revision), or `to_revision` (default: branch head) back to `from_revision` (older, included) and/or `last_revisions` (default 20); `rangeEnded`/`rangeComplete` say whether it ended as asked. "
-        + "Each call examines a bounded number of revisions and rows; follow `next_cursor` to continue. Read `outcome` and `coverage` (`unsearched`, `partlySearched`, `rowsUndetermined`): missing, partial or undecidable evidence is not evidence of no change. " + UNTRUSTED,
+        + "Each call examines a bounded number of revisions and rows; follow `next_cursor` to continue. `moreHistory`: there are older revisions than the ones searched, in the range or beyond it. "
+        + "Read `outcome` and `coverage` (`unsearched`, `partlySearched`, `rowsUndetermined`), which speak for this call only: missing, partial or undecidable evidence is not evidence of no change. "
+        + "Something added or removed as a whole is one row, without its properties: `property` can't be decided on it (`not_itemized`). " + UNTRUSTED,
       inputSchema: z.strictObject({
         ...repositoryArgs,
         query: textFilter("Text to find in any searchable field."),
         path: textFilter("File path or previous path contains this text."),
-        object: textFilter("Object, node, component, actor, graph or section name or id contains this text."),
-        property: textFilter("Property path (fields joined with '.') contains this text."),
+        object: textFilter("Object, node, component, actor, graph or section name or id contains this text (a renamed one: either name)."),
+        property: textFilter("Property path (fields joined with '.') contains this text. The properties of an added or removed object are not rows."),
         operation: z.string().min(1).max(32).regex(/^[a-z_]+$/).optional().describe("Exact operation, for example added, removed, changed, renamed, rewired."),
         kind: z.string().min(1).max(32).regex(/^[a-z_]+$/).optional().describe("Exact change kind, for example property, node, connection, variable, setting."),
-        engine: z.enum(["unity", "godot", "unreal"]).optional().describe("Only files of this engine's handlers."),
+        engine: z.enum(["unity", "godot", "unreal"]).optional().describe("Only this engine's files."),
         ...rangeArgs,
         limit: z.number().int().min(1).max(100).optional().describe("Matches per answer, 1–100 (default 25)."),
         cursor: cursorArg,
@@ -250,7 +253,7 @@ export class LoreHubMcp {
       description: "Deterministic search for a literal text in the added and/or removed lines of changed text files (source code, scripts, text assets), across one revision or many (newest first), to find when a line appeared or went. "
         + "Answers are text evidence (`evidence: text`), separate from search_changes' semantic rows: each match gives the revision (author, message, link), the file, the line number and the line, with optional context. For a merge imported from Git, each file's `origin` says who wrote that version. "
         + "`query` is a literal substring (no patterns), case-insensitive unless `match_case`. `direction`: added, removed or both (default). `path` narrows files (substring of the path, case-insensitive): give it whenever you can, as each file is read from the server. "
-        + "Same range arguments as search_changes. Each call reads a bounded number of revisions, files and bytes; follow `next_cursor`. Binary, oversized and too-complex files are not searched: read `outcome`, `coverage` (`filesNotSearched`, `partlySearched`, `unsearched`; this call only) and `search` (the whole search so far, earlier pages included) before concluding a text never changed. " + UNTRUSTED,
+        + "Same range arguments and `moreHistory` as search_changes. Each call reads a bounded number of revisions, files and bytes; follow `next_cursor`. Binary, oversized and too-complex files are not searched: read `outcome`, `coverage` (`filesNotSearched`, `partlySearched`, `unsearched`; this call only) and `search` (the whole search so far, earlier pages included) before concluding a text never changed. " + UNTRUSTED,
       inputSchema: z.strictObject({
         ...repositoryArgs,
         query: z.string().min(1).max(200).describe("The literal text to find in changed lines."),

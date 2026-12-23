@@ -162,6 +162,15 @@ test("processing limits stop between revisions with a cursor; outcomes tell no m
   }
   assert.deepEqual(found, [5]);
 
+  // Issue #82: beyond the revisions asked for, older ones exist or don't, in both searches.
+  for (const [tool, args] of [["search_changes", { query: "savable" }], ["search_text", { query: "savable", path: ".gd" }]] as const) {
+    const ended = async (range: Record<string, unknown>) => { const { data } = await callTool(app, tool, { repository: "game", ...args, ...range }); return [data.rangeEnded, data.next_cursor, data.moreHistory]; };
+    assert.deepEqual(await ended({ last_revisions: 2 }), ["revision_count", null, true], tool);
+    assert.deepEqual(await ended({ to_revision: "2", last_revisions: 2 }), ["first_revision", null, false], tool);
+    assert.deepEqual(await ended({ revision: "2" }), ["revision_count", null, true], tool);
+    assert.deepEqual(await ended({ revision: "1" }), ["first_revision", null, false], tool);
+  }
+
   const none = async (args: Record<string, unknown>) => (await callTool(app, "search_changes", { repository: "game", query: "no such thing", ...args })).data.outcome;
   assert.equal(await none({ revision: "2" }), "no_matches_complete");
   assert.equal(await none({ revision: "8" }), "no_matches_partial"); // scenes/dupes.tscn was compared partly

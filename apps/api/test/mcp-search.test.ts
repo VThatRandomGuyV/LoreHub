@@ -1,9 +1,12 @@
 // Read-only MCP search (docs/mcp.md, "Search"): searchChanges over small synthetic projected
 // reports, for the exact cases of review findings F1–F4 on PR #67 (filter semantics, undecidable
-// evidence, pagination progress, range endpoints). The end-to-end tool tests are in mcp.test.ts.
+// evidence, pagination progress, range endpoints) and of issue #82 (what a report doesn't list, and
+// whether older history exists). The end-to-end tool tests are in mcp.test.ts; what each handler's
+// rows leave out is in mcp-unlisted.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ProjectedRecord, ReportFile, RevisionReport, RevisionSummary } from "@lorehub/api-types";
+import { godotHandler } from "@lorehub/godot-diff";
 import { searchChanges, type RangeEnd, type SearchAnswer, type SearchLimits, type SearchPosition } from "../src/mcp/search.ts";
 import type { Filters } from "../src/mcp/evidence.ts";
 
@@ -211,4 +214,126 @@ test("#67 follow-up: a match-limit stop inside a partly compared report still co
   const page = await searchChanges(src, { property: "size" }, from(1, 1), NO_END, { ...LIMITS, maxMatches: 1 });
   assert.equal(page.stopped, "match_limit");
   assert.deepEqual([page.coverage.filesPartial, page.coverage.partlySearched.length, page.coverage.reportsIncomplete], [1, 1, 1]);
+});
+
+// ---------------------------------------------------------------- issue #82
+
+/** A file entry with the rows the Godot handler really writes for two versions of a scene. */
+async function godotFile(path: string, before: string, after: string): Promise<ReportFile> {
+  const out = await godotHandler.diff(new TextEncoder().encode(before), new TextEncoder().encode(after), path);
+  assert.equal(out.status, "ok");
+  return file(path, (out.records as ProjectedRecord[]).map((record, i) => ({ text: out.summary[i]!, record })));
+}
+const godotScene = (...nodes: string[]) => `[gd_scene format=3]\n\n${['[node name="Main" type="Node2D"]\n', ...nodes].join("\n")}`;
+const MUSIC = (db: string) => `[node name="Music" type="AudioStreamPlayer" parent="."]\nvolume_db = ${db}\n`;
+/** A file the report did not compare: added, removed, moved, copied or modified without a change of content. */
+const skipped = (path: string, kind: ReportFile["kind"]): ReportFile => ({
+  path, kind, contentChanged: kind === "added" || kind === "removed", processing: "skipped", code: kind === "added" || kind === "removed" ? kind : "unchanged", handler: null, semantic: null,
+});
+const one = (files: ReportFile[], filters: Filters) => searchChanges(source([{ number: 1, report: report(files) }]), filters, from(1, 1), NO_END, LIMITS);
+
+test("#82: a whole added or removed node can't rule out a property, and still rules out everything else", async () => {
+  const added = await godotFile("scenes/main.tscn", godotScene(), godotScene(MUSIC("-30.0")));
+  const removed = await godotFile("scenes/main.tscn", godotScene(MUSIC("-30.0")), godotScene());
+  for (const f of [added, removed]) {
+    assert.equal(f.semantic!.eventCount, 1, "one row for the node, none for its properties");
+    const volume = await one([f], { path: "main.tscn", property: "volume_db" });
+    assert.deepEqual([volume.outcome, volume.matchesReturned, volume.coverage.rowsUndetermined, volume.coverage.reportsIncomplete], ["no_matches_partial", 0, 1, 1]);
+    assert.deepEqual(volume.coverage.partlySearched, [{ revision: hash(1), number: 1, files: [{ path: "scenes/main.tscn", coverage: "complete", rowsUndetermined: { not_itemized: 1 } }] }]);
+    assert.equal((await one([f], { query: "volume_db" })).outcome, "no_matches_partial", "nor a text its properties may hold");
+    assert.equal((await one([f], { kind: "group" })).outcome, "no_matches_partial", "nor its groups, which are rows of their own on a changed node");
+
+    // What the row does say decides: the object, the operation, the kind and the file.
+    for (const filters of [
+      { property: "volume_db", object: "player" }, { object: "enemy" }, { property: "volume_db", operation: "changed" },
+      { operation: "renamed" }, { property: "volume_db", kind: "connection" }, { property: "volume_db", path: "level.tscn" },
+    ] as Filters[]) {
+      const none = await one([f], filters);
+      assert.deepEqual([none.outcome, none.coverage.rowsUndetermined, none.coverage.partlySearched], ["no_matches_complete", 0, []], JSON.stringify(filters));
+    }
+    assert.deepEqual(matched([await one([f], { object: "music" })]), ["1:0:rows:0"]);
+  }
+  // Changed on a node both versions have, the property is a row and a match.
+  const changed = await godotFile("scenes/main.tscn", godotScene(MUSIC("-30.0")), godotScene(MUSIC("-12.0")));
+  assert.deepEqual(matched([await one([changed], { property: "volume_db" })]), ["1:0:rows:0"]);
+  // A row beside it that matches is returned, and the whole node still reported as undecided.
+  const both = await godotFile("scenes/main.tscn", godotScene(MUSIC("-30.0")), godotScene(MUSIC("-12.0"), MUSIC("0.5").replace("Music", "Rain")));
+  const mixed = await one([both], { property: "volume_db" });
+  assert.deepEqual([mixed.outcome, mixed.matchesReturned, mixed.coverage.rowsUndetermined], ["matches", 1, 1]);
+});
+
+test("#82: a value with parts of its own can't rule out a property inside it", async () => {
+  const valued = (type: "map" | "vector" | "float" | "ref", text: string, extra: object = {}) => file("a.tscn", [sizeRow("Player", { field: ["data"], before: { type, text: "" }, after: { type, text, ...extra } })]);
+  const outcome = async (f: ReportFile, property: string) => { const a = await one([f], { property }); return a.outcome === "no_matches_partial" ? Object.keys(a.coverage.partlySearched[0]!.files[0]!.rowsUndetermined!)[0] : a.outcome; };
+  const map = valued("map", '{"volume_db": -30.0}');
+  assert.equal(await outcome(map, "volume_db"), "not_itemized");
+  assert.equal(await outcome(map, "data.pitch"), "not_itemized", "below the row's own property");
+  assert.equal(await outcome(map, "pitch"), "no_matches_complete", "shown whole, without it");
+  assert.equal(await outcome(valued("map", '{"volu…', { cut: true }), "volume_db"), "cut");
+  // A vector's components are not listed either, but only a path that names the property asks for one.
+  assert.equal(await outcome(valued("vector", "Vector2(1, 2)"), "data.x"), "not_itemized");
+  assert.equal(await outcome(valued("vector", "Vector2(1, 2)"), "volume_db"), "no_matches_complete");
+  assert.equal(await outcome(valued("float", "1.5"), "data.x"), "no_matches_complete", "a plain value has no parts");
+});
+
+test("#82: a renamed object is found by both names", async () => {
+  const renamed = await godotFile("scenes/main.tscn", godotScene(`[node name="Foe" type="Node2D" parent="." unique_id=7]\n`), godotScene(`[node name="Enemy" type="Node2D" parent="." unique_id=7]\n`));
+  assert.deepEqual(matched([await one([renamed], { object: "foe", operation: "renamed" })]), ["1:0:rows:0"]);
+  assert.deepEqual(matched([await one([renamed], { object: "enemy", operation: "renamed" })]), ["1:0:rows:0"]);
+  assert.equal((await one([renamed], { object: "player" })).outcome, "no_matches_complete");
+});
+
+test("#82: files that were not compared are a gap exactly when they may hold a match", async () => {
+  const none = async (f: ReportFile, filters: Filters) => (await one([f], filters)).outcome;
+  // Added or removed as a whole: nothing in it is listed. All of it came or went with the file.
+  for (const kind of ["added", "removed"] as const) {
+    assert.equal(await none(skipped("scenes/new.tscn", kind), { property: "volume_db" }), "no_matches_partial");
+    assert.equal(await none(skipped("scenes/new.tscn", kind), { property: "volume_db", operation: kind }), "no_matches_partial");
+    assert.equal(await none(skipped("scenes/new.tscn", kind), { property: "volume_db", operation: "changed" }), "no_matches_complete");
+    assert.equal(await none(skipped("scenes/new.tscn", kind), { property: "volume_db", path: "level.tscn" }), "no_matches_complete");
+  }
+  // A copy's content is new at its path. A file that only moved has no change to miss.
+  assert.equal(await none({ ...skipped("scenes/copy.tscn", "copied"), previousPath: "scenes/main.tscn" }, { property: "volume_db" }), "no_matches_partial");
+  const moved = await one([{ ...skipped("Scenes/main.tscn", "moved"), previousPath: "scenes/main.tscn" }], { property: "volume_db" });
+  assert.deepEqual([moved.outcome, moved.coverage.filesWithoutSemanticRows.not_compared, moved.coverage.partlySearched], ["no_matches_complete", 1, []]);
+});
+
+test("#82: the engine filter keeps files no handler was recorded for", async () => {
+  const added = skipped("scenes/new.tscn", "added");
+  const godot = await one([added], { engine: "godot", property: "volume_db" });
+  assert.deepEqual([godot.outcome, godot.coverage.filesSearched], ["no_matches_partial", 1]);
+  assert.deepEqual(matched([await one([added], { engine: "godot" })]), ["1:0:file:-"]);
+  const unity = await one([added], { engine: "unity", property: "volume_db" });
+  assert.deepEqual([unity.outcome, unity.coverage.filesSearched], ["no_matches_complete", 0]);
+});
+
+test("#82: a report whose list of changed files is incomplete is never complete evidence", async () => {
+  const partial: RevisionReport = { ...report([file("scenes/Player.tscn", [sizeRow()])]), status: "partial" };
+  const answer = await searchChanges(source([{ number: 1, report: partial }]), { path: "level.tscn", property: "size" }, from(1, 1), NO_END, LIMITS);
+  assert.deepEqual([answer.outcome, answer.coverage.reportsIncomplete, answer.coverage.partlySearched], ["no_matches_partial", 1, [{ revision: hash(1), number: 1, changedFilesIncomplete: true, files: [] }]]);
+  // Partial because of a file the search doesn't select: the list is complete, and so is the answer.
+  const other: RevisionReport = { ...report([file("scenes/Player.tscn", [sizeRow()]), file("scenes/Dupes.tscn", [], { partial: true })]), status: "partial" };
+  assert.equal((await searchChanges(source([{ number: 1, report: other }]), { path: "player.tscn", property: "volume_db" }, from(1, 1), NO_END, LIMITS)).outcome, "no_matches_complete");
+});
+
+test("#82: moreHistory says whether older revisions exist beyond the ones searched, also at exact page and history ends", async () => {
+  const complete = report([file("scenes/Player.tscn", [sizeRow()])]);
+  const src = source([5, 4, 3, 2, 1].map(number => ({ number, report: complete })));
+  const run = async (start: number, remaining: number, end: RangeEnd = NO_END, limits: Partial<SearchLimits> = {}) => {
+    const pages = await allPages(src, { query: "no such text" }, from(start, remaining), end, { ...LIMITS, ...limits });
+    return pages.map(p => [p.moreHistory, p.next !== null, p.rangeEnded]);
+  };
+  assert.deepEqual(await run(5, 4), [[true, false, "revision_count"]], "one older revision is left");
+  assert.deepEqual(await run(5, 5), [[false, false, "first_revision"]], "the count ends exactly at the first revision");
+  assert.deepEqual(await run(5, 9), [[false, false, "first_revision"]]);
+  assert.deepEqual(await run(1, 1), [[false, false, "first_revision"]], "the first revision alone");
+  assert.deepEqual(await run(2, 1), [[true, false, "revision_count"]]);
+  // from_revision, the range limit, and a from_revision this history doesn't have.
+  assert.deepEqual(await run(5, 9, { hash: hash(3), number: 3, countIsLimit: true }), [[true, false, "from_revision"]]);
+  assert.deepEqual(await run(5, 9, { hash: hash(1), number: 1, countIsLimit: true }), [[false, false, "from_revision"]]);
+  assert.deepEqual(await run(5, 3, { hash: null, number: 1, countIsLimit: true }), [[true, false, "range_limit"]]);
+  assert.deepEqual(await run(5, 9, { hash: "f".repeat(64), number: 3, countIsLimit: true }), [[true, false, "from_revision_not_reached"]]);
+  // Paging: true while pages remain, then what the end of the range says.
+  assert.deepEqual(await run(5, 4, NO_END, { maxRevisions: 2 }), [[true, true, null], [true, false, "revision_count"]]);
+  assert.deepEqual(await run(4, 4, NO_END, { maxRevisions: 2 }), [[true, true, null], [false, false, "first_revision"]]);
 });

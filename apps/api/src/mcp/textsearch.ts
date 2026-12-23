@@ -147,6 +147,7 @@ export interface TextSearchAnswer {
   stopped: TextStopReason | null;
   rangeEnded: RangeEnded | null;
   rangeComplete: boolean | null;
+  /** Whether the history has revisions older than the ones searched, in the range or beyond it. */
   moreHistory: boolean;
   next: TextPosition | null;
 }
@@ -231,6 +232,8 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
   let stopped: TextStopReason | null = null;
   let rangeEnded: RangeEnded | null = null;
   let next: TextPosition | null = null;
+  // Whether the history goes on past the revisions examined so far.
+  let older = false;
   const fromGiven = end.hash !== null || end.number !== null;
   const now = limits.now ?? (() => performance.now());
   const deadline = now() + limits.maxMs;
@@ -251,6 +254,7 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
       const summary = page.revisions[p]!;
       const following = page.revisions[p + 1]?.revision ?? page.nextCursor;
       const here = (file: number, row: number): TextPosition => at(summary.revision, file, row, remaining);
+      older = true; // this revision, until it is examined
       if (end.number !== null && summary.number < end.number) { rangeEnded = "from_revision_not_reached"; remaining = 0; break scan; }
       if (coverage.revisionsExamined >= limits.maxRevisions) { stopped = "revision_limit"; next = here(0, 0); break scan; }
       if (outOfTime()) { stopped = "time_limit"; next = here(0, 0); break scan; }
@@ -344,13 +348,14 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
 
       remaining--;
       revisionsDone++;
+      older = following !== null;
       const reachedFrom = end.hash !== null ? summary.revision === end.hash : end.number !== null && summary.number === end.number;
       if (reachedFrom) { rangeEnded = "from_revision"; remaining = 0; break scan; }
       if (following === null) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break scan; }
       if (remaining === 0) { rangeEnded = end.countIsLimit ? "range_limit" : "revision_count"; break scan; }
       cursor = following;
     }
-    if (page.revisions.length === 0) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; break; }
+    if (page.revisions.length === 0) { rangeEnded = fromGiven ? "from_revision_not_reached" : "first_revision"; remaining = 0; older = false; break; }
   }
 
   const rangeComplete = rangeEnded === null ? null : COMPLETE_ENDS.has(rangeEnded);
@@ -362,5 +367,5 @@ export async function searchText(source: TextSearchSource, filters: TextFilters,
     : stopped !== null ? "no_matches_stopped"
       : search.matches > 0 ? "no_more_matches"
         : search.complete === true ? "no_matches_complete" : "no_matches_partial";
-  return { outcome, evidence: "text", revisions, matchesReturned: matches, coverage, search, stopped, rangeEnded, rangeComplete, moreHistory: next !== null, next };
+  return { outcome, evidence: "text", revisions, matchesReturned: matches, coverage, search, stopped, rangeEnded, rangeComplete, moreHistory: next !== null || older, next };
 }

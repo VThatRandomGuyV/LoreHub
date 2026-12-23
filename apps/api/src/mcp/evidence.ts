@@ -9,6 +9,7 @@
  */
 import type { ProjectedRecord, RecordValue, ReportFile, RevisionReport, SemanticEvent } from "@lorehub/api-types";
 import { cutDisplay } from "../report-projection.ts";
+import { unlisted, type Unlisted } from "./unlisted.ts";
 
 /** Characters of one returned text field (record values are already at most 200). */
 export const FIELD_CHARS = 200;
@@ -17,20 +18,26 @@ export const ROW_TEXT_CHARS = 300;
 
 export const cut = (text: string, max = FIELD_CHARS): string => cutDisplay(text, max);
 
-export interface Row { index: number; text: string; event: SemanticEvent | null; record: ProjectedRecord | null }
+export interface Row { index: number; handler: string | null; text: string; event: SemanticEvent | null; record: ProjectedRecord | null }
 
 /** The rows of one file entry as the change view lists them (apps/web/src/lib/changeview.ts). */
 export function rowsOf(file: ReportFile): Row[] {
   const s = file.semantic;
   if (!s) return [];
-  const items = s.records?.items ?? [];
-  if (file.handler === "uasset-diff") return s.events.map((event, index) => ({ index, text: event.text, event, record: items[index] ?? null }));
-  return s.summary.slice(0, s.eventsShown).map((text, index) => ({ index, text, event: null, record: items[index] ?? null }));
+  const items = s.records?.items ?? [], handler = file.handler;
+  if (handler === "uasset-diff") return s.events.map((event, index) => ({ index, handler, text: event.text, event, record: items[index] ?? null }));
+  return s.summary.slice(0, s.eventsShown).map((text, index) => ({ index, handler, text, event: null, record: items[index] ?? null }));
 }
 
 export type Engine = "unity" | "godot" | "unreal";
 export const ENGINE_HANDLERS: Readonly<Record<Engine, readonly string[]>> = {
   unity: ["unity-diff"], godot: ["godot-diff"], unreal: ["uasset-diff", "unreal-config-diff"],
+};
+/** The paths those handlers take, for files a report names no handler for (added, removed or unchanged ones are given to none). */
+export const ENGINE_PATHS: Readonly<Record<Engine, readonly RegExp[]>> = {
+  unity: [/\.(?:unity|prefab|asset|mat|anim|controller)$/i],
+  godot: [/\.(?:tscn|tres)$/i, /(?:^|\/)project\.godot$/i],
+  unreal: [/\.(?:uasset|umap)$/i, /(?:^|\/)Config\/(?:[^/]+\/)*[^/]+\.[iI][nN][iI]$/],
 };
 
 /**
@@ -53,9 +60,12 @@ export const hasFieldFilters = (f: Filters): boolean =>
 
 const has = (text: string | undefined | null, needle: string): boolean => text != null && text.toLowerCase().includes(needle);
 
+const ofEngine = (file: ReportFile, engine: Engine): boolean =>
+  file.handler !== null ? ENGINE_HANDLERS[engine].includes(file.handler) : ENGINE_PATHS[engine].some(p => p.test(file.path));
+
 /** The file passes the path and engine filters. */
 export function fileSelected(file: ReportFile, f: Filters): boolean {
-  if (f.engine !== undefined && !(file.handler !== null && ENGINE_HANDLERS[f.engine].includes(file.handler))) return false;
+  if (f.engine !== undefined && !ofEngine(file, f.engine)) return false;
   if (f.path !== undefined && !has(file.path, f.path) && !has(file.previousPath, f.path)) return false;
   return true;
 }
@@ -63,6 +73,17 @@ export function fileSelected(file: ReportFile, f: Filters): boolean {
 /** `query` names this file's path or previous path: one file-level match, whatever its rows say. */
 export const pathNamesQuery = (file: ReportFile, f: Filters): boolean =>
   f.query !== undefined && (has(file.path, f.query) || has(file.previousPath, f.query));
+
+/**
+ * Whether a file that was not compared whole may hold a match the report doesn't list. A file added
+ * or removed as a whole may, but only of that operation. One whose content did not change can't (it
+ * was moved), unless it is a copy: its content is new at that path.
+ */
+export function mayHoldMatch(file: ReportFile, f: Filters): boolean {
+  if (file.processing !== "skipped") return true;
+  const op = file.kind === "copied" ? "added" : file.kind;
+  return (op === "added" || op === "removed") && (f.operation === undefined || f.operation === op);
+}
 
 /** Every row field `query` looks at. */
 function rowFields(row: Row): (string | undefined)[] {
@@ -75,15 +96,37 @@ function rowFields(row: Row): (string | undefined)[] {
 
 /**
  * Why a row's evidence can't decide a filter: `no_record` (the field the filter needs is not in
- * the report: the row is text only) or `cut` (that field was shortened, so a substring may be in
- * the part left out).
+ * the report: the row is text only), `cut` (that field was shortened, so a substring may be in
+ * the part left out) or `not_itemized` (the row stands for more than it lists, a whole added node
+ * for example, and the filter could match what it leaves out: unlisted.ts).
  */
-export type UndeterminedReason = "no_record" | "cut";
+export type UndeterminedReason = "no_record" | "cut" | "not_itemized";
 
 /** A row against the row filters: a match, a definite non-match, or undetermined (and why). */
 export type Verdict = { verdict: "match" } | { verdict: "no" } | { verdict: "undetermined"; reason: UndeterminedReason };
 
 type Test = true | false | UndeterminedReason;
+
+/** Values with parts of their own, which no property path names: a dictionary's keys, a list's elements, a struct's fields. */
+const HAS_PARTS: ReadonlySet<RecordValue["type"]> = new Set(["list", "map", "other"]);
+const IS_PLAIN: ReadonlySet<RecordValue["type"]> = new Set(["bool", "int", "float", "string"]);
+
+/** Whether `wanted` names something below `path`: `size.x` below `shape.size`, `items[2]` below `items`. */
+const isBelow = (path: string, wanted: string): boolean =>
+  [...wanted.matchAll(/[.[]/g)].some(m => m.index > 0 && path.endsWith(wanted.slice(0, m.index)));
+
+function propertyTest(r: ProjectedRecord | null, rest: Unlisted | null, wanted: string): Test {
+  if (r === null) return "no_record";
+  const path = (r.field ?? []).join(".").toLowerCase();
+  if (path.includes(wanted)) return true;
+  const below = isBelow(path, wanted);
+  if (rest !== null && (rest.property(wanted) || below)) return "not_itemized";
+  if (r.fieldCut) return "cut";
+  const values = [r.before, r.after].filter(v => v !== undefined);
+  if (below && values.some(v => !IS_PLAIN.has(v.type))) return "not_itemized";
+  const parts = values.filter(v => HAS_PARTS.has(v.type));
+  return parts.some(v => has(v.text, wanted)) ? "not_itemized" : parts.some(v => v.cut) ? "cut" : false;
+}
 
 /**
  * Tests a row against every given row filter (AND). One definite failure makes it a non-match;
@@ -92,26 +135,28 @@ type Test = true | false | UndeterminedReason;
  */
 export function rowVerdict(row: Row, f: Filters, queryOnPath: boolean): Verdict {
   const e = row.event, r = row.record;
+  const op = r?.op ?? e?.op, kind = r?.kind ?? e?.kind;
+  const rest = op === undefined || kind === undefined ? null : unlisted(row.handler, op, kind, r, row.text);
   const tests: Test[] = [];
   if (f.query !== undefined && !queryOnPath) {
     const found = rowFields(row).some(t => has(t, f.query!));
     const shortened = r !== null && (r.rowCut || r.textCut || r.fieldCut || r.section.some(s => s.cut) || r.before?.cut || r.after?.cut);
-    tests.push(found ? true : shortened ? "cut" : false);
+    tests.push(found ? true : shortened ? "cut" : r === null ? "no_record" : rest !== null && !rest.shown ? "not_itemized" : false);
   }
   if (f.object !== undefined) {
-    const objects = [...(r?.section.flatMap(s => [s.label, s.id]) ?? []), e?.name, e?.graph?.name];
+    const objects = [
+      ...(r?.section.flatMap(s => [s.label, s.id]) ?? []), e?.name, e?.graph?.name,
+      // A renamed object by both names, and an input action by its own (its section is only `[input]`).
+      ...(op === "renamed" ? [r?.before?.text, r?.after?.text] : []), ...(kind === "input_action" ? r?.field ?? [] : []),
+    ];
     tests.push(objects.some(t => has(t, f.object!)) ? true
-      : r === null && e === null ? "no_record"
-        : r?.section.some(s => s.cut) ? "cut" : false);
+      : r === null ? "no_record" : r.section.some(s => s.cut) ? "cut" : rest?.objects ? "not_itemized" : false);
   }
-  if (f.property !== undefined) {
-    tests.push(r === null ? "no_record"
-      : r.field !== undefined && has(r.field.join("."), f.property) ? true
-        : r.fieldCut ? "cut" : false);
-  }
-  const exact = (value: string | undefined, wanted: string): Test => (value === undefined ? "no_record" : value.toLowerCase() === wanted);
-  if (f.operation !== undefined) tests.push(exact(r?.op ?? e?.op, f.operation));
-  if (f.kind !== undefined) tests.push(exact(r?.kind ?? e?.kind, f.kind));
+  if (f.property !== undefined) tests.push(propertyTest(r, rest, f.property));
+  const exact = (value: string | undefined, wanted: string, leftOut: boolean | undefined): Test =>
+    (value === undefined ? "no_record" : value.toLowerCase() === wanted ? true : leftOut ? "not_itemized" : false);
+  if (f.operation !== undefined) tests.push(exact(op, f.operation, rest?.operations));
+  if (f.kind !== undefined) tests.push(exact(kind, f.kind, rest?.kinds === "any" || rest?.kinds.includes(f.kind)));
   if (tests.includes(false)) return { verdict: "no" };
   const reason = tests.find((t): t is UndeterminedReason => t !== true);
   return reason === undefined ? { verdict: "match" } : { verdict: "undetermined", reason };
