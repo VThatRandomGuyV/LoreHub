@@ -56,6 +56,8 @@ For a dedicated operational PR, rehearse on disposable data with a known prior i
 
 [Track B](roadmap.md#track-b-for-game-builds-and-playtesting) follows the differ and completes the v1 feature set. Resolve each issue in its own stage.
 
-- **B0.** Prove a clean pinned checkout can produce a standalone package runnable without the source tree or editor. Measure time, peak memory, workspace size and package size. The earlier probe used data packs only.
-- **B1.** Decide the smallest durable build record and trigger. Demonstrate that opt-in survives ordinary restart, duplicate discovery cannot duplicate a build and a stale attempt cannot replace a newer success. Verify isolation from checkout and publishing credentials. Tier 1 tokens can reach multiple repositories.
-- **B2.** Demonstrate storage limits, access revocation for enabled downloads and preservation of the last passing artifact. Keep local delivery available when the operator disables downloads. Document operator prerequisites and costs without requiring a centrally hosted service.
+- **B0 and B1.** [#85](reviews.md#pr-85--godot-builds-and-shared-build-infrastructure) records the synthetic standalone Godot evidence and manual pipeline review.
+- **B2.** Verify independent polling, durable deduplication, supersession and retention under failures, retries and repository replacement.
+- **B3.** Verify access revocation, owner action boundaries, checksum, local-only mode, storage limits and desktop and narrow browser layouts. Document delivery costs.
+- **B4.** Verify Unity editor, licensing, modules and isolation before claiming support.
+- **B5.** Verify real trusted games, cgroup v2, the builder systemd unit and a real upgrade with operator authorization. These remain open and do not block B2 or B3 development. Verify relevant safeguards before real use.
