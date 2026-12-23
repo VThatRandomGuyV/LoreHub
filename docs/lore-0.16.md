@@ -6,18 +6,46 @@ checked and what an operator should know. The 0.15 notes are in [lore-0.15.md](l
 
 ## Upgrading
 
-- **Order doesn't matter.** SDK 0.16 works with a 0.15 server, and SDK 0.15 with a 0.16 server.
-  Upgrade LoreHub first or the server first.
-- **The server's store needs no migration.** A 0.16 server opened a copy of a 0.15 store and served
-  it. Take a snapshot first all the same ([operations.md](operations.md#lore-server-backup-and-restore)).
-  Going back (a 0.15 server on a store 0.16 has written to) was not tested: roll back to the snapshot.
+- **LoreHub and the server can be upgraded one after the other.** SDK 0.15 works with a 0.16 server,
+  and SDK 0.16 with a 0.15 server.
+- **The server's store needs no migration, but take a snapshot first.** A 0.16 server opened a copy of
+  a 0.15 store and served it. A 0.15 server on a store that 0.16 has written to was not tested, so the
+  way back is the snapshot ([operations.md](operations.md#lore-server-backup-and-restore)), without what
+  was pushed after it.
 - **Stored reports stay valid.** The processor version is unchanged, so nothing is regenerated. New
   reports say `@lore-vcs/sdk 0.16.0`; that is metadata, not part of the report key.
-- **Compose:** `net` and `lore` use the new pinned digest. Its entry point, ports, volume, environment
-  and `docker.toml` are the same as in 0.15. `docker compose up -d` recreates `net` and everything that
-  joins it ([operations-compose.md](operations-compose.md)).
 - **Lore CLIs:** Epic asks for clients, programs that link Lore and the Lore *service* to be upgraded
   together. LoreHub does not use the Lore service.
+
+**With Docker Compose**, follow
+[Upgrading the Lore server](operations-compose.md#upgrading-the-lore-server) in its order. The snapshot
+comes before the checkout changes: with the new `compose.yaml` in place, `./lorehub snapshot-lore`
+refuses. `docker compose up -d` switches the server only; the new SDK comes with a new LoreHub image,
+through `build.sh` and `./lorehub upgrade`. For this release:
+
+| | Before | After |
+|---|---|---|
+| Lore image (`net`, `lore`, `edge`) | `loreserver:0.15.0@sha256:b4b52227…` | `loreserver:0.16.0@sha256:7a2fb1ba…` |
+| `loreserver --version` in step 4 | `loreserver 0.15.0` | `loreserver 0.16.0` |
+| `@lore-vcs/sdk` in step 6 | `0.15.0` | `0.16.0` |
+| Processor version (`admin status`) | 11 | 11 |
+
+The new Lore image has the same entry point, ports, volume, environment and `docker.toml` as 0.15's, so
+the installed `config/lore/local.toml` stays as it is.
+
+### The image's signature
+
+Epic's release workflow signs the image without a stored key. With [cosign](https://github.com/sigstore/cosign):
+
+```sh
+cosign verify ghcr.io/epicgames/lore/loreserver@sha256:7a2fb1ba6e68f4e1a3dff8583aabf9e345d8d535b75e3517f9043af620b9fbe2 \
+  --certificate-identity https://github.com/EpicGames/lore/.github/workflows/publish-loreserver-image.yml@refs/tags/v0.16.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Verified on 2026-12-23 with cosign 3.1.7: the digest that `compose.yaml` pins was signed by that workflow
+for the tag `v0.16.0`. The image's label `com.epicgames.lore.asset.amd64.sha256` equals the digest of
+the release's `loreserver-v0.16.0-x86_64-unknown-linux-gnu.tar.gz`.
 
 ## Upstream changes that touch LoreHub
 
@@ -59,6 +87,19 @@ Two defects showed up in the import run. Neither comes from the upgrade, and nei
   as in `TMP Settings.asset` from Unity's TextMesh Pro. The check compares paths with the runner's
   temporary directory. All 6 refused reports are of this kind.
 
-**Not checked:** the new image running under Docker (its layout was compared with the 0.15 image's
-and its binary run directly), live tests from a Windows or macOS client, and upgrading a real
-installation.
+**The Compose upgrade**, run once with the documented commands on a disposable WSL2 Ubuntu 22.04 host
+(Docker 29.1.3, Compose 2.40.3, cgroup v1). It started from `main` at `8a0b461` (Lore 0.15), with the
+`local` profile and one synthetic repository:
+
+| Check | Result |
+|---|---|
+| The checkout switched before the snapshot | `snapshot-lore`, `backup --config`, `admin` and `upgrade` refused, no container was touched, and everything worked again on the old checkout |
+| Steps 1 to 4: the server | 0.16.0, all services healthy, `admin status` accepted; the web app was away for about 9 seconds |
+| SDK 0.15 on the new server, between steps 3 and 5 | the report from before the upgrade opened |
+| Steps 5 and 6: LoreHub's image | SDK 0.16.0; a new push got its report, which names `@lore-vcs/sdk 0.16.0` |
+| Going back: LoreHub's image | image-only, nothing lost, SDK 0.15.0 |
+| Going back: the Lore server | 0.15.0, the branch at the snapshot's head, the report from before the upgrade opened |
+| Pushing after going back | works from a new clone and from a working copy that had pushed nothing since the snapshot; refused from the one whose push was lost, on 0.15 alone too |
+
+**Not checked:** the Compose upgrade with the `cloudflare` profile, on cgroup v2 or with a large store;
+live tests from a Windows or macOS client; upgrading a real installation.

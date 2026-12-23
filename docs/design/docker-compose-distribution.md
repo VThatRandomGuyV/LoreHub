@@ -998,9 +998,11 @@ the existing 8-step procedure runs under the same guard and ordered switch:
 
 Failure and continuations are as above.
 
-**Lore.** Change the pinned digest (also `net`'s), snapshot first, then `docker compose up -d`.
-Everything restarts; that is a brief full outage, as with any Lore upgrade today. Lore upgrades
-stay owner-approved.
+**Lore.** Snapshot first, while the checkout still has the old digest: the identity check refuses
+every helper command once `compose.yaml` differs from the containers. Then change the pinned digest
+(also `net`'s) and run `docker compose up -d`. Everything restarts; that is a brief full outage, as
+with any Lore upgrade today. Lore upgrades stay owner-approved. The steps are in
+[operations-compose.md, Upgrading the Lore server](../operations-compose.md#upgrading-the-lore-server).
 
 ### 13.4 Rollback
 

@@ -679,8 +679,11 @@ a host that still runs):
 3. Move the current store aside (`mv <store> <store>.broken-<date>`); never delete it first.
 4. `rsync -a <backup>/<date>/ <store>/`, owned by the server's user.
 5. `systemctl start loreserver`, then the API and runner. Pushes made after the snapshot are
-   gone: people push them again from their working copies. LoreHub's discovery treats the
-   restored heads like any other; reports for revisions that no longer exist simply stay unused.
+   gone. Working copies that pushed nothing since then go on as before, but Lore refuses to push a
+   lost revision again from the working copy that made it (`Branch main already exists, use switch
+   instead`): clone the repository into a new folder, copy the lost files there, commit and push.
+   LoreHub's discovery treats the restored heads like any other; reports for revisions that no
+   longer exist simply stay unused.
 
 **Restoring configuration and keys** (root, services stopped):
 `(cd <backup> && sha256sum -c SHA256SUMS) && tar -C / --numeric-owner -xpf <backup>/config.tar`,
@@ -705,7 +708,7 @@ replacement host:
    that it is the newest data anyone has.
 5. Start `loreserver`. Ask each person for the latest revision in their working copy
    (`lore history` lists them) and compare it with the restored branch heads. Anything pushed after the
-   snapshot is missing: they push it again.
+   snapshot is missing: they push it again from a new clone, as above.
 6. Restore LoreHub's own backup with `restore.sh` as in
    [Backup and restore](#backup-and-restore), then start the API and runner. If the archive
    lacks the tunnel's token, reinstall `cloudflared` with the token from the dashboard; the
