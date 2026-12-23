@@ -827,7 +827,7 @@ export class LoreBrowser {
         }
       };
       const found = await read(revision, path, limit + 1);
-      if (found.length === 0) throw new BrowseError("path_not_found", `no file has this path at this revision or in the ${FILE_SEARCH_REVISIONS} before it`);
+      if (found.length === 0) throw new BrowseError("path_not_found", `nothing has this path at this revision or in the ${FILE_SEARCH_REVISIONS} before it`);
       // One read per earlier file at the path, each adding at least one entry: at most `limit` reads.
       let end: FileHistoryPage["end"] = null;
       while (found.length <= limit) {

@@ -56,7 +56,8 @@ function FileHistoryView({ server, repo, rev, path, branch, older }: {
   // that page, and on an older one its cached answer, or one more read when the address was opened directly.
   const first = useFileHistory(server, repo, rev, path).data;
   const file = fileAt(first?.entries[0], path);
-  const noun = nounOf((page ?? first)?.pathKind);
+  const kind = (page ?? first)?.pathKind;
+  const noun = nounOf(kind);
   const folder = noun === "folder";
   const end = page ? endOfHistory(page, noun) : null;
 
@@ -104,7 +105,7 @@ function FileHistoryView({ server, repo, rev, path, branch, older }: {
           : <LinkButton as={Link} to={routes.blob(server, repo, rev, path, branch)} size="small">View file</LinkButton>)}
       </RefBar>
       <p className="mb-4 text-sm text-muted">
-        Revisions that changed {folder ? "anything in this folder" : "this file"}, up to{" "}
+        Revisions that changed {folder ? "anything in this folder" : kind ? "this file" : "this path"}, up to{" "}
         <Link to={routes.revision(server, repo, rev, branch)} className="font-mono text-fg hover:text-link hover:underline" title={rev}>{shortHash(rev)}</Link>
         {state.kind === "pinned" && state.atHead ? <>, the latest on {visibleName(state.branch!)}.</> : ". Later changes aren't listed."}
         {file?.state === "removed" && <> The {folder ? "folder was removed or moved away" : "file was removed"} in #{file.number}.</>}

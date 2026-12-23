@@ -23,7 +23,7 @@ export function FullRevision() {
   const segments = pathname.split("/"); // "", server, repository, page, revision, and what follows
   const code = segments[3] === "tree" || segments[3] === "blob";
   const branch = new URLSearchParams(search).get("branch");
-  const header = <RepoHeader server={server} repo={repo} active={code ? "files" : "history"} branch={branch} title={[`Revision ${rev}`]} />;
+  const header = <RepoHeader server={server} repo={repo} active={code ? "files" : "history"} branch={branch} branchRoute title={[`Revision ${rev}`]} />;
   if (found.isPending) return <>{header}<Loading label={`Looking up revision ${rev}…`} /></>;
   if (found.isError) {
     return (
