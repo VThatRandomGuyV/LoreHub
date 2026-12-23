@@ -4,13 +4,14 @@
 // (operator_required: the work directory is kept and the runner refuses to claim).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { harness } from "../../api/test/processing/harness.ts";
 import { RunnerClient } from "../src/client.ts";
 import { Runner, RUNNER_EXIT } from "../src/runner.ts";
 import { WorkRoot } from "../src/work-root.ts";
-import { FAKE_WORKER, alive, killNow, runnerFor, until } from "./helpers.ts";
+import { FAKE_WORKER, POSIX, RUNNER_MAIN, alive, killNow, runnerFor, tempDir, until, writeRunnerFiles } from "./helpers.ts";
 
 const rows = (job: { history: Array<{ row: string }> }) => job.history.map(e => e.row).filter(r => r !== "T4");
 
@@ -104,6 +105,21 @@ test("a graceful stop while the worker runs: worker killed, work directory remov
   assert.deepEqual(readdirSync(r.config.workRoot), []);
   assert.equal(r.events.filter(e => e.kind === "failure" || e.kind === "result").length, 0);
   assert.equal((await h.admin.job(job.id)).job.state, "running", "its lease expires (or the next API start ends it)");
+});
+
+test("SIGHUP (its terminal closed) stops the runner like SIGTERM: exit 0, work root released (#84)", { skip: !POSIX && "Windows ends the process on this signal" }, async t => {
+  const dir = tempDir(t);
+  const config = writeRunnerFiles(dir, "http://127.0.0.1:9", "a".repeat(64)); // no API there: the runner keeps trying
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", RUNNER_MAIN, "--config", config], { stdio: ["ignore", "ignore", "pipe"] });
+  t.after(() => { child.kill("SIGKILL"); });
+  let output = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  const exited = new Promise(resolve => child.once("exit", (code, signal) => resolve(code ?? signal)));
+  await until(() => output.includes("runner: started"), "the runner to start");
+  assert.equal(existsSync(join(dir, "work", "runner.lock")), true);
+  child.kill("SIGHUP");
+  assert.equal(await exited, RUNNER_EXIT.stopped, output);
+  assert.equal(existsSync(join(dir, "work", "runner.lock")), false);
 });
 
 test("a worker that survives its kill: operator_required reported, work directory kept, exit 4; a restart refuses to claim until it is gone", { timeout: 60_000 }, async t => {

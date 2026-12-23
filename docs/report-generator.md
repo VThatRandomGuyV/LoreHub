@@ -8,8 +8,12 @@ disk. It is step 1 of section 15 in
 step 2), and the revision page shows it
 ([revision-report.md](revision-report.md), step 3).
 
-Generation is manual only. No HTTP request generates a report (SD-9 is
-deferred), and nothing discovers revisions automatically.
+This command makes one report by hand. With `processing` configured, LoreHub
+makes them by itself: discovery finds the new revisions
+([discovery.md](discovery.md)) and a runner produces their reports with the
+same code ([runner.md](runner.md)); the [README](../README.md#turn-on-reports)
+has a complete configuration. Opening a page never generates a report (SD-9 is
+deferred).
 
 ```sh
 npm run lore -- report --url lore://<host>:<port>/<repository> \
@@ -174,10 +178,10 @@ for its exit, step 15)
     that can't be removed. (Before stage 4a, release left such a lock without
     a message.)
 
-SIGINT and SIGTERM are handled from the lock's acquisition to its release:
-while a worker runs they stop it ("Termination"); before the worker starts
-they end the run without one; during publication and cleanup they are
-ignored, so the lock is never left behind by a Ctrl-C.
+SIGINT, SIGTERM and SIGHUP are handled from the lock's acquisition to its
+release: while a worker runs they stop it ("Termination"); before the worker
+starts they end the run without one; during publication and cleanup they are
+ignored, so neither a Ctrl-C nor a closed terminal leaves the lock behind.
 
 ## Worker process
 
@@ -298,7 +302,7 @@ storage open and tree load, 18–23 ms per side. 500 files would add about
 
 ## Termination and cleanup
 
-- **Kill.** The wall clock, SIGINT/SIGTERM to the parent, or any message from
+- **Kill.** The wall clock, SIGINT/SIGTERM/SIGHUP to the parent, or any message from
   the worker (the protocol is one-way) kills the worker's whole process tree.
   The parent then **waits for the worker's `exit`** (up to 30 s) before it
   touches the work directory.
@@ -352,12 +356,26 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 - **Handler errors.** For `handler_error`, the summary becomes a fixed message
   ("The file could not be read as a supported Unreal package" for
   `uasset-diff`). The handler result's `error` text is dropped.
-- **Fail closed.** The whole envelope (keys and values) is searched, ignoring
-  case and slash direction, for the URL given, the canonical server URL, its
-  `host:port`, the work directory, the store (as given and resolved), the home
-  directory and the OS temp directory. Any hit: nothing is published. This is a
-  substring match, so a repository path that happens to contain one of these
-  strings also stops publication.
+- **Fail closed.** The whole envelope (keys and values) is searched for the
+  strings below. Any hit: nothing is published.
+  - The URL given, the canonical server URL and its `host:port`, anywhere,
+    ignoring case.
+  - The work directory, the store, the home directory, the OS temp directory and
+    LoreHub's own installation directory, each as given and as the real path
+    behind any link. A directory matches where an absolute path with those
+    names starts, itself or anything below it, compared as its platform compares
+    file names: POSIX paths with their case, Windows paths ignoring case and
+    slash direction. So `/tmp/lorehub-1/x` and `file:///tmp/x` are refused, but
+    `TextMesh Pro/Resources/TMP Settings.asset`, `Assets/tmp/x` and `/tmpfiles`
+    are ordinary content (#72).
+  - One exception: when LoreHub runs as root, a double-quoted Godot node path
+    such as `"/root/Global"` is not the home directory `/root`. LoreHub's own
+    directories below `/root` are still refused, quoted or not.
+
+  The API repeats the check with its own directories before it publishes
+  (`packages/report-store/src/forbidden.ts` serves both). Content that really
+  holds an absolute path below one of these directories, such as an import path
+  from a developer's PC on which LoreHub also runs, still stops publication.
 
 ## Store trust
 

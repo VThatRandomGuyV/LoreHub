@@ -98,6 +98,7 @@ the journal, fix the cause, then start the unit again.
 | Lore calls fail with code 28 over `lores://` | TLS: the CA in `SSL_CERT_FILE` does not sign the server's certificate, or the certificate lacks the host/IP you connect to. |
 | Disk short | The runner claims nothing below `minFreeMiB` (2 GiB). Free space; the browser's clones in `/var/lib/lorehub/data` can be deleted with the API stopped (rebuilt on demand). |
 | A job stuck or failing | `lorehub-admin status`, `jobs`, `cancel <id>`, `replace <id>` (docs/processing.md). |
+| Reports refused with `forbidden_content` before the fix for #72 | The check also refused ordinary paths such as `TMP Settings.asset`. On the fixed version: `lorehub-admin jobs --state failed`, then `lorehub-admin retry <id>` for each. |
 
 ## Deploying a new version
 

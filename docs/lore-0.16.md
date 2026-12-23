@@ -85,7 +85,7 @@ Two defects showed up in the import run. Neither comes from the upgrade, and nei
   One repository stopped there after 66 of 267 commits. It does the same on 0.15.
 - On Linux, a report is refused (`forbidden_content`) when a changed path contains `/tmp` in any case,
   as in `TMP Settings.asset` from Unity's TextMesh Pro. The check compares paths with the runner's
-  temporary directory. All 6 refused reports are of this kind.
+  temporary directory. All 6 refused reports are of this kind. (Fixed since, in #72.)
 
 **The Compose upgrade**, run once with the documented commands on a disposable WSL2 Ubuntu 22.04 host
 (Docker 29.1.3, Compose 2.40.3, cgroup v1). It started from `main` at `8a0b461` (Lore 0.15), with the

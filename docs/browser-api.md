@@ -50,8 +50,8 @@ blocked.
 
 ### Shutdown
 
-On SIGINT or SIGTERM, the server stops accepting connections and finishes
-in-flight HTTP requests. It then closes the `LoreBrowser`, which waits for
+On SIGINT, SIGTERM or SIGHUP (its terminal or SSH session closed), the server
+stops accepting connections and finishes in-flight HTTP requests. It then closes the `LoreBrowser`, which waits for
 every Lore operation, including timed-out ones whose native calls are still
 running, before it releases the data directory lock. A second signal only
 reports what is still running. Nothing bounds the wait, because native calls
@@ -61,8 +61,10 @@ A process killed outright leaves its lock file, and the next start refuses
 with a message that names the old process and says whether it still seems to
 run. Remove the lock file by hand once no LoreHub server uses the directory.
 On Windows, a signal sent from another process (`kill`, Task Manager) ends
-Node immediately; only Ctrl+C in its console takes the graceful path. The
-graceful path (`startApi().stop()`) is covered by tests.
+Node immediately; only Ctrl+C in its console, or closing the console window,
+takes the graceful path. After its window closes, Windows ends the process
+within about 10 seconds, finished or not. The graceful path
+(`startApi().stop()`) is covered by tests.
 
 ## Security
 

@@ -13,8 +13,11 @@ samples/
 # Semantic report store (lorehub-lore report --store)
 .lorehub-reports/
 
-# Local API configuration (copy apps/api/lorehub.config.example.json)
+# Local API configuration (copy apps/api/lorehub.config.example.json), and its runner's
+# configuration and work directory (README, "Turn on reports")
 lorehub.config.json
+/runner.config.json
+/.lorehub-runner/
 
 # Built web app (npm run web:build)
 apps/web/dist/

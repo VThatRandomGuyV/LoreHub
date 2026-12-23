@@ -13,11 +13,11 @@
  * browser, runner and admin listeners, each on its own loopback port with only its own routes.
  * A refused or failed recovery stops the start before anything listens.
  *
- * Shutdown on SIGINT or SIGTERM: stop accepting connections and finish
- * in-flight HTTP requests, then close the LoreBrowser, which waits for every
- * running Lore operation (including timed-out ones whose native calls still run)
- * before it releases the data directory lock. A second signal only reports what
- * is still running. Killing the process outright leaves the lock file, which
+ * Shutdown on SIGINT, SIGTERM or SIGHUP (its terminal closed): stop accepting
+ * connections and finish in-flight HTTP requests, then close the LoreBrowser, which
+ * waits for every running Lore operation (including timed-out ones whose native calls
+ * still run) before it releases the data directory lock. A second signal only reports
+ * what is still running. Killing the process outright leaves the lock file, which
  * must then be removed by hand (docs/lore-browser-client.md, Lock).
  */
 import { existsSync } from "node:fs";
@@ -145,7 +145,9 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(redact(`${message} ${JSON.stringify(fields)}`)); };
   // Every log line of the three listeners, as written, is without the Lore access tokens (F073):
   // Lore and SDK diagnostics can reach a log through error fields as well as messages.
-  const logger = { level: logLevel, hooks: { streamWrite: redact } };
+  // In a terminal the log goes through process.stdout: once the terminal is closed, the logger's own
+  // writer throws into whatever code is logging, which could end the shutdown early (#84).
+  const logger = { level: logLevel, hooks: { streamWrite: redact }, ...(process.stdout.isTTY && { stream: process.stdout }) };
   const loreBrowser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
   const browser: RepositoryBrowser = startOptions.browser ? startOptions.browser(loreBrowser) : loreBrowser;
 
@@ -361,9 +363,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     };
     process.on("SIGINT", () => onSignal("SIGINT"));
     process.on("SIGTERM", () => onSignal("SIGTERM"));
+    process.on("SIGHUP", () => onSignal("SIGHUP"));
   });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  // Every write to a closed terminal fails; unhandled, that ends the process before the lock is released.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   main().then(code => { process.exitCode = code; });
 }

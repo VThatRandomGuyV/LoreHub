@@ -12,9 +12,10 @@
  * The runner token is never taken from argv or the environment (A36.2): a file (0600 on POSIX,
  * owned by the runner's user) or the supervising API's stdin. It is never logged.
  *
- * Exit codes: RUNNER_EXIT (runner.ts). Stopping: SIGINT, SIGTERM or the end of stdin when
- * supervised. A running attempt is ended at once and its worker killed; the work root's lock is
- * released on every exit this process lives to make (killed outright, it stays: delete it by hand).
+ * Exit codes: RUNNER_EXIT (runner.ts). Stopping: SIGINT, SIGTERM, SIGHUP (its terminal closed) or
+ * the end of stdin when supervised. A running attempt is ended at once and its worker killed; the
+ * work root's lock is released on every exit this process lives to make (killed outright, it stays:
+ * delete it by hand).
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -171,6 +172,7 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   const onSignal = (signal: string) => stop(signal);
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
   try {
     runner = new Runner(config, new RunnerClient(api, token), work, {
       ...options, log, ...(loreAccessToken !== undefined && { loreAccessToken }), ...(forbiddenStrings?.length && { forbiddenStrings }),
@@ -186,12 +188,15 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    process.off("SIGHUP", onSignal);
     release();
     process.off("exit", release);
   }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  // Every write to a closed terminal fails; unhandled, that ends the process before its worker is stopped.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   main().then(code => {
     process.exitCode = code;
     // stdin (supervised) would keep the process alive; nothing else should be left.
