@@ -713,6 +713,71 @@ test("an input whose source moves to a new node is a rewired link, never only a 
     ["Link rewired: Apply.Damage ← Get Old.Value (was Get Base.Value) (F)", "Link added: Get Base.Value → Apply.Bonus (F)"]);
 });
 
+test("an input whose source was replaced by a node that only reads the same is still a rewired link", () => {
+  const fed = (from: string) => node("N1", "Apply", [input("Damage", "0", [`${from}/Value`])]);
+  type Source = Partial<Omit<GraphNode, "pins">> & { inputs?: Pin[]; type?: string };
+  const source = (id: string, { inputs = [], type = "float", ...more }: Source): GraphNode => ({ ...node(id, "Damage", [...inputs, output("Value", ["N1/Damage"], { type })]), ...more });
+  const rows = (was: Source, now: Source, before: GraphNode[] = [], after: GraphNode[] = []) =>
+    lines(inGraph(fed("N2"), source("N2", was), ...before), inGraph(fed("N3"), source("N3", now), ...after)).filter(l => !l.startsWith("Node "));
+  const rewired = ["Link rewired: Apply.Damage ← Damage.Value (was another Damage.Value) (F)"];
+  const calls = (MemberParent: string) => ({ props: { FunctionReference: { MemberParent, MemberName: "Damage" } } });
+  const max = (value: string, links: string[] = [], type = "float") => ({ inputs: [input("Max", value, links, { type })] });
+  const differing: Record<string, [Source, Source]> = {
+    "another class": [{ class: "ClassA" }, { class: "ClassB" }],
+    "a class of the same name in another place": [{ classPath: "/Game/A.Damage_C" }, { classPath: "/Game/B.Damage_C" }],
+    "the function of another class": [calls("/Script/Game.Sword"), calls("/Script/Game.Bow")],
+    "another value typed into it": [max("5"), max("10")],
+    "an input more": [{}, max("5")],
+    "an input of another type": [max("5"), max("5", [], "int")],
+    "an output of another type": [{}, { type: "double" }],
+    "a disabled one": [{}, { enabled: false }],
+    "properties that say something else": [{ props: { bIsPure: true } }, {}],
+  };
+  for (const [what, [was, now]] of Object.entries(differing)) {
+    assert.deepEqual(rows(was, now), rewired, what);
+    assert.deepEqual(rows(now, was), rewired, `${what}, the other way round`);
+    assert.deepEqual([rows(was, was), rows(now, now)], [[], []], `${what}: an exact copy is only its own two lines`);
+  }
+  // What a source is computed from counts as well: the same output of a node that stayed, or of a copy.
+  const get = (id: string, title: string, to: string, props = {}) => node(id, title, [output("Out", [to])], props);
+  const from = (id: string) => max("", [`${id}/Out`]);
+  assert.deepEqual(rows(from("A"), from("A"), [get("A", "Get A", "N2/Max")], [get("A", "Get A", "N3/Max")]), []);
+  assert.deepEqual(rows(from("A"), from("B"), [get("A", "Get A", "N2/Max")], [get("B", "Get A", "N3/Max")]), []);
+  assert.deepEqual(rows(from("A"), from("B"), [get("A", "Get A", "N2/Max")], [get("B", "Get A", "N3/Max", { bOther: true })]), rewired);
+  assert.deepEqual(rows(from("A"), from("B"), [get("A", "Get A", "N2/Max"), get("B", "Get B", "X/In")], [get("A", "Get A", "X/In"), get("B", "Get B", "N3/Max")]), rewired);
+  assert.deepEqual(rows(from("A"), max("5"), [get("A", "Get A", "N2/Max")]), rewired);
+  assert.deepEqual(rows(from("Z"), from("Z")), rewired, "a source that could not be read is not known to be the same");
+  // A copy that already was in the graph has no line of its own, so the input's is needed.
+  const spare = source("N3", {}), old = source("N2", {});
+  spare.pins = [output("Value", [])];
+  assert.deepEqual(lines(inGraph(fed("N2"), old, spare), inGraph(fed("N3"), source("N3", {}))), ["Node removed: Damage [0,0] (F, 1 link)", "Link rewired: Apply.Damage ← Damage.Value (was Damage [0,0].Value) (F)"]);
+  // Through a reroute that was replaced too, what is behind it decides.
+  const via = (knot: string, id: string, cls: string) => inGraph(fed2(knot), reroute(knot, [`${id}/Value`], ["N1/Damage"]), { ...node(id, "Damage", [output("Value", [`${knot}/InputPin`])]), class: cls });
+  const fed2 = (knot: string) => node("N1", "Apply", [input("Damage", "0", [`${knot}/OutputPin`])]);
+  const links = (a: Snapshot, b: Snapshot) => lines(a, b).filter(l => l.startsWith("Link"));
+  assert.deepEqual(links(via("K1", "N2", "ClassA"), via("K2", "N3", "ClassA")), []);
+  assert.deepEqual(links(via("K1", "N2", "ClassA"), via("K2", "N3", "ClassB")), ["Link rewired: Apply.Damage ← Damage.Value, through a reroute (was another Damage.Value) (F)"]);
+});
+
+test("the row of such a rewire is stored with both nodes and its graph", () => {
+  const at = (id: string, cls: string) => inGraph(node("N1", "Apply", [input("Damage", "0", [`${id}/Value`])]), { ...node(id, "Damage", [output("Value", ["N1/Damage"])]), class: cls });
+  const event = ofKind(diffSnapshots(at("N2", "ClassA"), at("N3", "ClassB")).at(-1)!, "link");
+  assert.deepEqual([event.op, event.end, event.from, event.before, event.to], ["rewired", "from",
+    { node: "N3", nodeName: "Damage", pin: "Value" }, { node: "N2", nodeName: "Damage", pin: "Value" }, { node: "N1", nodeName: "Apply", pin: "Damage" }]);
+  assert.deepEqual(eventRecord(event), { op: "rewired", kind: "link", section: [{ id: "graph:GG", label: "F" }] });
+});
+
+test("many replaced nodes that share their sources are compared once each", () => {
+  // Every step takes both inputs from the step before: 2^60 ways through the graph.
+  const chain = (id: string, last = "1") => Array.from({ length: 60 }, (_, i) => node(`${id}${i}`, "Add", [
+    ...["A", "B"].map(name => input(name, i ? "" : last, i ? [`${id}${i - 1}/Sum`] : [])), output("Sum", i < 59 ? [`${id}${i + 1}/A`, `${id}${i + 1}/B`] : ["N1/Damage"]),
+  ]));
+  const graphOf = (id: string, last?: string) => inGraph(node("N1", "Apply", [input("Damage", "0", [`${id}59/Sum`])]), ...chain(id, last));
+  const links = (a: Snapshot, b: Snapshot) => lines(a, b).filter(l => l.startsWith("Link"));
+  assert.equal(links(graphOf("A"), graphOf("B")).length, 0);
+  assert.equal(links(graphOf("A"), graphOf("B", "2")).length, 1);
+});
+
 test("a link from a reroute says what is behind it: another source, or the same one by another route", () => {
   const get = (id: string, name: string, to: string[] = []) => node(id, `Get ${name}`, [output("Value", to)]);
   const fed = (...links: string[]) => node("N1", "Apply", [input("Damage", "", links)]);

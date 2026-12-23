@@ -509,6 +509,20 @@ test("F175: generic Unreal rows that can't be placed are Other changes; genuine 
   assert.equal(other.find(l => l.row.index === 2)!.words?.label, "Package payloads");
 });
 
+test("an input whose source was replaced by a node of the same name has its row beside the two nodes, in their graph", () => {
+  const graph = { id: "g1", name: "EventGraph" }, section = seg("graph:g1", "EventGraph");
+  const text = "Link rewired: Apply.Damage ← Damage.Value (was another Damage.Value) (EventGraph)";
+  const f = uassetFile([
+    [ev(0, "removed", "node", { graph }), rec("removed", "node", [section, seg("node:n2", "Damage")])],
+    [ev(1, "added", "node", { graph }), rec("added", "node", [section, seg("node:n3", "Damage")])],
+    [ev(2, "rewired", "link", { graph, text }), rec("rewired", "link", [section])],
+  ]);
+  const lines = planOf(view(f), f.semantic!);
+  assert.deepEqual(lines.filter(l => l.t === "heading").map(l => l.t === "heading" && l.text), ["Graph EventGraph"]);
+  assert.deepEqual(lines.flatMap(l => (l.t === "event" ? [[l.row.index, l.words]] : [])), [[0, null], [1, null], [2, null]], "each in its own words");
+  assert.equal(lines.flatMap(l => (l.t === "event" && l.row.index === 2 ? [l.row.text] : []))[0], text);
+});
+
 test("F175: without usable records a generic Unreal file is flat with its reason; a Blueprint keeps its groups", () => {
   for (const state of ["legacy", "invalid", "unavailable"] as const) {
     const generic = uassetFile([[ev(0, "changed", "property"), null], [ev(1, "added", "object"), null], [ev(2, "changed", "package"), null]], { records: { state, shown: 0, items: [] } });

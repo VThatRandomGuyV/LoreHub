@@ -75,7 +75,8 @@ export function describe(e: ChangeEvent): string {
           const route = via === wasVia ? `through ${via === 1 ? "another reroute" : "other reroutes"}` : via ? `now through ${reroutes(via)}` : `no longer through ${reroutes(wasVia)}`;
           return `Link rewired: ${pin(e.to)} ← ${pin(now)} (same source, ${route})${where}`;
         }
-        return `Link rewired: ${pin(e.to)} ← ${pin(now)}${via ? `, through ${reroutes(via)}` : ""} (was ${was ? pin(was) : "?"})${where}`;
+        const other = was && was.node !== now.node && pin(was) === pin(now) ? "another " : ""; // two nodes that read the same
+        return `Link rewired: ${pin(e.to)} ← ${pin(now)}${via ? `, through ${reroutes(via)}` : ""} (was ${other}${was ? pin(was) : "?"})${where}`;
       }
       const ends = `${pin(now)} → ${pin(e.to)}${via ? `, through ${reroutes(via)}` : ""}`;
       return e.op === "rewired" ? `Link rewired: ${ends} (was ${e.before ? pin(e.before) : "?"})${where}` : `Link ${e.op}: ${ends}${where}`;

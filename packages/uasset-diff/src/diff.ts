@@ -325,6 +325,44 @@ function behind(nodes: Map<string, GraphNode>, link: string): { node: GraphNode;
   return at && { ...at, reroutes };
 }
 
+/**
+ * Whether a removed node's output gives what an added node's does, as far as the data shows: the added
+ * node is an exact copy. That is the same class, title, saved properties (they name the function, the
+ * variable or the class it uses) and output, and the same on every input that takes a value: a default,
+ * or an output of a node that both versions have, or of one that was replaced by a copy itself. (For a
+ * reroute, that is what is behind it.) What can't be compared is not the same.
+ */
+function copies(nodesA: Map<string, GraphNode>, nodesB: Map<string, GraphNode>, gone: Set<GraphNode>, came: Set<GraphNode>): (a: string, b: string) => boolean {
+  const known = new Map<string, boolean>();
+  const value = (n: GraphNode) => n.pins.filter(p => p.direction === "in" && hasValue(p));
+  const samePin = (x: GraphPin | undefined, y: GraphPin | undefined) => !!x && !!y && x.name === y.name && !typeChange(x.type, y.type, x.pinType, y.pinType);
+  const isCopy = (x: GraphNode, y: GraphNode, depth: number): boolean => {
+    if (!gone.has(x) || !came.has(y) || x.title !== y.title || x.enabled !== y.enabled || !same(x.props ?? {}, y.props ?? {})) return false;
+    const [a, b] = refs(x.class, y.class, x.classPath, y.classPath), inputs = value(y);
+    return a === b && value(x).length === inputs.length && value(x).every((p, i) => {
+      const q = inputs[i]!;
+      if (!samePin(p, q) || p.links.length !== q.links.length || p.split !== q.split) return false;
+      return p.links.length ? p.links.every((link, j) => sameOutput(link, q.links[j]!, depth + 1)) : !!p.split || p.defaultValue === q.defaultValue;
+    });
+  };
+  const sameOutput = (a: string, b: string, depth: number): boolean => {
+    const x = outputOf(nodesA, a), y = outputOf(nodesB, b);
+    if (!x || !y || x.pin !== y.pin || depth > MAX_COPY_DEPTH) return false;
+    if (x.node.id === y.node.id) return true; // its own changes have their own lines
+    const pin = (n: GraphNode) => n.pins.find(p => p.direction === "out" && p.name === x.pin);
+    const pair = `${x.node.id} ${y.node.id}`;
+    if (!known.has(pair)) {
+      known.set(pair, false); // for a loop
+      known.set(pair, isCopy(x.node, y.node, depth));
+    }
+    return known.get(pair)! && samePin(pin(x.node), pin(y.node));
+  };
+  return (a, b) => sameOutput(a, b, 0);
+}
+
+/** How many copied nodes in a row are followed back from an input. */
+const MAX_COPY_DEPTH = 100;
+
 /** `behind` as an event names it. */
 function sourceOf(nodes: Map<string, GraphNode>, label: (n: GraphNode) => string, link: string): PinSource | undefined {
   const at = behind(nodes, link);
@@ -470,11 +508,7 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   };
   pairUp(removedLinks.filter(k => inputLinks.has(k)), (r, a) => target(r) === target(a));
   pairUp(removedLinks, (r, a) => output(r) === output(a) || target(r) === target(a));
-  const gone = new Set<GraphNode>(m.removed), came = new Set<GraphNode>(m.added);
-  type Output = ReturnType<typeof outputOf>;
-  /** A node replaced by another that reads the same: the lines of the two nodes say it all. */
-  const replaced = (x: Output, y: Output) => !!x && !!y && gone.has(x.node) && came.has(y.node) && x.node.title === y.node.title && x.pin === y.pin;
-  const unchanged = (x: Output, y: Output) => replaced(x, y) || (!!x && !!y && x.node.id === y.node.id && x.pin === y.pin);
+  const copied = copies(nodeA, nodeB, new Set(m.removed), new Set(m.added));
   for (const r of removedLinks) {
     const a = rewired.get(r);
     if (!a) {
@@ -483,8 +517,8 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     }
     // The input stayed and its source moved ("from"), or the output stayed and its target moved ("to").
     const end = target(a) === target(r) ? "from" : "to";
-    // All reroutes read the same, so what is behind them counts too.
-    if (end === "from" && replaced(outputOf(nodeA, output(r)), outputOf(nodeB, output(a))) && unchanged(behind(nodeA, output(r)), behind(nodeB, output(a)))) continue;
+    // The source was deleted and an exact copy put in its place: the lines of the two nodes say it all.
+    if (end === "from" && copied(output(r), output(a))) continue;
     const [rFrom, rTo] = endpoints(r), before = end === "from" ? source(r, nodeA, labelA) : undefined;
     out.push({ op: "rewired", kind: "link", ...link(a, nodeB, labelB), graph, end, before: endpoint(nodeA, labelA, end === "from" ? rFrom : rTo), ...(before && { sourceBefore: before }) });
   }

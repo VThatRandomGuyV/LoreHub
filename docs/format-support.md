@@ -366,10 +366,13 @@ decoded values as JSON (exact unless cut or undecoded).
 - **Replacing a node** (e.g. a call to `Max` changed to `Min`) is reported as
   the node removed and a node added, because that is what the editor saves: a
   new node with a new GUID. An input that took its value from the old node and
-  now takes it from the new one is a rewired link, unless both nodes read the
-  same (for a reroute: and what is behind it, too). Pairing the nodes as a
-  replacement would be a presentation feature on top of the events, not part of
-  the diff.
+  now takes it from the new one is a rewired link, unless the new node is an exact
+  copy: the same class, title, saved properties and output, and the same on every
+  input that takes a value, through copied nodes as well (for a reroute, that is
+  what is behind it). When two nodes read the same but are not copies, the line
+  says so: `Apply.Damage ← Damage.Value (was another Damage.Value)`. Pairing the
+  nodes as a replacement would be a presentation feature on top of the events, not
+  part of the diff.
 - **A key deleted and re-added** with the same name, or a variable deleted and
   recreated, is removed + added (new identity), never a rename.
 - **Duplicated Blueprints share VarGuids.** Within one file this is handled
