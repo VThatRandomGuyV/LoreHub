@@ -18,6 +18,7 @@ import {
 } from "@lorehub/report-store";
 import { loreReport } from "../src/lorehub-lore.ts";
 import { generateReport } from "../src/report/generate.ts";
+import { PROGRESS_FILE } from "../src/report/progress.ts";
 import { buildJobReport } from "../src/report/worker.ts";
 import type { WorkerJob } from "../src/report/protocol.ts";
 
@@ -76,7 +77,7 @@ test("live, criterion 2: revision 2 is stored as a partial report at its key pat
     ["Content/Blueprints/BP_Exp.uasset", "modified", "diffed", null],
     ["Content/Blueprints/BP_New.uasset", "added", "skipped", "added"],
     ["Content/Broken.uasset", "modified", "error", "handler_error"],
-    ["Content/Materials/M_Exp.uasset", "modified", "unsupported", "handler_unsupported"],
+    ["Content/Materials/M_Exp.uasset", "modified", "diffed", null], // compared generically, as a partial comparison
     ["Docs/notes.txt", "modified", "unsupported", "no_handler"],
   ]);
   for (const f of envelope.report.files.filter(x => x.processing.status === "diffed")) {
@@ -123,7 +124,7 @@ test("live, criterion 3: a wrong --repository-id stops the worker before any lis
     observeLoreCalls(previous);
   }
   assert.deepEqual(calls, ["repository clone", "repository info"], "no revision, listing or content call");
-  assert.deepEqual(readdirSync(workDir), [], "the clone is removed from the work directory");
+  assert.deepEqual(readdirSync(workDir), [PROGRESS_FILE], "the clone is removed from the work directory; only the progress file is left");
 
   // Through the CLI: nothing is published, the store is clean.
   const store = join(dir, "reports");
@@ -198,7 +199,7 @@ test("live, stage P: size() opens one storage handle and tree per side; close re
     assert.equal(n(op).failed, 0, op);
   }
   assert.deepEqual(report.files.map(f => f.processing.code ?? f.processing.status),
-    ["removed", "diffed", "removed", "added", "diffed", "added", "handler_error", "handler_unsupported", "no_handler"]);
+    ["removed", "diffed", "removed", "added", "diffed", "added", "handler_error", "diffed", "no_handler"]);
 });
 
 test("live, stage P: openRevision's close is shared by repeated calls, and size() after it fails without opening anything", live, async t => {

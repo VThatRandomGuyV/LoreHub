@@ -73,7 +73,7 @@ test("live: generate, look up, replace, look up again", { skip }, async t => {
   assert.deepEqual(report.files.map(f => [f.path, f.previousPath, f.kind, f.processing, f.code, f.semantic?.eventCount ?? null]),
     stored.report.files.map((f: any) => [f.path, f.previousPath, f.kind, f.processing.status, f.processing.code ?? null, f.processing.output?.result.changes.length ?? null]));
   const codes = report.files.map(f => f.code ?? f.processing);
-  for (const code of ["diffed", "handler_error", "handler_unsupported", "no_handler", "added", "removed"]) assert.ok(codes.includes(code as never), code);
+  for (const code of ["diffed", "handler_error", "no_handler", "added", "removed"]) assert.ok(codes.includes(code as never), code);
   for (const f of report.files) {
     const result = stored.report.files.find((s: any) => s.path === f.path && s.kind === f.kind).processing.output?.result;
     if (result) assert.deepEqual(f.semantic!.events.map(e => e.text), result.changes.map((c: any) => c.text));

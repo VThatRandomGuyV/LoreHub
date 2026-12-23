@@ -27,7 +27,7 @@ under the first, seemed to be gone.
 |---|---|---|---|
 | `net` | Epic's Lore image (pinned digest), `sleep infinity` | 65534 | Holds the one private network namespace every other service joins, its published ports and the hostname `lorehub`. Runs no application code. |
 | `issuer` | LoreHub | 10003 | Serves the issuer's public keys on 127.0.0.1:41340 (`scripts/ops/lore-issuer.ts`). |
-| `lore` | `ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b52227…` | 10004 | The team's repositories: QUIC and gRPC on 41337 (TLS, JWT), health on 41339. |
+| `lore` | `ghcr.io/epicgames/lore/loreserver:0.16.0@sha256:7a2fb1ba…` | 10004 | The team's repositories: QUIC and gRPC on 41337 (TLS, JWT), health on 41339. |
 | `api` | LoreHub | 10001 | Browsing, the web app, jobs, discovery, grants, report publication. Loopback listeners 4300 (browser), 4301 (runner), 4302 (admin). |
 | `runner` | LoreHub | 10002 | Claims jobs over 127.0.0.1:4301 and runs the isolated workers. None of the API's state is mounted. |
 | `ingress-check` (profile `cloudflare`, one-shot) | LoreHub | 10001 | Start check before `cloudflared` ([Access](#access)). |
@@ -216,7 +216,7 @@ left by an interrupted run holds unused material and is reported, never reused o
 check it and remove it by hand.
 
 `setup` never recreates a service (`--no-recreate`), and refuses when Compose would (below). An
-upgrade is the ordered procedure under [Backups](#backups-until-c3), not a rerun of `setup`.
+upgrade is the ordered procedure under [Upgrades](#upgrades), not a rerun of `setup`.
 
 **Runner registration.** The runner's token goes from the API's answer through a pipe straight
 into `secrets/runner/runner.token`, written by a one-shot container as uid 10002 (exclusive
@@ -665,8 +665,9 @@ lease it still accepts, so no kill can mark a job succeeded without a valid repo
 | `ingress-relay`, `ingress-gate` or `cloudflared` restarted | Rejoins its namespace (edge's, or LoreHub's for the gate); the tunnel reconnects. | nothing |
 | `edge` recreated or killed | `ingress-relay` and `cloudflared` are left in the old namespace: the tunnel is down (closed, never open). | `docker compose --profile cloudflare up -d` |
 
-Upgrades of the Lore image (both `net` and `lore` use it) stay separate, owner-approved Lore
-upgrades: take a Lore snapshot first, change the pinned digest, then `docker compose up -d`.
+A new Lore image recreates `net`, and so everything. It stays a separate, owner-approved upgrade
+with its own order: the snapshot first, while the checkout still has the old `compose.yaml`
+([Upgrading the Lore server](#upgrading-the-lore-server)).
 
 ## Backups
 
@@ -798,7 +799,9 @@ new root's `control/maintenance.log`, never to the installation's. Delete the ne
 
 ## Upgrades
 
-Build the new image first, under a new tag, with the documented build:
+If the new release pins another Lore image, start with
+[Upgrading the Lore server](#upgrading-the-lore-server): its order matters. Otherwise, build the new
+image first, under a new tag, with the documented build:
 `LOREHUB_IMAGE=lorehub:<version> deploy/container/build.sh` (after an upgrade `.env` holds an
 image ID, which `build.sh` refuses as a tag). Then:
 
@@ -846,7 +849,109 @@ IDs, the identity check tolerates a container whose image reference and image ar
 two recorded ones and that Compose would keep with that reference; anything else still differs
 and is refused. There is no general bypass.
 
+### Upgrading the Lore server
+
+A release that pins another Lore image in `compose.yaml` changes two things. Each has its own
+switch and its own way back, and neither switch does the other's part:
+
+| What changes | Switched by | Way back |
+|---|---|---|
+| The Lore server's image: `net`, `lore` and, with the `cloudflare` profile, `edge` | the release's `compose.yaml`, then `docker compose up -d` | the Lore snapshot |
+| LoreHub's own image, which contains the Lore SDK | `build.sh`, then `./lorehub upgrade` | `./lorehub rollback` |
+
+**Take the snapshot before the checkout changes.** Once the checkout holds the new `compose.yaml`,
+every helper command refuses (`Compose would recreate …`), `snapshot-lore` included, until Compose
+has recreated the containers ([The installation's identity](#the-installations-identity)). If the
+checkout changed too early, check out the old release again and take the snapshot then; nothing
+has been touched.
+
+Run the commands as root in the checkout, one at a time, and stop if one fails. `<old>` and `<new>`
+are the two releases (tag or commit). Plain `docker compose` commands include the profile's
+services, because `COMPOSE_PROFILES` is in `.env`.
+
+1. **Prepare.** Nothing stops. Read the new release's Lore notes (for 0.16,
+   [lore-0.16.md](lore-0.16.md#upgrading)). They must say that the old LoreHub image works with the
+   new server, because this order runs that pair between steps 3 and 5. The image is pinned by
+   digest, so you pull exactly the one whose signature the notes record.
+
+   ```sh
+   git rev-parse HEAD                                  # <old>: write it down
+   git fetch origin
+   git show <new>:compose.yaml | grep -m1 loreserver:  # the new Lore image
+   docker pull <new Lore image>
+   ```
+
+2. **Back up, still on the old release.** Ask everyone to stop pushing.
+
+   ```sh
+   docker compose ps                                   # everything running; healthy where it has a check
+   ./lorehub backup --config                           # configuration, keys, the old .env and compose.yaml
+   ./lorehub snapshot-lore                             # last, right before step 3
+   ```
+
+   Write down the snapshot's path: it is the server's only way back. Don't rely on `latest`, which
+   moves with the next snapshot, and copy the snapshot elsewhere if you want it longer than the
+   seven that are kept. Both helper commands refuse while an operation guard exists: finish that
+   operation first.
+
+3. **Switch the Lore server.** Compose recreates every container, so Lore and LoreHub are both down
+   for a moment: about ten seconds when this was rehearsed with a nearly empty store.
+
+   ```sh
+   git checkout <new>
+   docker compose up -d
+   ```
+
+4. **Check the server.** Wait until `docker compose ps` shows every health check `healthy`.
+   `admin status` answering again shows that the containers match the checkout. If the server
+   doesn't come up, go back (below) before anyone pushes.
+
+   ```sh
+   docker compose ps
+   docker compose exec -T lore loreserver --version
+   ./lorehub admin status
+   ```
+
+5. **Switch LoreHub's image.** The checkout is the new release now, so this builds the new SDK in.
+   `upgrade` takes its own backup and prints its path at the end: write it down.
+
+   ```sh
+   LOREHUB_IMAGE=lorehub:<version> deploy/container/build.sh
+   ./lorehub upgrade lorehub:<version>
+   ```
+
+6. **Check the SDK**, then push a small change and open its report. If that works, people can push
+   again.
+
+   ```sh
+   docker compose exec -T api node -p 'require("./node_modules/@lore-vcs/sdk/package.json").version'
+   ```
+
+**Going back.** Undo only what needs it; to undo both, LoreHub's image first.
+
+- **LoreHub's image:** `./lorehub rollback <the upgrade's backup>` ([Rollback](#rollback)).
+- **The Lore server:** put the snapshot back, because the old server isn't known to read a store the
+  new one has written to. `<root>` is `LOREHUB_ROOT`; the replaced store stays there until you delete
+  it.
+
+  ```sh
+  docker compose stop
+  mv <root>/data/lore <root>/data/lore.replaced-$(date +%F_%H%M)
+  rsync -a <snapshot>/ <root>/data/lore/
+  git checkout <old>
+  docker compose up -d
+  ```
+
+  Then check as in step 4: it should print the old version. **Everything pushed after the snapshot
+  is gone from the server.** Working copies that pushed nothing since then go on as before. Lore
+  refuses to push a lost revision again from the working copy that made it (`Branch main already
+  exists, use switch instead`): clone the repository into a new folder, copy the lost files there,
+  commit and push.
+
 ## Rollback
+
+This is the way back from `./lorehub upgrade`. The Lore server's is under
+[Upgrading the Lore server](#upgrading-the-lore-server).
 
 Never automatic. `./lorehub rollback <upgrade backup>`:
 1. reads `upgrade.json`; the old image (by ID) must still be on the host;
@@ -901,8 +1006,9 @@ and the dated snapshots are never touched by an incomplete run.
   ([Access](#access)).
 - **Development mode** is as open as with systemd ([Access](#access)).
 - **Images** are pinned by digest: Node (build), Lore, cloudflared. Verify the Lore image's cosign
-  signature when changing its pin (design §3). LoreHub's own image is built locally; publishing
-  and signing it is a later step (OD-5).
+  signature when changing its pin (design §3; the command for the current pin:
+  [lore-0.16.md](lore-0.16.md#the-images-signature)). LoreHub's own image is built locally;
+  publishing and signing it is a later step (OD-5).
 - Never set `LOREHUB_TEST_FAULT`; compose.yaml doesn't, and the wrapper removes it.
 
 ## Verification (C1)

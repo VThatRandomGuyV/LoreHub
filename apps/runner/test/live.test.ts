@@ -65,7 +65,7 @@ test("live: enqueue the head of main; the supervised runner claims, produces and
   assert.equal(found.report.generation, attempt.generation);
   // The real worker's report of the seeded revision (as the generator's live test expects it).
   const codes = found.report.files.map(f => f.code ?? f.processing);
-  for (const code of ["diffed", "handler_error", "handler_unsupported", "no_handler", "added", "removed"]) assert.ok(codes.includes(code as never), code);
+  for (const code of ["diffed", "handler_error", "no_handler", "added", "removed"]) assert.ok(codes.includes(code as never), code);
   assert.ok(found.report.files.some(f => (f.semantic?.eventCount ?? 0) > 0), "semantic events from the differ");
   t.diagnostic(`report: ${found.report.status}, ${found.report.files.length} files, generation ${found.report.generation}`);
 

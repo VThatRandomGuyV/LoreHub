@@ -35,7 +35,11 @@ test("live: revision 2 is reported file by file, through a temporary bare clone"
     ["Content/Blueprints/BP_Exp.uasset", "modified", "diffed", ["Variable renamed: Health → HitPoints (float)"]],
     ["Content/Blueprints/BP_New.uasset", "added", "skipped"],
     ["Content/Broken.uasset", "modified", "error"],
-    ["Content/Materials/M_Exp.uasset", "modified", "unsupported"],
+    ["Content/Materials/M_Exp.uasset", "modified", "diffed", [ // a class without a verified differ: compared generically
+      "Object added: M_Exp.MaterialExpressionConstant_0 (MaterialExpressionConstant)",
+      'Object M_Exp.M_ExpEditorOnlyData: ExpressionCollection = {"Expressions":["M_Exp.MaterialExpressionConstant_0"]} (previously not saved: the class default, value unknown)',
+      "Partial comparison: generic comparison of Material is not verified (see warnings)",
+    ]],
     ["Docs/notes.txt", "modified", "unsupported"],
   ]);
   assert.match(r.files[6].processing.reason!, /after: not a readable \.uasset/);

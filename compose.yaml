@@ -40,7 +40,7 @@ services:
   # registration record. Runs nothing; changes only with the Lore image (OD-1, OD-2).
   net:
     <<: *hardening
-    image: ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    image: ghcr.io/epicgames/lore/loreserver:0.16.0@sha256:7a2fb1ba6e68f4e1a3dff8583aabf9e345d8d535b75e3517f9043af620b9fbe2
     user: "65534:65534"
     entrypoint: [sleep, infinity]
     hostname: ${LOREHUB_HOSTNAME:-lorehub}
@@ -81,7 +81,7 @@ services:
   # Epic's official Lore server image, pinned by digest (OD-3), as uid 10004.
   lore:
     <<: *hardening
-    image: ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    image: ghcr.io/epicgames/lore/loreserver:0.16.0@sha256:7a2fb1ba6e68f4e1a3dff8583aabf9e345d8d535b75e3517f9043af620b9fbe2
     network_mode: service:net
     user: "10004:10004"
     volumes:
@@ -235,7 +235,7 @@ services:
   edge:
     <<: *hardening
     profiles: [cloudflare]
-    image: ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b522270062bf6e1e34cd6e7a97b332a9d2fefeafae26c838f4eac32c077d97
+    image: ghcr.io/epicgames/lore/loreserver:0.16.0@sha256:7a2fb1ba6e68f4e1a3dff8583aabf9e345d8d535b75e3517f9043af620b9fbe2
     user: "65534:65534"
     entrypoint: [sleep, infinity]
     networks: [lorehub-edge]
