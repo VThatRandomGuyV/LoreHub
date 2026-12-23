@@ -27,8 +27,10 @@ export interface MergeLimits {
 export const MERGE_LIMITS: MergeLimits = { perMerge: 1000, perRequest: 2000, timeMs: 5000 };
 
 /** The first read of a line of history, enough for an everyday merge; each further one doubles. */
-const FIRST_READ = 8;
+const FIRST_READ = 4;
 const LONGEST_READ = 100;
+/** What each merge still to come keeps of the request's limit, so that a very long one doesn't leave everyday ones uncounted. */
+const KEPT_FOR_EACH = 8;
 
 /** `revision` and the ones before it along first parents, newest first, at most `length`. */
 export type ReadHistory = (revision: string, length: number) => Promise<RevisionWithMetadata[]>;
@@ -72,7 +74,8 @@ class Revisions {
     if (next !== undefined) this.continued.set(next, Math.min(LONGEST_READ, 2 * line.length));
   }
 
-  startMerge(): void { this.leftForMerge = this.perMerge; }
+  /** `after`: how many merges are still to come in this request. */
+  startMerge(after: number): void { this.leftForMerge = Math.min(this.perMerge, this.left - KEPT_FOR_EACH * after); }
 
   /** null: a limit is reached, and it isn't known yet. */
   async get(revision: string): Promise<RevisionWithMetadata | null> {
@@ -134,10 +137,10 @@ export async function mergedRevisions(
 ): Promise<WalkedMerge[]> {
   const revisions = new Revisions(read, limits, now);
   revisions.keep(line);
+  const merges = line.slice(0, count).filter(r => parentsOf(r).length > 1);
   const out: WalkedMerge[] = [];
-  for (const r of line.slice(0, count)) {
-    if (parentsOf(r).length < 2) continue;
-    revisions.startMerge();
+  for (const [i, r] of merges.entries()) {
+    revisions.startMerge(merges.length - 1 - i);
     out.push(await walk(r, revisions));
   }
   return out;

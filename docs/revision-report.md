@@ -582,6 +582,13 @@ that did not record its merged commits, the panel says who wrote the merged chan
 here. The history list notes "merge of N commits by …" or "merge · merged commits not recorded".
 Names follow the same rules as the byline. See docs/git-import.md, "Merges".
 
+**Merges made in Lore** (issue #79). The same panel says how many commits the merge brought in and
+who wrote them, and lists them with links (the newest 100; open when there are at most 10). Which of
+them a changed file came from is not worked out. The panel replaces the revision's note "merge
+revision: changes are listed against the first parent …" on the page; the API and the report still
+have it. For either kind of merge the panel says "This merge left the files as they were" only when
+the API has proven it ([browser-api.md](browser-api.md#merges)).
+
 ![Byline, panel signals and the first files](images/change-view-revision.png)
 
 ![Unreal level compared generically](images/change-view-unreal.png)

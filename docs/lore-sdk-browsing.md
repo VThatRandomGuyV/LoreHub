@@ -84,8 +84,31 @@ From `history` on the scratch repository:
   and identifiers must use hashes; numbers are for display only.
 - **Errors:** an unknown revision hash gives code 79 ("Not found"); an unknown
   branch name gives code 87 ("branch not found").
-- **Not tested:** merge revisions, so which parent the history follows after a
-  merge is unknown.
+- **A merge's second parent is not followed** ([Merges](#merges)).
+
+## Merges
+
+Lore 0.16.0, 2026-12-23: merges made by `lore sync` and `lore branch merge` in five repositories,
+on a disposable server and a test server (issue #79).
+
+- **History follows the first parent** at every merge. The second parent's line is not in it; the
+  merge's entry names both parents. A revision has at most two.
+- **Which one is first:** `lore sync` makes the server's revision the first parent and the person's
+  own commits the second; `lore branch merge` makes the current branch's revision the first.
+- **Numbers:** a revision's number is one more than the highest number among its parents. A parent's
+  number is therefore always lower, and numbers along a line of first parents can skip.
+- **No message:** `lore sync` stores an empty `message`. The title that `lore history` prints
+  ("Merge main into main") is made up by the command line.
+- **A branch without commits of its own** still gives a merge, whose second parent is an ancestor of
+  the first.
+- **There is no call** for a common ancestor, or for the revisions between two others. LoreHub works
+  out what a merge brought in from the revisions (`packages/lore-client/src/merges.ts`).
+- **No hash tells whether two revisions have the same files.** The root folder's address is all
+  zeros in every revision, and `treeHash` in `repositoryDump` differs even when nothing else does.
+  Any other folder's hash covers everything below it, but also changes with the files' ids. Equal
+  hashes therefore prove equal content, and different ones prove nothing (`sameFiles` in `tree.ts`).
+- **Cost** on a local server: 4 to 5 ms for a history call and 0.35 to 0.5 ms for each revision in
+  it; about 4 ms to load a revision's tree and list its root.
 
 ## Per-path history
 

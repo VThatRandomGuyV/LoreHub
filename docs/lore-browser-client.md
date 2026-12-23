@@ -12,6 +12,7 @@ The SDK facts this code relies on are in `docs/lore-sdk-browsing.md`.
 | `src/sdk.ts` | The only module that calls the SDK. Read calls for browsing were added: repository list, branch list, single-branch resolve (`revisionGraphBranchResolve`, stage 3.5), history with metadata, revision info with metadata, storage and revision-tree handles. |
 | `src/limiter.ts` | Bounds running and queued Lore work and applies the per-request deadline. |
 | `src/tree.ts` | `withRevisionTree`: the storage handle and tree lifecycle for one operation (browsing). `revisionTrees`: one storage handle and tree per revision kept for one opened revision, for `openRevision`'s `size()` lookups, released by its `close()` (stage P). |
+| `src/merges.ts` | `mergedRevisions`: the revisions that merges brought in, found by a bounded walk of the history (issue #79). |
 | `src/mirrors.ts` | The data directory lock and the server-owned bare clones. |
 | `src/browse.ts` | `LoreBrowser`: the operations, input validation, the repository name to id map, and error mapping. |
 | `src/errors.ts` | `BrowseError` with a stable `code`, and `OperationAbandoned`. |
@@ -38,8 +39,9 @@ problem.
 | `branches(server, name)` → `{ repositoryId, branches }` | Enumeration: `repositoryInfo` (default branch name, local) and `branchList` with the global `remote` flag, keeping server entries (location 1) only, archived excluded. Heads not authoritative (a 0.15 server may answer from a read up to about 1 s old) |
 | `resolveBranch(server, name, branch)` → `{ repositoryId, branch, revision }` | Resolution: storage handle on the clone (with the server as remote), `revisionGraphBranchResolve` with `remote` (one branch, current, read-only), storage close. Name compared regardless of case; the answer has the branch's own spelling. 87 → the repository name is looked up again, and the lookup retried once if it now maps to another id, else `branch_not_found`; archived → `branch_not_found`; zero head → `branch_empty` |
 | `history(server, name, anchor, { cursor, limit })` | `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })` |
+| `merges(server, name, revision, { limit, commits })` | The same line of history as `history`, then for each merge on it more `revisionHistory` calls from its parents (4 revisions, doubling to 100 along a line) until the merged side has nothing of its own left, within `MERGE_LIMITS` ([browser-api.md](browser-api.md#merges)). All in one operation. |
 | `fileHistory(server, name, hash, path, { limit })` | `fileHistory({ path, revision, length: limit + 1, depth: 500 })`. When the list ends at an addition: once more from the addition's first parent at the same path, for an earlier file there (82 → none) |
-| `revision(server, name, hash)` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (`revisionInfo` with delta for a first revision). When a folder changed only its letter case, also the revision's tree, as in `tree`, for the files in it ([lore-sdk-browsing.md](lore-sdk-browsing.md#folder-case)). No content. |
+| `revision(server, name, hash)` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (`revisionInfo` with delta for a first revision). When a folder changed only its letter case, also the revision's tree, as in `tree`, for the files in it ([lore-sdk-browsing.md](lore-sdk-browsing.md#folder-case)). For a merge without any listed change, both revisions' trees, folder by folder, to prove that they are the same (`sameAsBase`). No content. |
 | `tree(server, name, hash, path)` | storage handle (with the server as remote), tree load, `revisionTreeResolvePath`, `revisionTreeNodeInfo` (not for the root), `revisionTreeListChildren` |
 | `blob(server, name, hash, path)` | the same up to `revisionTreeNodeInfo`, then, after the tree is closed, `fileWrite` by the node's content address into the data directory's temp folder |
 
@@ -229,7 +231,9 @@ LOREHUB_LORE_URL=... npm test              # plus the freshness test: PUSHES one
     nothing for a call its guard stopped, and an observer that throws changes
     nothing.
   - `tree.test.ts`: release order, release on exception and on a failed load,
-    failed closes reported.
+    failed closes reported; comparing the files of two trees.
+  - `merges.test.ts`: what a merge brought in, over made-up histories: nested and criss-cross
+    merges, random ones against a full search, and every limit.
   - `mirrors.test.ts`: URL canonicalization, the lock failing closed (stale,
     foreign-host, live and unreadable locks), serialized creation, interrupted
     creation, identity mismatch, invalid ids, suspect recovery, shutdown waiting
@@ -263,6 +267,7 @@ LOREHUB_LORE_URL=... npm test              # plus the freshness test: PUSHES one
   huge folder is still read into memory once.
 - How much tree data a remote storage handle fetches and keeps on a large
   repository is unmeasured.
-- Merge history (Q-6) and cross-process ordinary calls (Q-2) remain untested.
+- Cross-process ordinary calls (Q-2) remain untested. Merge history (Q-6):
+  [lore-sdk-browsing.md](lore-sdk-browsing.md#merges).
 - Release of a handle by an operation that outlived its deadline is tested
   with fakes; no live call was slow enough to exercise it.

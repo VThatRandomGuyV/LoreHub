@@ -498,7 +498,7 @@ test("the merges of a page: what each brought in, counted by recorded name, with
   const [merge] = page.merges;
   assert.deepEqual([merge!.revision, merge!.commits, merge!.complete, merge!.authors], [h(7), 3, true, [{ name: "Ben", commits: 2 }, { name: null, commits: 1 }]], "an email address is never shown as a name");
   assert.deepEqual(merge!.listed.map(r => [r.revision, r.message, r.author]), [[h(5), "moth", null], [h(4), "brighter lamp", "Ben"]]);
-  assert.deepEqual(fake.calls, ["history 8 6", "history 5 8"], "the page's line, then the merged side");
+  assert.deepEqual(fake.calls, ["history 8 6", "history 5 4"], "the page's line, then the merged side");
   assert.deepEqual((await browser.merges("local", "game", h(2), {})).merges, [], "no merge on this line");
   assert.deepEqual((await browser.merges("local", "game", h(7), { limit: 1, commits: 0 })).merges.map(m => [m.commits, m.listed]), [[3, []]], "counted without a list");
   fake.calls.length = 0;

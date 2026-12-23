@@ -42,7 +42,7 @@ test("an everyday merge: someone's own commits, merged with what others pushed i
   // `lore sync`: the first parent is what was on the server, the second the person's own commits.
   const repo = repository({ base: [], theirs: ["base"], mine1: ["base"], mine2: ["mine1"], merge: ["theirs", "mine2"], after: ["merge"] });
   assert.deepEqual(await broughtIn(repo, "merge"), [["mine2", "mine1"], true]);
-  assert.deepEqual(repo.reads, [["mine2", 8]], "one short read");
+  assert.deepEqual(repo.reads, [["mine2", 4]], "one short read");
   const [found] = await mergedRevisions(repo.line("after"), 5, repo.read);
   assert.deepEqual([found!.revision, names(found!.merged)], [id("merge"), ["mine2", "mine1"]], "the merge among a page of history");
 });
@@ -118,12 +118,17 @@ test("a walk that reaches a limit says what it knows, and that there may be more
   assert.equal(ahead.reads.reduce((n, [, length]) => n + length, 0), 100, "never more than the limit");
   // The merged side is far behind: its revisions might be part of the first parent's history.
   assert.deepEqual(await broughtIn(longBranch(3, 400), "merge", { ...limits, perMerge: 100 }), [[], false]);
-  // The limit for one request covers all its merges; the later ones aren't counted.
+  // The limit for one request covers all its merges. Long ones leave enough for the everyday ones after them.
   const many: Graph = { base: [] };
-  for (let i = 1; i <= 5; i++) { many[`own${i}`] = [i === 1 ? "base" : `merge${i - 1}`]; many[`main${i}`] = [i === 1 ? "base" : `merge${i - 1}`]; many[`merge${i}`] = [`main${i}`, `own${i}`]; }
+  for (let i = 1; i <= 5; i++) {
+    const before = i === 1 ? "base" : `merge${i - 1}`;
+    for (let k = 1; k <= (i > 3 ? 80 : 1); k++) many[`own${i}.${k}`] = [k === 1 ? before : `own${i}.${k - 1}`];
+    many[`main${i}`] = [before]; many[`merge${i}`] = [`main${i}`, `own${i}.${i > 3 ? 80 : 1}`];
+  }
   const repo = repository(many);
-  const page = await mergedRevisions(repo.line("merge5"), 100, repo.read, { ...limits, perRequest: 20 });
-  assert.deepEqual(page.map(m => [names(m.merged), m.complete]), [[["own5"], true], [["own4"], true], [["own3"], true], [[], false], [[], false]]);
+  const page = await mergedRevisions(repo.line("merge5"), 100, repo.read, { perMerge: 60, perRequest: 100, timeMs: 5000 });
+  assert.deepEqual(page.map(m => [m.merged.length, m.complete]), [[60, false], [16, false], [1, true], [1, true], [1, true]]);
+  assert.ok(repo.reads.reduce((n, [, length]) => n + length, 0) <= 100);
   // Time: nothing more is read after the deadline.
   let clock = 0;
   const slow = longBranch(400, 0);
