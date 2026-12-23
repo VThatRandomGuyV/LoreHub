@@ -236,11 +236,11 @@ In this order:
    - a value is not decoded (compared as its hash), on either side, even if equal;
    - data LoreHub does not decode (native data, package data, an object compared as bytes)
      changed;
-   - more than 1,000 changes (`MAX_GENERIC_EVENTS`): the first 1,000 are stored, package data
-     changes always among them, and `omittedChanges` counts the rest. The report API carries that
-     count (`eventsNotStored`) and the revision page says how many changes were found, stored and
-     received. The cap bounds the number of events, not their bytes: the worker's and the stored
-     report's own limits still apply;
+   - more than 1,000 changes (`MAX_GENERIC_EVENTS`): 1,000 are stored, edits to existing objects
+     first ([below](#over-the-limit)), and `omittedChanges` counts the rest. The report API carries
+     that count (`eventsNotStored`) and the revision page says how many changes were found, stored
+     and received. The cap bounds the number of events, not their bytes: the worker's and the
+     stored report's own limits still apply;
    - the class is not on the verified list.
 4. **`ok`:** only for a verified class, with every property decoded and every hashed region
    unchanged. Header bytes may differ (the summary, the tables and the thumbnail change on every
@@ -250,6 +250,26 @@ The verified list (`VERIFIED_GENERIC_CLASSES`) is **empty**. A class joins it on
 authorized edit pair that names the edit and a plain resave pair, recorded below, and the owner's
 approval. Until then every generic result is `partial`, and the text ends with "Partial
 comparison: … (see warnings)".
+
+### Over the limit
+
+Added and removed objects are found before edits. Until processor version 14 a result kept the
+first 1,000 changes, so a level with thousands of new objects kept none of its edits (issue #74).
+Now a result with more than 1,000 changes, and only such a result, keeps:
+
+1. every package data change;
+2. edits to objects both sides have: the first edit of every object, then the second of every
+   object, and so on, so that one object with many edits can't hide the others. Data LoreHub does
+   not decode comes after every decoded edit;
+3. whole objects added or removed, the outermost first: an actor before its components.
+
+It stores the kept edits in the order they were found, then the kept objects, then package data.
+Whatever shortens the list later (the API's response limit, the page) leaves out objects before
+edits.
+
+`omittedByKind` says what was left out: `op`, `kind`, for whole objects their `class`, and `count`,
+the most first. At most 40 kinds are listed on their own (`MAX_OMITTED_KINDS`); the rarer ones are
+added up per `op` and `kind`, without a class. The counts always add up to `omittedChanges`.
 
 ### Evidence (UE 5.8, LoreHubTest editor, through the Unreal MCP)
 

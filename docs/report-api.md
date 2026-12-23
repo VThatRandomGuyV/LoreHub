@@ -138,8 +138,11 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
 
 - **`uasset-diff`** is validated as before: the result status equals the
   output's, every change is an event (`op`, `kind`, `name`, `text`, optional
-  `graph`), and `omittedChanges` is a count. Its changes are also sent as
-  `events`, with `graphIds` and `eventsNotStored`.
+  `graph`), and `omittedChanges` is a count. From version 14 `omittedByKind`
+  may say what that count is made of (`{ op, kind, class?, count }`, at most 50
+  entries); counts that don't add up to it make the output malformed. Its
+  changes are also sent as `events`, with `graphIds`, `eventsNotStored` and
+  `notStoredByKind`.
 - **`godot-diff` and `unity-diff`** are validated strictly (no reports existed before
   these rules):
   - every change is a JSON object;
@@ -328,6 +331,9 @@ order. Once a piece doesn't fit, nothing more is added, and `limited` is true.
 (its own per-file limit, e.g. the generic comparison's 1,000; 0 when it stored
 all or did not say), so found = `eventCount` + `eventsNotStored`. It is identity:
 never cut. The page shows the three counts apart whenever one is short.
+`notStoredByKind` is what `eventsNotStored` counts, by kind of change and class of
+object, when the report says so (`omittedByKind`). It is display text: long names
+are cut, and it is sent whole or not at all, so its counts add up.
 `graphIds` lists every graph id of a file, also those whose events were cut.
 
 ## Configuration

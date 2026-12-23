@@ -326,7 +326,10 @@ their titles get a short id. Every change has a text marker (`+` added, `−`
 removed, `•` anything else; never an arrow or a tilde), and a word for screen
 readers.
 
-If the API left events out, the page says how many it got and how many exist.
+If the API left events out, the page says how many it got and how many exist. If the
+report itself keeps only part of the changes, the page says how many were found and kept,
+and (`notStoredByKind`, processor version 14) what is not listed: how many edits to existing
+objects, and how many objects were added and removed, with their most frequent types.
 
 ## The change view (G1.5)
 
