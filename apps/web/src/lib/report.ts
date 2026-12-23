@@ -120,9 +120,10 @@ export function eventCountsNotice(s: SemanticDiff): string | null {
   const found = changesFound(s);
   if (s.eventsNotStored > 0) {
     const kept = s.eventCount.toLocaleString("en-US");
-    const received = s.eventsShown < s.eventCount ? `; this page received ${s.eventsShown.toLocaleString("en-US")} of them` : "";
+    const received = s.eventsShown < s.eventCount ? `; this page received ${s.eventsShown.toLocaleString("en-US")}` : "";
+    // Not "the first": from version 14 a large Unreal file keeps edits first, also when this response has no kinds.
     return s.notStoredByKind === undefined
-      ? `The reader found ${plural(found, "change")} and the stored report keeps only the first ${kept}${received}. The rest are not listed anywhere.`
+      ? `The reader found ${plural(found, "change")} and the stored report keeps only ${kept} of them${received}. The rest are not listed anywhere.`
       : `The reader found ${plural(found, "change")} and the stored report keeps ${kept} of them, edits to existing objects first${received}. Not listed anywhere:`;
   }
   if (s.eventsShown < s.eventCount) return `The page received ${s.eventsShown} of ${s.eventCount} events; the stored report has ${s.eventCount}.`;

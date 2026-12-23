@@ -350,10 +350,10 @@ test("F092: found, stored and received changes are said apart, whether or not th
   const events = Array.from({ length: 3 }, (_, n) => event(n));
   // As the Niagara pilot file: the reader's limit cut it, and the page received all it stored.
   assert.equal(eventCountsNotice(semantic({ status: "partial", events, eventCount: 3, eventsNotStored: 10_666, summary: ["hidden while events exist"] })),
-    "The reader found 10,669 changes and the stored report keeps only the first 3. The rest are not listed anywhere.");
+    "The reader found 10,669 changes and the stored report keeps only 3 of them. The rest are not listed anywhere.");
   // Both limits at once.
   assert.equal(eventCountsNotice(semantic({ status: "partial", events, eventCount: 1000, eventsNotStored: 10_669 })),
-    "The reader found 11,669 changes and the stored report keeps only the first 1,000; this page received 3 of them. The rest are not listed anywhere.");
+    "The reader found 11,669 changes and the stored report keeps only 1,000 of them; this page received 3. The rest are not listed anywhere.");
   // Only the response budget: the wording as before.
   assert.equal(eventCountsNotice(semantic({ events, eventCount: 9 })), "The page received 3 of 9 events; the stored report has 9.");
   assert.equal(eventCountsNotice(semantic({ events })), null);
@@ -373,7 +373,8 @@ test("issue #74: a cut file says which kinds of change are not listed, when its 
     "111 objects removed: 111 StaticMeshComponent",
   ]);
   assert.deepEqual(notStoredLines(cut([added(undefined, 2), { op: "changed", kind: "property", count: 1 }])), ["1 more edit to existing objects", "2 objects added"]);
-  // A report that doesn't say (older, or another engine) keeps the wording of the plain limit.
+  assert.equal(eventCountsNotice({ ...s, eventsShown: 0 }), "The reader found 3,451 changes and the stored report keeps 1,000 of them, edits to existing objects first; this page received 0. Not listed anywhere:");
+  // A report that doesn't say (older, or another engine), or a response without room for it: only the counts.
   assert.deepEqual(notStoredLines(semantic({ status: "partial", events, eventsNotStored: 5 })), []);
 });
 
