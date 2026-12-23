@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ProjectedRecord, ReportFile, RevisionReport, RevisionSummary } from "@lorehub/api-types";
 import { godotHandler } from "@lorehub/godot-diff";
+import { classify, classifyRootDelta } from "../../../packages/lore-client/src/classify.ts";
 import { searchChanges, type RangeEnd, type SearchAnswer, type SearchLimits, type SearchPosition } from "../src/mcp/search.ts";
 import type { Filters } from "../src/mcp/evidence.ts";
 
@@ -313,7 +314,19 @@ test("#82: a report whose list of changed files is incomplete is never complete 
   assert.deepEqual([answer.outcome, answer.coverage.reportsIncomplete, answer.coverage.partlySearched], ["no_matches_partial", 1, [{ revision: hash(1), number: 1, changedFilesIncomplete: true, files: [] }]]);
   // Partial because of a file the search doesn't select: the list is complete, and so is the answer.
   const other: RevisionReport = { ...report([file("scenes/Player.tscn", [sizeRow()]), file("scenes/Dupes.tscn", [], { partial: true })]), status: "partial" };
-  assert.equal((await searchChanges(source([{ number: 1, report: other }]), { path: "player.tscn", property: "volume_db" }, from(1, 1), NO_END, LIMITS)).outcome, "no_matches_complete");
+  const search = (r: RevisionReport) => searchChanges(source([{ number: 1, report: r }]), { path: "player.tscn", property: "volume_db" }, from(1, 1), NO_END, LIMITS);
+  assert.equal((await search(other)).outcome, "no_matches_complete");
+  // Unless a warning names an entry that LoreHub could not classify, in the words lore-client gives it.
+  const entry = { path: "scenes/new.tscn", action: 0, oldIsFile: true, newIsFile: false, oldAddress: { hash: "0", context: "" }, newAddress: { hash: "0", context: "" }, fromPath: "" };
+  const notes = [
+    classifyRootDelta({ path: entry.path, action: 9, isFile: true, modified: false, size: 0, fromPath: "" }), classify(entry), classify({ ...entry, action: 9 }), classify({ ...entry, action: 3, newIsFile: true }),
+    classify({ ...entry, oldIsFile: false }), classify({ ...entry, action: 1 }), classify({ ...entry, action: 3, fromPath: "levels" }),
+  ].map(c => { assert.ok(c.type === "other"); return c; });
+  assert.deepEqual(notes.map(n => n.unaccounted), [true, true, true, true, false, false, false]);
+  for (const note of notes) {
+    const answer = await search({ ...other, warnings: ["scenes/Dupes.tscn: something else", `${note.path}: ${note.note}`] });
+    assert.deepEqual([answer.outcome, answer.coverage.partlySearched.map(p => p.changedFilesIncomplete)], note.unaccounted ? ["no_matches_partial", [true]] : ["no_matches_complete", []], note.note);
+  }
 });
 
 test("#82: moreHistory says whether older revisions exist beyond the ones searched, also at exact page and history ends", async () => {

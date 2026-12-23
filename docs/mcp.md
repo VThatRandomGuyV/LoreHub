@@ -202,7 +202,7 @@ filters are tested on each row of a selected file.
 | `query` | Case-insensitive substring of a row's text, operation, kind, object labels and ids, property path, before/after values or graph name, **or** of the row's file path (see below). |
 | `path` | Case-insensitive substring of the file's path or previous path. |
 | `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. A renamed object matches by either name. |
-| `property` | Case-insensitive substring of the property path (fields joined with `.`). |
+| `property` | Case-insensitive substring of the property path (fields joined with `.`). A list position can be written `items[2]`, as rows show it, or `items.[2]`. |
 | `operation` | Exact operation: `added`, `removed`, `changed`, `renamed`, `rewired`, … |
 | `kind` | Exact change kind: `property`, `node`, `connection`, `variable`, `setting`, … |
 | `engine` | `unity`, `godot` or `unreal`: only files of that engine's handlers. A file that wasn't compared (an added one, for example) belongs to the engine whose handler takes its path. |
@@ -230,7 +230,8 @@ evidence doesn't have or has only shortened, or could match something the row do
   or animation curve that was added or removed is **one row, without its properties**, so
   `property: "volume_db"` can't be answered from the row of a new sound node. The same goes for a
   row that only counts what a display limit left out ("50 of 60 listed"), and for a value with
-  parts of its own (a dictionary) whose text contains the property.
+  parts of its own (a dictionary, or an Unreal struct written as text, `(Name="A",X=1)`) whose text
+  contains the property.
 
 An undetermined row is neither a match nor a non-match. It is counted in `rowsUndetermined` and
 reported on its file in `partlySearched`, and a search with no matches over such rows answers

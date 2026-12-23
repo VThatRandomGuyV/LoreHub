@@ -153,6 +153,54 @@ test("a row for a whole thing never says no to what a change inside it is listed
   assert.deepEqual(CASES.map(c => `${c.handler} ${c.kind}`).sort(), listed.sort());
 });
 
+test("an Unreal struct written as text never says no to its fields, and a plain text does", async () => {
+  const setting = (value: string) => `[/Script/Engine.CollisionProfile]\nProfileA=${value}\n`;
+  const config = async (before: string, after: string) => { const rows = await textRows("Config/DefaultEngine.ini")(setting(before), setting(after)); assert.equal(rows.length, 1); return rows[0]!; };
+  const pad = "x".repeat(300);
+  const structs: [Row, string][] = [
+    [await config(`(Name="A",CollisionEnabled=NoCollision)`, `(Name="A",CollisionEnabled=QueryOnly)`), "not_itemized"],
+    [await config(`(Pad="${pad}",CollisionEnabled=NoCollision)`, `(Pad="${pad}",CollisionEnabled=QueryOnly)`), "cut"],
+    // As the engine writes a vector (FVector::ToString), and a setting only one version has.
+    [await config("CollisionEnabled=0 Y=1", "CollisionEnabled=1 Y=1"), "not_itemized"],
+    [(await textRows("Config/DefaultEngine.ini")(setting("1").replace("ProfileA", "B"), setting("(CollisionEnabled=QueryOnly)").replace("ProfileA", "B=1\nProfileA")))[0]!, "not_itemized"],
+    [(await snapshotRows(withPin(pin("ProfileA", "(CollisionEnabled=No)")), withPin(pin("ProfileA", "(CollisionEnabled=QueryOnly)"))))[0]!, "not_itemized"],
+  ];
+  for (const [row, inside] of structs) {
+    const path = row.record!.field!.join(".").toLowerCase();
+    assert.equal(answer(row, { property: "collisionenabled" }), inside, row.text);
+    assert.equal(answer(row, { property: `${path}.collisionenabled` }), "not_itemized", row.text);
+    assert.equal(answer(row, { property: path }), "match", row.text);
+    assert.equal(answer(row, { property: "collisionenabled", operation: "renamed" }), "no", row.text);
+    if (inside !== "cut") assert.equal(answer(row, { property: "volume_db" }), "no", `shown whole, without it: ${row.text}`);
+  }
+  // Shown from its middle, a long text doesn't say what it is.
+  const [long] = structs[1]!, middle: Row = { ...long, record: { ...long.record!, after: { type: "string", text: `…${pad.slice(0, 150)}`, cut: true }, before: undefined } };
+  assert.deepEqual([answer(middle, { property: "collisionenabled" }), answer(middle, { property: "profilea.collisionenabled" })], ["cut", "not_itemized"]);
+  // A vector on a pin doesn't name its components: only a path that names the property asks for one.
+  const [vector] = await snapshotRows(withPin(pin("Offset", "0, 0, 0")), withPin(pin("Offset", "0, 0, -5.5")));
+  assert.deepEqual([answer(vector!, { property: "offset.default.z" }), answer(vector!, { property: "z" })], ["not_itemized", "no"]);
+  for (const [before, after] of [["/Game/Lobby", "/Game/Arena"], [`"See http://a.example?arena=1"`, `"${pad} arena"`]] as const) {
+    const row = await config(before, after);
+    for (const property of ["arena", "profilea.arena"]) assert.equal(answer(row, { property }), "no", `${property}: ${row.text}`);
+  }
+});
+
+test("a list position in a property path is found as the row spells it, and as its parts are joined", async () => {
+  const layers = (weight: number) => yaml(`--- !u!91 &9100000\nAnimatorController:\n  m_Name: P\n  m_AnimatorLayers:\n${["Base", "Upper"].map((n, i) => `  - serializedVersion: 5\n    m_Name: ${n}\n    m_DefaultWeight: ${i * weight}\n`).join("")}`);
+  const grid = (v: number) => yaml(behaviour(1, `  grid:\n  - - 7\n  - - ${v}\n    - 7\n`));
+  const cases: [Row[], string, string[], string[]][] = [
+    [await textRows("a.controller")(layers(0), layers(1)), "m_AnimatorLayers[1]",
+      ["m_animatorlayers[1].m_defaultweight", "m_animatorlayers.[1].m_defaultweight", "m_animatorlayers[1]", "[1].m_def", "layers.", "m_animatorlayers"], ["m_animatorlayers[0]", "m_animatorlayers[11]"]],
+    [await textRows("a.asset")(grid(1), grid(2)), "grid[1][0]", ["grid[1][0]", "grid.[1].[0]", "grid[1].[0]", "grid[1]", "[0]"], ["grid[0]", "grid[1][1]"]],
+  ];
+  for (const [rows, spelled, found, others] of cases) {
+    const row = rows.find(r => r.text.includes(spelled));
+    assert.ok(row, `${spelled}: ${rows.map(r => r.text).join("\n")}`);
+    for (const property of found) assert.equal(answer(row, { property }), "match", property);
+    for (const property of others) assert.equal(answer(row, { property }), "no", property);
+  }
+});
+
 test("a row that only counts what a display cap left out never says no to it", async () => {
   // Unity: a nested list with 60 changed elements lists 50 of them and counts the rest.
   const grid = (v: number) => yaml(behaviour(1, `  grid:\n${`  - - ${v}\n    - 7\n`.repeat(60)}`));

@@ -110,21 +110,31 @@ type Test = true | false | UndeterminedReason;
 /** Values with parts of their own, which no property path names: a dictionary's keys, a list's elements, a struct's fields. */
 const HAS_PARTS: ReadonlySet<RecordValue["type"]> = new Set(["list", "map", "other"]);
 const IS_PLAIN: ReadonlySet<RecordValue["type"]> = new Set(["bool", "int", "float", "string"]);
+/**
+ * A struct in an Unreal config file or on a Blueprint pin is text, `(Name="A",X=1)`, `X=1 Y=2` or `1.0, 2.0`,
+ * and the report stores it as a string. A text without its start ("…") may be one; without its end it still shows.
+ */
+const STRUCT_TEXT = /^(?:…|["\s]*(?:\(|[\w.]+=|-?[\d.]+\s*,))/;
+const isStructText = (handler: string | null, v: RecordValue): boolean =>
+  v.type === "string" && handler !== null && ENGINE_HANDLERS.unreal.includes(handler) && STRUCT_TEXT.test(v.text);
+
+/** A list position is a part of its own in a stored path (`items.[2]`), and `items[2]` in the row's text. Either spelling finds it. */
+const withPositions = (path: string): string => path.replaceAll(".[", "[");
 
 /** Whether `wanted` names something below `path`: `size.x` below `shape.size`, `items[2]` below `items`. */
 const isBelow = (path: string, wanted: string): boolean =>
   [...wanted.matchAll(/[.[]/g)].some(m => m.index > 0 && path.endsWith(wanted.slice(0, m.index)));
 
-function propertyTest(r: ProjectedRecord | null, rest: Unlisted | null, wanted: string): Test {
+function propertyTest({ record: r, handler }: Row, rest: Unlisted | null, wanted: string): Test {
   if (r === null) return "no_record";
   const path = (r.field ?? []).join(".").toLowerCase();
-  if (path.includes(wanted)) return true;
-  const below = isBelow(path, wanted);
+  if (path.includes(wanted) || withPositions(path).includes(withPositions(wanted))) return true;
+  const below = isBelow(withPositions(path), withPositions(wanted));
   if (rest !== null && (rest.property(wanted) || below)) return "not_itemized";
   if (r.fieldCut) return "cut";
   const values = [r.before, r.after].filter(v => v !== undefined);
-  if (below && values.some(v => !IS_PLAIN.has(v.type))) return "not_itemized";
-  const parts = values.filter(v => HAS_PARTS.has(v.type));
+  if (below && values.some(v => !IS_PLAIN.has(v.type) || isStructText(handler, v))) return "not_itemized";
+  const parts = values.filter(v => HAS_PARTS.has(v.type) || isStructText(handler, v));
   return parts.some(v => has(v.text, wanted)) ? "not_itemized" : parts.some(v => v.cut) ? "cut" : false;
 }
 
@@ -152,7 +162,7 @@ export function rowVerdict(row: Row, f: Filters, queryOnPath: boolean): Verdict 
     tests.push(objects.some(t => has(t, f.object!)) ? true
       : r === null ? "no_record" : r.section.some(s => s.cut) ? "cut" : rest?.objects ? "not_itemized" : false);
   }
-  if (f.property !== undefined) tests.push(propertyTest(r, rest, f.property));
+  if (f.property !== undefined) tests.push(propertyTest(row, rest, f.property));
   const exact = (value: string | undefined, wanted: string, leftOut: boolean | undefined): Test =>
     (value === undefined ? "no_record" : value.toLowerCase() === wanted ? true : leftOut ? "not_itemized" : false);
   if (f.operation !== undefined) tests.push(exact(op, f.operation, rest?.operations));

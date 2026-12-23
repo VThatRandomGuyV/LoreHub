@@ -185,6 +185,11 @@ export interface SearchAnswer {
 const MAX_UNSEARCHED_LISTED = 20;
 const MAX_PARTLY_FILES_LISTED = 5;
 const MAX_HISTORY_PAGE = 100;
+/**
+ * The report's warning for a changed entry that LoreHub could not classify (lore-client's classify.ts): the
+ * list of changed files lacks it. A linked repository's entry has no file to miss.
+ */
+const UNCLASSIFIED = /: (?!not a file ).*; not processed$/;
 
 const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v), "utf8");
 
@@ -282,8 +287,9 @@ export async function searchChanges(source: SearchSource, filters: Filters, star
           }
           return partly;
         };
-        // Partial, yet no file in it is: the list of changed files itself is not complete.
-        const filesMissing = report.status === "partial" && !report.files.some(f => f.processing === "error" || f.semantic?.status === "partial");
+        // Partial, yet no file in it is, or a warning names an entry left out: the list of changed files itself is not complete.
+        const filesMissing = report.status === "partial"
+          && (report.warnings.some(w => UNCLASSIFIED.test(w)) || !report.files.some(f => f.processing === "error" || f.semantic?.status === "partial"));
         if (filesMissing) partlySearched().changedFilesIncomplete = true;
         let incomplete = report.limited || filesMissing;
 

@@ -40,7 +40,10 @@ export interface OtherEntry {
   type: "other";
   path: string;
   note: string;
-  /** True when LoreHub could not account for the entry (the report is then partial); false for directories and links. */
+  /**
+   * True when LoreHub could not account for the entry (the report is then partial); false for directories and links.
+   * Such a note ends in "; not processed": MCP search knows from it that a report's list of files is not complete.
+   */
   unaccounted: boolean;
 }
 
