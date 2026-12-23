@@ -75,7 +75,7 @@ export const ENTRY_ROWS: Table = {
     set: { property: named("targetCorrespondingSourceObject", "insertIndex", "addedObject"), kinds: [], shown: true },
   },
   "uasset-diff": {
-    pin: { property: named("type", "default"), kinds: [] },
+    pin: { property: named("type", "default", "value"), kinds: [] },
   },
 };
 
