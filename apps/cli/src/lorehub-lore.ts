@@ -138,6 +138,8 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
   if (command.mode === "store") {
+    // Every write to a closed terminal fails; unhandled, that ends the process before the report's lock is released.
+    for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
     const { generateReport } = await import("./report/generate.ts");
     return generateReport(command);
   }
@@ -147,7 +149,5 @@ export async function main(argv: string[]): Promise<number> {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // Every write to a closed terminal fails; unhandled, that ends the process before a report's lock is released.
-  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   process.exitCode = await main(process.argv.slice(2));
 }

@@ -7,6 +7,7 @@
  *                the real pipeline puts it (Lore error messages in reasons, a server URL in
  *                source and repository, decoder text in a handler error)
  *   leak:<what>  valid, plus a repository warning containing url | host | workdir | home | temp
+ *                (temp: what LoreHub puts in the temp directory; /tmp itself is no secret, issue #72)
  *   wrong-repo | wrong-revision | wrong-base   valid but disagreeing with the key
  *   malformed    valid but with malformed handler output
  *   hang         never finishes
@@ -278,7 +279,7 @@ async function run(job: WorkerJob): Promise<void> {
   if (mode === "malformed") (report.files[2].processing.output as { summary: unknown }).summary = "not a list";
   if (mode.startsWith("leak:")) {
     const what = mode.slice(5);
-    const leaked = { url: job.url, host: job.url.replace(/^lore:\/\//, "").replace(/\/.*$/, ""), workdir: job.workDir, home: homedir(), temp: tmpdir() }[what];
+    const leaked = { url: job.url, host: job.url.replace(/^lore:\/\//, "").replace(/\/.*$/, ""), workdir: job.workDir, home: homedir(), temp: join(tmpdir(), "lorehub-lore-a1") }[what];
     report.warnings.push(`Content/${what}: see ${leaked}`);
   }
   write(report);

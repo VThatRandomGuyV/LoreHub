@@ -40,6 +40,7 @@ Processing is opt-in **[4a]**. Without a `processing` key, the API browses only,
   "listen": { "host": "127.0.0.1", "port": 4300 },
   "dataDir": "data",
   "reportsDir": "reports",
+  "auth": { "mode": "development" },
   "servers": [{ "id": "local", "label": "Local Lore", "url": "lore://lore.example.test:41337" }],
   "processing": { "runner": { "port": 4301 }, "admin": { "port": 4302 } }
 }

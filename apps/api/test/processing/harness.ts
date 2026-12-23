@@ -1,6 +1,7 @@
 // Test harness for stage 4a: an API with processing on free loopback ports, a fake browser for
 // the Lore calls (the real LoreBrowser still holds the data directory lock), an admin client and a
 // scripted fake runner. Everything is synthetic; no Lore server is needed.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { request, type IncomingHttpHeaders } from "node:http";
@@ -12,6 +13,7 @@ import { BrowseError, serverKey, type LoreBrowser } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, type StoredReport } from "@lorehub/report-store";
 import { parseConfig, type ApiConfig, type DiscoveryConfig } from "../../src/config.ts";
 import { startApi, type RunningApi, type StartOptions } from "../../src/main.ts";
+import { parseProcStat } from "../../src/processing/supervisor.ts";
 import type { RepositoryBrowser } from "../../src/server.ts";
 import { cleanupStack } from "../cleanup.ts";
 import { BASE, ID, POSIX, REV, SERVERS, envelope } from "../report-fixtures.ts";
@@ -120,6 +122,31 @@ export async function harness(t: { after(fn: () => unknown): void }, options: Ha
     spoolFiles: () => readdirSync(join(config.dataDir, "spool")),
   };
   return h;
+}
+
+// ---------------------------------------------------------------- a terminal
+
+/** Why a test that needs a real terminal is skipped here; false where util-linux's `script` can make one. */
+export const NO_TERMINAL = !(process.platform === "linux" && /util-linux/.test(spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? ""))
+  && "needs a real terminal: Linux and util-linux's script";
+
+/**
+ * Runs a TypeScript program in a terminal of its own, until the test ends. Killing the returned
+ * process closes the terminal; its stdin is the keyboard, its stdout what the terminal shows.
+ */
+export function inTerminal(t: { after(fn: () => unknown): void }, program: string, env: Record<string, string>): ChildProcess {
+  const terminal = spawn("script", ["-qfec", `exec "${process.execPath}" --experimental-strip-types --no-warnings "${program}"`, "/dev/null"], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "ignore"] });
+  t.after(() => terminal.kill("SIGKILL"));
+  return terminal;
+}
+
+/** Linux: whether a process has ended. One whose end nobody collects (a container without an init) stays as a zombie. */
+export function hasEnded(pid: number): boolean {
+  try {
+    return ["Z", "X"].includes(parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"))!.state);
+  } catch {
+    return true;
+  }
 }
 
 // ---------------------------------------------------------------- HTTP

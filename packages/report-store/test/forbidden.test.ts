@@ -11,8 +11,8 @@ import { findForbidden, forbiddenStrings, machineDirectories } from "../src/inde
 const SERVER = { url: "lore://lore.example.test:41337/game", serverUrl: "lore://lore.example.test:41337" };
 const list = (...directories: string[]) => forbiddenStrings({ ...SERVER, directories });
 
-/** A LoreHub that runs as root in a container, with short directories: the hardest case for a game project. */
-const POSIX = list("/tmp", "/root", "/home/me", "/data", "/config/", "/var/lib/lorehub", "/root/lorehub-data");
+/** A LoreHub that runs as root in a container, with short directories: the hardest case for a game project. `/tmp/lorehub` is how machineDirectories() lists `/tmp`. */
+const POSIX = list("/tmp/lorehub", "/root", "/home/me", "/Users/me", "/data", "/config/", "/var/lib/lorehub", "/root/lorehub-data");
 const WINDOWS = list("C:\\Users\\me\\AppData\\Local\\Temp\\", "C:\\Users\\me", "\\\\nas\\share\\lorehub");
 
 /** Every string both as a value and as a key. */
@@ -33,7 +33,12 @@ test("text of game projects is not taken for a directory of the server", () => {
     "Content/Folder: directory moved from Content/tmp",
     // Engine paths, URLs and paths of other machines.
     "/Game/Config/Table.Table", "/Script/Engine.Actor", "res://tmp/level.tscn", "user://data/save.json", "https://example.com/tmp/a.png", "C:/tmp/rock.fbx", "path D:/data/rock.fbx",
-    "/home/melissa/rock.fbx", "/tmpfs/a", "C:/Users/me/Desktop/rock.fbx",
+    "/home/melissa/rock.fbx", "/tmpfs/a", "C:/Users/me/Desktop/rock.fbx", "https://example.com/Users/me", "https://example.com:8080/Users/me/a.png",
+    // A folder of the project named like the home directory.
+    "Assets/Users/me/Sandbox.unity", "/Game/Users/me/BP_Test.BP_Test", "(Path=\"_Project/Users/me\")", "+Assets/Users/me/a.png", "Unity 6/Users/me/a.png", "…ets/Users/me/a.png", "…/Users/me/a.png",
+    // Unity objects named like a server's directory, below names that end like a sentence; what others put in /tmp.
+    "Button /tmp: m_IsActive 1 → 0", "=== UI ===/tmp_title: added", "Managers:/config: m_IsActive 1 → 0", "=== UI ===/config_panel: added", "[UI]/config/Icon: added",
+    "run /tmp/build.sh", "cannot write to /tmp.", "HOME=/root", "/config",
     // Absolute Godot node paths, as godot-diff stores them.
     `target: NodePath("/root/Global") → NodePath("/root/Main/Player Two:position:x")`, `NodePath("/root")`, `NodePath("/root/Main/%Player:material:shader_parameter/tint")`,
     `conn:["Button","pressed","/root/Global","_on_pressed"]`, `script/source = "get_node(\\"/root/Global\\").play()"`, `NodePath("/root/Main/A very long na…`,
@@ -42,15 +47,23 @@ test("text of game projects is not taken for a directory of the server", () => {
 
 test("a directory of the server is found wherever an absolute path can stand", () => {
   for (const [s, dir] of [
-    ["/tmp", "/tmp"], ["/tmp/", "/tmp"], ["/tmp/lorehub-lore-a1/content-3", "/tmp"], ["//tmp/a", "/tmp"],
-    ["ENOENT: no such file or directory, open '/tmp/a'", "/tmp"], ["cannot write to /tmp.", "/tmp"], ["at run (/tmp/a.js:1:2)", "/tmp"], ["at file:///tmp/a.js:1:2", "/tmp"],
-    ["path=/tmp/a", "/tmp"], ["cwd:/tmp/a", "/tmp"], ["a,/tmp/b", "/tmp"], ["[/tmp/a]", "/tmp"], ["<path>/tmp/a</path>", "/tmp"], ["{\"dir\":\"/tmp/a\"}", "/tmp"], ["`/tmp/a`", "/tmp"], ["“/tmp/a”", "/tmp"],
-    ["C:/x → /tmp/a", "/tmp"], ["Assets/tmp/a.png: cannot read /tmp/a", "/tmp"], ["PATH=/usr/bin:/home/me/bin", "/home/me"],
-    ["/home/me", "/home/me"], ["HOME=/home/me", "/home/me"], ["/home/me.old/a", "/home/me"], ["/data/lore", "/data"], ["see /config/runner.config.json", "/config"],
+    ["/data/", "/data"], ["/data/reports/a.json", "/data"], ["//data/a", "/data"],
+    ["ENOENT: no such file or directory, open '/data/a'", "/data"], ["at run (/data/a.js:1:2)", "/data"], ["at file:///data/a.js:1:2", "/data"],
+    ["path=/data/a", "/data"], ["cwd:/data/a", "/data"], ["a,/data/b", "/data"], ["[/data/a]", "/data"], ["<path>/data/a</path>", "/data"], ["{\"dir\":\"/data/a\"}", "/data"], ["`/data/a`", "/data"], ["“/data/a”", "/data"],
+    ["C:/x → /data/a", "/data"], ["Assets/data/a.png: cannot read /data/a", "/data"], ["PATH=/usr/bin:/home/me/bin", "/home/me"],
+    ["/home/me", "/home/me"], ["HOME=/home/me", "/home/me"], ["/home/me.old/a", "/home/me"], ["see /config/runner.config.json", "/config"],
+    ["/tmp/lorehub-lore-a1/content-3", "/tmp/lorehub"], ["cannot open '/tmp/lorehub-lore-a1'", "/tmp/lorehub"],
+    // Where no word ends before the path: a line break as the differs write it, the `+` of an Unreal list, a compiler option, a tag, a path that climbs out of the project.
+    [String.raw`node Log: text "Build log:\nok" → "Build log:\n/home/me/game/build.sh: line 3: not found"`, "/home/me"], [String.raw`"a\t/home/me"`, "/home/me"], [String.raw`"a\u001b/home/me"`, "/home/me"],
+    [String.raw`"see\n/config/runner.config.json"`, "/config"],
+    ["[Core.System] Paths: entries reordered: +../../../Engine/Content, +/home/me/UE/Content", "/home/me"], ["--compiler-flags=-I/home/me/sdk/include -L/home/me/sdk/lib", "/home/me"],
+    ["[code]/home/me/.config/game[/code]", "/home/me"], ["../../../home/me/audio/Game.wproj", "/home/me"], ["file://localhost/home/me/art/rock.blend", "/home/me"], ["ssh://git@host/home/me/game", "/home/me"],
+    ["#!/home/me/bin/python", "/home/me"], ["$HOME/home/me", "/home/me"], ["Assets/Users/me/a.png: cannot read /Users/me/a.png", "/Users/me"],
     ["/var/lib/lorehub/data/jobs.db", "/var/lib/lorehub"], ["/var/lib/lorehub-runner/work/1", "/var/lib/lorehub"],
     // Under root's home: everything that is not exactly a Godot node path, and LoreHub's own directories always.
     ["\"/root/.ssh/id_ed25519\"", "/root"], ["\"/root/app/server.log\"", "/root"], ["\"/root/bin:/usr/bin\"", "/root"], ["cannot open /root/secret", "/root"], ["open '/root/secret'", "/root"],
-    ["HOME=/root", "/root"], ["at file:///root/app/main", "/root"], ["/root/secret", "/root"], ["\"/root/lorehub-data\"", "/root/lorehub-data"], ["NodePath(\"/root/lorehub-data/reports\")", "/root/lorehub-data"],
+    ["at file:///root/app/main", "/root"], ["/root/secret", "/root"], ["\"/root/lorehub-data\"", "/root/lorehub-data"], ["NodePath(\"/root/lorehub-data/reports\")", "/root/lorehub-data"],
+    [`"/root/${"a/".repeat(2000)}b"`, "/root"],
   ] as const) assert.equal(found(s, POSIX), dir, s);
 });
 
@@ -70,7 +83,9 @@ test("server addresses are found as text in any case; a one-word host only where
   // lore://lore: "lore" is in every report (source.system), so the bare name can't be searched for.
   const word = forbiddenStrings({ url: "lore://lore/game", serverUrl: "lore://lore", directories: [] });
   assert.equal(findForbidden({ system: "lore", client: "@lore-vcs/sdk 0.16.0", path: "Content/Lore/Folklore.uasset" }, word), null);
-  for (const s of ["lore://lore/game", "https://lore/game", "tcp connect to lore:41337"]) assert.ok(found(s, word), s);
+  for (const s of ["lore://lore/game", "https://lore/game", "https://LORE", "see https://lore.", "lore://ci:secret@lore/game", "https://user:token@Lore:8443/x", "tcp connect to lore:41337"]) assert.ok(found(s, word), s);
+  // Godot's paths look like a URL on that host, and other hosts can start with its name.
+  for (const s of ["res://lore/icon.png", "res://lore", "user://lore/save.json", "uid://lore", "https://lore.example.com/game", "https://lore-wiki/game", "https://lorem/ipsum", "//lore comment"]) assert.equal(found(s, word), null, s);
   // A token or another process's string is searched as it is.
   assert.equal(found("bearer EYJhbGci.payload", ["eyJhbGci.payload"]), "eyJhbGci.payload");
 });
@@ -84,7 +99,15 @@ test("the list: links are followed, a drive or root is never in it, both process
   assert.ok(strings.includes(join(dir, "link")) && strings.includes(realpathSync.native(join(dir, "real"))), "the name given and the real path");
   assert.ok(strings.includes(join(dir, "missing")));
   assert.ok(strings.every(s => s.length > 3));
-  const machine = machineDirectories();
-  assert.ok(machine.includes(homedir()) && machine.includes(tmpdir()));
-  assert.ok(machine.some(d => fileURLToPath(import.meta.url).startsWith(d)), "this installation");
+  assert.ok(machineDirectories().includes(homedir()));
+  assert.ok(machineDirectories().includes(fileURLToPath(new URL("../../../", import.meta.url))), "this installation");
+});
+
+test("the temp directory: as it is when it is this user's own, only LoreHub's folders in the shared /tmp", { skip: process.platform === "win32" && "Windows has no shared one" }, t => {
+  const before = process.env.TMPDIR;
+  t.after(() => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; });
+  process.env.TMPDIR = "/var/folders/ab/T/";
+  assert.ok(machineDirectories().includes("/var/folders/ab/T"));
+  process.env.TMPDIR = "/tmp";
+  assert.ok(machineDirectories().includes("/tmp/lorehub") && !machineDirectories().includes("/tmp"));
 });

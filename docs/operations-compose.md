@@ -849,6 +849,10 @@ IDs, the identity check tolerates a container whose image reference and image ar
 two recorded ones and that Compose would keep with that reference; anything else still differs
 and is refused. There is no general bypass.
 
+**Reports refused before the fix for #72** (`forbidden_content` for ordinary paths such as
+`TMP Settings.asset`) stay failed after the upgrade. List them with
+`./lorehub admin jobs --state failed` and start each again with `./lorehub admin retry <id>`.
+
 ### Upgrading the Lore server
 
 A release that pins another Lore image in `compose.yaml` changes two things. Each has its own

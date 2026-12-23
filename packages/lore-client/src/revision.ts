@@ -188,6 +188,7 @@ export async function openRevision(target: LoreTarget, options: OpenRevisionOpti
       // Nothing better to do with the message.
     }
   };
+  // Anything put in the temp directory starts with `lorehub`: report-store's forbidden.ts looks for that name in a shared /tmp.
   const dir = options.workDir ?? mkdtempSync(join(tmpdir(), "lorehub-lore-"));
   const instancePath = join(dir, "instance");
   // Best effort: Lore writes to the clone's index shortly after calls return, and on Windows

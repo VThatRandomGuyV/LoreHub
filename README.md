@@ -77,7 +77,8 @@ makes the reports, which say what changed inside each asset, once processing is 
    ```
 
 If the start is refused because "the data directory is accessible to other users", an older
-LoreHub created it: run `chmod 700 .lorehub-data` once.
+LoreHub created it: run `chmod 700 .lorehub-data` once. In WSL, keep the checkout in the Linux file
+system (such as `~/LoreHub`): folders under `/mnt/c` stay open to other users whatever `chmod` says.
 
 This runs everything under your own account and is meant for private use on one machine. To install
 LoreHub on a server, see [docs/operations-compose.md](docs/operations-compose.md) (Docker Compose) or

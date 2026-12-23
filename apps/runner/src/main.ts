@@ -110,8 +110,12 @@ function parseArgs(argv: string[], env: NodeJS.ProcessEnv): { config: string; su
   return { config, supervised };
 }
 
+const ignore = () => {};
+
 /** Runs the runner; returns its exit code. `options` are test seams (production passes none). */
 export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env, options: RunnerOptions = {}): Promise<number> {
+  // Every write to a closed terminal fails; unhandled, that ends the process before its work directory is removed.
+  for (const stream of [process.stdout, process.stderr]) stream.off("error", ignore).on("error", ignore);
   const out = options.log ?? ((line: string) => console.error(line));
   // Every runner line is without the Lore access token once it is known (F073); worker output
   // and producer messages are redacted by the producer as well.
@@ -195,8 +199,6 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  // Every write to a closed terminal fails; unhandled, that ends the process before its worker is stopped.
-  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   main().then(code => {
     process.exitCode = code;
     // stdin (supervised) would keep the process alive; nothing else should be left.

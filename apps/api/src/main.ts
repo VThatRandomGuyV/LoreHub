@@ -16,9 +16,10 @@
  * Shutdown on SIGINT, SIGTERM or SIGHUP (its terminal closed): stop accepting
  * connections and finish in-flight HTTP requests, then close the LoreBrowser, which
  * waits for every running Lore operation (including timed-out ones whose native calls
- * still run) before it releases the data directory lock. A second signal only reports
- * what is still running. Killing the process outright leaves the lock file, which
- * must then be removed by hand (docs/lore-browser-client.md, Lock).
+ * still run) before it releases the data directory lock. A signal during startup is
+ * acted on once startup has finished; a second one only reports what is still running.
+ * Killing the process outright leaves the lock file, which must then be removed by
+ * hand (docs/lore-browser-client.md, Lock).
  */
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -28,6 +29,7 @@ import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
 import { DEFAULT_PROVISIONING_LIMITS } from "@lorehub/jobs-sqlite";
 import type { JWTVerifyGetKey } from "jose";
+import { destination } from "pino";
 import { Access } from "./access.ts";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
@@ -145,9 +147,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(redact(`${message} ${JSON.stringify(fields)}`)); };
   // Every log line of the three listeners, as written, is without the Lore access tokens (F073):
   // Lore and SDK diagnostics can reach a log through error fields as well as messages.
-  // In a terminal the log goes through process.stdout: once the terminal is closed, the logger's own
-  // writer throws into whatever code is logging, which could end the shutdown early (#84).
-  const logger = { level: logLevel, hooks: { streamWrite: redact }, ...(process.stdout.isTTY && { stream: process.stdout }) };
+  const logger = { level: logLevel, hooks: { streamWrite: redact }, ...(process.stdout.isTTY && { stream: terminalLog() }) };
   const loreBrowser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
   const browser: RepositoryBrowser = startOptions.browser ? startOptions.browser(loreBrowser) : loreBrowser;
 
@@ -307,6 +307,21 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   }
 }
 
+/**
+ * The log's writer in a terminal: pino's own, which never makes the server wait for a paused terminal
+ * (Ctrl+S, or text selected in a Windows console). Once the terminal is closed, every write fails;
+ * pino would throw that into whatever code runs, which could end the shutdown early (#84), so the
+ * first error ends the log instead, as pino itself does for a closed pipe.
+ */
+function terminalLog() {
+  const stream = destination({ dest: 1, sync: false });
+  stream.on("error", () => {
+    stream.write = () => true;
+    stream.end = stream.flushSync = stream.destroy = () => {};
+  });
+  return stream;
+}
+
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const configPath = env.LOREHUB_CONFIG;
   if (!configPath) {
@@ -333,6 +348,14 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   if (env[FAULT_ENV]) console.error(`WARNING: ${FAULT_ENV} is set: test fault injection is armed. Never set it on an operational installation (docs/operations.md).`);
 
+  // From before the data directory is locked: a signal that ended the process now would leave the lock.
+  let early: string | null = null;
+  let onSignal = (signal: string) => {
+    early ??= signal;
+    console.log(`${signal}: shutting down once the start has finished`);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => onSignal(signal));
+
   let api: RunningApi;
   try {
     api = await startApi(config, env.LOREHUB_LOG_LEVEL ?? "info", { processing: { fault: parseFault(env[FAULT_ENV]) } });
@@ -351,19 +374,20 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
 
   return new Promise<number>(resolve => {
     let signalled = false;
-    const onSignal = (signal: string) => {
+    onSignal = signal => {
+      // Nobody reads a closed terminal. A Windows console closed while text is selected would not even
+      // refuse the line: writing it would never return, and the locks would stay.
+      const unread = signal === "SIGHUP" && process.stdout.isTTY;
       if (signalled) {
         const s = api.browser.stats();
-        console.warn(`still shutting down: ${s.running} Lore operations running (${s.timedOutStillRunning} timed out); waiting for them before releasing the data directory`);
+        if (!unread) console.warn(`still shutting down: ${s.running} Lore operations running (${s.timedOutStillRunning} timed out); waiting for them before releasing the data directory`);
         return;
       }
       signalled = true;
-      console.log(`${signal}: shutting down`);
+      if (!unread) console.log(`${signal}: shutting down`);
       api.stop().then(() => resolve(0), e => { console.error(redactLoreToken(`shutdown failed: ${(e as Error).message}`)); resolve(1); });
     };
-    process.on("SIGINT", () => onSignal("SIGINT"));
-    process.on("SIGTERM", () => onSignal("SIGTERM"));
-    process.on("SIGHUP", () => onSignal("SIGHUP"));
+    if (early !== null) onSignal(early);
   });
 }
 

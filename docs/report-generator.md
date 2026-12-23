@@ -357,25 +357,39 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
   ("The file could not be read as a supported Unreal package" for
   `uasset-diff`). The handler result's `error` text is dropped.
 - **Fail closed.** The whole envelope (keys and values) is searched for the
-  strings below. Any hit: nothing is published.
-  - The URL given, the canonical server URL and its `host:port`, anywhere,
-    ignoring case.
-  - The work directory, the store, the home directory, the OS temp directory and
-    LoreHub's own installation directory, each as given and as the real path
-    behind any link. A directory matches where an absolute path with those
-    names starts, itself or anything below it, compared as its platform compares
-    file names: POSIX paths with their case, Windows paths ignoring case and
-    slash direction. So `/tmp/lorehub-1/x` and `file:///tmp/x` are refused, but
-    `TextMesh Pro/Resources/TMP Settings.asset`, `Assets/tmp/x` and `/tmpfiles`
-    are ordinary content (#72).
-  - One exception: when LoreHub runs as root, a double-quoted Godot node path
-    such as `"/root/Global"` is not the home directory `/root`. LoreHub's own
-    directories below `/root` are still refused, quoted or not.
+  strings below. Any hit: nothing is published. The API repeats the search with
+  its own directories before it publishes; both use
+  `packages/report-store/src/forbidden.ts`.
+  - **Server URLs:** the URL given, the canonical server URL and its
+    `host:port`, anywhere, ignoring case. A host of one word without a port
+    (`lore://lore`) is an ordinary word, so it is searched for as the host of a
+    URL (`https://lore/x`, but not Godot's `res://lore/x.png`) and with Lore's
+    port (`lore:41337`).
+  - **Directories:** the work directory, the store, the home directory, the OS
+    temp directory and LoreHub's own installation directory, each as given and
+    as the real path behind any link.
 
-  The API repeats the check with its own directories before it publishes
-  (`packages/report-store/src/forbidden.ts` serves both). Content that really
-  holds an absolute path below one of these directories, such as an import path
-  from a developer's PC on which LoreHub also runs, still stops publication.
+  Directories are compared as paths, because game projects are full of folders
+  named like a server's (#72): `/tmp` is in `Resources/TMP Settings.asset` when
+  case is ignored. POSIX paths match with their letter case, Windows paths in any
+  case and with either slash, and both on whole names (`/home/me` is not in
+  `/home/melissa`). Then it depends on the directory:
+
+  | Directory | Refused | Ordinary content |
+  |---|---|---|
+  | several names, `/home/me` | `/home/me` and anything below it, also in `-I/home/me/sdk` or `../../home/me` | where it goes on from a folder: `Assets/home/me/a.png` |
+  | one name, `/config` | a path below it: `see /config/app.json` | `Assets/config/a.png`, `Button/config/Icon`, `/config` alone |
+  | `/tmp` as the temp directory | what LoreHub puts there: `/tmp/lorehub…` | anything else in `/tmp`, which is the same on every machine |
+  | `/root` as the home directory (LoreHub runs as root) | `/root/.ssh`, `/root/app/server.log` | Godot's node paths as it writes them: `"/root/Global"` |
+
+  What the search still gets wrong:
+  - It refuses a neighbour whose name goes on after a `-`, `_` or `.`
+    (`/home/me-laptop`), and an object path like `Button /config/Icon`, where a
+    name ends in a space before a folder that is also the server's.
+  - It refuses content that really holds a path below one of the directories,
+    such as an import path from a developer's PC on which LoreHub also runs.
+  - It does not know a directory in another system's spelling: a Linux home seen
+    from Windows (`//wsl.localhost/Ubuntu/home/me`) or in Wine (`Z:/home/me`).
 
 ## Store trust
 

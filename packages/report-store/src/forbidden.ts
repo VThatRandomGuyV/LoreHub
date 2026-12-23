@@ -9,13 +9,16 @@
  *
  * URLs, host names and tokens are searched as text. A directory is searched as a path, because
  * game projects are full of folders named like a server's: `/tmp` is in `Resources/TMP
- * Settings.asset` once letter case is ignored, and `/data` in `Assets/Data` (issue #72).
- * A directory is found only
- * - where an absolute path starts, not inside a longer path (`Assets/tmp/x`, `res://tmp/x`);
+ * Settings.asset` once letter case is ignored, and `/data` in `Assets/Data` (issue #72):
  * - in the letter case of its platform: a POSIX path exactly, a Windows path in any case and
  *   with either slash;
- * - when its name does not go on with a letter or digit (`/home/me`, not `/home/melissa`).
- *   A name made from it (`lorehub-runner` or `lorehub.old` beside `lorehub`) is still found.
+ * - whole names only: `/home/me`, not `/home/melissa`. A name made from it (`lorehub-runner` or
+ *   `lorehub.old` beside `lorehub`) is still found;
+ * - not where the path goes on from a folder: `/Users/me` is not in `Assets/Users/me/a.png`. Text
+ *   that is no folder name does not hide it: `-I/Users/me/sdk`, `+/Users/me`, `../../Users/me`.
+ *
+ * A directory of one name (`/config`) is an ordinary word in a game. It is found only where an
+ * absolute path starts and goes on below it, not in `[UI]/config/Icon` or `Button /config: added`.
  */
 import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -27,12 +30,20 @@ const INSTALLATION = fileURLToPath(new URL("../../../", import.meta.url));
 /** Lore's port when a server URL names none. */
 const LORE_PORT = 41337;
 
+/** A POSIX directory of one name: `/tmp`, `/config`, `/root`. */
+const ONE_NAME = /^\/[^/]+$/;
+
 /**
  * The directories of this machine that no report may name, whichever LoreHub process makes or
  * checks it. Each caller adds the directories of its own data.
+ *
+ * `/tmp` is the same on every machine and `tmp` a common name in games, so there only what LoreHub
+ * puts in it counts: folders whose names start with `lorehub`. (A stored report's worker does not
+ * use the temp directory at all, only its own work directory.)
  */
 export function machineDirectories(): string[] {
-  return [homedir(), tmpdir(), INSTALLATION];
+  const temp = [tmpdir(), realPath(tmpdir())].map(dir => (ONE_NAME.test(dir) ? `${dir}/lorehub` : dir));
+  return [...new Set([homedir(), ...temp, INSTALLATION])];
 }
 
 /** Strings that must never appear in a stored report: server URLs and local directories. */
@@ -47,7 +58,7 @@ export function forbiddenStrings(input: { url: string; serverUrl: string; direct
   if (/[.:]/.test(host)) add(host);
   else {
     // A one-word host without a port is an ordinary word (lore://lore, lore://assets): it is
-    // looked for only where it is an address.
+    // looked for only as the host of a URL (`//host`, see `urlOn`) and with Lore's port.
     add(`//${host}`);
     add(`${host}:${LORE_PORT}`);
   }
@@ -67,22 +78,32 @@ function realPath(dir: string): string {
 }
 
 /** How a forbidden string is compared. Its own form decides, so a list can be sent to another process as plain strings. */
-type Form = "text" | "posix" | "windows";
+type Form = "text" | "host" | "posix" | "windows";
 
-const formOf = (s: string): Form => (s.startsWith("/") ? "posix" : /^(?:[a-z]:[\\/]|\\\\)/i.test(s) ? "windows" : "text");
+const formOf = (s: string): Form =>
+  s.startsWith("//") ? "host" : s.startsWith("/") ? "posix" : /^(?:[a-z]:[\\/]|\\\\)/i.test(s) ? "windows" : "text";
 
 /** A string as it is compared with forbidden strings of each form. */
 const COMPARED: Record<Form, (s: string) => string> = {
   text: s => s.toLowerCase().replace(/\\/g, "/"),
+  host: s => s,
   posix: s => s,
   windows: s => s.toLowerCase().replace(/[\\/]+/g, "/"), // `C:\\Users` too: a path quoted with escapes
 };
+
+/** Whether a compared string holds the forbidden one. */
+function finder(form: Form, needle: string): (s: string) => boolean {
+  if (form === "text") return s => s.includes(needle);
+  if (form !== "host") return s => holdsDirectory(s, needle);
+  const url = urlOn(needle.slice(2));
+  return s => url.test(s);
+}
 
 /** The first forbidden string found in any key or string value of `value`, or null. */
 export function findForbidden(value: unknown, forbidden: readonly string[]): string | null {
   const needles = forbidden.map(original => {
     const form = formOf(original);
-    return { original, form, needle: COMPARED[form](original) };
+    return { original, form, isIn: finder(form, COMPARED[form](original)) };
   });
   const forms = [...new Set(needles.map(n => n.form))];
   const stack: unknown[] = [value];
@@ -100,41 +121,62 @@ export function findForbidden(value: unknown, forbidden: readonly string[]): str
     for (const s of strings) {
       const compared: Partial<Record<Form, string>> = {};
       for (const form of forms) compared[form] = COMPARED[form](s);
-      for (const { original, form, needle } of needles) {
-        if (form === "text" ? compared[form]!.includes(needle) : holdsDirectory(compared[form]!, needle)) return original;
-      }
+      for (const { original, form, isIn } of needles) if (isIn(compared[form]!)) return original;
     }
   }
   return null;
 }
 
+/**
+ * A URL on a host of one word: `lore://lore/game`, `https://user:token@LORE:8443`. Godot's own
+ * schemes have the same form, but `res://lore/icon.png` names a folder of the project.
+ */
+const urlOn = (host: string): RegExp =>
+  new RegExp(String.raw`(?<!\b(?:res|user|uid)):\/\/(?:[^\s\/@"'<>]*@)?${host.replace(/[^\w-]/g, "\\$&")}(?![\w-]|\.\w)`, "i");
+
+/** Whether the expression matches at `i`. It is sticky; what must stand before `i` is in its lookbehind. */
+function at(expression: RegExp, s: string, i: number): boolean {
+  expression.lastIndex = i;
+  return expression.test(s);
+}
+
 function holdsDirectory(s: string, dir: string): boolean {
+  const oneName = ONE_NAME.test(dir);
   for (let i = s.indexOf(dir); i >= 0; i = s.indexOf(dir, i + 1)) {
-    if (startsPath(s, i) && endsName(s, i + dir.length) && !(dir === SCENE_ROOT && isNodePath(s, i))) return true;
+    const end = i + dir.length;
+    const whole = oneName ? s[end] === "/" : !at(NAME_GOES_ON, s, end);
+    if (whole && startsPath(s, i, oneName ? NAME_BEFORE : FOLDER_BEFORE) && !(dir === SCENE_ROOT && isNodePath(s, i))) return true;
   }
   return false;
 }
 
-/**
- * A character a folder name can end with, or the `…` of a shortened text: a `/` after it goes on
- * from there. After anything else (a space, a quote, `=`, `(`, `,`) a `/` starts at the root.
- */
-const PATH_BEFORE = /[\p{L}\p{M}\p{N}\p{So}\p{Pc}\p{Pd}\p{Pe}.~!@#$%+*…]$/u;
+const NAME_GOES_ON = /[\p{L}\p{M}\p{N}]/uy;
 
-/** Whether the directory found at `i` starts an absolute path of this machine. */
-function startsPath(s: string, i: number): boolean {
+/** `C:` before a `/`: C:/tmp is not /tmp. */
+const DRIVE_BEFORE = /(?<=(?<![\p{L}\p{N}])[a-z]:)/iuy;
+
+/** Where a path starts although a word ends there: after a line break or tab as the differs write it, and after the host of a file URL. */
+const BREAK_BEFORE = /(?<=\\(?:[nrt]|u00[01][\da-f])|(?<![a-z])file:\/\/[^\s\/]*)/y;
+
+/**
+ * A folder name from which a `/` goes on, for a directory of several names. Those are hardly ever in
+ * a game by accident, so only a name of ordinary characters counts, not an option (`-I`), a variable
+ * (`$HOME`), a host (`git@host`), `..` or a tag (`[code]`); or the `…` of a shortened text.
+ */
+const FOLDER_BEFORE = /(?<=…|(?:^|[^\p{L}\p{M}\p{N}_.\-@#$%])_*[\p{L}\p{N}][\p{L}\p{M}\p{N}_.\-]*)/uy;
+
+/** For a directory of one name: any character the name of a folder or an object can end with. After others (a space, a quote, `=`, `(`, `,`) a `/` starts at the root. */
+const NAME_BEFORE = /(?<=[\p{L}\p{M}\p{N}\p{So}\p{Pc}\p{Pd}\p{Pe}.~!@#$%+*…])/uy;
+
+/** Whether the directory found at `i` starts a path of this machine, rather than going on from what `before` matches. */
+function startsPath(s: string, i: number, before: RegExp): boolean {
   if (s[i] !== "/") return true; // a drive letter
   let start = i;
   while (start > 0 && s[start - 1] === "/") start--;
-  if (start === 0) return true;
-  const slashes = i - start + 1;
-  if (s[start - 1] === ":" && slashes === 2) return false; // res://tmp, https://tmp: a project folder, a host
-  if (s[start - 1] === ":" && slashes === 1) return !/(?:^|[^\p{L}\p{N}])[a-z]:$/iu.test(s.slice(Math.max(0, start - 3), start)); // C:/tmp is not /tmp
-  return !PATH_BEFORE.test(s.slice(Math.max(0, start - 2), start));
+  if (s[start - 1] === ":" && i - start === 1) return false; // res://tmp, https://tmp: a project folder, a host
+  if (i === start && at(DRIVE_BEFORE, s, start)) return false;
+  return at(BREAK_BEFORE, s, start) || !at(before, s, start);
 }
-
-/** Whether a name ends at `i`. */
-const endsName = (s: string, i: number): boolean => !/^[\p{L}\p{M}\p{N}]/u.test(s.slice(i, i + 2));
 
 /**
  * `/root` is the home of a LoreHub that runs as root, and also how every absolute node path starts
@@ -145,7 +187,10 @@ const endsName = (s: string, i: number): boolean => !/^[\p{L}\p{M}\p{N}]/u.test(
  */
 const SCENE_ROOT = "/root";
 const NODE_PATH = /^\/root(?:\/[^/.:]+)*\/?(?::[^/:][^:]*)*$/;
+const MAX_NODE_PATH = 2000; // longer than any text a report keeps
 
 function isNodePath(s: string, i: number): boolean {
-  return s[i - 1] === "\"" && NODE_PATH.test(/^[^"\\…]*/.exec(s.slice(i))![0]);
+  if (s[i - 1] !== "\"") return false;
+  const path = /^[^"\\…]*/.exec(s.slice(i, i + MAX_NODE_PATH + 1))![0];
+  return path.length <= MAX_NODE_PATH && NODE_PATH.test(path);
 }

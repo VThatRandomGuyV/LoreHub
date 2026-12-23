@@ -5,9 +5,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { harness } from "../../api/test/processing/harness.ts";
+import { fileURLToPath } from "node:url";
+import { NO_TERMINAL, harness, hasEnded, inTerminal } from "../../api/test/processing/harness.ts";
 import { RunnerClient } from "../src/client.ts";
 import { Runner, RUNNER_EXIT } from "../src/runner.ts";
 import { WorkRoot } from "../src/work-root.ts";
@@ -120,6 +121,24 @@ test("SIGHUP (its terminal closed) stops the runner like SIGTERM: exit 0, work r
   child.kill("SIGHUP");
   assert.equal(await exited, RUNNER_EXIT.stopped, output);
   assert.equal(existsSync(join(dir, "work", "runner.lock")), false);
+});
+
+test("closing the terminal while a worker runs stops the runner cleanly: worker killed, work root left empty (#84)", { skip: NO_TERMINAL, timeout: 60_000 }, async t => {
+  const h = await harness(t, { processing: { claimWaitMs: 500 } });
+  const dir = tempDir(t);
+  const added = await h.admin.call("POST", "/admin/v1/runners", { name: "in-a-terminal", servers: ["local"] });
+  const config = writeRunnerFiles(dir, h.api.runnerUrl!, added.body.token);
+  writeFileSync(join(dir, "fixture.json"), JSON.stringify({ mode: "service", worker: "hang", pids: true }));
+  const terminal = inTerminal(t, fileURLToPath(new URL("./fixtures/supervised.ts", import.meta.url)), { LOREHUB_RUNNER_CONFIG: config });
+  await h.admin.enqueue();
+  await until(() => existsSync(join(dir, "pids.log")), "the worker to start", 30_000);
+  const [runner, worker] = ["starts.log", "pids.log"].map(name => Number(readFileSync(join(dir, name), "utf8").trim())) as [number, number];
+  t.after(() => { for (const pid of [worker, runner]) if (!hasEnded(pid)) killNow(pid); });
+
+  terminal.kill("SIGKILL");
+  await until(() => hasEnded(runner), "the runner to exit", 30_000);
+  assert.equal(hasEnded(worker), true, "the worker was killed");
+  assert.deepEqual(readdirSync(join(dir, "work")), []);
 });
 
 test("a worker that survives its kill: operator_required reported, work directory kept, exit 4; a restart refuses to claim until it is gone", { timeout: 60_000 }, async t => {

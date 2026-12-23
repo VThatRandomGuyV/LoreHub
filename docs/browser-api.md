@@ -36,7 +36,7 @@ find which call is slow (T002) rather than to raise timeouts.
 | `servers` | (required) | `[{ "id", "label"?, "url" }]`. `id` is what clients name (letters, digits, `-`, `_`; not `api`, `assets`, `runner` or `admin`, which the web app's and the other listeners' URLs use). `url` is `lore://host:port` and is never sent to clients. `label` defaults to the id. |
 | `webDir` | `apps/web/dist`, if built | The built web app to serve, relative to the configuration file's directory. When it is set, it must load or startup fails; the default is served only if `npm run web:build` produced it. |
 | `reportsDir`, `reportLimits` | `.lorehub-reports`, the approved limits | The semantic report store and its limits ([report-api.md](report-api.md)). |
-| `processing` | absent: browse only | Durable report processing (stage 4a): `{ "runner": { "host"?, "port"? }, "admin": { "host"?, "port"? } }`, ports 4301 and 4302 by default, loopback hosts only, three different ports ([processing.md](processing.md#turning-it-on)). |
+| `processing` | absent: browse only | Durable report processing (stage 4a): `{ "runner": { "host"?, "port"?, "supervise"? }, "admin": { "host"?, "port"? }, "discovery"? }`, ports 4301 and 4302 by default, loopback hosts only, three different ports ([processing.md](processing.md#turning-it-on), [runner.md](runner.md), [discovery.md](discovery.md); a complete example is in the [README](../README.md#turn-on-reports)). |
 | `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.
@@ -51,20 +51,21 @@ blocked.
 ### Shutdown
 
 On SIGINT, SIGTERM or SIGHUP (its terminal or SSH session closed), the server
-stops accepting connections and finishes in-flight HTTP requests. It then closes the `LoreBrowser`, which waits for
-every Lore operation, including timed-out ones whose native calls are still
-running, before it releases the data directory lock. A second signal only
-reports what is still running. Nothing bounds the wait, because native calls
-can't be cancelled.
+stops accepting connections and finishes in-flight HTTP requests. It then closes
+the `LoreBrowser`, which waits for every Lore operation, including timed-out ones
+whose native calls are still running, before it releases the data directory lock.
+A signal during startup is acted on once startup has finished. A second signal
+only reports what is still running. Nothing bounds the wait, because native
+calls can't be cancelled.
 
 A process killed outright leaves its lock file, and the next start refuses
 with a message that names the old process and says whether it still seems to
 run. Remove the lock file by hand once no LoreHub server uses the directory.
 On Windows, a signal sent from another process (`kill`, Task Manager) ends
-Node immediately; only Ctrl+C in its console, or closing the console window,
-takes the graceful path. After its window closes, Windows ends the process
-within about 10 seconds, finished or not. The graceful path
-(`startApi().stop()`) is covered by tests.
+Node immediately. Only Ctrl+C, or closing the window of a Windows console, takes
+the graceful path, and once the window is closed Windows allows about 5 seconds.
+Closing a Git Bash window ends the server immediately: press Ctrl+C there first.
+The graceful path (`startApi().stop()`) is covered by tests.
 
 ## Security
 
