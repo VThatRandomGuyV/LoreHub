@@ -33,6 +33,9 @@ import { SupersededError, type RepositoryIdentities } from "./identity.ts";
 
 /** History page size: the API's default. */
 export const HISTORY_LIMIT = 30;
+/** Merged commits listed under a merge on the Commits page, and on the merge's own page. */
+export const MERGED_IN_LIST = 3;
+export const MERGED_ON_PAGE = 100;
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -99,6 +102,13 @@ export function queries(api: Api) {
       queryOptions({
         queryKey: [...repoKey(server, repo), "rev", rev, "history", cursor ?? ""],
         queryFn: ({ signal }) => api.history(server, repo, rev, cursor, HISTORY_LIMIT, signal),
+      }),
+
+    /** What the merges of a page of history brought in (its first revision, and how many it has); a request of its own, so the page never waits for it. */
+    merges: (server: string, repo: string, rev: string, revisions: number, commits: number) =>
+      queryOptions({
+        queryKey: [...repoKey(server, repo), "rev", rev, "merges", revisions, commits],
+        queryFn: ({ signal }) => api.merges(server, repo, rev, revisions, commits, signal),
       }),
 
     fileHistory: (server: string, repo: string, rev: string, path: string) =>
