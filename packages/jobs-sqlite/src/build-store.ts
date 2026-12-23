@@ -225,16 +225,18 @@ export class SqliteBuildStore {
   }
 
   /**
-   * Ends a build with its package, which the caller has already put in place. The same token's
-   * second call gets the ended build again. Null: the token does not hold the build, or it ended
-   * another way.
+   * Ends a build whose package the caller has already put in place: `succeeded`, or `cancelled`
+   * and without a package when it was asked to stop before this, however far it had come. The same
+   * token's second call gets the ended build again. Null: the token does not hold the build, or it
+   * ended another way.
    */
   succeed(id: string, token: string, result: { package: FinishedPackage; engineBuild: string; warnings: number }): Build | null {
     return this.#write(now => {
       if (!this.#holds(id, token)) {
         const ended = this.#endedBy(id, token);
-        return ended?.state === "succeeded" && ended.package!.sha256 === result.package.sha256 ? ended : null;
+        return ended?.state === "cancelled" || ended?.package?.sha256 === result.package.sha256 ? ended : null;
       }
+      if (this.#get(id)!.cancelRequested) return this.#end(id, now, null);
       const p = result.package;
       this.#sql(`UPDATE builds SET state = 'succeeded', phase = NULL, finished_at = ?, engine_build = ?, warnings = ?, package_name = ?, package_bytes = ?, package_sha256 = ? WHERE id = ?`)
         .run(now, result.engineBuild, result.warnings, p.name, p.bytes, p.sha256, Number(id));

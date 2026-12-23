@@ -72,9 +72,11 @@ export class BuildCalls {
     throw refused(a);
   }
 
-  async result(result: Omit<ResultRequest, "leaseToken">): Promise<void> {
+  /** Returns the state the build ended in: `cancelled` if somebody asked for that before the API had stored the package. */
+  async result(result: Omit<ResultRequest, "leaseToken">): Promise<string> {
     const a = await this.#post("result", json({ leaseToken: this.#leaseToken, ...result }), { "content-type": "application/json" }, RESULT_MS);
     if (a.status !== 200) throw refused(a);
+    return a.state ?? "ended";
   }
 
   /** Returns the state the build ended in. */

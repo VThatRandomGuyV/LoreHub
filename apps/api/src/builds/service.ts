@@ -13,7 +13,7 @@ import {
 } from "@lorehub/builds";
 import { hashToken } from "@lorehub/jobs";
 import { SqliteBuildStore, type Build, type BuildConfiguration, type ConfigurationInput, type RunnerRecord, type SqliteJobStore } from "@lorehub/jobs-sqlite";
-import { BuildFiles } from "./files.ts";
+import { BuildFiles, type FileKind } from "./files.ts";
 
 export interface BuildLimits {
   /** Builds running at once, on all builders together. */
@@ -32,6 +32,8 @@ const SWEEP_MS = 15_000;
 const SEEN_MS = 30_000;
 /** Logs are kept for this many builds; the build records stay. */
 export const KEPT_LOGS = 200;
+/** The key of `files.exclusive` for what all builds share: the room for their packages. */
+const STORAGE = "storage";
 
 /** A refusal with the HTTP status and code both listeners answer with. */
 export class BuildRefused extends Error {
@@ -61,9 +63,10 @@ export interface BuildsOptions {
   log: Log;
 }
 
-interface SeenBuilder { name: string; at: number; engines: InstalledEngines; servers: string[] }
+/** A builder's scope is its record's; what it can run is what it said when it last asked for work. */
+interface SeenBuilder { name: string; at: number; engines: InstalledEngines; servers: string[]; repositories: readonly string[] | null }
 
-/** Why a queued build has not started: nobody can run it, or enough builds run already. */
+/** Why a queued build has not started: no connected builder can and may run it, or enough builds run already. */
 export type Waiting = "no_builder" | "queued";
 
 export interface BuildView extends Omit<Build, "leaseExpiresAt"> {
@@ -89,7 +92,7 @@ export class Builds {
     this.files = new BuildFiles(options.dir);
     this.limits = options.limits;
     this.#log = options.log;
-    this.#reconcile();
+    this.#reconcile(options.jobs.listRunners());
   }
 
   start(): void {
@@ -113,12 +116,15 @@ export class Builds {
   }
 
   /** At start: files and records agree again, and builds that ran meanwhile get a full lease to report. */
-  #reconcile(): void {
+  #reconcile(runners: readonly RunnerRecord[]): void {
     const count = this.store.renewLeases(LEASE_MS);
     if (count) this.#log("info", { running: count }, "builds were running when the API stopped; waiting for their builders");
     const running = new Map(this.store.list({ state: "running" }).map(b => [b.id, b]));
     // Their builders ask for nothing until they are done, but they are there.
-    for (const { builder, recipe, server } of running.values()) this.#seen.set(builder!, { name: builder!, at: this.#now(), engines: { [recipe.engine]: [recipe.engineVersion] }, servers: [server] });
+    for (const { builder, recipe, server } of running.values()) {
+      const { name, repositories } = runners.find(r => r.name === builder)!;
+      this.#seen.set(name, { name, at: this.#now(), engines: { [recipe.engine]: [recipe.engineVersion] }, servers: [server], repositories });
+    }
     for (const id of this.files.ids("incoming")) if (!running.has(id)) this.files.remove("incoming", id);
     // Files of builds this job store never ran: it is a restored backup, and their ids are used again.
     for (const id of this.files.ids("logs")) if (!this.store.get(id)?.startedAt) this.files.remove("logs", id);
@@ -199,7 +205,7 @@ export class Builds {
     return {
       ...shown,
       message: build.code === null ? null : BUILD_FAILURES[build.code],
-      waiting: build.state !== "queued" ? null : this.#connected().some(b => b.servers.includes(build.server) && b.engines[build.recipe.engine]?.includes(build.recipe.engineVersion)) ? "queued" : "no_builder",
+      waiting: build.state !== "queued" ? null : this.#connected().some(b => canBuild(b, build)) ? "queued" : "no_builder",
       durationMs: build.startedAt === null ? null : (build.finishedAt ?? this.#now()) - build.startedAt,
       logBytes: this.files.size("logs", build.id) ?? 0,
     };
@@ -227,7 +233,7 @@ export class Builds {
 
   claim(builder: RunnerRecord, request: ClaimRequest): ClaimAnswer | null {
     const servers = request.servers.filter(s => builder.servers.includes(s));
-    this.#seen.set(builder.name, { name: builder.name, at: this.#now(), engines: request.engines, servers });
+    this.#seen.set(builder.name, { name: builder.name, at: this.#now(), engines: request.engines, servers, repositories: builder.repositories });
     const leaseToken = randomBytes(32).toString("base64url");
     const build = this.store.claim({
       builderId: builder.id, servers, repositories: builder.repositories, engines: request.engines,
@@ -273,33 +279,53 @@ export class Builds {
     throw new BuildRefused(409, "offset", `the next part starts at ${done.size}`, done.size);
   }
 
-  /** Publishes the received package and ends the build. The packages before it are kept until then. */
+  /**
+   * Publishes the received package and ends the build. The store has the last word: a build that
+   * was asked to stop, even while its package was moved into place, ends as cancelled. Its package
+   * goes then, and no older one does.
+   *
+   * Only one build at a time has its package admitted, stored and the older ones pruned. Builds
+   * that finish together would otherwise each count the same free room as theirs. The checksum is
+   * done before that, so that a large package keeps nobody waiting.
+   */
   async succeed(id: string, request: ResultRequest): Promise<Build> {
-    const token = request.leaseToken;
+    const end = (name: string): Build => {
+      const ended = this.store.succeed(id, request.leaseToken, {
+        package: { name, bytes: request.bytes, sha256: request.sha256 }, engineBuild: plainText(request.engineBuild).slice(0, 200) || "unknown", warnings: request.warnings,
+      });
+      if (!ended) throw stale();
+      return ended;
+    };
     return this.files.exclusive(id, async () => {
-      const build = this.store.held(id, token);
-      const finished = (name: string) => ({ package: { name, bytes: request.bytes, sha256: request.sha256 }, engineBuild: plainText(request.engineBuild).slice(0, 200) || "unknown", warnings: request.warnings });
-      if (!build) {
-        // The answer to the first call may have been lost: the same result gets the same answer.
-        const before = this.store.succeed(id, token, finished("-"));
-        if (!before) throw stale();
-        return before;
+      const build = this.store.held(id, request.leaseToken);
+      if (!build || build.cancelRequested) {
+        // It was asked to stop: nothing to publish. Or it has ended, and the first answer was lost: the same result gets the same answer.
+        const ended = end("-");
+        this.#remove("incoming", id);
+        if (build) this.#logWithoutPackage(ended);
+        return ended;
       }
       const received = await this.files.received(id);
       if (!received || received.bytes !== request.bytes || received.sha256 !== request.sha256) {
-        this.files.remove("incoming", id);
+        this.#remove("incoming", id);
         throw new BuildRefused(422, "package_mismatch", "the package received is not the one the builder made");
       }
-      if (!this.#retention(received.bytes).fits) throw storageFull();
-      await this.files.publish(id);
-      const ended = this.store.succeed(id, token, finished(packageName(build)));
-      if (!ended) {
-        this.files.remove("packages", id); // cancelled or taken away while the package was checked
-        throw stale();
-      }
-      this.#log("info", { build: id, configuration: build.configurationName, bytes: received.bytes }, "a build succeeded");
-      this.#applyRetention();
-      return ended;
+      return this.files.exclusive(STORAGE, async () => {
+        if (!this.#retention(received.bytes).fits) throw storageFull();
+        let stored = false;
+        try {
+          await this.files.publish(id);
+          const ended = end(packageName(build));
+          stored = ended.state === "succeeded";
+          if (stored) {
+            this.#log("info", { build: id, configuration: build.configurationName, bytes: received.bytes }, "a build succeeded");
+            this.#applyRetention();
+          } else this.#logWithoutPackage(ended);
+          return ended;
+        } finally {
+          if (!stored) this.#remove("packages", id); // cancelled or taken away meanwhile, or this failed: no record names it
+        }
+      });
     });
   }
 
@@ -311,16 +337,28 @@ export class Builds {
     });
     if (!ended) throw stale();
     await this.#discard(id);
-    this.#log("info", { build: id, configuration: ended.configurationName, state: ended.state, code: ended.code }, "a build ended without a package");
+    this.#logWithoutPackage(ended);
     return ended;
+  }
+
+  #logWithoutPackage({ id, configurationName, state, code }: Build): void {
+    this.#log("info", { build: id, configuration: configurationName, state, code }, "a build ended without a package");
   }
 
   // ---------------------------------------------------------------- disk use
 
-  /** Removes what was received of a package that will never be one. A failure leaves it to the next start. */
-  async #discard(id: string): Promise<void> {
-    await this.files.exclusive(id, async () => this.files.remove("incoming", id))
-      .catch((e: unknown) => this.#log("warn", { build: id, error: (e as Error).message }, "an unfinished package could not be removed"));
+  /** Removes what was received of a package that will never be one. */
+  #discard(id: string): Promise<void> {
+    return this.files.exclusive(id, async () => this.#remove("incoming", id));
+  }
+
+  /** Removes a file that no record needs. A failure leaves it to the next start. */
+  #remove(kind: FileKind, id: string): void {
+    try {
+      this.files.remove(kind, id);
+    } catch (e) {
+      this.#log("warn", { build: id, kind, error: (e as Error).message }, "a build's file could not be removed; the next start tries again");
+    }
   }
 
   #retention(incoming: number) {
@@ -332,7 +370,7 @@ export class Builds {
   #applyRetention(): void {
     for (const id of this.#retention(0).remove) {
       this.store.packageRemoved(id); // the record first: a file left by a stop here is removed at the next start
-      this.files.remove("packages", id);
+      this.#remove("packages", id);
       this.#log("info", { build: id }, "removed an older build's package");
     }
   }
@@ -340,6 +378,11 @@ export class Builds {
   #pruneLogs(): void {
     for (const id of this.files.ids("logs").sort((a, b) => Number(b) - Number(a)).slice(KEPT_LOGS)) this.files.remove("logs", id);
   }
+}
+
+/** Whether a builder could be given this build: the conditions of the store's `claim`. */
+function canBuild(builder: SeenBuilder, { server, repositoryId, recipe }: Build): boolean {
+  return builder.servers.includes(server) && (builder.repositories?.includes(repositoryId) ?? true) && (builder.engines[recipe.engine]?.includes(recipe.engineVersion) ?? false);
 }
 
 /** What a downloaded package is called: repository, configuration and revision, in characters every system accepts. */

@@ -141,6 +141,33 @@ test("a failed build says why, keeps the last package, and can be retried; a can
   assert.equal((await show(h, second.build.id)).build.code, null);
 });
 
+test("a build that was asked to stop ends as cancelled, even once its package has arrived: that package goes, and no older one", async t => {
+  const { h, builder, configuration } = await setup(t, { keepPackages: 1 });
+  await run(h, configuration.id);
+  await builder.build(Buffer.from("good"));
+  const store = h.api.builds!.files, publish = store.publish.bind(store), game = Buffer.from("too late");
+  let revision = 0;
+  // Before the result, or while the package is moved into place; by a cancel, or by removing the configuration.
+  for (const by of ["cancel", "remove"]) for (const publishing of [false, true]) {
+    const { id } = (await h.admin.call("POST", "/admin/v1/builds/configurations", GODOT)).body.configuration; // a new one once it was removed
+    await run(h, id, String(++revision).repeat(64));
+    const claimed = (await builder.claim()).body, what = `${by}, ${publishing ? "while its package is published" : "before its result"}`;
+    await builder.part("package", claimed, 0, game);
+    const stop = async () => {
+      const answer = await h.admin.call("POST", by === "cancel" ? `/admin/v1/builds/${claimed.build.id}/cancel` : `/admin/v1/builds/configurations/${id}/remove`);
+      assert.equal((answer.body.build ?? answer.body.cancelled[0]).cancelRequested, true, what);
+    };
+    if (publishing) store.publish = async build => { await publish(build); await stop(); };
+    else await stop();
+    for (const _ of ["the result", "again, because its answer was lost"]) assert.deepEqual((await builder.result(claimed, game)).body, { state: "cancelled" }, what);
+    store.publish = publish;
+    const { build, packagePath } = await show(h, claimed.build.id);
+    assert.deepEqual([build.state, build.code, build.package, packagePath], ["cancelled", null, null, null], what);
+    assert.deepEqual([files(h, "incoming"), files(h, "packages")], [[], ["1.zip"]], what);
+  }
+  assert.equal((await show(h, "1")).build.package.removedAt, null);
+});
+
 test("limits: a package over its limit is refused; older packages go, never the newest of a configuration", async t => {
   const { h, builder, configuration } = await setup(t, { keepPackages: 1, maxPackageMiB: 1, maxStoredMiB: 1 });
   await run(h, configuration.id);
@@ -162,6 +189,47 @@ test("limits: a package over its limit is refused; older packages go, never the 
   assert.deepEqual([files(h, "packages"), (await show(h, "1")).packagePath], [["3.zip"], null]);
   assert.ok((await show(h, "1")).build.package.removedAt, "the record stays and says so");
   assert.deepEqual((await h.admin.status()).builds.packages, { count: 1, bytes: 300_000 });
+});
+
+test("builds that finish together don't share the same free room: the second is admitted once the first is stored", { timeout: 30_000 }, async t => {
+  const { h, builder, configuration } = await setup(t, { concurrent: 2, maxPackageMiB: 1, maxStoredMiB: 1 });
+  const linux = (await h.admin.call("POST", "/admin/v1/builds/configurations", { ...GODOT, platform: "linux-x86_64" })).body.configuration;
+  const game = Buffer.alloc(700_000, "a"), claims: any[] = [];
+  for (const c of [configuration, linux]) {
+    await run(h, c.id);
+    claims.push((await builder.claim()).body);
+  }
+  for (const c of claims) assert.equal((await builder.part("package", c, 0, game)).status, 200, "each of them fits alone");
+
+  // Neither is moved into place before both were read: that also shows that a checksum doesn't wait for another build's publication.
+  const store = h.api.builds!.files, received = store.received.bind(store), publish = store.publish.bind(store);
+  let read = 0, bothRead!: () => void;
+  const ready = new Promise<void>(resolve => { bothRead = resolve; });
+  store.received = async id => { const found = await received(id); if (++read === 2) setImmediate(bothRead); return found; };
+  store.publish = async id => { await ready; await publish(id); };
+  const answers = await Promise.all(claims.map(c => builder.result(c, game)));
+  assert.deepEqual(answers.map(a => [a.status, a.body.state ?? a.body.code]).sort(), [[200, "succeeded"], [507, "storage_full"]]);
+
+  const [stored, refused] = answers[0]!.status === 200 ? claims : [claims[1], claims[0]];
+  await builder.post(`builds/${refused.build.id}/failure`, { leaseToken: refused.leaseToken, code: "storage_full" });
+  assert.deepEqual([(await show(h, refused.build.id)).build.code, files(h, "incoming"), files(h, "packages")], ["storage_full", [], [`${stored.build.id}.zip`]]);
+  assert.deepEqual((await h.admin.status()).builds.packages, { count: 1, bytes: 700_000 });
+});
+
+test("a queued build waits its turn only if a connected builder may build its repository, also after a restart", async t => {
+  const { h, configuration } = await setup(t);
+  const added = await h.admin.call("POST", "/admin/v1/runners", { name: "scoped", kind: "builds", servers: ["local"], repositories: [ID] });
+  const scoped = new FakeBuilder(h.api.builderUrl!, added.body.token), OTHER = "9".repeat(32);
+  await run(h, configuration.id);
+  assert.equal((await scoped.claim()).body.build.id, "1", "it is connected, and at work");
+  await run(h, configuration.id, OTHER_REV);
+  h.lore.repositoryId = OTHER;
+  await run(h, (await h.admin.call("POST", "/admin/v1/builds/configurations", GODOT)).body.configuration.id);
+  const waiting = async () => (await h.admin.call("GET", "/admin/v1/builds?state=queued")).body.builds.map((b: any) => [b.repositoryId, b.waiting]);
+  assert.deepEqual(await waiting(), [[OTHER, "no_builder"], [ID, "queued"]]);
+  await h.api.stop();
+  await h.restart();
+  assert.deepEqual(await waiting(), [[OTHER, "no_builder"], [ID, "queued"]], "it is known only by the build it holds then");
 });
 
 describe("restarts and lost builders", () => {

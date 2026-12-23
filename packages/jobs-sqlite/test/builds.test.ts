@@ -140,6 +140,22 @@ describe("ends", () => {
     assert.deepEqual([builds.fail(stopped.id, "t2", FAILED)!.state, builds.get(stopped.id)!.code], ["cancelled", null]);
   });
 
+  test("a build that was asked to stop never succeeds, whether it was cancelled itself or its configuration removed", t => {
+    const { builds, configure, claim } = open(t);
+    const c = configure();
+    const stops = [(id: string) => builds.cancel(id), () => builds.removeConfiguration(c.id)];
+    for (const [i, stop] of stops.entries()) {
+      const { id } = builds.enqueue({ configurationId: c.id, revision: rev(i), trigger: "manual" })!.build;
+      claim(`t${i}`);
+      stop(id);
+      assert.equal(builds.succeed(id, "wrong", RESULT), null);
+      const ended = builds.succeed(id, `t${i}`, RESULT)!;
+      assert.deepEqual([ended.state, ended.package, ended.code], ["cancelled", null, null]);
+      assert.deepEqual(builds.succeed(id, `t${i}`, RESULT), ended, "the same result again gets the same answer");
+    }
+    assert.deepEqual(builds.packages(), []);
+  });
+
   test("an ended build never changes, except that its package may be removed once", t => {
     const { jobs, builds, configure, claim } = open(t);
     const build = builds.enqueue({ configurationId: configure().id, revision: rev(1), trigger: "manual" })!.build;

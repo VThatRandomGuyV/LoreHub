@@ -259,8 +259,8 @@ export class Builder {
       reporting = true;
       clearTimeout(timer);
       await log.close();
-      await api.result({ ...sent, engineBuild, warnings: done.warnings });
-      this.#log(`build ${build.id} succeeded in ${elapsed()} (${mib(sent.bytes)} MiB)`);
+      const state = await api.result({ ...sent, engineBuild, warnings: done.warnings });
+      this.#log(`build ${build.id} ${state === "succeeded" ? `succeeded in ${elapsed()} (${mib(sent.bytes)} MiB)` : `${state} after ${elapsed()}`}`);
     } catch (e) {
       const failure = this.#failure(build, work.signal.aborted ? work.signal.reason : e, phase);
       if (failure === null) {

@@ -169,7 +169,7 @@ A configuration belongs to the repository's **id**. If the repository is deleted
 
 ## States and failures
 
-`queued` → `running` → `succeeded`, `failed` or `cancelled`. While a build is queued, `waiting` says why: `queued` (its turn will come) or `no_builder` (no connected builder has this engine version). While it runs, `phase` is the step: `checkout`, `import`, `export`, `package`, `upload`.
+`queued` → `running` → `succeeded`, `failed` or `cancelled`. While a build is queued, `waiting` says why: `queued` (its turn will come) or `no_builder` (no connected builder has this engine version and may build this repository). While it runs, `phase` is the step: `checkout`, `import`, `export`, `package`, `upload`.
 
 A failure has a code, one sentence that explains it, and `summary`: the lines that matter from the engine, bounded and as plain text.
 
@@ -240,7 +240,7 @@ godot --headless --path <project> --export-release <preset> <output>/<game>.exe
 
 `apps/builder` claims one build at a time. It asks for work every 5 seconds, sends a heartbeat every 5 seconds while it builds, and holds a build for 60 seconds after its last heartbeat.
 
-- **Cancel and time limit**: the builder ends the connection, and with it the engine process. A cancel takes up to one heartbeat to arrive.
+- **Cancel and time limit**: the builder ends the connection, and with it the engine process. A cancel takes up to one heartbeat to arrive. A running build that was asked to stop, by `build cancel` or `build remove`, never succeeds: if its package has arrived by then, the API deletes it and the build ends as `cancelled`.
 - **The API restarts**: running builds keep their builder; it repeats its calls until the API answers.
 - **The builder stops** (SIGTERM, SIGINT, or its terminal closes) or dies: its build ends as `builder_lost` once the 60 seconds are over, and is queued again once. A killed builder leaves its lock, as the [report runner](runner.md#the-work-root-and-leftovers) does.
 - **Late answers change nothing**: a build belongs to the claim that holds its lease token.
@@ -284,7 +284,7 @@ Version 1, in [`protocol.ts`](../packages/builds/src/protocol.ts). `POST` reques
 | `claim` | The builder's servers and installed engines; the answer is a build and its lease token, or 204. |
 | `builds/<id>/heartbeat` | Renews the lease, names the phase; the answer says whether to cancel. |
 | `builds/<id>/log`, `/package` | One part of at most 256 KiB or 8 MiB, at an offset. A part sent twice is not added twice: 409 `offset` says where to go on. |
-| `builds/<id>/result` | Size and SHA-256 of the package. The API compares both with the bytes it has before the build succeeds. |
+| `builds/<id>/result` | Size and SHA-256 of the package. The API compares both with the bytes it has before the build succeeds. The answer says how it ended: `succeeded`, or `cancelled` if that was asked for first. |
 | `builds/<id>/failure` | The code and summary. |
 
 A builder is a runner record of kind `builds`. Its token works only on this listener, a report runner's only on theirs. `runner add … --repositories <id,…>` limits a builder to those repositories.
@@ -310,7 +310,7 @@ The log of a build has LoreHub's steps with their times and the engine's own out
 
 ## Disk use
 
-- **Packages**: `keepPackages` per configuration and `maxStoredMiB` in total, oldest first. The newest package of a configuration in use is **never** removed, whatever has failed since. If a new package doesn't fit without that, its build fails with `storage_full`. The package before it stays until the new one is published. The API leaves 1 GiB of its disk free.
+- **Packages**: `keepPackages` per configuration and `maxStoredMiB` in total, oldest first. The newest package of a configuration in use is **never** removed, whatever has failed since. If a new package doesn't fit without that, its build fails with `storage_full`. Builds that finish at the same time are stored one after the other, each checked against what is there by then. The package before it stays until the new one is published. The API leaves 1 GiB of its disk free.
 - **The builder** needs room for one checkout, the engine's import cache and the output. Everything is removed before the next build is claimed.
 
 ## Security
@@ -360,7 +360,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `packages/builds/test/builds.test.ts` | Recipes and their key, plain text, retention. |
 | `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal. |
 | `packages/lore-client/test/checkout.test.ts` | The checkout with a fake Lore session. |
-| `apps/api/test/builds.test.ts` | Commands, protocol, limits, restart, a lost builder; real listeners, no engine. |
+| `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; real listeners, no engine. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, packaging, messages. |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
 

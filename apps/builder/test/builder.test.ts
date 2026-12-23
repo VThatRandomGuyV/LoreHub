@@ -156,6 +156,14 @@ test("cancel and the time limit stop the engine and the checkout", async t => {
   assert.match(slow.summary, /^It was stopped in the (?:checkout|export) step after 0:01\.$/); // which one depends on how fast a process starts here
 });
 
+test("a cancel that comes while the package is stored still counts, and the builder says so", async t => {
+  const b = await setup(t), builds = b.h.api.builds!, publish = builds.files.publish.bind(builds.files);
+  builds.files.publish = async id => { await publish(id); if (id === "1") builds.cancel(id); };
+  assert.equal((await b.ended(await b.start(revision(1), works(Buffer.from("one"))))).state, "cancelled");
+  assert.equal((await b.ended(await b.start(revision(2), works(Buffer.from("two"))))).state, "succeeded", "the next one runs");
+  assert.deepEqual(b.lines.filter(l => / build \d (?!started)/.test(l)).map(l => l.replace(/\d+:\d+.*/, "")), ["builder: build 1 cancelled after ", "builder: build 2 succeeded in "]);
+});
+
 test("a process that a build leaves in its engine process's place never gets another build", { skip: !POSIX && "Windows has no sockets in directories" }, async t => {
   const b = await setup(t, { engine: false });
   const socket = join(b.exchange, "engine.sock"), got: Buffer[] = [];

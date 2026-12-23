@@ -7,8 +7,8 @@
  *   packages/<build id>.zip        a finished package, moved here whole
  */
 import { createHash } from "node:crypto";
-import { createReadStream, readdirSync, rmSync, statSync } from "node:fs";
-import { open, rename, stat, statfs } from "node:fs/promises";
+import { readdirSync, rmSync, statSync } from "node:fs";
+import { open, rename, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { privateDirectory } from "../processing/processing.ts";
 
@@ -24,7 +24,7 @@ export type Appended = { ok: true; size: number } | { ok: false; why: "offset"; 
 
 export class BuildFiles {
   readonly root: string;
-  /** One operation at a time per file: a part sent again after a timeout waits for the first one. */
+  /** One operation at a time per key: a part sent again after a timeout waits for the first one. */
   readonly #tails = new Map<string, Promise<unknown>>();
 
   constructor(root: string) {
@@ -78,28 +78,26 @@ export class BuildFiles {
     });
   }
 
-  /** The received package's size and SHA-256, read from the disk; null when nothing was received. */
+  /** The received package's size and SHA-256, read back; null when nothing was received. All of it is on the disk afterwards. */
   async received(id: string): Promise<{ bytes: number; sha256: string } | null> {
-    const path = this.path("incoming", id);
-    const found = await stat(path).catch(() => null);
-    if (!found) return null;
-    const hash = createHash("sha256");
-    let bytes = 0;
-    for await (const chunk of createReadStream(path)) {
-      hash.update(chunk as Buffer);
-      bytes += (chunk as Buffer).length;
-    }
-    return { bytes, sha256: hash.digest("hex") };
-  }
-
-  /** Moves the received package into place. It is on the disk, whole, before it gets its final name. */
-  async publish(id: string): Promise<void> {
-    const file = await open(this.path("incoming", id), "r+");
+    const file = await open(this.path("incoming", id), "r+").catch((e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return null; throw e; });
+    if (!file) return null;
     try {
+      const hash = createHash("sha256");
+      let bytes = 0;
+      for await (const chunk of file.createReadStream({ autoClose: false })) {
+        hash.update(chunk as Buffer);
+        bytes += (chunk as Buffer).length;
+      }
       await file.sync();
+      return { bytes, sha256: hash.digest("hex") };
     } finally {
       await file.close();
     }
+  }
+
+  /** Moves a package that `received` has read into place: it is on the disk, whole, before it gets its final name. */
+  async publish(id: string): Promise<void> {
     await rename(this.path("incoming", id), this.path("packages", id));
     if (process.platform === "win32") return; // Windows has no directory sync
     const directory = await open(join(this.root, "packages"), "r");
@@ -110,16 +108,16 @@ export class BuildFiles {
     }
   }
 
-  /** Runs `body` after every earlier operation on this build's files. */
-  async exclusive<T>(id: string, body: () => Promise<T>): Promise<T> {
-    const before = this.#tails.get(id) ?? Promise.resolve();
+  /** Runs `body` after every earlier operation under this key: a build's id for its own files, a name for what all builds share. */
+  async exclusive<T>(key: string, body: () => Promise<T>): Promise<T> {
+    const before = this.#tails.get(key) ?? Promise.resolve();
     const run = before.then(body, body);
     const tail = run.catch(() => {});
-    this.#tails.set(id, tail);
+    this.#tails.set(key, tail);
     try {
       return await run;
     } finally {
-      if (this.#tails.get(id) === tail) this.#tails.delete(id);
+      if (this.#tails.get(key) === tail) this.#tails.delete(key);
     }
   }
 
