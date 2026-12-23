@@ -59,7 +59,7 @@ The client selects the model and handles interpretation. Document what leaves th
 
 ## Game build isolation
 
-[Track B](roadmap.md#track-b-for-game-builds-and-playtesting) is planned for v1. This section describes the proposed design. No game build service is present in the #60 baseline.
+[Track B](roadmap.md#track-b-for-game-builds-and-playtesting) is planned for v1. The reviewed #85 head provides manual builds. Automatic polling and web delivery remain planned.
 
 **Reuse the existing discovery and review flow.** Lore already supplies repository and revision identity. The API has checkpointed discovery, job lifecycle code and a place to show status. The [current claim and result contract](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/processing.md#runner-protocol-version-1) is specific to processor versions and stored semantic reports. Reuse suitable primitives after checking their assumptions. Do not pass executables through the report endpoint or couple a build to successful semantic analysis.
 
@@ -69,7 +69,7 @@ The client selects the model and handles interpretation. Document what leaves th
 | Checkout | A trusted step verifies the server, repository ID and immutable revision, materializes the complete project, and supplies a clean workspace without credentials. Never substitute a moving branch head or silently omit dependencies. |
 | Execution | Run engine work in a separate, disposable environment. A fixed preset can still execute project code. Keep the API, runner and administrator credentials, source tokens, publishing credentials, host control sockets and unrelated projects inaccessible. Bound time, memory, CPU, disk, output and concurrency. Preserve browsing and diffs when builds are off or unavailable. |
 | Identity | Key a build by server, repository ID, revision, pinned engine version, target, configuration and recipe version. Record attempts separately. A report processor change never triggers a rebuild. Reject repeated or stale completion. |
-| Outcome | Keep import, export and launch or gameplay outcomes distinct. Present a small status record and a bounded, sanitized failure summary. A report may succeed while the game fails. Preserve the last successful result. |
-| Delivery | Publish only the tested bytes with an artifact checksum to a private operator-owned directory outside the JSON report store. Keep the earlier passing package until the replacement is safely published. Enforce storage limits and current repository access for every enabled download. |
+| Outcome | Require export and package publication. No launch or gameplay check is required. Present a small status record and a bounded, sanitized failure summary. A report may succeed while the game fails. Preserve the last successful result. |
+| Delivery | Publish only the completed package with an artifact checksum to a private operator-owned directory outside the JSON report store. Keep the earlier passing package until the replacement is safely published. Enforce storage limits and current repository access for every enabled download. |
 
 Use one self-hosted machine as the first supported target. A fixed local build worker can have its own isolation and disk budget without requiring a second host or a generic orchestration service. Hosts with limited bandwidth may keep packages local. No central artifact hosting, shared runner fleet, arbitrary workflow language, automatic public release or external dependency for playtest delivery.
