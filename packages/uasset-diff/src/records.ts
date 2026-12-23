@@ -51,8 +51,40 @@ function ownerSection(o: Owner | undefined, graph: Change["graph"]): RecordSegme
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
+/** A first difference this near the start shows when each side is cut from its start; otherwise this many characters lead up to it. */
+const NEAR_START = 100, LEAD = 60;
+
+/**
+ * Two texts that differ, each cut to `limit` characters around the first difference (#73): both
+ * start at the same place shortly before it and, when all that differs fits, end at the same place
+ * after it, with "…" at every cut end and no half of a surrogate pair. Undefined when neither is too
+ * long, cutting each from its start shows the difference as well, or the texts are the same.
+ * Each differ has this function: they share no code (apps/cli/test/long-values.test.ts keeps them equal).
+ */
+export function cutPair(a: string, b: string, limit: number): [string, string] | undefined {
+  if (a.length <= limit && b.length <= limit) return undefined;
+  const short = Math.min(a.length, b.length);
+  let p = 0, q = 0; // what both have in common at the start and at the end
+  while (p < short && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  if (p <= NEAR_START || a === b) return undefined;
+  while (q < short - p && a.charCodeAt(a.length - 1 - q) === b.charCodeAt(b.length - 1 - q)) q++;
+  const start = p - LEAD, last = start + limit - 2;
+  const rest = last - (Math.max(a.length, b.length) - q); // room after all that differs
+  const side = (s: string) => {
+    const end = rest >= 0 ? s.length - q + Math.min(q, rest) : last;
+    return `…${s.slice(start, end).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "")}${end < s.length ? "…" : ""}`;
+  };
+  return [side(a), side(b)];
+}
+
 /** A decoded value as a record value; undefined stays absent (not saved on that side). */
 export function eventValue(v: unknown, ref = false): RecordValue | undefined {
+  const whole = wholeValue(v, ref);
+  return whole && whole.text.length > RECORD_TEXT ? { type: whole.type, text: `${whole.text.slice(0, RECORD_TEXT - 1)}…`, cut: true } : whole;
+}
+
+/** eventValue before a long text is cut. */
+function wholeValue(v: unknown, ref: boolean): RecordValue | undefined {
   if (v === undefined) return undefined;
   if (isObj(v) && "$unparsed" in v) return { type: "other", text: "(undecoded)" };
   let type: RecordValue["type"];
@@ -65,7 +97,6 @@ export function eventValue(v: unknown, ref = false): RecordValue | undefined {
   else if (typeof (v as Record<string, unknown>).hash === "string" && typeof (v as Record<string, unknown>).bytes === "number") { type = "bytes"; text = JSON.stringify(v); }
   else if (typeof (v as Record<string, unknown>).$array === "number") return { type: "list", text: `${(v as { $array: number }).$array} elements` };
   else { type = "map"; text = JSON.stringify(v); }
-  if (text.length > RECORD_TEXT) return { type, text: `${text.slice(0, RECORD_TEXT - 1)}…`, cut: true };
   return { type, text, exact: true };
 }
 
@@ -77,9 +108,17 @@ function field(segs: string[]): Pick<ChangeRecord, "field" | "fieldCut"> {
   return { field: out, ...(out.some((s, i) => s !== segs[i]) && { fieldCut: true as const }) };
 }
 
-function values(r: ChangeRecord, before: RecordValue | undefined, after: RecordValue | undefined): ChangeRecord {
-  if (before) r.before = before;
-  if (after) r.after = after;
+/**
+ * `r` with a change's two values. Values too long to show whole are cut around their first
+ * difference (cutPair), never both before it (#73).
+ */
+function values(r: ChangeRecord, before: unknown, after: unknown, ref = false): ChangeRecord {
+  const x = wholeValue(before, ref), y = wholeValue(after, ref);
+  const pair = x && y && cutPair(x.text, y.text, RECORD_TEXT);
+  const b = pair ? { type: x!.type, text: pair[0], cut: true as const } : eventValue(before, ref);
+  const a = pair ? { type: y!.type, text: pair[1], cut: true as const } : eventValue(after, ref);
+  if (b) r.before = b;
+  if (a) r.after = a;
   return r;
 }
 
@@ -91,28 +130,28 @@ export function eventRecord(e: Change): ChangeRecord {
       return { ...base, section: [e.graph ? segment(`graph:${e.graph.id}`, e.graph.name) : segment(undefined, e.name)] };
     case "pin":
       return values({ ...base, section: ownerSection(e.owner, e.graph), ...(e.field ? field([e.name, e.field]) : field([e.name])) },
-        eventValue(e.before), eventValue(e.after));
+        e.before, e.after);
     case "property":
     case "default":
-      return values({ ...base, section: ownerSection(e.owner, e.graph), ...field([e.name]) }, eventValue(e.before), eventValue(e.after));
+      return values({ ...base, section: ownerSection(e.owner, e.graph), ...field([e.name]) }, e.before, e.after);
     case "package":
-      return values({ ...base, section: [segment("package", "Package data")], ...field([e.region]) }, eventValue(e.before), eventValue(e.after));
+      return values({ ...base, section: [segment("package", "Package data")], ...field([e.region]) }, e.before, e.after);
     case "graph":
       return { ...base, section: [segment(e.id !== undefined ? `graph:${e.id}` : undefined, e.name)] };
     case "node":
       return { ...base, section: [...(e.graph ? [segment(`graph:${e.graph.id}`, e.graph.name)] : []), segment(e.id !== undefined ? `node:${e.id}` : undefined, e.name)] };
     case "object":
-      if (e.op === "changed") return values({ ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)], ...field([e.field]) }, eventValue(e.before, true), eventValue(e.after, true));
+      if (e.op === "changed") return values({ ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)], ...field([e.field]) }, e.before, e.after, true);
       return { ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)] };
     case "asset":
     case "blueprint":
     case "blackboard":
-      return values({ ...base, section: [segment(e.kind, e.name)], ...field([e.field]) }, eventValue(e.before, REF_FIELDS.has(e.field)), eventValue(e.after, REF_FIELDS.has(e.field)));
+      return values({ ...base, section: [segment(e.kind, e.name)], ...field([e.field]) }, e.before, e.after, REF_FIELDS.has(e.field));
     default: {
       // key, variable, component, interface: added, removed, renamed or a field change.
       const section = [segment(e.id !== undefined ? `${e.kind}:${e.id}` : undefined, e.name)];
-      if (e.op === "renamed") return values({ ...base, section, ...field(["(name)"]) }, eventValue(e.before), eventValue(e.after));
-      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, eventValue(e.before, REF_FIELDS.has(e.field)), eventValue(e.after, REF_FIELDS.has(e.field)));
+      if (e.op === "renamed") return values({ ...base, section, ...field(["(name)"]) }, e.before, e.after);
+      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, e.before, e.after, REF_FIELDS.has(e.field));
       return { ...base, section };
     }
   }

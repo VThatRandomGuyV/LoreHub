@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ProjectedRecord, RecordSegment, RecordValue, ReportFile, SemanticDiff } from "@lorehub/api-types";
-import { buildFileView, planIndexes, planOf, wording, type PlanLine } from "../src/lib/changeview.ts";
+import { buildFileView, pairRemark, planIndexes, planOf, textRemark, wording, type PlanLine } from "../src/lib/changeview.ts";
 import { godotName, readableField, unityName, unrealName } from "../src/lib/labels.ts";
 import { foldText, rawValueLines, readableItems, recordFacts, sectionFacts, toneOf, UNSAVED_TEXT, valueLines, valuePieces, type ReadableItem } from "../src/lib/unified.ts";
 import { fileHighlights, summaryLines, type SummaryLine } from "../src/lib/summary.ts";
@@ -77,6 +77,45 @@ test("a modified property is its previous line above its new line; one side give
   assert.deepEqual(valueLines(shown).map(l => [l.value.text, l.display ?? false]), [["ExtResource(\"1\")", true], ["ExtResource(\"2\")", true]]);
   // Rows that keep their original text are coloured by op only.
   assert.deepEqual(["added", "removed", "changed", "renamed", "reordered"].map(toneOf), ["add", "del", "neutral", "neutral", "neutral"]);
+});
+
+test("#73: a shortened pair says that it may differ elsewhere too, and a pair that reads the same says why", () => {
+  const cut = (text: string, type: RecordValue["type"] = "list"): RecordValue => ({ type, text, cut: true });
+  const pair = (before: RecordValue, after: RecordValue, extra: Partial<ProjectedRecord> = {}) => rec("changed", "property", [seg("1", "Font")], { field: ["m_Table"], before, after, ...extra });
+  const window = pair(cut("…{w: 1, h: 44}, {w: 2…"), cut("…{w: 1, h: 47}, {w: 2…"));
+  const cases: Array<[string, ProjectedRecord | null, string | null]> = [
+    ["no record", null, null],
+    ["one side", rec("changed", "property", [], { field: ["a"], before: cut("x…") }), null],
+    ["two whole values", pair(exact("int", "1"), exact("int", "2")), null],
+    ["both shortened", window, "there may be more differences"],
+    ["one shortened", pair(exact("list", "[]"), cut("[1, 2…")), "there may be more differences"],
+    ["shortened before the difference", pair(cut("[1, 2…"), cut("[1, 2…")), "they differ in a part that is not shown"],
+    ["two objects of one name", pair({ type: "ref", text: "Material Skin" }, { type: "ref", text: "Material Skin" }), "a different object with the same name"],
+    ["a list naming them", pair({ type: "list", text: "[Material Skin]" }, { type: "list", text: "[Material Skin]" }), "the values differ, but read the same here"],
+  ];
+  for (const [what, r, want] of cases) assert.equal(pairRemark(r), want, what);
+
+  // Readable and Raw: a previous and a new line, the difference marked, the words once, on the second.
+  for (const lines of [valueLines(wording("unity-diff", window)!), rawValueLines(window)]) {
+    assert.deepEqual(lines.map(l => [l.side, l.value.cut, marked(l.pieces), l.remark ?? null]), [["before", true, ["44"], null], ["after", true, ["47"], "there may be more differences"]]);
+  }
+  // A text that was cut because of such values (the page sends 2,000 characters of it) may end before
+  // the difference: the record's lines show it. Cut for another reason, the text stays.
+  assert.equal(wording("unity-diff", { ...window, rowCut: true })!.after!.text, "…{w: 1, h: 47}, {w: 2…");
+  assert.equal(wording("unreal-config-diff", { ...window, kind: "setting", textCut: true })!.remark, "there may be more differences");
+  assert.equal(wording("unity-diff", { ...pair(exact("int", "1"), exact("int", "2")), rowCut: true }), null);
+  assert.equal(wording("unity-diff", { ...window, after: undefined, rowCut: true }), null, "one long value: its text shows more of it");
+  // Values that read the same are never two lines in Readable: the row's text, with the words. Raw draws both.
+  const same = pair(cut("[1, 2…"), cut("[1, 2…"));
+  assert.equal(wording("unity-diff", same), null);
+  assert.deepEqual(rawValueLines(same).map(l => [l.value.text, l.remark ?? null]), [["[1, 2…", null], ["[1, 2…", "they differ in a part that is not shown"]]);
+
+  // A row in its original text has the values as its record has them; an Unreal event's has them whole.
+  const row = (record: ProjectedRecord, event: unknown = null) => ({ index: 0, text: "t", record, event }) as Parameters<typeof textRemark>[0];
+  assert.equal(textRemark(row(same)), "values shortened; they differ in a part that is not shown");
+  assert.equal(textRemark(row(cases[6]![1]!)), "a different object with the same name");
+  assert.equal(textRemark(row(pair(exact("int", "1"), exact("int", "2")))), null);
+  assert.equal(textRemark(row(window, {})), null);
 });
 
 test("one context line per object, with its whole path; no row repeats it; every change line once", () => {

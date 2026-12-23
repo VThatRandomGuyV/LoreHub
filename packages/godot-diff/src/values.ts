@@ -141,6 +141,34 @@ export function cut(s: string, limit: number): string {
   return s.slice(0, end) + "…";
 }
 
+/** How much of two long values is compared to find where they differ; past it, each is cut from its start. */
+export const MAX_COMPARED_TEXT = 1024 * 1024;
+/** A first difference this near the start shows when each side is cut from its start; otherwise this many characters lead up to it. */
+const NEAR_START = 100, LEAD = 60;
+
+/**
+ * Two texts that differ, each cut to `limit` characters around the first difference (#73): both
+ * start at the same place shortly before it and, when all that differs fits, end at the same place
+ * after it, with "…" at every cut end and no half of a surrogate pair. Undefined when neither is too
+ * long, cutting each from its start shows the difference as well, or the texts are the same.
+ * Each differ has this function: they share no code (apps/cli/test/long-values.test.ts keeps them equal).
+ */
+export function cutPair(a: string, b: string, limit: number): [string, string] | undefined {
+  if (a.length <= limit && b.length <= limit) return undefined;
+  const short = Math.min(a.length, b.length);
+  let p = 0, q = 0; // what both have in common at the start and at the end
+  while (p < short && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  if (p <= NEAR_START || a === b) return undefined;
+  while (q < short - p && a.charCodeAt(a.length - 1 - q) === b.charCodeAt(b.length - 1 - q)) q++;
+  const start = p - LEAD, last = start + limit - 2;
+  const rest = last - (Math.max(a.length, b.length) - q); // room after all that differs
+  const side = (s: string) => {
+    const end = rest >= 0 ? s.length - q + Math.min(q, rest) : last;
+    return `…${s.slice(start, end).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "")}${end < s.length ? "…" : ""}`;
+  };
+  return [side(a), side(b)];
+}
+
 /**
  * A value as Godot-style text, at most `limit` characters (cut with "…"). With a side,
  * resource references show what they point to: `ExtResource("res://enemy.tscn")`,

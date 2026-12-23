@@ -14,7 +14,7 @@
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 import type { ReportFile } from "@lorehub/api-types";
 import {
-  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, textCut, withoutRecordNotice, type PlanLine, type Row,
+  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, textCut, textRemark, withoutRecordNotice, type PlanLine, type Row,
 } from "../lib/changeview.ts";
 import { eventCountsNotice, graphsNotSent, plural } from "../lib/report.ts";
 import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
@@ -105,7 +105,7 @@ function ReadableLine({ line, memberIds }: { line: Exclude<PlanLine, { t: "headi
   switch (line.t) {
     case "row":
     case "event":
-      if (!line.words) return <TextRow op={line.row.record?.op ?? line.row.event?.op ?? ""} text={line.row.text} cut={line.cut} />;
+      if (!line.words) return <TextRow op={line.row.record?.op ?? line.row.event?.op ?? ""} text={line.row.text} cut={line.cut} remark={textRemark(line.row)} />;
       return <WordedLines words={line.words} />;
     case "fold": return <ReadableFold line={line} />;
     case "nest": return <ReadableNest line={line} {...(memberIds !== undefined && { ids: memberIds })} />;
@@ -251,7 +251,7 @@ function RawRow({ row, cut }: { row: Row; cut: boolean }) {
       </>
     );
   }
-  return <TextRow op={r?.op ?? row.event?.op ?? ""} text={row.text} cut={cut} below={facts} />;
+  return <TextRow op={r?.op ?? row.event?.op ?? ""} text={row.text} cut={cut} remark={textRemark(row)} below={facts} />;
 }
 
 /** A fold in the Raw view: every row it stands for, as sent. */

@@ -14,7 +14,7 @@
  *   header), so rows don't repeat it and nothing is indented.
  */
 import type { ProjectedRecord, RecordValue } from "@lorehub/api-types";
-import { fieldTitle, type PlanLine, type Worded } from "./changeview.ts";
+import { fieldTitle, pairRemark, type PlanLine, type Worded } from "./changeview.ts";
 import { opMarker } from "./report.ts";
 import type { ShownValue } from "./valueformat.ts";
 
@@ -34,6 +34,8 @@ export interface ValueLine {
   placeholder?: true;
   /** The value is the reader's display text, not exact. */
   display?: true;
+  /** On the second line of a pair: what the two values leave unsaid (changeview.ts `pairRemark`). */
+  remark?: string;
 }
 
 /** What the side the file does not save reads as. */
@@ -86,7 +88,7 @@ export function valueLines(w: Worded): ValueLine[] {
   const note = w.note !== undefined ? { note: w.note } : {};
   if (w.before && w.after) {
     const [b, a] = valuePieces(w.before.text, w.after.text);
-    return [{ side: "before", ...base, value: w.before, pieces: b, ...note }, { side: "after", ...base, value: w.after, pieces: a, ...note }];
+    return [{ side: "before", ...base, value: w.before, pieces: b, ...note }, { side: "after", ...base, value: w.after, pieces: a, ...note, ...(w.remark !== undefined && { remark: w.remark }) }];
   }
   if (w.unsaved) {
     const known = (w.before ?? w.after)!;
@@ -329,8 +331,8 @@ export function rawValueLines(r: ProjectedRecord): ValueLine[] {
   if (!r.field || r.field.length === 0 || r.fieldCut || (r.before === undefined && r.after === undefined)) return [];
   const base = { label: fieldTitle(r.field), field: JSON.stringify(r.field) };
   if (r.before && r.after) {
-    const [b, a] = valuePieces(r.before.text, r.after.text);
-    return [{ side: "before", ...base, value: asStored(r.before), pieces: b }, { side: "after", ...base, value: asStored(r.after), pieces: a }];
+    const [b, a] = valuePieces(r.before.text, r.after.text), remark = pairRemark(r);
+    return [{ side: "before", ...base, value: asStored(r.before), pieces: b }, { side: "after", ...base, value: asStored(r.after), pieces: a, ...(remark !== null && { remark }) }];
   }
   const known = (r.before ?? r.after)!;
   const line = (side: "before" | "after", value: ShownValue, placeholder = false): ValueLine =>

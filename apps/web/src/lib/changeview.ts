@@ -543,6 +543,30 @@ export interface Worded {
    * values to show, only a note, with each side's size when the record gives one.
    */
   undecoded?: { before: string | null; after: string | null };
+  /** What the two values leave unsaid (`pairRemark`). */
+  remark?: string;
+}
+
+/**
+ * What a change's two values leave unsaid, in words, or null (#73). A shortened value shows its first
+ * difference, not every one. Values that read the same differ all the same: past the part shown, by
+ * the object a name stands for, or in a way their text does not show.
+ */
+export function pairRemark(r: ProjectedRecord | null): string | null {
+  if (!r?.before || !r.after) return null;
+  const cut = r.before.cut === true || r.after.cut === true;
+  if (r.before.text !== r.after.text) return cut ? "there may be more differences" : null;
+  if (cut) return "they differ in a part that is not shown";
+  return r.before.type === "ref" && r.after.type === "ref" ? "a different object with the same name" : "the values differ, but read the same here";
+}
+
+/**
+ * `pairRemark` for a row drawn in its original text, which has the values as its record has them. An
+ * Unreal event's text has them whole or says what it leaves out, so it needs none.
+ */
+export function textRemark(row: Row): string | null {
+  const remark = row.event === null ? pairRemark(row.record) : null;
+  return remark !== null && (row.record!.before!.cut || row.record!.after!.cut) ? `values shortened; ${remark}` : remark;
 }
 
 /** A field path for people: `m_LocalPosition.x`, `m_Materials[0]`, `tile_data (3, 4)`, `@name` → `name`. */
@@ -631,6 +655,8 @@ const GODOT_ATTRIBUTES: ReadonlyMap<string, ReadonlyMap<string, string>> = new M
  * The plain wording of a row, or null when its original text is shown instead. A template needs a
  * kind its handler may word (TEMPLATE_KINDS), a record whose field is present and uncut, values
  * that are uncut, and an original text the response did not cut (cut text is shown as it is, 7.3).
+ * Two long values are the exception (#73): the record has both, cut around their first difference and
+ * marked so, while a text cut because of them may end before it.
  * Only rows drawn in their section may use it (`planOf`): without the section, the original text is
  * the only thing that names the object (F174).
  *
@@ -639,7 +665,8 @@ const GODOT_ATTRIBUTES: ReadonlyMap<string, ReadonlyMap<string, string>> = new M
  * (`unsaved`); undecoded data as a note (`undecoded`). Additions and removals need exact values.
  */
 export function wording(handler: EngineHandler, r: ProjectedRecord | null): Worded | null {
-  if (!r || r.rowCut || r.textCut || r.fieldCut || !r.field || r.field.length === 0) return null;
+  if (!r || r.fieldCut || !r.field || r.field.length === 0) return null;
+  if ((r.rowCut || r.textCut) && !(r.op === "changed" && r.before && r.after && (r.before.cut || r.after.cut))) return null;
   if (!TEMPLATE_KINDS[handler].has(r.kind)) return null;
   // An animation key's object path is empty for the root object; no other field has an empty segment.
   const animationKey = handler === "unity-diff" && r.kind === "key";
@@ -714,7 +741,8 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
         const after = asLine(r.after);
         if (before.text === after.text) return null;
         if (r.op === "renamed") return { title: "Renamed", label: "Name", field: title, before, after, ...(display && { display: true as const }) };
-        return { title, label, field: title, before, after, ...noted, ...(display && { display: true as const }) };
+        const remark = pairRemark(r);
+        return { title, label, field: title, before, after, ...noted, ...(display && { display: true as const }), ...(remark !== null && { remark }) };
       }
       // One side not saved in the file: the engine's default there.
       if (r.op !== "changed") return null;

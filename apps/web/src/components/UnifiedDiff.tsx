@@ -56,6 +56,12 @@ function Swatch({ value }: { value: ShownValue }) {
   );
 }
 
+/** What a line leaves out or unsaid, after it: `(shortened; there may be more differences)`. */
+function Remarks({ of }: { of: Array<string | false | null | undefined> }) {
+  const said = of.filter(Boolean);
+  return said.length > 0 && <span className="ml-1 font-sans text-xs text-muted">({said.join("; ")})</span>;
+}
+
 /** A value line: `− Label: previous` or `+ Label: new`, the differing part marked. */
 export function ValueRow({ line, paired, trailing }: { line: ValueLine; paired: boolean; trailing?: ReactNode }) {
   const tone: Tone = line.side === "before" ? "del" : "add";
@@ -76,7 +82,7 @@ export function ValueRow({ line, paired, trailing }: { line: ValueLine; paired: 
                 : <span key={i}>{showSpaces(visibleName(p.text))}</span>)}
             </span>
           )}
-        {line.value.cut && !line.placeholder && <span className="ml-1 font-sans text-xs text-muted">(shortened)</span>}
+        <Remarks of={[line.value.cut && !line.placeholder && "shortened", line.remark]} />
         {line.note !== undefined && <span className="ml-2 font-sans text-xs text-muted">({line.note})</span>}
         {trailing}
       </div>
@@ -84,8 +90,8 @@ export function ValueRow({ line, paired, trailing }: { line: ValueLine; paired: 
   );
 }
 
-/** A row in its original wording, as sent: coloured by its op (added, removed, otherwise neutral). */
-export function TextRow({ op, text, cut, trailing, below }: { op: string; text: string; cut: boolean; trailing?: ReactNode; below?: ReactNode }) {
+/** A row in its original wording, as sent: coloured by its op (added, removed, otherwise neutral). `remark`: what its values leave unsaid. */
+export function TextRow({ op, text, cut, remark = null, trailing, below }: { op: string; text: string; cut: boolean; remark?: string | null; trailing?: ReactNode; below?: ReactNode }) {
   const tone = toneOf(op);
   const { marker, word } = opMarker(op);
   return (
@@ -93,7 +99,7 @@ export function TextRow({ op, text, cut, trailing, below }: { op: string; text: 
       <Gutter tone={tone} marker={marker} word={`${visibleName(word)}:`} />
       <div className={TEXT_CELL}>
         {showSpaces(visibleMessage(text))}
-        {cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
+        <Remarks of={[cut && "text shortened", remark]} />
         {trailing}
         {below}
       </div>

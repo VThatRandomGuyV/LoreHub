@@ -69,6 +69,8 @@ export const MAX_ORDER_MEMBERS = 4_000_000;
 export const MAX_HIERARCHY_DEPTH = 1024;
 /** Labels, values and property paths in a change line. */
 export const MAX_VALUE_TEXT = 200;
+/** How much of two long values that have to be written out (lists, quoted text) is compared to find where they differ (#73); past it, each is cut from its start. */
+export const MAX_COMPARED_TEXT = 1024 * 1024;
 /** A mapping key inside a property path or label. */
 export const MAX_KEY_TEXT = 40;
 /**

@@ -86,6 +86,32 @@ export function cut(s: string, limit: number): string {
   return s.slice(0, end) + "…";
 }
 
+/** A first difference this near the start shows when each side is cut from its start; otherwise this many characters lead up to it. */
+const NEAR_START = 100, LEAD = 60;
+
+/**
+ * Two texts that differ, each cut to `limit` characters around the first difference (#73): both
+ * start at the same place shortly before it and, when all that differs fits, end at the same place
+ * after it, with "…" at every cut end and no half of a surrogate pair. Undefined when neither is too
+ * long, cutting each from its start shows the difference as well, or the texts are the same.
+ * Each differ has this function: they share no code (apps/cli/test/long-values.test.ts keeps them equal).
+ */
+export function cutPair(a: string, b: string, limit: number): [string, string] | undefined {
+  if (a.length <= limit && b.length <= limit) return undefined;
+  const short = Math.min(a.length, b.length);
+  let p = 0, q = 0; // what both have in common at the start and at the end
+  while (p < short && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  if (p <= NEAR_START || a === b) return undefined;
+  while (q < short - p && a.charCodeAt(a.length - 1 - q) === b.charCodeAt(b.length - 1 - q)) q++;
+  const start = p - LEAD, last = start + limit - 2;
+  const rest = last - (Math.max(a.length, b.length) - q); // room after all that differs
+  const side = (s: string) => {
+    const end = rest >= 0 ? s.length - q + Math.min(q, rest) : last;
+    return `…${s.slice(start, end).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "")}${end < s.length ? "…" : ""}`;
+  };
+  return [side(a), side(b)];
+}
+
 /** The last `limit` characters, starting with "…/" when cut (labels keep their tail). */
 export function cutTail(s: string, limit: number): string {
   if (s.length <= limit) return s;
@@ -100,7 +126,10 @@ export interface Labels {
   objectLabel(fileID: string): string | undefined;
 }
 
-/** A scalar for display: as written, quoted only when it would otherwise mislead (empty, spaces, line breaks). */
+/** Whether a scalar is shown quoted: as written it would mislead (empty, spaces at an end, line breaks). */
+export const needsQuotes = (text: string): boolean => text === "" || /^\s|\s$|[\x00-\x1f]/.test(text);
+
+/** A scalar for display: as written, or quoted (needsQuotes). */
 export function showScalar(text: string, limit = MAX_VALUE_TEXT): string {
   return showScalarBounded(text, limit).text;
 }
@@ -111,7 +140,7 @@ export function showScalar(text: string, limit = MAX_VALUE_TEXT): string {
  * never escaped just to learn whether its display was cut.
  */
 export function showScalarBounded(text: string, limit = MAX_VALUE_TEXT): { text: string; cut: boolean } {
-  if (text === "" || /^\s|\s$|[\x00-\x1f]/.test(text)) {
+  if (needsQuotes(text)) {
     const quoted = JSON.stringify(cut(text, limit));
     return { text: cut(quoted, limit), cut: text.length > limit || quoted.length > limit };
   }

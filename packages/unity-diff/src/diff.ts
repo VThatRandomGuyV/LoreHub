@@ -13,19 +13,20 @@
  * ones are counted, and the result is partial (F124).
  */
 import {
-  MAX_CHANGE_TEXT, MAX_CHANGES, MAX_EXAMPLE_TEXT, MAX_EXAMPLES, MAX_FIELD_REASONS, MAX_FIELD_TEXT, MAX_KEY_TEXT, MAX_NAMED_MEMBERS, MAX_NESTED_ELEMENTS,
-  MAX_NESTED_ROWS, MAX_ORDER_CELLS, MAX_ORDER_MEMBERS, MAX_VALUE_TEXT,
+  MAX_CHANGE_TEXT, MAX_CHANGES, MAX_COMPARED_TEXT, MAX_EXAMPLE_TEXT, MAX_EXAMPLES, MAX_FIELD_REASONS, MAX_FIELD_TEXT, MAX_KEY_TEXT, MAX_NAMED_MEMBERS,
+  MAX_NESTED_ELEMENTS, MAX_NESTED_ROWS, MAX_ORDER_CELLS, MAX_ORDER_MEMBERS, MAX_VALUE_TEXT,
 } from "./limits.ts";
 import {
   ANIMATION_CLIP, ANIMATOR_CONTROLLER, ANIMATOR_STATE, ANIMATOR_STATE_MACHINE, ANIMATOR_STATE_TRANSITION, ANIMATOR_TRANSITION, BLEND_TREE,
-  EDITOR_BUILD_SETTINGS, GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
+  EDITOR_BUILD_SETTINGS, GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, QUALITY_SETTINGS, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
 } from "./model.ts";
 import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Doc, Mapping, Node, Ref, Scalar, Sequence } from "./read.ts";
 import { canonicalRef, docSection, RECORD_TEXT, fieldOf, labelSection, nodeValue, refValue, scalarValue, shownValue } from "./records.ts";
 import { ambiguousScenes, matchScenes, sceneEntries, type SceneEntry } from "./scenes.ts";
 import {
-  compareFileIds, cut, entries, equal, equalMappings, get, isLocal, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey, cutTail,
+  compareFileIds, cut, cutPair, entries, equal, equalMappings, get, isLocal, needsQuotes, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey,
+  cutTail,
 } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "membership" | "reordered";
@@ -274,8 +275,31 @@ class Comparer {
   }
 
   private nodeField(target: Target, field: string, a: Node | undefined, b: Node | undefined, segs: readonly string[], kind: ChangeKind = "property"): void {
-    this.field(kind, target, field, () => a && render(a, this.A), () => b && render(b, this.B),
-      { segs, before: () => nodeValue(a!, this.A), after: () => nodeValue(b!, this.B) });
+    const both = a && b && !this.full ? this.pairShown(a, b) : undefined;
+    if (both) this.field(kind, target, field, () => both.before, () => both.after, { segs, before: () => both.values.before, after: () => both.values.after });
+    else this.field(kind, target, field, () => a && render(a, this.A), () => b && render(b, this.B), { segs, before: () => nodeValue(a!, this.A), after: () => nodeValue(b!, this.B) });
+  }
+
+  /**
+   * A changed value's two sides, as the line and its record show them. Values too long to show
+   * whole are cut around their first difference (cutPair), never both before it (#73); when they
+   * read the same because they refer to other objects of the same names, with the ids instead.
+   */
+  private pairShown(a: Node, b: Node): { before: string; after: string; values: { before: RecordValue; after: RecordValue } } {
+    const x = nodeValue(a, this.A), y = nodeValue(b, this.B);
+    if (x.cut || y.cut) {
+      // Text shown as it is (an image's bytes) is compared to its end; anything that has to be built first, up to a limit.
+      const whole = (n: Node, labels: SideModel | null) => (n.k === "s" && !needsQuotes(n.text) ? n.text : render(n, labels, MAX_COMPARED_TEXT));
+      let s = whole(a, this.A), t = whole(b, this.B);
+      const same = s === t;
+      if (same) { s = whole(a, null); t = whole(b, null); }
+      const pair = cutPair(s, t, RECORD_TEXT) ?? (same ? [cut(s, RECORD_TEXT - 1), cut(t, RECORD_TEXT - 1)] as const : undefined);
+      if (pair) {
+        const value = (type: RecordValue["type"], text: string, full: string): RecordValue => ({ type, text, ...(text !== full && { cut: true as const }) });
+        return { before: pair[0], after: pair[1], values: { before: value(x.type, pair[0], s), after: value(y.type, pair[1], t) } };
+      }
+    }
+    return { before: render(a, this.A), after: render(b, this.B), values: { before: x, after: y } };
   }
 
   /**
@@ -614,6 +638,9 @@ class Comparer {
       case EDITOR_BUILD_SETTINGS:
         this.props(a.body, b.body, target, "", { special: new Map([["m_Scenes", (x, y, p, s) => this.scenes(target, p, x, y, s)]]) });
         return;
+      case QUALITY_SETTINGS:
+        this.props(a.body, b.body, target, "", { special: new Map([["m_QualitySettings", (x, y, p, s) => this.indexedList(target, p, x, y, s, "name", true)]]) });
+        return;
       default:
         this.props(a.body, b.body, target, "", {});
     }
@@ -705,8 +732,8 @@ class Comparer {
         if (x !== undefined && y !== undefined) {
           if (x.k === "q" && y.k === "q") walk(x, y, field, segs);
           else if (!equal(x, y)) {
-            const before = render(x, this.A), after = render(y, this.B);
-            line({ op: "changed", kind: "property", target, field, before, after, text: `${target}: ${field} ${before} → ${after}`, rec: { field: segs, values: { before: nodeValue(x, this.A), after: nodeValue(y, this.B) } } });
+            const { before, after, values } = this.pairShown(x, y);
+            line({ op: "changed", kind: "property", target, field, before, after, text: `${target}: ${field} ${before} → ${after}`, rec: { field: segs, values } });
           }
         } else if (y !== undefined) {
           const after = show(y, this.B);
@@ -930,11 +957,11 @@ class Comparer {
 
   /**
    * A list Unity addresses by position, whose entries have no fileID or other identity: layers,
-   * transition conditions, blend-tree children. Entries are compared field by field, under their
-   * name, only when the correspondence is certain: at every position both sides have, the same
-   * `identity` field (a layer's name, a condition's parameter, a child's motion), and, when the
-   * lengths differ, no identity repeated in the longer list (so an entry added or removed at the
-   * end cannot hide a shift). Otherwise (an insertion or removal before the end, a replacement;
+   * transition conditions, blend-tree children, quality levels (#73). Entries are compared field
+   * by field, under their name, only when the correspondence is certain: at every position both
+   * sides have, the same `identity` field (a layer's or level's name, a condition's parameter, a
+   * child's motion), and, when the lengths differ, no identity repeated in the longer list (so an
+   * entry added or removed at the end cannot hide a shift). Otherwise (an insertion or removal before the end, a replacement;
    * R60-2) every position that differs is shown whole, old entry → new entry, and the positions
    * past the shorter side as added or removed, under the position alone: no value is attributed
    * to a name or entry that may not be the one that changed.
@@ -1159,7 +1186,7 @@ class Comparer {
         continue;
       }
       if (o.value.text !== e.value.text) {
-        this.field("override", target, `override ${where(e)}`, () => showScalar(o.value.text), () => showScalar(e.value.text), { segs: at(e, "value"), before: () => scalarValue(o.value.text), after: () => scalarValue(e.value.text) });
+        this.nodeField(target, `override ${where(e)}`, o.value, e.value, at(e, "value"), "override");
       }
       if (!equal(o.objectReference, e.objectReference)) {
         this.field("override", target, `override ${where(e)} objectReference`, () => showRef(o.objectReference, this.A), () => showRef(e.objectReference, this.B), { segs: at(e, "objectReference"), before: () => refValue(o.objectReference, this.A), after: () => refValue(e.objectReference, this.B) });

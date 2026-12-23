@@ -79,6 +79,32 @@ export function cut(s: string, limit: number): string {
   return `${s.slice(0, end)}…`;
 }
 
+/** A first difference this near the start shows when each side is cut from its start; otherwise this many characters lead up to it. */
+const NEAR_START = 100, LEAD = 60;
+
+/**
+ * Two texts that differ, each cut to `limit` characters around the first difference (#73): both
+ * start at the same place shortly before it and, when all that differs fits, end at the same place
+ * after it, with "…" at every cut end and no half of a surrogate pair. Undefined when neither is too
+ * long, cutting each from its start shows the difference as well, or the texts are the same.
+ * Each differ has this function: they share no code (apps/cli/test/long-values.test.ts keeps them equal).
+ */
+export function cutPair(a: string, b: string, limit: number): [string, string] | undefined {
+  if (a.length <= limit && b.length <= limit) return undefined;
+  const short = Math.min(a.length, b.length);
+  let p = 0, q = 0; // what both have in common at the start and at the end
+  while (p < short && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  if (p <= NEAR_START || a === b) return undefined;
+  while (q < short - p && a.charCodeAt(a.length - 1 - q) === b.charCodeAt(b.length - 1 - q)) q++;
+  const start = p - LEAD, last = start + limit - 2;
+  const rest = last - (Math.max(a.length, b.length) - q); // room after all that differs
+  const side = (s: string) => {
+    const end = rest >= 0 ? s.length - q + Math.min(q, rest) : last;
+    return `…${s.slice(start, end).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "")}${end < s.length ? "…" : ""}`;
+  };
+  return [side(a), side(b)];
+}
+
 /** A value as shown: quoted (JSON) when it is empty, has edge spaces, control characters or a leading quote. */
 export function showValue(v: string): string {
   return v === "" || /^[\s"]|\s$|[\u0000-\u001f\u007f-\u009f]/.test(v) ? JSON.stringify(v) : v;
@@ -221,9 +247,13 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
   if (isSetting(a) && isSetting(b)) {
     if (c.full) return void c.omitted++;
     const x = ca[0], y = cb[0];
-    const bv = x && cut(showValue(x.value), MAX_VALUE_TEXT), av = y && cut(showValue(y.value), MAX_VALUE_TEXT);
-    const valueCut = (x !== undefined && bv !== showValue(x.value)) || (y !== undefined && av !== showValue(y.value));
-    const rec = { ...base, ...(x && { before: settingValue(x) }), ...(y && { after: settingValue(y) }) };
+    const xt = x && showValue(x.value), yt = y && showValue(y.value);
+    // Too long to show whole: both sides cut around their first difference, never both before it (#73).
+    const pair = xt !== undefined && yt !== undefined ? cutPair(xt, yt, MAX_VALUE_TEXT) : undefined;
+    const bv = pair ? pair[0] : xt && cut(xt, MAX_VALUE_TEXT), av = pair ? pair[1] : yt && cut(yt, MAX_VALUE_TEXT);
+    const valueCut = bv !== xt || av !== yt;
+    const part = (text: string): RecordValue => ({ type: "string", text, cut: true });
+    const rec = { ...base, ...(x && { before: pair ? part(pair[0]) : settingValue(x) }), ...(y && { after: pair ? part(pair[1]) : settingValue(y) }) };
     if (x && y) c.add({ op: "changed", kind: "setting", target, field, before: bv, after: av, text: `${lead}: ${bv} → ${av}` }, rec, leadCut || valueCut);
     else if (y) c.add({ op: "added", kind: "setting", target, field, after: av, text: `${lead}: set to ${av}` }, rec, leadCut || valueCut);
     else if (x) c.add({ op: "removed", kind: "setting", target, field, before: bv, text: `${lead}: no longer set in this file (was ${bv})` }, rec, leadCut || valueCut);
@@ -242,7 +272,7 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
     while (end > pre && sameCommand(ca[end - 1]!, cb[end - 1]!)) end--;
     const side = (list: ConfigCommand[]) => list.slice(pre, end).map(x => `${OP_SYMBOL[x.op]}${showValue(x.value)}`).join(", ");
     const before = side(ca), after = side(cb);
-    const bs = cut(before, MAX_VALUE_TEXT), as = cut(after, MAX_VALUE_TEXT);
+    const [bs, as] = cutPair(before, after, MAX_VALUE_TEXT) ?? [cut(before, MAX_VALUE_TEXT), cut(after, MAX_VALUE_TEXT)];
     const where = end - pre === ca.length ? "" : ` (entries ${pre + 1}–${end} of ${ca.length})`;
     c.add({ op: "reordered", kind: "entry", target, field, before: bs, after: as, text: `${lead}: entries reordered${where}: ${bs} → ${as}` },
       { ...base, before: { type: "list", text: bs, ...(bs !== before && { cut: true as const }) }, after: { type: "list", text: as, ...(as !== after && { cut: true as const }) } },

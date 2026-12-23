@@ -223,7 +223,8 @@ test("a list not of the expected form is compared whole (partial), never by a gu
   const r = diffBytes(fx("09-parameters", CTL), broken);
   assert.equal(r.status, "partial");
   assert.deepEqual(r.limitations, [{ code: "compared_as_whole", count: 1 }]);
-  assert.match(lines(r)[0]!, /^Animator controller Player: m_AnimatorParameters \[\{m_Name: Speed, /);
+  // The whole list, cut around what differs (#73).
+  assert.match(lines(r)[0]!, /^Animator controller Player: m_AnimatorParameters ….*\}, \{m_Name: Crouch, .*\] → ….*\}, \{m_Nome: Crouch, .*\]$/);
   // A wrong type line: compared as unmodelled data, labelled by its type and name.
   const typed = derive("10-state-edit", CTL, "AnimatorState:\n  serializedVersion: 6\n  m_ObjectHideFlags: 1\n  m_CorrespondingSourceObject: {fileID: 0}\n  m_PrefabInstance: {fileID: 0}\n  m_PrefabAsset: {fileID: 0}\n  m_Name: Sprint",
     "AnimatorStat:\n  serializedVersion: 6\n  m_ObjectHideFlags: 1\n  m_CorrespondingSourceObject: {fileID: 0}\n  m_PrefabInstance: {fileID: 0}\n  m_PrefabAsset: {fileID: 0}\n  m_Name: Sprint");
