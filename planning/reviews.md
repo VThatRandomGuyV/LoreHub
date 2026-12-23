@@ -4,11 +4,21 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 21, 2026 · main at [8a0b461](https://github.com/VThatRandomGuyV/LoreHub/commit/8a0b46144e8b05a3f46890a668a76c8969866683) · processor 11 · [#70](https://github.com/VThatRandomGuyV/LoreHub/pull/70) merged. GitHub confirms the reviewed head e6a4a98 was merged; no deployment, reimport or regeneration inferred.
+December 23, 2026 · [#71](https://github.com/VThatRandomGuyV/LoreHub/pull/71) merged at [5ac1762](https://github.com/VThatRandomGuyV/LoreHub/commit/5ac1762ad5d5042e300c72a02d15271415280ef6) from reviewed head d2cd3e4. This is the base of #85. Deployment remains unverified.
+
+### PR 85 — Godot builds and shared build infrastructure
+
+**December 23, 2026 · Request changes** at [3212118](https://github.com/VThatRandomGuyV/LoreHub/pull/85/changes/32121183e869ac96b608f96fd705d0a3fa026479). Open and mergeable. Two blockers and one diagnostic issue.
+
+- **F1 · Blocking.** In packages/jobs-sqlite/src/build-store.ts, succeed accepts a running lease even after cancel_requested is set. Cancelling after upload and then sending the result left a succeeded record and ZIP. Check cancellation in the final transaction, settle as cancelled and clean up the file without pruning earlier successes. Cover configuration removal too.
+- **F2 · Blocking.** In apps/api/src/builds/service.ts, the quota check precedes asynchronous publication under a per-build lock. Two different active configurations can both pass and each protect its new package. With 1 byte already stored and a 100-byte limit, two simultaneous 70-byte packages both succeeded, leaving 141 bytes. Serialize final admission through retention across builds or reserve capacity. Keep hashing outside that section.
+- **F3 · Diagnostic.** Builds.view reports queued when the only connected builder has the right server and engine but excludes this repository. Preserve repository restrictions in builder availability and check them after restart too.
+
+Reproduced in an isolated Node 24 harness using the PR service, file handling, retention and SQLite store with temporary files, stubbed dependencies and a barrier at publish. No full suite, Compose or real game run by the reviewer.
 
 ### PR 71 — Lore 0.16 upgrade
 
-**December 23, 2026 · Re-review · Recommend merge** at [d2cd3e4](https://github.com/VThatRandomGuyV/LoreHub/commit/d2cd3e416c1e7bbb676a775b122e976d8b3a686a) against 8a0b461. Open, unmerged, mergeable. [Author response](https://github.com/VThatRandomGuyV/LoreHub/pull/71#issuecomment-7981791376).
+**December 23, 2026 · Re-review · Recommend merge** at [d2cd3e4](https://github.com/VThatRandomGuyV/LoreHub/commit/d2cd3e416c1e7bbb676a775b122e976d8b3a686a) against 8a0b461. Merged at 5ac1762. [Author response](https://github.com/VThatRandomGuyV/LoreHub/pull/71#issuecomment-7981791376).
 
 - **F1 resolved.** [Upgrade procedure](https://github.com/VThatRandomGuyV/LoreHub/blob/d2cd3e416c1e7bbb676a775b122e976d8b3a686a/docs/operations-compose.md#upgrading-the-lore-server) explicitly snapshots/config-backs up on the old checkout, checks the server after Compose recreates its namespaces, then builds and upgrades the LoreHub image through the guarded helper, checks the SDK and obtains a new report. Recovery distinguishes image-only rollback and the server's offline snapshot restore, keeps the displaced store and explains post-snapshot push loss and new-clone recovery. The server-first order relies on the tested mixed SDK/server pair. No helper/application changes.
 - **Author evidence.** Disposable WSL2 Ubuntu 22.04, Docker 29.1.3, Compose 2.40.3, cgroup v1, local profile, synthetic repo: premature checkout refused by all four helper commands; old checkout recovered; server and SDK 0.16 confirmed; old report opened, new push reported; image rollback and snapshot rollback to 0.15 passed. Cosign 3.1.7 verified exact digest/workflow/tag and rejected the wrong tag. 490 relative links checked. Cloudflare profile, native cgroup v2, large store, real upgrade and live Windows/macOS clients untested. Full suite not repeated for docs-only changes.
