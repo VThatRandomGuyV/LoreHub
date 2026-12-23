@@ -445,6 +445,40 @@ test("Blueprint events are worded under the node, component or defaults their re
   assert.ok(shape.join(" ").includes("@ Component Capsule 3"), shape.join(" "));
 });
 
+test("Widget Blueprints (issue #75): widgets, animations and the compiled copy are groups of their own", () => {
+  const widget = (name: string) => seg(`widget:${name}`, name), copy = seg("compiled", "Compiled copy");
+  const f = uassetFile([
+    [ev(0, "added", "widget"), rec("added", "widget", [widget("Frame")])],
+    [ev(1, "changed", "widget"), rec("changed", "widget", [widget("Bar")], { field: ["parent"], before: exact("ref", "Canvas"), after: exact("ref", "Frame") })],
+    [ev(2, "changed", "property"), rec("changed", "property", [widget("Bar")], { field: ["Percent"], before: exact("float", "0.5"), after: exact("float", "0.4") })],
+    [ev(3, "changed", "widget"), rec("changed", "widget", [widget("Canvas")], { field: ["order of children"], before: { type: "list", text: "Bar, Title" }, after: { type: "list", text: "Title, Bar" } })],
+    [ev(4, "changed", "widget"), rec("changed", "widget", [widget("Title")], { field: ["class"], before: exact("ref", "/Script/UMG.TextBlock"), after: exact("ref", "/Script/UMG.RichTextBlock") })],
+    [ev(5, "renamed", "animation"), rec("renamed", "animation", [seg("animation:FadeIn", "FadeIn")], { field: ["(name)"], before: exact("string", "Fade"), after: exact("string", "FadeIn") })],
+    [ev(6, "changed", "property"), rec("changed", "property", [seg("animation:FadeIn", "FadeIn")], { field: ["Length"], before: exact("int", "1"), after: exact("int", "2") })],
+    [ev(7, "changed", "property"), rec("changed", "property", [seg("blueprint", "Blueprint")], prop("Zoom", "1", "2"))],
+    [ev(8, "changed", "compiled"), rec("changed", "compiled", [copy])],
+    [ev(9, "changed", "property"), rec("changed", "property", [copy, widget("Bar")], { field: ["Percent"], before: exact("float", "0.3"), after: exact("float", "0.4") })],
+    [ev(10, "added", "node", { graph: { id: "g1", name: "EventGraph" } }), rec("added", "node", [seg("graph:g1", "EventGraph"), seg("node:n1", "Print")])],
+  ], { assetClass: "WidgetBlueprint" });
+  const shape = readableItems(planOf(view(f), f.semantic!)).map(i => {
+    if (i.t === "category") return `# ${i.text} ${i.count}`;
+    if (i.t === "context") return `@ ${i.path.map(p => p.label).join(" › ")}${i.id === undefined ? "" : " id"}`;
+    if (i.t === "gap" || i.line.t !== "event") return i.t;
+    return i.line.words ? valueLines(i.line.words).map(l => `${l.label}: ${l.value.text}`).join(" → ") : i.line.row.text;
+  });
+  assert.deepEqual(shape, [
+    "# Class and defaults 1", "@ Blueprint", "Zoom: 1 → Zoom: 2",
+    "# Widgets 5", "widget added 0",
+    "@ Widget Bar", "Parent: Canvas → Parent: Frame", "Percent: 0.5 → Percent: 0.4",
+    "@ Widget Canvas", "Order of children: Bar, Title → Order of children: Title, Bar",
+    "@ Widget Title", "widget changed 4",
+    "# Animations 2", "@ Animation FadeIn", "Name: Fade → Name: FadeIn", "Length: 1 → Length: 2",
+    "# Graph EventGraph 1", "node added 10",
+    // Last, and never mistaken for the widget itself.
+    "# Compiled copy 2", "compiled changed 8", "@ Compiled copy › Widget Bar", "Percent: 0.3 → Percent: 0.4",
+  ]);
+});
+
 /** A uasset-diff file: [event, record or null] rows, records stored up to the first null. */
 function uassetFile(rows: Array<[SemanticEvent, ProjectedRecord | null]>, s: Partial<SemanticDiff> = {}): ReportFile {
   const items = rows.map(([, r]) => r);

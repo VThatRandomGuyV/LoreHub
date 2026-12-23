@@ -50,7 +50,8 @@ output as unverified.
 | `BlackboardData` | Keys (name, type, base class, enum, instance synced, category, description) and every other saved property. |
 | `Blueprint` (Actor and AIController Blueprints tested) | Parent class, interfaces, member variables, components (SCS), event graphs, functions, macros and delegate graphs with their nodes, pins and links, class defaults, and every other saved property through the catch-all. |
 | `AnimBlueprint` (pilot template and an MCP-edited copy, UE 5.6 and 5.8) | Everything a Blueprint has, plus the AnimGraph and every graph nested in its nodes: state machines, states, transition rules (and conduits, untested), each matched by GraphGuid with its nodes, pins and links. State machine nodes are titled `State machine Locomotion`, `State Idle`, `Transition Idle to Walk / Run`, `Alias To Falling`, `Entry`; changes inside them are located as `(AnimGraph > Locomotion > Transition Idle to Walk / Run)`. |
-| Other classes whose name ends in `Blueprint` (Widget, Control Rig, ...) | Read with the same Blueprint rules. Their extra data (widget trees, RigVM models) is diffed only by the catch-all. A graph owned by a node is listed as a graph (kind `subgraph`) whatever its class. Untested beyond the pilot files. |
+| `WidgetBlueprint` and its subclasses (public projects, UE 5.4 to 5.7) | Everything a Blueprint has, plus its widgets and animations, matched by name: a widget's class, the panel it is in, the order of a panel's children, its saved properties and its place in the panel (`Slot.…`); an animation with everything in it. The compiled copy of both is compared too ([below](#what-the-result-guarantees)). |
+| Other classes whose name ends in `Blueprint` (Control Rig, ...) | Read with the same Blueprint rules. Their extra data (e.g. RigVM models) is diffed only by the catch-all. A graph owned by a node is listed as a graph (kind `subgraph`) whatever its class. Untested beyond the pilot files. |
 | Anything else (materials, meshes, textures, animations, input assets, `UserDefinedStruct`, levels, ...) | The [generic comparison](#generic-comparison): objects by path, their decoded properties, and hashes of everything it does not decode. Status `partial` for every class until a class is verified (the list is empty). |
 
 ## What the result guarantees
@@ -58,8 +59,9 @@ output as unverified.
 - **Identity, not position or name.** Entities are matched by GUID (variables,
   components, graphs, nodes, including graphs nested in nodes and their nodes),
   by key-type subobject (Blackboard keys), by object path (other objects), pins
-  by direction + name within their node, and a node's optional pin settings
-  (`ShowPinForProperties`) by property name.
+  by direction + name within their node, a node's optional pin settings
+  (`ShowPinForProperties`) by property name, and the widgets and animations of a
+  Widget Blueprint by name.
   Nothing is matched by array index, and no rename or replacement is inferred
   from position, links or timing.
 - **Unique ids are checked.** In every collection matched by id, an id that
@@ -86,6 +88,22 @@ output as unverified.
   read is said to be so. A default that changed while neither side uses it (the
   pin is linked on both, or split into its members) is still reported, as "not
   in use".
+- **Widgets are matched by name, never by their place in a list.** The editor keeps
+  the names in a Widget Blueprint unique. A widget moved into another panel is one
+  change of its `parent`; a panel whose children changed places says their order. An
+  added or removed widget or animation is one line, without its own properties (as for
+  components and nodes). A rename is told only when the asset proves it: newer engine
+  versions save an id per widget variable, which follows a rename; without it, a renamed
+  widget is one removed and one added. If a file's widget list doesn't hold exactly the
+  widgets of its tree, or the panels and their slots disagree, nothing is guessed: the
+  lists are compared as saved, by position.
+- **The compiled copy of the widgets is counted, not repeated.** The generated class
+  holds a copy of the widgets and animations, which the compiler makes. It is compared
+  the same way. A change the copy shares with the Blueprint, with the very same content
+  (the whole widget, for one added or removed), is only counted, on one line: `Compiled
+  copy: has the same 113 changes to widgets and animations, not listed again`. Every
+  other change of the copy is listed as its own: `Compiled copy: Widget Title: Text A →
+  B`. A copy saved without its widgets is one line (`saved widgets 27 → 0`).
 - **Unparsed values are still compared.** A property the decoder can't read is
   kept as its byte hash (`$unparsed`), so a change to it is reported as
   "changed (undecoded value)" and is never silently equal. A named field built
@@ -123,7 +141,12 @@ output as unverified.
   `MutableData`), and anim Blueprint extensions (`AnimBlueprintExtension_*`,
   e.g. the compiled property access library that
   `AnimBlueprintExtension_PropertyAccess` writes at compile time), which are
-  also left out of the Blueprint's `Extensions` list and of the warnings.
+  also left out of the Blueprint's `Extensions` list and of the warnings. The
+  compiled copy of a Widget Blueprint's widgets and animations is compared
+  (above).
+- The order of a Widget Blueprint's list of all widgets (`AllWidgets`): the editor
+  empties it on load and fills it from the widget tree on save. The order inside
+  each panel is compared.
 - In `ShowPinForProperties` (anim graph nodes, Make/Break struct nodes): the
   friendly name, tooltip, category and other flags of each entry, and the
   order of the entries. The editor rebuilds the list from the struct

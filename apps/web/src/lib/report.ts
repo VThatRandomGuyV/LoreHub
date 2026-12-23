@@ -401,14 +401,20 @@ function isBlackboard(semantic: SemanticDiff): boolean {
   return semantic.events.some(e => e.kind === "key" || e.kind === "blackboard");
 }
 
-/** The fixed groups, in the order they are shown; graph groups come between "graphs" and "other". */
-const FIXED_GROUPS = ["keys", "properties", "class", "variables", "components", "graphs"] as const;
-type FixedGroup = typeof FIXED_GROUPS[number] | "other";
+/** The fixed groups, in the order they are shown; graph groups come after them, then "compiled" and "other". */
+const FIXED_GROUPS = ["keys", "properties", "class", "variables", "components", "widgets", "animations", "graphs"] as const;
+type FixedGroup = typeof FIXED_GROUPS[number] | "compiled" | "other";
 const TITLES: Record<FixedGroup, string> = {
-  keys: "Keys", properties: "Properties", class: "Class and defaults", variables: "Variables", components: "Components", graphs: "Graphs", other: "Other changes",
+  keys: "Keys", properties: "Properties", class: "Class and defaults", variables: "Variables", components: "Components",
+  widgets: "Widgets", animations: "Animations", graphs: "Graphs", compiled: "Compiled copy", other: "Other changes",
 };
 
-function fixedGroup(kind: string, blackboard: boolean): FixedGroup {
+/** `section`: the first section id of the event's record, when it is known. */
+function fixedGroup(kind: string, blackboard: boolean, section = ""): FixedGroup {
+  // Widget Blueprints: what the compiled copy has differently, and the properties of a widget or an animation.
+  if (section === "compiled") return "compiled";
+  if (section.startsWith("widget:")) return "widgets";
+  if (section.startsWith("animation:")) return "animations";
   switch (kind) {
     case "key": return "keys";
     case "blackboard": return "properties";
@@ -416,6 +422,9 @@ function fixedGroup(kind: string, blackboard: boolean): FixedGroup {
     case "blueprint": case "interface": return "class";
     case "variable": return "variables";
     case "component": return "components";
+    case "widget": return "widgets";
+    case "animation": return "animations";
+    case "compiled": return "compiled";
     // A graph itself added, removed or renamed: such an event names no graph it is in.
     case "graph": return "graphs";
     default: return "other";
@@ -433,8 +442,11 @@ export function groupEvents(semantic: SemanticDiff, shown: number): EventGroup[]
   return groupEventList(semantic, semantic.events.slice(0, shown));
 }
 
-/** groupEvents over a chosen list of the file's events, in their order (the change view's Blueprint rows). */
-export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[]): EventGroup[] {
+/**
+ * groupEvents over a chosen list of the file's events, in their order (the change view's Blueprint
+ * rows). `section`: the first section id of an event's record, when it is known.
+ */
+export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[], section?: (e: SemanticEvent) => string | undefined): EventGroup[] {
   const blackboard = isBlackboard(semantic);
   const fixed = new Map<FixedGroup, SemanticEvent[]>();
   const graphs = new Map<string, SemanticEvent[]>();
@@ -448,7 +460,7 @@ export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[]): E
   for (const e of semantic.events) if (e.graph && !names.has(e.graph.id)) names.set(e.graph.id, e.graph.name);
   for (const e of list) {
     if (e.graph) push(graphs, e.graph.id, e);
-    else push(fixed, fixedGroup(e.kind, blackboard), e);
+    else push(fixed, fixedGroup(e.kind, blackboard, section?.(e)), e);
   }
 
   const sameName = new Map<string, number>();
@@ -473,6 +485,7 @@ export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[]): E
   };
   for (const key of FIXED_GROUPS) addFixed(key);
   for (const [id, events] of graphs) groups.push({ key: `graph:${id}`, title: graphTitle(id), graphId: id, events });
+  addFixed("compiled");
   addFixed("other");
   return groups;
 }

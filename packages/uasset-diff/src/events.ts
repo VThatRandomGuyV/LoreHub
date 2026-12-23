@@ -14,7 +14,7 @@ import type { Value } from "./uasset/props.ts";
 
 export type Op = "added" | "removed" | "renamed" | "changed" | "rewired";
 export type Kind =
-  | "asset" | "blackboard" | "key" | "blueprint" | "interface" | "variable" | "component"
+  | "asset" | "blackboard" | "key" | "blueprint" | "interface" | "variable" | "component" | "widget" | "animation" | "compiled"
   | "graph" | "node" | "pin" | "link" | "default" | "property" | "object" | "package";
 
 /** Data compared only as bytes: its size and a hash (generic comparison, generic.ts). */
@@ -33,16 +33,24 @@ interface Base {
   name: string;
   /** The graph a node, pin or link is in. */
   graph?: GraphRef;
+  /**
+   * Widget Blueprints: a change in the compiled copy of the widgets and animations, which the
+   * generated class holds. Only what that copy does not share with the Blueprint's own changes is
+   * listed; CompiledCopyEvent counts the rest.
+   */
+  compiled?: true;
 }
 
 /** An entity that exists on one side only. */
 export interface EntityEvent extends Base {
   op: "added" | "removed";
-  kind: "key" | "variable" | "component" | "graph" | "node" | "interface" | "object";
+  kind: "key" | "variable" | "component" | "widget" | "animation" | "graph" | "node" | "interface" | "object";
   /** Key or variable type label; for graphs, the graph kind. */
   type?: string;
-  /** Component, node or object class. */
+  /** Component, widget, animation, node or object class. */
   class?: string;
+  /** Widgets: the panel the widget is (or was) in. */
+  parent?: string;
   /** Nodes: links on the node (they are not listed one by one). */
   links?: number;
   /** Graphs: node count. */
@@ -52,7 +60,7 @@ export interface EntityEvent extends Base {
 /** Same id on both sides, different name. */
 export interface RenameEvent extends Base {
   op: "renamed";
-  kind: "key" | "variable" | "component" | "graph";
+  kind: "key" | "variable" | "component" | "widget" | "animation" | "graph";
   before: string;
   after: string;
   type?: string;
@@ -62,13 +70,27 @@ export interface RenameEvent extends Base {
 /** A named field of a matched entity changed. */
 export interface FieldEvent extends Base {
   op: "changed";
-  kind: "asset" | "blackboard" | "key" | "blueprint" | "variable" | "component" | "node" | "object";
-  /** e.g. "type", "class", "parent class", "default", "title", "enabled", "comment". */
+  kind: "asset" | "blackboard" | "key" | "blueprint" | "variable" | "component" | "widget" | "animation" | "node" | "object";
+  /**
+   * e.g. "type", "class", "parent class", "default", "title", "enabled", "comment". An "order of ..."
+   * lists names both sides have, from the first to the last one that is in another place.
+   */
   field: string;
   before: unknown;
   after: unknown;
   type?: string;
   class?: string;
+}
+
+/**
+ * Widget Blueprints: `same` of the `of` changes listed for the widgets and animations are in the
+ * compiled copy too, with the very same content. They are not listed a second time.
+ */
+export interface CompiledCopyEvent extends Base {
+  op: "changed";
+  kind: "compiled";
+  same: number;
+  of: number;
 }
 
 /**
@@ -176,7 +198,7 @@ export interface LinkEvent extends Base {
   before?: Endpoint;
 }
 
-export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | PropertyEvent | PinEvent | LinkEvent | PackageDataEvent;
+export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | CompiledCopyEvent | PropertyEvent | PinEvent | LinkEvent | PackageDataEvent;
 
 /** An event with its text rendering, as the CLI's JSON output carries it. */
 export type Change = ChangeEvent & { text: string };

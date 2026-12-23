@@ -8,7 +8,9 @@
  *   chain (Level → actor → component), each id that level's own path;
  * - `graph:<GUID>`, then `node:<GUID>`: a Blueprint graph and a node in it;
  * - `variable:<id>`, `component:<id>`, `key:<id>`, `interface:<id>`: a matched entity;
- * - `asset`, `blueprint`, `blackboard`, `defaults`, `package`: the one of each in a file.
+ * - `widget:<name>`, `animation:<name>`: a widget or an animation of a Widget Blueprint;
+ * - `asset`, `blueprint`, `blackboard`, `defaults`, `package`: the one of each in a file;
+ * - `compiled`, above the widget or animation: the compiled copy of a Widget Blueprint's.
  * An entity without an id has a segment without one (never grouped).
  *
  * Values are the decoded values as JSON (strings as they are): exact unless cut or undecoded.
@@ -70,12 +72,16 @@ export function eventValue(v: unknown, ref = false): RecordValue | undefined {
   return { type, text, exact: true };
 }
 
+/** A value as display text: `exact` is not set. */
+const displayValue = (type: RecordValue["type"], text: string): RecordValue =>
+  (text.length > RECORD_TEXT ? { type, text: `${text.slice(0, RECORD_TEXT - 1)}…`, cut: true } : { type, text });
+
 /** A pin's value: the default typed into it, or, as display text, where its value comes from. */
-function pinValue(v: unknown): RecordValue | undefined {
-  if (!isPinSources(v)) return eventValue(v);
-  const text = sourcesText(v);
-  return text.length > RECORD_TEXT ? { type: "ref", text: `${text.slice(0, RECORD_TEXT - 1)}…`, cut: true } : { type: "ref", text };
-}
+const pinValue = (v: unknown): RecordValue | undefined => (isPinSources(v) ? displayValue("ref", sourcesText(v)) : eventValue(v));
+
+/** A named field's value: a reference, or, as display text, the names of an order. */
+const fieldValue = (name: string, v: unknown): RecordValue | undefined =>
+  (Array.isArray(v) ? displayValue("list", v.join(", ")) : eventValue(v, REF_FIELDS.has(name)));
 
 /** Fields whose values are object references (format.ts shortens them for display). */
 const REF_FIELDS = new Set(["class", "parent", "parent class", "base class", "enum"]);
@@ -93,6 +99,11 @@ function values(r: ChangeRecord, before: RecordValue | undefined, after: RecordV
 
 /** Change i's record. */
 export function eventRecord(e: Change): ChangeRecord {
+  const r = ownRecord(e);
+  return e.compiled ? { ...r, section: [segment("compiled", "Compiled copy"), ...r.section.filter(s => s.id !== "blueprint")] } : r;
+}
+
+function ownRecord(e: Change): ChangeRecord {
   const base = { op: e.op, kind: e.kind };
   switch (e.kind) {
     case "link":
@@ -112,15 +123,17 @@ export function eventRecord(e: Change): ChangeRecord {
     case "object":
       if (e.op === "changed") return values({ ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)], ...field([e.field]) }, eventValue(e.before, true), eventValue(e.after, true));
       return { ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)] };
+    case "compiled":
+      return { ...base, section: [segment("compiled", e.name)] };
     case "asset":
     case "blueprint":
     case "blackboard":
-      return values({ ...base, section: [segment(e.kind, e.name)], ...field([e.field]) }, eventValue(e.before, REF_FIELDS.has(e.field)), eventValue(e.after, REF_FIELDS.has(e.field)));
+      return values({ ...base, section: [segment(e.kind, e.name)], ...field([e.field]) }, fieldValue(e.field, e.before), fieldValue(e.field, e.after));
     default: {
-      // key, variable, component, interface: added, removed, renamed or a field change.
+      // key, variable, component, widget, animation, interface: added, removed, renamed or a field change.
       const section = [segment(e.id !== undefined ? `${e.kind}:${e.id}` : undefined, e.name)];
       if (e.op === "renamed") return values({ ...base, section, ...field(["(name)"]) }, eventValue(e.before), eventValue(e.after));
-      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, eventValue(e.before, REF_FIELDS.has(e.field)), eventValue(e.after, REF_FIELDS.has(e.field)));
+      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, fieldValue(e.field, e.before), fieldValue(e.field, e.after));
       return { ...base, section };
     }
   }

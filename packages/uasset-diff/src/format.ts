@@ -6,8 +6,8 @@ import { isPinSources, type ChangeEvent, type Endpoint, type Kind, type Owner, t
 import type { Value } from "./uasset/props.ts";
 
 const LABEL: Partial<Record<Kind, string>> = {
-  key: "Key", variable: "Variable", component: "Component", graph: "Graph", node: "Node",
-  interface: "Interface", object: "Object", pin: "Pin", link: "Link",
+  key: "Key", variable: "Variable", component: "Component", widget: "Widget", animation: "Animation",
+  graph: "Graph", node: "Node", interface: "Interface", object: "Object", pin: "Pin", link: "Link",
 };
 
 const q = (s: unknown) => JSON.stringify(s);
@@ -15,6 +15,8 @@ const isObj = (v: unknown): v is Record<string, Value> => !!v && typeof v === "o
 const isUnparsed = (v: unknown) => isObj(v) && "$unparsed" in v;
 const show = (v: unknown): string => (isUnparsed(v) ? "(undecoded)" : typeof v === "string" ? v : JSON.stringify(v));
 const none = (v: unknown) => (isUnparsed(v) ? "(undecoded)" : v === null || v === undefined || v === "" ? "(none)" : typeof v === "string" ? v : JSON.stringify(v));
+/** A list of names, e.g. an order. */
+const names = (v: unknown) => (Array.isArray(v) ? v.join(", ") : none(v));
 
 /** Object paths inside a value, e.g. "/Script/Engine.Actor" or "/Game/AI/BP_Foo.BP_Foo_C". */
 const OBJECT_PATH = /\/[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)*\.[A-Za-z0-9_]+(?:[.:][A-Za-z0-9_]+)*/g;
@@ -28,7 +30,7 @@ function pair(field: string, a: unknown, b: unknown): [string, string] {
     const sa = shortRefs(a), sb = shortRefs(b);
     if (sa !== sb) return [sa, sb];
   }
-  return [none(a), none(b)];
+  return [names(a), names(b)];
 }
 
 const ownerSubject = (o: Owner) => (o.kind === "blackboard" || o.kind === "blueprint" ? o.name : `${LABEL[o.kind] ?? o.kind} ${o.name}`);
@@ -55,6 +57,10 @@ export function sourcesText(s: PinSources): string {
 }
 
 export function describe(e: ChangeEvent): string {
+  if (e.compiled) {
+    const { compiled, ...own } = e;
+    return `Compiled copy: ${describe(own as ChangeEvent).replace(/^Blueprint: /, "")}`;
+  }
   const where = e.graph ? ` (${e.graph.name})` : "";
   switch (e.kind) {
     case "link": {
@@ -80,6 +86,8 @@ export function describe(e: ChangeEvent): string {
     case "property":
     case "default":
       return describeProperty(e as Extract<ChangeEvent, { kind: "property" | "default" }>) + where;
+    case "compiled":
+      return `Compiled copy: has ${e.same === e.of ? "the same" : `${e.same} of the`} ${e.of === 1 ? "change" : plural(e.of, "change")} to widgets and animations, not listed again`;
     case "package":
       if (e.op === "changed") return `Package data changed, not decoded: ${e.name} (${sizes(e.before, e.after)})`;
       return `Package data ${e.op}, not decoded: ${e.name} (${byteSize((e.after ?? e.before)?.bytes ?? 0)})`;
@@ -90,11 +98,13 @@ export function describe(e: ChangeEvent): string {
       const what = `${LABEL[e.kind]} ${e.op}: ${e.kind === "interface" ? shortRefs(e.name) : e.name}`;
       if (e.kind === "graph") return `${what} (${e.type}, ${plural(e.nodes ?? 0, "node")})`;
       if (e.kind === "node") return `${what} (${e.graph?.name}${e.links ? `, ${plural(e.links, "link")}` : ""})`;
-      if (e.kind === "interface") return what;
+      if (e.kind === "interface" || e.kind === "animation") return what;
+      if (e.kind === "widget") return `${what} (${e.class}${e.parent ? `, in ${e.parent}` : ""})`;
       return `${what} (${e.kind === "component" || e.kind === "object" ? e.class : e.type})`;
     }
     case "renamed":
-      return `${LABEL[e.kind]} renamed: ${e.before} → ${e.after} (${e.kind === "component" ? e.class : e.type})`;
+      if (e.kind === "animation") return `Animation renamed: ${e.before} → ${e.after}`;
+      return `${LABEL[e.kind]} renamed: ${e.before} → ${e.after} (${e.type ?? e.class})`;
     case "changed": {
       if (e.kind === "asset") return `Asset class changed: ${e.before} → ${e.after}`;
       if (e.kind === "node" && e.field === "title") return `Node changed: ${e.before} → ${e.after}${where}`;

@@ -313,7 +313,9 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   return result.changes.every(e => isObj(e)
     && typeof e.op === "string" && typeof e.kind === "string" && typeof e.name === "string" && typeof e.text === "string"
     && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string"))
-    && (e.kind !== "pin" || isPinChange(e)));
+    && (e.kind !== "pin" || isPinChange(e))
+    && (e.kind !== "compiled" || (isCount(e.same) && isCount(e.of) && (e.same as number) >= 1 && (e.same as number) <= (e.of as number)))
+    && (e.compiled === undefined || e.compiled === true));
 }
 
 /** The most sources uasset-diff names for one input pin (its MAX_PIN_SOURCES). */

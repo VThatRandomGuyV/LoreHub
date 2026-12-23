@@ -22,7 +22,7 @@
  * reported, as a "property" change, instead of being missed.
  */
 import type { PinType, Props, Value } from "./uasset/props.ts";
-import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type GraphPin, type Snapshot, type Variable } from "./snapshot.ts";
+import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type GraphPin, type NamedPart, type Snapshot, type Variable, type WidgetParts } from "./snapshot.ts";
 import { MAX_PIN_SOURCES, type Change, type ChangeEvent, type Endpoint, type FieldEvent, type GraphRef, type Owner, type PinSource, type PinSources, type PropertyEvent } from "./events.ts";
 import { describe } from "./format.ts";
 
@@ -531,6 +531,127 @@ function renameVariables(g: Graph, renamed: Map<string, { from: string; to: stri
   };
 }
 
+// ── Widget Blueprints ──────────────────────────────────────────────────────
+
+/** The parts of both sides that both give by name, or null: a part only one side gives is compared as it is saved. */
+function byName(a: WidgetParts | undefined, b: WidgetParts | undefined): [WidgetParts, WidgetParts] | null {
+  const tree = a?.tree && b?.tree, animations = a?.animations && b?.animations;
+  const only = (p: WidgetParts): WidgetParts => ({ ...(tree && { tree: p.tree }), ...(animations && { animations: p.animations }) });
+  return a && b && (tree || animations) ? [only(a), only(b)] : null;
+}
+
+/** The names both lists have, when their order differs: from the first to the last one that is in another place. */
+function moved(a: string[], b: string[]): [string[], string[]] | null {
+  const inA = new Set(a), inB = new Set(b);
+  const x = a.filter(n => inB.has(n)), y = b.filter(n => inA.has(n));
+  const first = x.findIndex((n, i) => n !== y[i]);
+  if (first < 0) return null;
+  let end = x.length;
+  while (x[end - 1] === y[end - 1]) end--;
+  return [x.slice(first, end), y.slice(first, end)];
+}
+
+/**
+ * Old name → new name of the widgets and animations the Blueprint proves to be renamed: it keeps an
+ * id for the variable of each, which follows a rename (UWidgetBlueprint::OnVariableRenamed). Older
+ * assets have no such ids; there a renamed widget is one removed and one added.
+ */
+function renamedParts(a: Props | undefined, b: Props | undefined): Map<string, string> {
+  const ids = (p: Props | undefined) => {
+    const table = Object.entries(isObj(p?.WidgetVariableNameToGuidMap) ? p.WidgetVariableNameToGuidMap : {});
+    const repeated = duplicateIds(table.map(([, id]) => String(id)));
+    return new Map(table.filter(([, id]) => typeof id === "string" && /[1-9A-F]/i.test(id) && !repeated.has(id)).map(([name, id]) => [String(id), name.slice(1, -1)]));
+  };
+  const before = ids(a), after = ids(b);
+  return new Map([...before].flatMap(([id, name]) => { const now = after.get(id); return now !== undefined && now !== name ? [[name, now] as const] : []; }));
+}
+
+/** An event, and all it stands for: an added or removed widget has properties its event does not list. */
+interface PartEvent { event: ChangeEvent; says: string }
+
+/** A Widget Blueprint's widgets and animations, matched by name (`renamed`: renamedParts). */
+function diffWidgetParts([a, b]: [WidgetParts, WidgetParts], renamed: Map<string, string>): PartEvent[] {
+  const out: PartEvent[] = [];
+  const add = (event: ChangeEvent, whole?: NamedPart) => out.push({ event, says: JSON.stringify([event, whole && { ...whole, path: null }]) });
+  const order = (who: Who, name: string, x: string[] = [], y: string[] = []) => {
+    const m = moved(x, y);
+    if (m) add({ op: "changed", ...who, field: name, before: m[0], after: m[1] });
+  };
+  const compare = (kind: "widget" | "animation", saved: NamedPart[], after: NamedPart[]) => {
+    const namesA = new Set(saved.map(p => p.name)), namesB = new Set(after.map(p => p.name));
+    const renames = new Map([...renamed].filter(([was, now]) => namesA.has(was) && !namesA.has(now) && namesB.has(now) && !namesB.has(was)));
+    const now = (name: string) => renames.get(name) ?? name;
+    const before = renames.size === 0 ? saved : saved.map(p => ({ ...p, name: now(p.name), ...(p.parent && { parent: now(p.parent) }), ...(p.children && { children: p.children.map(now) }) }));
+    const was = new Map([...renames].map(([from, to]) => [to, from]));
+    const entity = (p: NamedPart) => ({ kind, id: p.name, name: p.name, class: p.class });
+    const m = match(before, after, p => p.name);
+    for (const p of m.removed) add({ op: "removed", ...entity(p), ...(p.parent && { parent: p.parent }) }, p);
+    for (const p of m.added) add({ op: "added", ...entity(p), ...(p.parent && { parent: p.parent }) }, p);
+    for (const [x, y] of m.pairs) {
+      const who = entity(y), rows: ChangeEvent[] = [];
+      const old = was.get(y.name);
+      if (old !== undefined) rows.push({ op: "renamed", ...who, before: old, after: y.name });
+      field(rows, who, "class", x.classPath, y.classPath);
+      field(rows, who, "parent", x.parent, y.parent);
+      diffProps(rows, { kind: "property", owner: { kind, id: y.name, name: y.name } }, x.props, y.props);
+      for (const e of rows) add(e);
+      order(who, "order of children", x.children, y.children);
+    }
+    if (kind === "animation") order({ kind: "blueprint", name: "Blueprint" }, "order of animations", before.map(p => p.name), after.map(p => p.name));
+  };
+  if (a.tree && b.tree) {
+    compare("widget", a.tree.widgets, b.tree.widgets);
+    const rows: ChangeEvent[] = [];
+    diffProps(rows, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } }, { WidgetTree: a.tree.props }, { WidgetTree: b.tree.props });
+    for (const e of rows) add(e);
+  }
+  if (a.animations && b.animations) compare("animation", a.animations, b.animations);
+  return out;
+}
+
+/**
+ * The compiled copy of the widgets and animations, compared the same way. A change the Blueprint's
+ * own comparison (`own`) lists with the very same content is only counted; any other is listed as
+ * the copy's.
+ */
+function diffCompiledCopy(own: PartEvent[], [a, b]: [WidgetParts, WidgetParts], renamed: Map<string, string>, out: ChangeEvent[]): void {
+  // Saved without its widgets on one side: one line, not one for each widget it no longer has.
+  if (a.tree && b.tree && a.tree.unsaved !== b.tree.unsaved) {
+    out.push({ op: "changed", kind: "blueprint", name: "Blueprint", compiled: true, field: "saved widgets", before: a.tree.widgets.length, after: b.tree.widgets.length });
+    a = { ...a, tree: { ...a.tree, widgets: [] } };
+    b = { ...b, tree: { ...b.tree, widgets: [] } };
+  }
+  const said = new Set(own.map(e => e.says));
+  const copy = diffWidgetParts([a, b], renamed);
+  const rest = copy.filter(e => !said.has(e.says));
+  if (rest.length < copy.length) out.push({ op: "changed", kind: "compiled", name: "Compiled copy", same: copy.length - rest.length, of: own.length });
+  for (const { event } of rest) out.push({ ...event, compiled: true });
+}
+
+/**
+ * The Blueprint's own properties without the parts compared by name. A widget or animation that
+ * came, went or was renamed took the id of its variable along: that entry is not a change of its own.
+ */
+function restOfBlueprint(p: Props | undefined, named: WidgetParts | undefined, own: PartEvent[]): Props {
+  const out = { ...p };
+  if (named?.tree) delete out.WidgetTree;
+  if (named?.animations) delete out.Animations;
+  const ids = out.WidgetVariableNameToGuidMap;
+  if (isObj(ids)) {
+    const listed = new Set(own.flatMap(({ event: e }) =>
+      (e.kind === "widget" || e.kind === "animation") && e.op !== "changed" ? [`[${e.name}]`, ...(e.op === "renamed" ? [`[${e.before}]`] : [])] : []));
+    const kept = Object.entries(ids).filter(([k]) => !listed.has(k));
+    if (kept.length) out.WidgetVariableNameToGuidMap = Object.fromEntries(kept); else delete out.WidgetVariableNameToGuidMap;
+  }
+  return out;
+}
+
+/** The other objects without those of a compiled copy that is compared by name. */
+function withoutCopy(objects: Snapshot["otherObjects"], copy: WidgetParts | undefined): Snapshot["otherObjects"] {
+  const paths = new Set([copy?.tree?.path, ...(copy?.animations ?? []).map(p => p.path)]);
+  return Object.fromEntries(Object.entries(objects ?? {}).filter(([path]) => !paths.has(path)));
+}
+
 function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Snapshot["blueprint"]>, out: ChangeEvent[], incomplete: (scope: string) => boolean): void {
   field(out, { kind: "blueprint", name: "Blueprint" }, "parent class", ...refs(a.parentClass, b.parentClass, a.parentClassPath, b.parentClassPath));
   if (!incomplete("interfaces")) {
@@ -566,6 +687,10 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
     diffProps(out, { kind: "property", owner: { kind: "component", id: y.id, name: y.name } }, x.props, y.props);
   }
 
+  const widgets = byName(a.widgets, b.widgets), renamedNames = renamedParts(a.props, b.props);
+  const ownParts = widgets ? diffWidgetParts(widgets, renamedNames) : [];
+  for (const p of ownParts) out.push(p.event);
+
   const graphs = unlessIncomplete(match(a.graphs, b.graphs, g => g.id), incomplete("graphs"));
   const graphEntity = (g: Graph) => ({ kind: "graph" as const, id: g.id, name: g.name, type: g.kind });
   // A nested graph (a state's, a transition's) whose owning node exists on one side only
@@ -587,7 +712,10 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
   if (!failed(a.defaults) && !failed(b.defaults)) {
     diffEntries(out, { kind: "default" }, defaultEntries(a, b, vars, incomplete("variables")));
   }
-  diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } }, a.props, b.props);
+  diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } },
+    restOfBlueprint(a.props, widgets?.[0], ownParts), restOfBlueprint(b.props, widgets?.[1], ownParts));
+  const copy = byName(a.compiledWidgets, b.compiledWidgets);
+  if (copy) diffCompiledCopy(ownParts, copy, renamedNames, out);
 }
 
 function diffOtherObjects(a: Snapshot["otherObjects"], b: Snapshot["otherObjects"], out: ChangeEvent[]): void {
@@ -610,7 +738,8 @@ export function diffEvents(a: Snapshot, b: Snapshot): ChangeEvent[] {
   const incomplete = (scope: string) => !!(a.incomplete?.includes(scope) || b.incomplete?.includes(scope));
   if (a.blackboard && b.blackboard) diffBlackboard(a.blackboard, b.blackboard, out, incomplete);
   if (a.blueprint && b.blueprint) diffBlueprint(a.blueprint, b.blueprint, out, incomplete);
-  diffOtherObjects(a.otherObjects, b.otherObjects, out);
+  const copy = byName(a.blueprint?.compiledWidgets, b.blueprint?.compiledWidgets);
+  diffOtherObjects(withoutCopy(a.otherObjects, copy?.[0]), withoutCopy(b.otherObjects, copy?.[1]), out);
   return out;
 }
 

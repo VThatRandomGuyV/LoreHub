@@ -93,8 +93,8 @@ test("records: each handler's id grammar", () => {
   const event = { op: "changed", kind: "property", name: "Depth", text: "Object MI: Depth 1 → 2" };
   const uasset = (id: string) => validateRecords([{ op: "changed", kind: "property", section: [{ id, label: "x" }] }],
     { status: "diffed", handler: "uasset-diff", output: { status: "ok", summary: ["anything"], warnings: [], result: { status: "ok", changes: [event] } } });
-  for (const id of ["asset", "blueprint", "blackboard", "defaults", "package", "object:MI_Rock.Sub", "graph:GG", "node:N1", "variable:G1", "component:C1", "key:K1", "interface:I"]) assert.equal(uasset(id), true, id);
-  for (const id of ["MI_Rock", "file", "graph:", "level:X"]) assert.equal(uasset(id), false, id);
+  for (const id of ["asset", "blueprint", "blackboard", "defaults", "package", "object:MI_Rock.Sub", "graph:GG", "node:N1", "variable:G1", "component:C1", "key:K1", "interface:I", "compiled", "widget:Title", "animation:FadeIn"]) assert.equal(uasset(id), true, id);
+  for (const id of ["MI_Rock", "file", "graph:", "level:X", "widget:", "compiled:X"]) assert.equal(uasset(id), false, id);
 });
 
 test("records: one file's section over 1 MiB is refused", () => {

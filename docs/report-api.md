@@ -197,7 +197,9 @@ How they are stored and sent:
   empty after the colon) and `setting:`; `unreal-config-diff` (version 9): `section:` with the
   section name, ASCII letters in lower case, possibly empty after the colon; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
   `defaults`, `package`, `object:`, `graph:`, `node:`, `variable:`, `component:`, `key:`,
-  `interface:`), the bounds (8 segments, id 1,024 and label 200 characters, 16 field segments of
+  `interface:`, and from version 14 `widget:` and `animation:` with the name, and `compiled`,
+  the compiled copy of a Widget Blueprint's widgets, above the widget it is about), the bounds
+  (8 segments, id 1,024 and label 200 characters, 16 field segments of
   200, 1,024 in all, values 200, 4 KiB a record, 1 MiB a file), the closed value types, and
   `exact` never with `cut`.
 - **Sent last.** Records are added after all display text, and only if it all fitted: record i

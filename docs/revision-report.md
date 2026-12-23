@@ -317,7 +317,7 @@ grouped for reading (also inside the change view):
 
 | File | Groups |
 |---|---|
-| Blueprint | Class, Variables, Components, Graphs, then one group per graph |
+| Blueprint | Class and defaults, Variables, Components, Widgets and Animations (Widget Blueprints), Graphs, then one group per graph, then Compiled copy: what the compiled copy of the widgets has differently, and how many changes it shares |
 | Blackboard | Keys, Properties |
 | Both | "Other changes" for kinds the page doesn't know |
 
@@ -403,9 +403,10 @@ box ("Show source text diff").
 - **Any other row** keeps its original text on one line: `+` and green when its op
   is `added`, `−` and red when `removed`, otherwise neutral with `•`. Values are
   never taken from a row's text.
-- A Blueprint event drawn in its graph whose record names a node, component or
-  defaults section gets a context line with that name, and is worded like any
-  other row (pin defaults and types, class defaults, component properties). Its
+- A Blueprint event drawn in its graph whose record names a node, component,
+  widget or defaults section gets a context line with that name (`Widget Title`; in the
+  compiled copy, `Compiled copy › Widget Title`), and is worded like any
+  other row (pin defaults and types, class defaults, component and widget properties). Its
   identity is the whole id chain: two nodes of one name in one graph show their
   ids, also when one comes back after the other and when only the first is in
   the preview.
@@ -438,7 +439,7 @@ only from handler- and kind-specific templates (F174):
 |---|---|---|
 | Unity | `property`; `override` (a changed value of one prefab override); `key` (a changed value of one animation key) | Unity's `ObjectNames.NicifyVariableName`: `m_LocalPosition.y` → `Local Position.y`, `m_Materials[0].m_Color` → `Materials[0] › Color`; an override's property path, noted "prefab override", its target in the tooltip; "Sprite key at 0.25 s", noted "animation key" |
 | Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups`; `setting`; a changed `@type`, `@instance`, external resource `@path` or file `@uid` | the inspector's `capitalize` for snake_case (`linear_velocity` → `Linear Velocity`); "Name" for a rename; "Groups"; settings keep their key; "Type", "Instance of", "Path", "UID" |
-| Unreal | `property`; `default` (class defaults); `pin` (a pin's default or type, or what an input uses when it was linked or unlinked); `package` (undecoded payloads, a note) | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped; the pin's name, noted "pin default", "pin default, not in use", "pin value" (`10.0` → `from Get Limit`) or "pin type"; "Engine data" for `$native`; "Package payloads" |
+| Unreal | `property`; `default` (class defaults); `pin` (a pin's default or type, or what an input uses when it was linked or unlinked); `widget`, `animation` (a new name, "Parent", "Order of children"); `package` (undecoded payloads, a note) | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped; the pin's name, noted "pin default", "pin default, not in use", "pin value" (`10.0` → `from Get Limit`) or "pin type"; "Engine data" for `$native`; "Package payloads" |
 | Unreal config | `setting` | the key as stored |
 
 Labels (`src/lib/labels.ts`) are each engine's own mechanical display rule, no
