@@ -6,7 +6,9 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-[PR #67](reviews.md#pr-67--read-only-mcp-and-searchable-revision-history) shipped opt-in report-only MCP. The [owner Unity investigation](reviews.md#owner-unity-mcp-walkthrough-december-20) exposed Git import provenance, text-history, reliability and scene-list gaps. [#68](reviews.md#pr-68--git-merge-provenance-and-cross-revision-text-search), [#69](reviews.md#pr-69--unity-build-scene-list-w5) and [#70](reviews.md#pr-70--asset-history-w6) merged; main is 8a0b461 (processor 11). On December 21 the owner declined a dedicated W2/W3 reliability investigation for now; revisit if the issue recurs or obstructs normal use. The reviewer recommends a feature freeze for this phase and a short owner browser/MCP walkthrough on the real game jams, then demo/release preparation if acceptable. CI/CD remains paused until assigned. No deployment, upgrade or regeneration inferred. This supersedes the walkthrough sequencing below for the current state.
+December 23, 2026. The owner resumed game builds. [#71](reviews.md#current-baseline) merged at 5ac1762. The owner approved [#85](https://github.com/VThatRandomGuyV/LoreHub/pull/85) at 43aa4d0 for B0 and B1. It was open at this check. Use the reviewed head for decisions and wait for merge before B2. B3 follows B2 review and merge and the overlapping web fixes. This plan grants no implementation, merge or deployment authority.
+
+The Unity investigation led to #68–70. The owner deferred W2/W3 unless the issue recurs or obstructs ordinary use. Browser and MCP acceptance on real game jams remains open.
 
 1. **Review usability.** The walkthrough found that opaque references and repetitive change rows still slow review. Browser acceptance remains open. [Readable change groups](#readable-change-groups) shipped in #66. The walkthrough led to a simpler revision header, actionable diagnostics and red and green value lines in both Readable and Raw. Preserve exact Raw facts, object identity and visible limits. Drop the dedicated glossary PR under [D032](decisions.md#d032--terminology-for-readable-diffs). Prioritize [reference resolution](#next-semantic-coverage) where opaque IDs block review and reduce noise in large revisions. Use the next walkthrough to decide when the browser is good enough. Keep editor curves visible.
 2. **Read-only MCP.** Let reviewers give their agent a revision identifier and a question instead of copying a large diff into chat.
@@ -112,37 +114,44 @@ Planned for v1, optional for operators. A user can ask their own agent “What c
 
 ## Track B for game builds and playtesting
 
-**Final v1 feature.** The owner reports demand for CI/CD from the Lore community. Start with a useful, self-hosted push-to-playtest flow. The proposed reference target is Godot on Linux because a small synthetic probe already exists. Document the exact target proven to work. See [build isolation](architecture.md#game-build-isolation) and [remaining evidence](technical-debt.md#open-questions-for-game-builds).
+The final v1 feature is opt-in self-hosted builds and private delivery. Use one Linux host, Windows x86-64 first and Linux x86-64 where supported. See [isolation](architecture.md#game-build-isolation), [remaining evidence](technical-debt.md#open-questions-for-game-builds) and [#85 build docs](https://github.com/VThatRandomGuyV/LoreHub/blob/43aa4d088fae8d9bc1c50631f70f3291584f3c7a/docs/builds.md).
 
 ### First experiment (B0)
 
-Start with one explicitly trusted synthetic project, one pinned Godot version with matching export templates, a Linux desktop preset and a manual command. Use a disposable environment.
+#85 demonstrated pinned Godot checkout and standalone export for both targets on a small trusted project. Success requires successful export and publication of the expected package. No launch or gameplay check is required.
 
-1. Verify the server, repository ID and full revision. Materialize the complete project from Lore and import it in a clean workspace.
-2. Export a standalone development build. Launch it away from the source and editor. Check the start scene and a known spawn position.
-3. Record revision, engine, target, outcome and checksum. Promote the tested package to an operator-owned private folder. Record elapsed time, peak memory, workspace and package sizes.
-4. Change the spawn point and confirm the diff explains it. Reject the failing build, show the failed step and confirm the previous package still launches. The [earlier probe](reviews.md#game-cicd-feasibility) used data packs. A standalone checkout-to-build run is still outstanding.
+### Shared infrastructure (B1)
 
-### Automatic builds (B1)
+#85 covers operator configuration and manual builds, immutable checkout, isolated execution, durable attempts, bounded logs, cancellation, retries, checksums and local package retention. Preserve these contracts.
 
-On one trusted branch explicitly enabled by its operator, reuse authoritative discovery to trigger a fixed build recipe. Begin with the latest eligible pushed head and a single build at a time. Mark older queued heads as skipped when a newer push supersedes them. Deduplicate repeated discovery and separate build identity from report processor versions. Persist enough state for restart, timeout, failure and a deliberate retry. No dependence on Lore 0.16 hooks.
+### Automatic builds (B2)
 
-Keep engine execution separate from the API and semantic worker. The revision page should show queued, running, passed, failed or skipped status, the target, duration and a bounded failure summary. Show the status of the diff independently. A failed export must leave normal review usable.
+One backend and operator CLI PR after #85 merges. Default to manual for existing and new configurations. Poll opted-in configurations about once a minute independently of report discovery, enrollment and outcomes. Verify the Lore server and immutable repository ID and resolve only the trusted branch. Enable at its current head without backfill. Fail closed on replacement or lookup failure.
 
-### Private delivery (B2)
+Persist observed head transitions and queue decisions together per configuration. Reuse matching active or retained successful builds. Repeated polls, restarts and recipe-only edits must not requeue unchanged heads. Skip only superseded waiting automatic work for that configuration. Finish running work and preserve manual requests and retries. Unobserved pushes have no invented history. Keep the existing lost-builder recovery only.
 
-Publish only a passing package for the selected revision to the operator's storage. Show the last successful revision, checksum, size and availability. Use a small configurable retention limit. Keep the last passing artifact through failures and reject stale completion. Support local retrieval on the host. Offer a private download to authorized readers when enabled, with access rechecked at download time. No upload to a central LoreHub service or public demo.
+Choose and protect the successful package for the latest observed trusted head with a success per configuration. Use observation order, including returns to a prior hash. Completion time can break ties within a head. Manual work on unrelated revisions stays in history. Preserve existing local retention for manual-only configurations and protect the prior package until a qualifying replacement is published. Never infer old head order from completion time.
 
-Link intervening first-parent revisions from the last passing ancestor. If history is incomplete or divergent, say so. This gives a reviewer the sequence of edits. A true net comparison is a later feature.
+Demonstrate a real Godot push with reports off and a failed export preserving the prior ZIP. Cover restart, queue supersession, manual and running work, older retries, opt-in and repository replacement with focused checks. No web work, hooks, notifications or cache changes.
 
-**Stop adding v1 features here.** After v1 consider Unreal compilation, asset validation, cooking, packaging and launch checks, then Unity batch builds if a project needs them. Keep the recipe model small.
+### Pages and private delivery (B3)
+
+Separate PR after B2 and overlapping web fixes merge. Show per-target state, duration and bounded failure reason independently of reports. Add repository history and latest successful package per configuration with size, SHA-256 and availability. Show retention limits and expired packages. Link bounded plain-text logs and, on failure, the prior successful build and intervening first-parent revisions when ancestry is proven. Explain missing or divergent history.
+
+Recheck current repository access by immutable identity for each request, including community readers. Keep logs sanitized and omit private paths. Downloads require a separate default-off operator switch. Keep local retrieval. No public links or shared caching. Document bandwidth, storage and provider terms. Only managed repository owners may start, cancel or retry. Verify current trusted branch history for starts and retries, fail closed on uncertainty and scope cancellation to the repository. Development mode remains read-only. Operators retain configuration and retention controls. No individual pin or delete.
+
+Demonstrate a Godot package download matching its checksum, failure navigation, disabled delivery, revocation and rejected unauthorized actions. Walk through desktop and 390 px layouts under D030.
+
+### Unity (B4) and real games (B5)
+
+Unity is in v1. Reuse the shared pipeline with operator-provided editor, licensing and target modules. Address safe caching in B4. Validate trusted real Godot and Unity projects and outstanding operating evidence in B5. Defer Unreal, arbitrary workflows and public distribution.
 
 ## First self-hosted release
 
 - [ ] Demonstrate the [read-only MCP](#read-only-mcp) example and document opt-in setup and access limits.
 - [ ] The web review target above is met. With AI and MCP disabled, a reviewer can find the relevant edit in a noisy demo revision, identify the affected object and before/after values where available, and recognize incomplete coverage.
 - [ ] A user can install on one supported Linux host, configure access, push and receive a report, with builds disabled by default.
-- [ ] An operator can opt a trusted project into B0–B2. A good push produces a playable package. A failed build shows a reason and leaves the last passing package retrievable. Source, logs and downloads respect access boundaries.
+- [ ] An operator can opt a trusted project into B0–B5. A good push produces a standalone package. A failed build shows a reason and leaves the last passing package retrievable. Source, logs and downloads respect access boundaries.
 - [ ] Verify backup, restart, [processor upgrade and rollback](technical-debt.md#before-distribution) on disposable data before offering supported upgrades. Confirm access and operating bounds before real use.
 - [ ] Lead the README with the review and playtest workflow, a current screenshot, supported formats, verified engine versions, limits and an unofficial affiliation notice. Distinguish development from managed access. Expose the [existing synthetic demo](https://github.com/VThatRandomGuyV/LoreHub/blob/da892c5482430bed59f4bfa8e50895369e7097bb/scripts/g15/change-view-serve.ts) with one documented command and label the simulated Lore backend.
 
