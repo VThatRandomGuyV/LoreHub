@@ -263,7 +263,9 @@ included; the repository id comes from a fresh listing, as for the report.
   node; a semantic mark wins.
 - wires `[from node, from pin, to node, to pin, mark]` as indexes into that side's stored nodes
   and pins: an added link is `added` on the after side, a removed one `removed` on the before
-  side; a rewired link is both (the new wire added, the old one removed).
+  side; a rewired link is both (the new wire added, the old one removed). An input pin that gained
+  or lost its connection (`uasset-diff` pin event, field `value`, from version 14) marks the wires
+  into it on the side that has them.
 - `located` per event: `located` (every target stored), `partial`, `not_stored` (outside a
   focused view), `graph_level` (about the graph itself), `ambiguous` (a pin name that names more
   than one pin, or that a pin's cut name (`nameCut`) might be: the node is marked, the wire is

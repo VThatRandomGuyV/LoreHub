@@ -404,6 +404,11 @@ test("owner walkthrough: overrides, animation keys, Godot header attributes, Blu
   assert.deepEqual([attr("node", "@type"), attr("ext_resource", "@path", seg("ext:uid:1", "external resource uid://1")), attr("file", "@uid", seg("file", "file"))].map(r => wording("godot-diff", r)!.label), ["Type", "Path", "UID"]);
   const pin = (what: string) => rec("changed", "pin", [seg("graph:g", "EventGraph"), seg("node:n", "Delay")], { field: ["Duration", what], before: exact("string", "4.0"), after: exact("string", "5.0") });
   assert.deepEqual([wording("uasset-diff", pin("default"))!.note, wording("uasset-diff", pin("type"))!.note, wording("uasset-diff", pin("default"))!.label], ["pin default", "pin type", "Duration"]);
+  assert.equal(wording("uasset-diff", pin("unused default"))!.note, "pin default, not in use");
+  // An input that was linked (issue #76): its default, and in place of the one left behind, where its value comes from.
+  const connected = wording("uasset-diff", { ...pin("value"), before: exact("string", "10.000000"), after: { type: "ref", text: "from Get CameraPitchLimit" } })!;
+  assert.deepEqual([connected.label, connected.note, valueLines(connected).map(l => `${l.side}: ${l.value.text}`)], ["Duration", "pin value", ["before: 10.000000", "after: from Get CameraPitchLimit"]]);
+  assert.equal(wording("uasset-diff", pin("something else")), null);
   assert.equal(wording("uasset-diff", rec("changed", "default", [seg("defaults", "Class defaults")], prop("MaxHealth", "6", "1")))!.label, "MaxHealth");
   // Unreal native data: a note with each side's size; package payloads likewise.
   const bytes = (n: number) => exact("bytes", JSON.stringify({ bytes: n, hash: "f00" }));

@@ -204,6 +204,28 @@ test("engine-neutral contract: godot-diff and unity-diff results are checked for
   assert.deepEqual(validateCommitReport(withOutput("other", { status: "ok", summary: ["s"], warnings: [], result: "anything" }), KEY), { ok: true, malformed: [] });
 });
 
+test("an input pin's connection change (version 14) is a default on one side and bounded, typed sources on the other", () => {
+  const source = { node: "N2", nodeName: "Get Limit", pin: "Limit", only: true };
+  const linked = { links: 1, from: [source], default: "0.0" };
+  const pinEvent = (over: Record<string, unknown>) => validateCommitReport(withFile(1, f => {
+    (f.processing.output!.result as { changes: unknown[] }).changes = [{ op: "changed", kind: "pin", name: "Max", text: "t", graph: { id: "g", name: "G" }, ...over }];
+  }), KEY);
+  const good = [
+    { field: "value", before: "10", after: linked }, { field: "value", before: linked, after: "" },
+    { field: "value", before: "10", after: { links: 7, from: [source, source, source, { ...source, only: undefined, reroutes: 2 }], default: "" } },
+    { field: "value", before: "10", after: { links: 1, from: [], default: "" } },
+    { field: "default", before: "1", after: "2", unused: true }, { field: "default", before: "1", after: "2" },
+  ];
+  for (const e of good) assert.deepEqual(pinEvent(e), { ok: true, malformed: [] }, JSON.stringify(e));
+  const bad = [
+    { field: "value", before: "10", after: "0" }, { field: "value", before: linked, after: linked }, { field: "value", before: "10" },
+    { field: "value", before: "10", after: { ...linked, from: Array(5).fill(source) } }, { field: "value", before: "10", after: { ...linked, links: -1 } },
+    { field: "value", before: "10", after: { ...linked, from: [{ ...source, nodeName: 5 }] } }, { field: "value", before: "10", after: { links: 1, from: [source] } },
+    { field: "default", before: "1", after: "2", unused: "yes" },
+  ];
+  for (const e of bad) assert.deepEqual(pinEvent(e), { ok: true, malformed: ["b.uasset"] }, JSON.stringify(e));
+});
+
 test("F107: godot-diff and unity-diff results that say identical bytes and list changes are malformed; uasset-diff is unchanged", () => {
   const change = { type: "property_changed", node: "Player", property: "speed" };
   const contradictory = (status: "ok" | "partial") =>

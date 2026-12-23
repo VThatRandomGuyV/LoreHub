@@ -150,6 +150,8 @@ export interface GraphPin {
   links: string[];
   /** The same links as saved: the linked node's id and the linked pin's PinId. */
   linkedPins?: { node: string; pinId: string }[];
+  /** A struct pin split into its members, which are pins of their own: its default is not in use. */
+  split?: true;
   /** Display data, never compared: PinFriendlyName when set, and the shown bits of the pin bit field when any is set. */
   friendlyName?: string;
   flags?: PinFlags;
@@ -610,6 +612,7 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
           return `${nodeId(l.node)}/${target ? target.name : l.pinId}`;
         }).sort(),
         linkedPins: pin.linkedTo.map(l => ({ node: nodeId(l.node), pinId: l.pinId })),
+        ...(pin.split && { split: true as const }),
         ...(pin.friendlyName && { friendlyName: pin.friendlyName }),
         ...(pinFlags(pin.flags) && { flags: pinFlags(pin.flags) }),
       })),

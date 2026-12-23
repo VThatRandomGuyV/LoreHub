@@ -438,7 +438,7 @@ only from handler- and kind-specific templates (F174):
 |---|---|---|
 | Unity | `property`; `override` (a changed value of one prefab override); `key` (a changed value of one animation key) | Unity's `ObjectNames.NicifyVariableName`: `m_LocalPosition.y` → `Local Position.y`, `m_Materials[0].m_Color` → `Materials[0] › Color`; an override's property path, noted "prefab override", its target in the tooltip; "Sprite key at 0.25 s", noted "animation key" |
 | Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups`; `setting`; a changed `@type`, `@instance`, external resource `@path` or file `@uid` | the inspector's `capitalize` for snake_case (`linear_velocity` → `Linear Velocity`); "Name" for a rename; "Groups"; settings keep their key; "Type", "Instance of", "Path", "UID" |
-| Unreal | `property`; `default` (class defaults); `pin` (a pin's default or type); `package` (undecoded payloads, a note) | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped; the pin's name, noted "pin default" or "pin type"; "Engine data" for `$native`; "Package payloads" |
+| Unreal | `property`; `default` (class defaults); `pin` (a pin's default or type, or what an input uses when it was linked or unlinked); `package` (undecoded payloads, a note) | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped; the pin's name, noted "pin default", "pin default, not in use", "pin value" (`10.0` → `from Get Limit`) or "pin type"; "Engine data" for `$native`; "Package payloads" |
 | Unreal config | `setting` | the key as stored |
 
 Labels (`src/lib/labels.ts`) are each engine's own mechanical display rule, no

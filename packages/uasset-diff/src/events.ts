@@ -125,10 +125,44 @@ export interface PinEvent extends Base {
   graph: GraphRef;
   /** Added/removed pins: the pin type label. */
   type?: string;
-  field?: "type" | "default";
+  /**
+   * - "type": the pin type.
+   * - "default": the value typed into the pin (its saved default).
+   * - "value": an input pin gained or lost its connection, so what it uses changed between that
+   *   default (a string) and what is linked to it (PinSources). One event for both: there is no
+   *   "default" event, and no link event, for the same change.
+   */
+  field?: "type" | "default" | "value";
   before?: unknown;
   after?: unknown;
+  /** Field "default" of an input pin: neither side uses it (the pin is linked, or split into its members). */
+  unused?: true;
 }
+
+/** The most sources PinSources names. Only an object input, such as a call's target, takes several links. */
+export const MAX_PIN_SOURCES = 4;
+
+/** What is linked to an input pin. While it is linked, the pin's default is not used. */
+export interface PinSources {
+  /** Links into the pin. */
+  links: number;
+  /** The outputs they come from, at most MAX_PIN_SOURCES. One the data does not identify is only counted in `links`. */
+  from: PinSource[];
+  /** The default the pin still holds. The editor resets it to the type's own when the pin is linked. */
+  default: string;
+}
+
+/** An output pin a value comes from. */
+export interface PinSource extends Endpoint {
+  /** The node has no other output with a value, so its name is enough. */
+  only?: true;
+  /** Reroute nodes in between: they lay out the wire and pass the value on. */
+  reroutes?: number;
+}
+
+/** What is linked to a pin, as opposed to a value typed into it (PinEvent field "value"). */
+export const isPinSources = (v: unknown): v is PinSources =>
+  !!v && typeof v === "object" && typeof (v as PinSources).links === "number" && Array.isArray((v as PinSources).from);
 
 export interface LinkEvent extends Base {
   op: "added" | "removed" | "rewired";

@@ -139,6 +139,25 @@ export function graphHighlights(changes: readonly unknown[], view: StoredGraphVi
     wireMarks[s].set(`${fi},${fp},${ti},${tp}`, [fi, fp, ti, tp, m]); // a side's wires all carry its one mark
     return "found";
   };
+  /** The wires stored into an input pin, all marked: its connection came or went as a whole. */
+  const wiresInto = (s: Side, guid: string | undefined, name: string | undefined, m: WireMark): "found" | "ambiguous" | "partial" => {
+    const ix = index[s];
+    const ti = guid === undefined ? undefined : ix?.nodes.get(guid);
+    if (!ix || ti === undefined || name === undefined) return "partial";
+    const tp = ix.pin(ti, "in", name);
+    if (tp === "ambiguous") return "ambiguous";
+    const pin = tp === undefined ? undefined : ix.side.nodes[ti]!.pins[tp];
+    let found = 0;
+    for (const l of pin?.links ?? []) {
+      const fi = ix.nodes.get(l.node);
+      const fp = fi === undefined ? -1 : ix.side.nodes[fi]!.pins.findIndex(p => p.direction === "out" && p.id === l.pin);
+      if (fi === undefined || fp < 0) continue;
+      markNode(s, fi, "rewired");
+      wireMarks[s].set(`${fi},${fp},${ti},${tp}`, [fi, fp, ti, tp as number, m]);
+      found++;
+    }
+    return pin && found > 0 && found === pin.links.length && !pin.outside ? "found" : "partial";
+  };
   const sides = (["before", "after"] as const).filter(s => index[s]);
 
   /** The first of these node GUIDs stored on side `s`, or null. */
@@ -152,6 +171,11 @@ export function graphHighlights(changes: readonly unknown[], view: StoredGraphVi
     const results: boolean[] = [];
     const target: EventTarget = { before: null, after: null };
     let ambiguous = false, partialWire = false;
+    const record = (r: ReturnType<typeof wire>) => {
+      if (r === "ambiguous") ambiguous = true;
+      if (r === "partial") partialWire = true;
+      results.push(r === "found");
+    };
     const kind = e.kind, op = e.op;
     if (kind === "node") {
       const id = text(e.id);
@@ -159,14 +183,15 @@ export function graphHighlights(changes: readonly unknown[], view: StoredGraphVi
       else if (op === "removed") { results.push(node("before", id, "removed")); target.before = stored("before", id); }
       else for (const s of sides) { results.push(node(s, id, "modified")); target[s] = stored(s, id); }
     } else if ((kind === "pin" || kind === "property") && isObj(e.owner) && e.owner.kind === "node") {
-      for (const s of sides) { results.push(node(s, text(e.owner.id), "modified")); target[s] = stored(s, text(e.owner.id)); }
+      const owner = text(e.owner.id);
+      for (const s of sides) {
+        results.push(node(s, owner, "modified"));
+        target[s] = stored(s, owner);
+        // An input that gained or lost its connection (processor version 14): the side that has links.
+        if (kind === "pin" && e.field === "value" && isObj(e[s])) record(wiresInto(s, owner, text(e.name), s === "after" ? "added" : "removed"));
+      }
     } else if (kind === "link") {
       const from = endpoint(e.from), to = endpoint(e.to);
-      const record = (r: ReturnType<typeof wire>) => {
-        if (r === "ambiguous") ambiguous = true;
-        if (r === "partial") partialWire = true;
-        results.push(r === "found");
-      };
       if (op === "added") { record(wire("after", from, to, "added")); target.after = stored("after", from?.node, to?.node); }
       else if (op === "removed") { record(wire("before", from, to, "removed")); target.before = stored("before", from?.node, to?.node); }
       else if (op === "rewired") {

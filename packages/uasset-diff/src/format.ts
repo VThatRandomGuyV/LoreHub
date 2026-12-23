@@ -2,7 +2,7 @@
  * Text rendering of change events: one line per event. Presentation only;
  * nothing here decides what changed.
  */
-import type { ChangeEvent, Endpoint, Kind, Owner, PropertyEvent } from "./events.ts";
+import { isPinSources, type ChangeEvent, type Endpoint, type Kind, type Owner, type PinSources, type PropertyEvent } from "./events.ts";
 import type { Value } from "./uasset/props.ts";
 
 const LABEL: Partial<Record<Kind, string>> = {
@@ -43,6 +43,17 @@ const sizes = (a: unknown, b: unknown) =>
 const elements = (v: unknown) => (isLargeArray(v) ? v.$array : Array.isArray(v) ? v.length : 0);
 const plural = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);
 
+/** Where a linked pin's value comes from: "from Get Health", "from Break Hit.Location (through a reroute)". */
+export function sourcesText(s: PinSources): string {
+  if (s.from.length === 0) return "from a node that could not be read";
+  const names = s.from.map(f => {
+    const via = f.reroutes ? ` (through ${f.reroutes === 1 ? "a reroute" : plural(f.reroutes, "reroute")})` : "";
+    return `${f.only ? f.nodeName : pin(f)}${via}`;
+  });
+  const more = s.links - names.length;
+  return `from ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
 export function describe(e: ChangeEvent): string {
   const where = e.graph ? ` (${e.graph.name})` : "";
   switch (e.kind) {
@@ -60,7 +71,11 @@ export function describe(e: ChangeEvent): string {
       if (e.op === "removed") return `Pin removed: ${at}${where}`;
       if (e.op === "added") return `Pin added: ${at} (${e.type})${where}`;
       if (e.field === "type") { const [a, b] = pair("type", e.before, e.after); return `Pin type changed: ${at} ${a} → ${b}${where}`; }
-      return `Pin default changed: ${at} ${q(e.before)} → ${q(e.after)}${where}`;
+      if (e.field === "value") {
+        const uses = (v: unknown) => (isPinSources(v) ? sourcesText(v) : q(v));
+        return `Pin ${isPinSources(e.after) ? "connected" : "disconnected"}: ${at} ${uses(e.before)} → ${uses(e.after)}${where}`;
+      }
+      return `Pin default changed${e.unused ? ", not in use" : ""}: ${at} ${q(e.before)} → ${q(e.after)}${where}`;
     }
     case "property":
     case "default":

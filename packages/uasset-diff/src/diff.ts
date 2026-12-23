@@ -13,15 +13,17 @@
  * - In a collection the snapshot marks `incomplete`, nothing is reported as
  *   added or removed, since a missing entity may only have failed to decode.
  * - A node that failed to decode is not compared, and links are reported only
- *   between nodes matched and decoded on both sides.
+ *   between nodes matched and decoded on both sides. The links into an input that
+ *   exists on both sides are the exception: that input's change is reported whatever
+ *   node its value comes from.
  *
  * After the named fields, every matched entity's remaining saved properties
  * (`props`) are compared too, so a change nobody wrote a rule for is still
  * reported, as a "property" change, instead of being missed.
  */
 import type { PinType, Props, Value } from "./uasset/props.ts";
-import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot, type Variable } from "./snapshot.ts";
-import type { Change, ChangeEvent, Endpoint, FieldEvent, GraphRef, Owner, PropertyEvent } from "./events.ts";
+import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type GraphPin, type Snapshot, type Variable } from "./snapshot.ts";
+import { MAX_PIN_SOURCES, type Change, type ChangeEvent, type Endpoint, type FieldEvent, type GraphRef, type Owner, type PinSource, type PinSources, type PropertyEvent } from "./events.ts";
 import { describe } from "./format.ts";
 
 export type { Change, ChangeEvent, Endpoint, GraphRef, Kind, Op, Owner } from "./events.ts";
@@ -287,6 +289,48 @@ function links(g: Graph): Set<string> {
 
 const countLinks = (n: GraphNode) => n.pins.reduce((sum, p) => sum + p.links.length, 0);
 
+/** Exec pins pass control and transition pins join states: neither has a value. */
+const hasValue = (p: GraphPin) => !/^(exec|transition)$/i.test(p.type);
+
+/** The pin's default, as far as it says something: a pose pin's saved text is only an internal link number. */
+const ownDefault = (p: GraphPin) => (/PoseLink$/.test(p.type) ? "" : p.defaultValue);
+
+/** One side's nodes that a link can name: decoded, with an id no other node of the graph has. */
+function nameable(g: Graph): Map<string, GraphNode> {
+  const dup = duplicateIds(g.nodes.map(n => n.id));
+  return new Map(g.nodes.filter(n => !dup.has(n.id) && !failed(n.props)).map(n => [n.id, n]));
+}
+
+/** The output pin a saved link ("<node id>/<pin name>") names, or undefined when the data does not show exactly one. */
+function outputOf(nodes: Map<string, GraphNode>, link: string): { node: GraphNode; pin: GraphPin } | undefined {
+  const i = link.indexOf("/");
+  const node = nodes.get(link.slice(0, i));
+  const pins = node?.pins.filter(p => p.direction === "out" && p.name === link.slice(i + 1)) ?? [];
+  return node && pins.length === 1 ? { node, pin: pins[0]! } : undefined;
+}
+
+/** How many reroute nodes in a row are followed back to where a value comes from. */
+const MAX_REROUTES = 32;
+
+/** What is linked to an input pin on one side (events.ts PinSources). */
+function sourcesOf(p: GraphPin, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string): PinSources {
+  const from = p.links.slice(0, MAX_PIN_SOURCES).flatMap((link): PinSource[] => {
+    let at = outputOf(nodes, link);
+    let reroutes = 0;
+    while (at?.node.class === "K2Node_Knot" && reroutes < MAX_REROUTES) {
+      const back = at.node.pins.find(q => q.direction === "in")?.links ?? [];
+      const next = back.length === 1 ? outputOf(nodes, back[0]!) : undefined;
+      if (!next) break; // the reroute itself is linked to nothing, or to something unreadable
+      at = next;
+      reroutes++;
+    }
+    if (!at) return [];
+    const outputs = at.node.pins.filter(q => q.direction === "out" && hasValue(q) && !q.split);
+    return [{ node: at.node.id, nodeName: label(at.node), pin: at.pin.name, ...(outputs.length === 1 && { only: true as const }), ...(reroutes && { reroutes }) }];
+  });
+  return { links: p.links.length, from, default: p.defaultValue };
+}
+
 /** The graph a node owns ("graph:<id>" in its BoundGraph / EditorStateMachineGraph), if any. */
 function boundGraphId(n: GraphNode): string | null {
   const ref = n.props?.BoundGraph ?? n.props?.EditorStateMachineGraph;
@@ -307,10 +351,10 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   const broken = new Set([...ga.nodes, ...gb.nodes].filter(n => failed(n.props)).map(n => n.id));
 
   // Links, only between nodes matched and decoded on both sides. Links on an
-  // added or removed node are counted on that node's line.
+  // added or removed node are counted on that node's line, except those into an
+  // input that exists on both sides (`told`, `inputLinks`, filled below).
   const known = new Set(m.pairs.filter(([x, y]) => !broken.has(x.id) && !broken.has(y.id)).map(([, y]) => y.id));
-  const nodeA = new Map(ga.nodes.map(n => [n.id, n]));
-  const nodeB = new Map(gb.nodes.map(n => [n.id, n]));
+  const nodeA = nameable(ga), nodeB = nameable(gb);
   const endpoints = (key: string) => {
     const [from, to] = key.split(" -> ");
     const split = (end: string) => { const i = end.indexOf("/"); return [end.slice(0, i), end.slice(i + 1)]; };
@@ -326,6 +370,10 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   };
   const la = links(ga), lb = links(gb);
   const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
+  /** Links told by the event of the input they go into (PinEvent field "value"). */
+  const told = new Set<string>();
+  /** The other links into a value input that exists on both sides, when both sides' could all be read. */
+  const inputLinks = new Set<string>();
   /**
    * A derived title (GraphNode.derivedTitle) changes with data reported elsewhere, so its
    * change is left out, but only when that report exists, checked by where the title comes
@@ -370,8 +418,21 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     for (const [pa, pb] of pins.pairs) {
       const t = typeChange(pa.type, pb.type, pa.pinType, pb.pinType);
       if (t) out.push({ op: "changed", ...pinEntity(pb.name), field: "type", before: t[0], after: t[1] });
+      const input = pb.direction === "in" && hasValue(pa) && hasValue(pb);
+      const linkKeys = [...pa.links, ...pb.links].map(l => `${l} -> ${y.id}/${pb.name}`);
+      // An input that gained or lost its connection: the default is what it uses on the side
+      // without one. The other side's default is a leftover the editor resets, not a new value.
+      const [free, linked] = pa.links.length ? [pb, pa] : [pa, pb];
+      if (input && linked.links.length && !free.links.length && !free.split && (ownDefault(pa) || ownDefault(pb))) {
+        const uses = (p: GraphPin, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string) => (p.links.length ? sourcesOf(p, nodes, label) : p.defaultValue);
+        out.push({ op: "changed", ...pinEntity(pb.name), field: "value", before: uses(pa, nodeA, labelA), after: uses(pb, nodeB, labelB) });
+        for (const k of linkKeys) told.add(k);
+        continue;
+      }
+      if (input && pa.links.every(l => outputOf(nodeA, l)) && pb.links.every(l => outputOf(nodeB, l))) for (const k of linkKeys) inputLinks.add(k);
       if (pa.defaultValue !== pb.defaultValue) {
-        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue });
+        const unused = input && [pa, pb].every(p => p.links.length > 0 || p.split);
+        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue, ...(unused && { unused: true as const }) });
       }
     }
 
@@ -381,30 +442,39 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     diffProps(out, { kind: "property", owner, graph }, drop(x.props), drop(y.props));
   }
 
-  const removedLinks = [...la].filter(k => !lb.has(k) && between(k));
-  let addedLinks = [...lb].filter(k => !la.has(k) && between(k));
+  const listed = (k: string) => !told.has(k) && (between(k) || inputLinks.has(k));
+  const removedLinks = [...la].filter(k => !lb.has(k) && listed(k));
+  const addedLinks = [...lb].filter(k => !la.has(k) && listed(k));
 
-  // A removed and an added link that share one end are a rewire, not two changes.
+  // A removed and an added link that share one end are a rewire, not two changes. An input takes
+  // its value from one place, so its old and new source are paired before links that share an output.
+  const output = (k: string) => k.slice(0, k.indexOf(" -> ")), target = (k: string) => k.slice(k.indexOf(" -> ") + 4);
+  const rewired = new Map<string, string>();
+  const taken = new Set<string>();
+  const pairUp = (keys: string[], shareEnd: (r: string, a: string) => boolean) => {
+    for (const r of keys) {
+      const a = rewired.has(r) ? undefined : addedLinks.find(k => !taken.has(k) && shareEnd(r, k));
+      if (a) { rewired.set(r, a); taken.add(a); }
+    }
+  };
+  pairUp(removedLinks.filter(k => inputLinks.has(k)), (r, a) => target(r) === target(a));
+  pairUp(removedLinks, (r, a) => output(r) === output(a) || target(r) === target(a));
+  const gone = new Set<GraphNode>(m.removed), came = new Set<GraphNode>(m.added);
   for (const r of removedLinks) {
-    const [rFrom, rTo] = endpoints(r);
-    const sameEnd = (k: string) => {
-      const [from, to] = endpoints(k);
-      return from.join("/") === rFrom.join("/") || to.join("/") === rTo.join("/");
-    };
-    const a = addedLinks.find(sameEnd);
+    const a = rewired.get(r);
     if (!a) {
       out.push({ op: "removed", kind: "link", ...link(r, nodeA, labelA), graph });
       continue;
     }
-    addedLinks = addedLinks.filter(k => k !== a);
-    const l = link(a, nodeB, labelB);
-    const [, aTo] = endpoints(a);
     // The input stayed and its source moved ("from"), or the output stayed and its target moved ("to").
-    const end = aTo.join("/") === rTo.join("/") ? "from" : "to";
-    const before = end === "from" ? endpoint(nodeA, labelA, rFrom) : endpoint(nodeA, labelA, rTo);
-    out.push({ op: "rewired", kind: "link", ...l, graph, end, before });
+    const end = target(a) === target(r) ? "from" : "to";
+    // A node replaced by another that reads the same: the lines of the two nodes say it all.
+    const was = outputOf(nodeA, output(r)), now = outputOf(nodeB, output(a));
+    if (end === "from" && was && now && gone.has(was.node) && came.has(now.node) && was.node.title === now.node.title && was.pin.name === now.pin.name) continue;
+    const [rFrom, rTo] = endpoints(r);
+    out.push({ op: "rewired", kind: "link", ...link(a, nodeB, labelB), graph, end, before: endpoint(nodeA, labelA, end === "from" ? rFrom : rTo) });
   }
-  for (const k of addedLinks) out.push({ op: "added", kind: "link", ...link(k, nodeB, labelB), graph });
+  for (const k of addedLinks) if (!taken.has(k)) out.push({ op: "added", kind: "link", ...link(k, nodeB, labelB), graph });
 }
 
 const NUMERIC = new Set(["float", "float (single precision)", "int", "int64", "byte"]);

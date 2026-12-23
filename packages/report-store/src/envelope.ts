@@ -312,5 +312,22 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (result.status !== output.status) return false;
   return result.changes.every(e => isObj(e)
     && typeof e.op === "string" && typeof e.kind === "string" && typeof e.name === "string" && typeof e.text === "string"
-    && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string")));
+    && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string"))
+    && (e.kind !== "pin" || isPinChange(e)));
+}
+
+/** The most sources uasset-diff names for one input pin (its MAX_PIN_SOURCES). */
+const PIN_SOURCES = 4;
+
+/** What is linked to an input pin on one side (uasset-diff's PinSources). */
+const isPinSources = (v: unknown): boolean => isObj(v) && isCount(v.links) && typeof v.default === "string"
+  && Array.isArray(v.from) && v.from.length <= PIN_SOURCES && v.from.every(f => isObj(f)
+    && typeof f.node === "string" && typeof f.nodeName === "string" && typeof f.pin === "string"
+    && (f.only === undefined || f.only === true) && (f.reroutes === undefined || isCount(f.reroutes)));
+
+/** The pin event fields of processor version 14: `value` is a default on one side and its links on the other; `unused` is a flag. */
+function isPinChange(e: Record<string, unknown>): boolean {
+  if (e.unused !== undefined && e.unused !== true) return false;
+  if (e.field !== "value") return true;
+  return (typeof e.before === "string" && isPinSources(e.after)) || (isPinSources(e.before) && typeof e.after === "string");
 }

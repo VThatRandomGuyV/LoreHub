@@ -70,7 +70,22 @@ output as unverified.
   not resolve, an entity whose id was in the part that failed), the snapshot
   lists it in `incomplete`. Nothing in it is reported as added or removed, and
   the status is `partial`. A node that failed to decode is not compared, and
-  links are reported only between nodes matched and decoded on both sides.
+  links are reported only between nodes matched and decoded on both sides
+  (inputs, next, are the exception).
+- **An input says what it uses.** The editor ignores the default of a linked
+  input pin, and resets it to the type's own default when the pin is linked. So
+  an input that gains or loses its connection is one change between its default
+  and what is linked to it: `Pin connected: Set Max.Max "10.0" → from Get Limit`,
+  `Pin disconnected: Set Max.Max from Get Limit → "0.0"`. The JSON event (field
+  `value`) also keeps the default left behind. An input that is linked to
+  something else is a rewired link, and one with no default to name (an object,
+  a pose) a link added or removed. Each names the other node even when it was
+  added or removed in the same change; the other links of such a node (exec pins,
+  outputs, pins that are new themselves) are only counted on its own line.
+  Reroute nodes are followed back to the node behind them. An end that can't be
+  read is said to be so. A default that changed while neither side uses it (the
+  pin is linked on both, or split into its members) is still reported, as "not
+  in use".
 - **Unparsed values are still compared.** A property the decoder can't read is
   kept as its byte hash (`$unparsed`), so a change to it is reported as
   "changed (undecoded value)" and is never silently equal. A named field built
@@ -294,8 +309,10 @@ decoded values as JSON (exact unless cut or undecoded).
   (e.g. a `SetTimerByFunctionName` string, another Blueprint's nodes).
 - **Replacing a node** (e.g. a call to `Max` changed to `Min`) is reported as
   the node removed and a node added, because that is what the editor saves: a
-  new node with a new GUID. Pairing them as a replacement would be a
-  presentation feature on top of the events, not part of the diff.
+  new node with a new GUID. An input that took its value from the old node and
+  now takes it from the new one is a rewired link, unless both nodes read the
+  same. Pairing the nodes as a replacement would be a presentation feature on
+  top of the events, not part of the diff.
 - **A key deleted and re-added** with the same name, or a variable deleted and
   recreated, is removed + added (new identity), never a rename.
 - **Duplicated Blueprints share VarGuids.** Within one file this is handled

@@ -13,7 +13,7 @@
  * with "…" and a `cut` flag on the object that holds them; a cut pin name never identifies a pin.
  */
 import { duplicateIds, type Graph, type GraphNode, type GraphPin, type PinFlags, type Snapshot } from "./snapshot.ts";
-import type { ChangeEvent } from "./events.ts";
+import { isPinSources, type ChangeEvent } from "./events.ts";
 import type { PinType, Value } from "./uasset/props.ts";
 
 /** Starting caps (owner decision D3). report-store validates against the same numbers. */
@@ -247,6 +247,7 @@ function eventNodes(e: ChangeEvent): string[] {
   const out: string[] = [];
   if (e.kind === "node" && e.id !== undefined) out.push(e.id);
   if ((e.kind === "pin" || e.kind === "property") && e.owner?.kind === "node" && e.owner.id !== undefined) out.push(e.owner.id);
+  if (e.kind === "pin") for (const v of [e.after, e.before]) if (isPinSources(v)) out.push(...v.from.map(f => f.node));
   if (e.kind === "link") {
     out.push(e.from.node, e.to.node);
     if (e.before) out.push(e.before.node);

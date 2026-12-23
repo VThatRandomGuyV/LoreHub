@@ -604,7 +604,8 @@ function byteSize(v: RecordValue | undefined): string | null {
  *   of its section, or a key of an input action; a changed header attribute of a node, an external
  *   resource or the file (`GODOT_ATTRIBUTES`);
  * - uasset-diff `property`: a decoded property of the export in its object section, or of a
- *   Blueprint component; `default`: a class default; `pin`: a pin's default value or type;
+ *   Blueprint component; `default`: a class default; `pin`: a pin's default value or type, or what
+ *   an input uses when it was linked or unlinked;
  *   `package`: undecoded package data (a note);
  * - unreal-config-diff `setting`: a key of one plain line in its section (array commands keep their
  *   original text, which names the command).
@@ -625,6 +626,14 @@ const GODOT_ATTRIBUTES: ReadonlyMap<string, ReadonlyMap<string, string>> = new M
   ["node", new Map([["@type", "Type"], ["@instance", "Instance of"]])],
   ["ext_resource", new Map([["@path", "Path"]])],
   ["file", new Map([["@uid", "UID"]])],
+]);
+
+/** What changed on a Blueprint pin (uasset-diff records, second field segment), as the note after its value. */
+const PIN_NOTES: ReadonlyMap<string, string> = new Map([
+  ["default", "pin default"],
+  ["unused default", "pin default, not in use"],
+  ["value", "pin value"],
+  ["type", "pin type"],
 ]);
 
 /**
@@ -678,9 +687,9 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     title = `${f[0]} ${f[1] || "(root)"} ${f[2]} key at ${f[6]} s`;
   }
   if (handler === "uasset-diff" && r.kind === "pin") {
-    if (r.field.length !== 2 || (r.field[1] !== "default" && r.field[1] !== "type")) return null;
+    note = r.field.length === 2 ? PIN_NOTES.get(r.field[1]!) : undefined;
+    if (note === undefined) return null;
     label = r.field[0]!;
-    note = r.field[1] === "default" ? "pin default" : "pin type";
   }
   // Package data is only ever a note: its payloads are not decoded.
   if (handler === "uasset-diff" && r.kind === "package") {

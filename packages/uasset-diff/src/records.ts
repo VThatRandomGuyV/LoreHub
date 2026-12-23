@@ -14,7 +14,8 @@
  * Values are the decoded values as JSON (strings as they are): exact unless cut or undecoded.
  */
 import type { ChangeRecord, RecordSegment, RecordValue } from "@lorehub/core";
-import type { Change, Owner } from "./events.ts";
+import { isPinSources, type Change, type Owner } from "./events.ts";
+import { sourcesText } from "./format.ts";
 
 const RECORD_TEXT = 200;
 const MAX_ID = 1024;
@@ -69,6 +70,13 @@ export function eventValue(v: unknown, ref = false): RecordValue | undefined {
   return { type, text, exact: true };
 }
 
+/** A pin's value: the default typed into it, or, as display text, where its value comes from. */
+function pinValue(v: unknown): RecordValue | undefined {
+  if (!isPinSources(v)) return eventValue(v);
+  const text = sourcesText(v);
+  return text.length > RECORD_TEXT ? { type: "ref", text: `${text.slice(0, RECORD_TEXT - 1)}…`, cut: true } : { type: "ref", text };
+}
+
 /** Fields whose values are object references (format.ts shortens them for display). */
 const REF_FIELDS = new Set(["class", "parent", "parent class", "base class", "enum"]);
 
@@ -90,8 +98,8 @@ export function eventRecord(e: Change): ChangeRecord {
     case "link":
       return { ...base, section: [e.graph ? segment(`graph:${e.graph.id}`, e.graph.name) : segment(undefined, e.name)] };
     case "pin":
-      return values({ ...base, section: ownerSection(e.owner, e.graph), ...(e.field ? field([e.name, e.field]) : field([e.name])) },
-        eventValue(e.before), eventValue(e.after));
+      return values({ ...base, section: ownerSection(e.owner, e.graph), ...field([e.name, ...(e.field ? [e.unused ? "unused default" : e.field] : [])]) },
+        pinValue(e.before), pinValue(e.after));
     case "property":
     case "default":
       return values({ ...base, section: ownerSection(e.owner, e.graph), ...field([e.name]) }, eventValue(e.before), eventValue(e.after));
