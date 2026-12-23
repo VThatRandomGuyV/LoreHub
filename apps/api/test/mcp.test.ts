@@ -215,9 +215,12 @@ test("a merge made in Lore: the list counts what it brought in, get_revision lis
   assert.deepEqual(merge.commits.map((c: any) => [c.revision, c.number, c.author, c.message, c.mergeOnBranch]), [[listed[0]!.revision, 12, "Bea Example", "", true], [listed[1]!.revision, 11, "Cy Example", "Faster moths", undefined]]);
   assert.match(merge.commits[1].link, new RegExp(`/local/game/revision/${listed[1]!.revision}$`));
   assert.deepEqual([merge.mergedCommits, merge.commitsNotShown, merge.leftFilesAsTheyWere], [3, 1, undefined]);
+  assert.match(merge.note, /The changes come from the merged commits below/);
   same = true;
-  assert.equal((await revision()).leftFilesAsTheyWere, true);
+  assert.deepEqual([(await revision()).leftFilesAsTheyWere, (await revision()).mergedCommits], [true, 3]);
+  assert.match((await revision()).note, /^This merge left the files as they were/, "no changes to attribute");
 
+  same = false;
   answer = { commits: 950, complete: false };
   assert.deepEqual([(await list())[0].merge.mergedCommitsAtLeast, (await list())[0].merge.mergedCommits, (await revision()).mergedCommitsAtLeast], [950, undefined, 950]);
   for (const unknown of [{ commits: 0, complete: false, authors: [], listed: [] }, new BrowseError("timeout", "the operation timed out")]) {

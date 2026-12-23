@@ -57,10 +57,14 @@ export function mergeBrief(s: Pick<RevisionSummary, "git" | "parents">, merged?:
 
 /** The full merge record for get_revision, or undefined. `merged` and `link` are for a merge made in Lore. */
 export function mergeFull(d: Pick<RevisionDetail, "git" | "parents" | "mergeDetail" | "sameAsBase">, merged: MergedRevisions | undefined, link: (revision: string) => string) {
-  const left = d.sameAsBase ? { leftFilesAsTheyWere: true, leftFilesNote: LEFT_NOTE } : {};
+  const record = mergeRecord(d, merged, link);
+  return record && d.sameAsBase ? { ...record, leftFilesAsTheyWere: true, note: LEFT_NOTE } : record;
+}
+
+function mergeRecord(d: Pick<RevisionDetail, "git" | "parents" | "mergeDetail">, merged: MergedRevisions | undefined, link: (revision: string) => string) {
   if (isLoreMerge(d)) {
     const count = counted(merged);
-    if (!merged || count.mergedCommits === "not_counted") return { ...count, ...left, note: LORE_UNKNOWN_NOTE };
+    if (!merged || count.mergedCommits === "not_counted") return { ...count, note: LORE_UNKNOWN_NOTE };
     return {
       ...count,
       commits: merged.listed.map(r => ({
@@ -68,12 +72,12 @@ export function mergeFull(d: Pick<RevisionDetail, "git" | "parents" | "mergeDeta
         message: r.message === null ? null : cut(r.message.split(/\r\n|\r|\n/, 1)[0]!, 160), link: link(r.revision), ...(isLoreMerge(r) && { mergeOnBranch: true }),
       })),
       ...(merged.commits > merged.listed.length && { commitsNotShown: merged.commits - merged.listed.length }),
-      ...left, note: LORE_FULL_NOTE,
+      note: LORE_FULL_NOTE,
     };
   }
   const m = d.git?.merge;
   if (!m) return undefined;
-  if (m.state !== "recorded" || !d.mergeDetail) return { ...mergeBrief(d), ...left };
+  if (m.state !== "recorded" || !d.mergeDetail) return mergeBrief(d);
   const r = d.mergeDetail;
   return {
     gitParents: d.git!.parents,
@@ -87,7 +91,7 @@ export function mergeFull(d: Pick<RevisionDetail, "git" | "parents" | "mergeDeta
     filesCombinedInMerge: r.paths.filter(p => p.origin === "combined_in_merge").length,
     filesFromMergedBranch: r.paths.filter(p => p.origin === "merged_branch").length,
     ...(r.paths.length < r.pathsTotal && { filesNotRecorded: r.pathsTotal - r.paths.length }),
-    ...left, note: RECORDED_NOTE,
+    note: RECORDED_NOTE,
   };
 }
 
