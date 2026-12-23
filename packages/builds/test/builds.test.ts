@@ -51,10 +51,10 @@ describe("engine output as plain text", () => {
 });
 
 describe("which packages are kept", () => {
-  const kept = (buildId: number, configurationId: string, bytes: number, inUse = true): KeptPackage => ({ buildId: String(buildId), configurationId, inUse, bytes, finishedAt: buildId });
+  const kept = (buildId: number, configurationId: string, bytes: number, last = false, inUse = true): KeptPackage => ({ buildId: String(buildId), configurationId, inUse, last, bytes, finishedAt: buildId });
 
-  test("the newest of each configuration stays even when nothing else fits", () => {
-    const packages = [kept(1, "a", 60), kept(2, "a", 60), kept(3, "b", 60)];
+  test("the last successful one of each configuration stays even when nothing else fits", () => {
+    const packages = [kept(1, "a", 60), kept(2, "a", 60, true), kept(3, "b", 60, true)];
     assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 1000 }), { remove: [], fits: true });
     assert.deepEqual(planRetention(packages, { keep: 1, maxBytes: 1000 }), { remove: ["1"], fits: true });
     assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 150 }), { remove: ["1"], fits: true });
@@ -62,8 +62,14 @@ describe("which packages are kept", () => {
   });
 
   test("a removed configuration's packages go first, then the oldest", () => {
-    const packages = [kept(1, "a", 50), kept(2, "a", 50), kept(3, "a", 50), kept(4, "gone", 50, false)];
+    const packages = [kept(1, "a", 50), kept(2, "a", 50), kept(3, "a", 50, true), kept(4, "gone", 50, false, false)];
     assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 150 }), { remove: ["4"], fits: true });
     assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 100 }), { remove: ["4", "1"], fits: true });
+  });
+
+  test("the last successful one need not have finished last, nor belong to a configuration in use itself", () => {
+    const packages = [kept(1, "a", 50, true), kept(2, "a", 50), kept(3, "gone", 50, true, false), kept(4, "gone", 50, false, false)];
+    assert.deepEqual(planRetention(packages, { keep: 1, maxBytes: 1000 }), { remove: ["4", "2"], fits: true });
+    assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 100 }), { remove: ["4", "2"], fits: true });
   });
 });

@@ -230,10 +230,18 @@ test("lorehub-admin build: opting a repository in, a build and its log, a builde
   assert.equal((await run("build", "cancel", "1")).json().build.state, "cancelled");
   assert.equal((await run("build", "retry", "1")).json().build.retryOf, "1");
   assert.equal((await run("build", "show", "2")).json().packagePath, null);
+  assert.equal(configuration.automatic, false);
+  const on = (await run("build", "automatic", configuration.id, "on")).json().configuration;
+  assert.deepEqual([on.automatic, on.head.revision, on.head.buildId], [true, REV, "3"], "the build that waits for this revision already");
+  h.lore.down = true;
+  await h.api.buildDiscovery!.check();
+  assert.match((await run("status")).err, /Automatic builds could not check game\/main for build configuration 1 \(lore_unavailable\)/);
+  h.lore.down = false;
+  assert.equal((await run("build", "automatic", configuration.id, "off")).json().configuration.automatic, false);
   assert.equal((await run("build", "remove", configuration.id)).code, EXIT.ok);
   assert.deepEqual((await run("build", "list", "--state", "queued")).json().builds, [], "removing the opt-in cancels what waits");
 
   const builder = await run("runner", "add", "builder", "--servers", "local", "--kind", "builds");
   assert.deepEqual([builder.json().runner.kind, /shown only once/.test(builder.err)], ["builds", true]);
-  for (const args of [configure.slice(0, 6), [...configure, "--command", "make"], ["build", "run", "main"], ["build", "show"], ["build", "deploy", "1"], [...configure, "--timeout-minutes", "soon"]]) assert.equal((await run(...args)).code, EXIT.usage, args.join(" "));
+  for (const args of [configure.slice(0, 6), [...configure, "--command", "make"], ["build", "run", "main"], ["build", "show"], ["build", "deploy", "1"], ["build", "automatic", "1"], ["build", "automatic", "1", "yes"], [...configure, "--timeout-minutes", "soon"]]) assert.equal((await run(...args)).code, EXIT.usage, args.join(" "));
 });
