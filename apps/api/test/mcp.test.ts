@@ -8,10 +8,11 @@ import { join } from "node:path";
 import { FakeClock } from "@lorehub/jobs";
 import { SqliteJobStore } from "@lorehub/jobs-sqlite";
 import { serverKey } from "@lorehub/lore-client";
-import type { ReportLookup } from "@lorehub/api-types";
+import { BrowseError } from "@lorehub/lore-client";
+import type { MergedRevisions, ReportLookup, RevisionSummary } from "@lorehub/api-types";
 import { Access } from "../src/access.ts";
 import { ReportService } from "../src/reports.ts";
-import { buildServer } from "../src/server.ts";
+import { buildServer, type RepositoryBrowser } from "../src/server.ts";
 import type { McpLimits } from "../src/mcp/limits.ts";
 import { AUDIENCE, DEV_ACCESS, TEAM_DOMAIN, testIssuer } from "./access-fixtures.ts";
 import { callTool, rpc } from "./mcp-call.ts";
@@ -19,13 +20,13 @@ import { GAME_ID, MCP_SERVERS, MISSING_REPORT, SECRET_ID, hashOf, mcpWorld } fro
 
 const HOST = { host: "127.0.0.1:4300" };
 
-async function setup(t: { after(fn: () => unknown): void }, options: { mcp?: boolean; limits?: Partial<McpLimits>; access?: Access } = {}) {
+async function setup(t: { after(fn: () => unknown): void }, options: { mcp?: boolean; limits?: Partial<McpLimits>; access?: Access; browser?: (base: RepositoryBrowser) => RepositoryBrowser } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "lorehub-mcp-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const world = await mcpWorld(dir);
   const reports = new ReportService({ repositories: s => world.browser.repositories(s), servers: MCP_SERVERS, reportsDir: world.reportsDir, log: () => {} });
   const app = buildServer({
-    browser: world.browser, servers: MCP_SERVERS, access: options.access ?? DEV_ACCESS, port: 4300, reports,
+    browser: options.browser?.(world.browser) ?? world.browser, servers: MCP_SERVERS, access: options.access ?? DEV_ACCESS, port: 4300, reports,
     ...(options.mcp !== false && { mcp: { ...(options.limits && { limits: options.limits }) } }),
   });
   t.after(() => app.close());
@@ -177,6 +178,60 @@ test("processing limits stop between revisions with a cursor; outcomes tell no m
   const partly = await callTool(app, "search_changes", { repository: "game", query: "no such thing", revision: "8" });
   assert.deepEqual(partly.data.coverage.partlySearched, [{ revision: hashOf(8), number: 8, files: [{ path: "scenes/dupes.tscn", coverage: "partial" }] }]);
   assert.equal(await none({ revision: String(MISSING_REPORT) }), "evidence_unavailable");
+});
+
+test("a merge made in Lore: the list counts what it brought in, get_revision lists it, and what isn't known is said (issue #79)", async t => {
+  // Revision 8 of the game, as `lore sync` would have made it: two parents and no message.
+  const commit = (n: number, author: string | null, message: string, parents = 1): RevisionSummary =>
+    ({ revision: n.toString(16).repeat(64).slice(0, 64), number: n, parents: ["d", "e"].slice(0, parents).map(c => c.repeat(64)), message, timestamp: Date.UTC(2026, 11, 5), author });
+  const listed = [commit(12, "Bea Example", "", 2), commit(11, "Cy Example", "Faster moths\nand quieter")];
+  let answer: Partial<MergedRevisions> | Error = {};
+  const asked: unknown[] = [];
+  let same = false;
+  const asMerge = <T extends RevisionSummary>(s: T): T => (s.number === 8 ? { ...s, parents: [...s.parents, listed[0]!.revision], message: "", ...(same && { sameAsBase: true }) } : s);
+  const { app } = await setup(t, {
+    browser: base => ({
+      ...base,
+      history: async (...args) => { const page = await base.history(...args); return { ...page, revisions: page.revisions.map(asMerge) }; },
+      revision: async (...args) => asMerge(await base.revision(...args)),
+      merges: async (_server, _name, revision, options, guard) => {
+        guard?.(GAME_ID);
+        asked.push([revision, options]);
+        if (answer instanceof Error) throw answer;
+        const merge = { revision: hashOf(8), commits: 3, complete: true, authors: [{ name: "Bea Example", commits: 2 }, { name: "Cy Example", commits: 1 }], listed: listed.slice(0, options.commits), ...answer };
+        return { repositoryId: GAME_ID, revision, merges: [merge] };
+      },
+    }),
+  });
+  const list = async () => (await callTool(app, "list_revisions", { repository: "game", limit: 4 })).data.revisions;
+  const [r8, r7, r6] = await list();
+  assert.deepEqual([r7.merge.mergedCommits, r6.merge], ["not_recorded", undefined], "imported Git merges, and other revisions, are as before");
+  assert.deepEqual([r8.number, r8.message, r8.merge.mergedCommits, r8.merge.authorsOfMergedCommits], [8, "", 3, [{ name: "Bea Example", commits: 2 }, { name: "Cy Example", commits: 1 }]]);
+  assert.match(r8.merge.note, /follow first parents.*get_revision on the merge lists them/);
+  assert.deepEqual(asked, [[hashOf(8), { limit: 4, commits: 0 }]], "one lookup for the page");
+
+  const revision = async () => (await callTool(app, "get_revision", { repository: "game", revision: hashOf(8) })).data.merge;
+  const merge = await revision();
+  assert.deepEqual(merge.commits.map((c: any) => [c.revision, c.number, c.author, c.message, c.mergeOnBranch]), [[listed[0]!.revision, 12, "Bea Example", "", true], [listed[1]!.revision, 11, "Cy Example", "Faster moths", undefined]]);
+  assert.match(merge.commits[1].link, new RegExp(`/local/game/revision/${listed[1]!.revision}$`));
+  assert.deepEqual([merge.mergedCommits, merge.commitsNotShown, merge.leftFilesAsTheyWere], [3, 1, undefined]);
+  same = true;
+  assert.equal((await revision()).leftFilesAsTheyWere, true);
+
+  answer = { commits: 950, complete: false };
+  assert.deepEqual([(await list())[0].merge.mergedCommitsAtLeast, (await list())[0].merge.mergedCommits, (await revision()).mergedCommitsAtLeast], [950, undefined, 950]);
+  for (const unknown of [{ commits: 0, complete: false, authors: [], listed: [] }, new BrowseError("timeout", "the operation timed out")]) {
+    answer = unknown;
+    assert.deepEqual([(await list())[0].merge.mergedCommits, (await revision()).mergedCommits, (await revision()).commits], ["not_counted", "not_counted", undefined]);
+    assert.match((await revision()).note, /who wrote the changes is unknown here/);
+  }
+  // The searches don't look merges up; they say that this is one.
+  const before = asked.length;
+  for (const [tool, args] of [["search_changes", { property: "size" }], ["search_text", { query: "Vector2(24, 24)" }]] as const) {
+    const found = await callTool(app, tool, { repository: "game", revision: hashOf(8), ...args });
+    assert.deepEqual(found.data.revisions.map((r: any) => [r.number, r.merge.mergedCommits]), [[8, "not_counted"]], tool);
+  }
+  assert.equal(asked.length, before);
 });
 
 test("get_file_diff: text for an unhandled script, binary skipped, partial semantic evidence labelled", async t => {

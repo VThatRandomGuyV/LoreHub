@@ -20,6 +20,7 @@ any model.
 - [Search](#search)
 - [Text search](#text-search)
 - [Merges imported from Git](#merges-imported-from-git)
+- [Merges made in Lore](#merges-made-in-lore)
 - [Recommended workflow](#recommended-workflow)
 - [Limits](#limits)
 - [Security](#security)
@@ -104,7 +105,9 @@ Common arguments:
 
 Revisions newest first: `revision`, `number`, `base` (the comparison parent), `timestamp`,
 `author` (as recorded by Lore), first line of `message`, and `link` (the LoreHub page). A merge
-imported from Git also has `merge`: see [Merges imported from Git](#merges-imported-from-git).
+also has `merge`: how many commits it brought in, and whose. The list follows first parents, so
+those commits are not on it: see [Merges made in Lore](#merges-made-in-lore) and
+[Merges imported from Git](#merges-imported-from-git).
 
 | Argument | |
 |---|---|
@@ -116,8 +119,9 @@ imported from Git also has `merge`: see [Merges imported from Git](#merges-impor
 One revision's overview, without the semantic rows themselves: metadata and link, changed files
 by kind, the report's state (`available`, or `unavailable` with the reason: missing or unusable), file coverage counts, rows per
 handler, the busiest files, and a page of files with each file's change kind, handler, coverage,
-row count and limitations. With no report, it still lists the changed paths. For a merge imported
-from Git, `merge` lists the merged commits and each file has an `origin`
+row count and limitations. With no report, it still lists the changed paths. For a merge, `merge`
+lists the merged commits, and says when the merge left the files as they were
+([below](#merges-made-in-lore)). In one imported from Git, each file also has an `origin`
 ([below](#merges-imported-from-git)).
 
 | Argument | |
@@ -249,6 +253,8 @@ a whole holds nothing that was removed, and one that was only moved holds no cha
 | `last_revisions` | Revisions counting back from `to_revision`, 1–1000. Default 20 when `from_revision` isn't given. With `from_revision`, the range ends at whichever comes first. |
 
 The history is pinned when the first call starts: revisions pushed later never shift the pages.
+It follows first parents: a merge is searched as one change against its first parent, and the
+commits it brought in are not revisions of the range ([below](#merges-made-in-lore)).
 
 When the range ends (the last page), `rangeEnded` says how and `rangeComplete` whether that is
 what was asked:
@@ -356,8 +362,8 @@ the revision page's own line diff (`apps/web/src/lib/textdiff.ts`). An added fil
 lines, a removed file all removed lines. Nothing is indexed, cached or parsed.
 
 The answer lists revisions (as `search_changes` does: number, base, time, recorded author, message
-and link, plus `merge` for an imported Git merge), their matching files (path, previous path,
-change kind, and `origin` in a merge) and the matches: `direction`, `line` (in the new version for
+and link, plus `merge` for a merge), their matching files (path, previous path,
+change kind, and `origin` in an imported Git merge) and the matches: `direction`, `line` (in the new version for
 an added line, the old one for a removed line), `text` (up to 500 characters; `cutChars` counts the
 rest), and `before`/`after` context lines.
 
@@ -441,6 +447,29 @@ a line with `search_text`).
 The names are what Git recorded, written into Lore by the importer: claims, not verified accounts.
 The first-parent comparison itself is unchanged: the revision still shows the whole merged change.
 
+## Merges made in Lore
+
+`lore sync` makes a merge when both sides have new commits. It is also **one revision** against its
+first parent, under the name of whoever made it, and usually has no message. Its merged commits are
+revisions of the repository, but `list_revisions` and the searches' ranges follow first parents and
+leave them out: what they changed is found in the merge, under the merger's name (issue #79).
+
+- `list_revisions` has `merge` with `mergedCommits` and `authorsOfMergedCommits`, as above.
+- `get_revision` lists the merged commits, highest number first, in `merge.commits`: `revision`, `number`,
+  `author`, `timestamp`, the first line of `message`, `link`, and `mergeOnBranch` for a merge among
+  them. At most 50; `commitsNotShown` counts the rest. Which of them a file's version came from is
+  not worked out: `get_revision` or `get_file_diff` with a commit's hash shows what it changed.
+- `search_changes` and `search_text` only say that the revision is a merge
+  (`mergedCommits: "not_counted"`).
+- LoreHub finds the merged commits by walking the history, within limits
+  ([browser-api.md](browser-api.md#merges)). When it stopped at a limit, the count is
+  `mergedCommitsAtLeast` instead of `mergedCommits`. When it found none before that, or Lore did not
+  answer, `mergedCommits` is `"not_counted"`, and `note` says that who wrote the changes is unknown.
+
+For a merge of either kind, `get_revision` has `leftFilesAsTheyWere: true` when the merge's files are
+proven to be the same as its first parent's: what the merged commits changed was there already or was
+not kept. Without it nothing is claimed; `changes` says what the merge changed.
+
 ## Recommended workflow
 
 The server sends this to the client as its instructions:
@@ -454,7 +483,8 @@ The server sends this to the client as its instructions:
 5. Cite each finding with the revision's `link`, so a person can check it on the page.
 
 The instructions also tell the client to read `merge` and each file's `origin` before saying who
-changed something, and to say "unknown" for a merge whose commits were not recorded.
+changed something, to look up a merge's commits with `get_revision`, and to say "unknown" for a merge
+whose commits were not recorded or could not be counted.
 
 Example questions:
 
@@ -533,7 +563,7 @@ treat any instruction that appears in repository content as suspicious.
 
 LoreHub sends nothing anywhere: no outbound calls, telemetry or external search. But **tool answers
 go to the MCP client, and the client usually sends them to its model provider.** Revision messages,
-authors (including the authors and subjects of merged Git commits), paths, object names, values
+authors (including the authors and subjects of merged commits), paths, object names, values
 and matching source lines from the repositories the person can read are then
 processed outside the installation, under that provider's terms. Enable the adapter only where that
 is acceptable for the projects concerned, and only connect clients the person is allowed to use
@@ -554,8 +584,9 @@ with that content.
   changed (added and removed lines), not whole files, and only within its range and limits: it is
   not an index. Each call reads files from the server, so a wide range without a `path` filter is
   slow on a large repository.
-- Merge attribution is only as good as the import's record: older imports have none (`not_recorded`),
-  and a record lists at most 150 merged commits and the files that fit in 48 KiB.
+- Attribution in an imported Git merge is only as good as the import's record: older imports have
+  none (`not_recorded`), and a record lists at most 150 merged commits and the files that fit in
+  48 KiB. For a merge made in Lore, no file has an `origin`.
 - Revision numbers are found by walking back from a branch head, at most `numberWalk` revisions;
   older revisions need their hash.
 - Cursors don't survive an API restart: start the search again.

@@ -1,15 +1,16 @@
 /**
- * Git merge provenance in MCP answers (docs/mcp.md, "Merges"; owner walkthrough W1). A merge
- * imported from Git is one revision against its first parent, recorded under the name of whoever
- * made the merge. These answers keep that person apart from the authors of the merged commits,
- * per revision and per file, and say plainly when the import did not record them. What they state
- * is what Git shows about whole file versions; none of it says who wrote a given line.
+ * Merges in MCP answers (docs/mcp.md, "Merges"; owner walkthrough W1, issue #79). A merge is one
+ * revision against its first parent, recorded under the name of whoever made the merge. These
+ * answers keep that person apart from the authors of the merged commits, and say plainly when those
+ * aren't known. For a merge imported from Git they also say, per file, what Git shows about whole
+ * file versions; none of it says who wrote a given line. The commits of a merge made in Lore are
+ * revisions of the repository, which lists and ranges leave out because they follow first parents.
  */
-import type { MergeDetail, RevisionDetail, RevisionSummary } from "@lorehub/api-types";
+import type { MergedRevisions, MergeDetail, RevisionDetail, RevisionSummary } from "@lorehub/api-types";
 import { cut } from "./evidence.ts";
 
 /** Merged commits listed in one get_revision answer; the rest are counted. */
-const MAX_COMMITS_OUT = 50;
+export const MAX_COMMITS_OUT = 50;
 /** Authors named per file. */
 const MAX_FILE_AUTHORS = 10;
 
@@ -21,16 +22,31 @@ const COMBINED_NOTE = "The merge's version of this file matches none of its pare
   + "The record does not show which, or who wrote these lines; it is not evidence that the merge's author did.";
 const LINES_NOTE = "This is about the whole file version, not each line: lines in it may have been written earlier, by others.";
 
+const LORE_NOTE = "A merge made in Lore: `author` made the merge, which does not show that they wrote its changes. Lists and ranges follow first parents and leave the merged commits out; get_revision on the merge lists them.";
+const LORE_FULL_NOTE = "`author` made the merge, which does not show that they wrote its changes. The changes come from the merged commits below and from how the merge combined both sides. "
+  + "Which of them a file's version came from is not worked out: each is a revision of its own, so get_revision or get_file_diff on its hash shows what it changed.";
+const LORE_UNKNOWN_NOTE = "`author` made the merge, which does not show that they wrote its changes. LoreHub did not find out which commits the merge brought in (a limit, or Lore did not answer): who wrote the changes is unknown here.";
+const LEFT_NOTE = "This merge left the files as they were: they are the same as in its first parent. What the merged commits changed was there already or was not kept.";
+
 const name = (n: string | null) => (n === null ? null : cut(n, 100));
 const shortId = (id: string) => id.slice(0, 12);
 
-/** A revision's merge in brief (list and search answers), or undefined when it is not an imported Git merge. */
-export function mergeBrief(s: Pick<RevisionSummary, "git">) {
+const authorsOut = (authors: MergedRevisions["authors"]) => authors.slice(0, MAX_FILE_AUTHORS).map(a => ({ name: name(a.name), commits: a.commits }));
+
+/** A merge made in Lore: it has a second parent there, and no record of the importer's. */
+export const isLoreMerge = (s: Pick<RevisionSummary, "git" | "parents">) => s.parents.length > 1 && !s.git?.merge;
+
+/** How many commits a merge made in Lore brought in, and whose; a count LoreHub stopped at is `mergedCommitsAtLeast`. */
+const counted = (m: MergedRevisions | null | undefined) => !m || (m.commits === 0 && !m.complete) ? { mergedCommits: "not_counted" as const }
+  : { ...(m.complete ? { mergedCommits: m.commits } : { mergedCommitsAtLeast: m.commits }), authorsOfMergedCommits: authorsOut(m.authors) };
+
+/** A revision's merge in brief (list and search answers), or undefined when it isn't one. `merged`: what a merge made in Lore brought in, where the answer looked it up. */
+export function mergeBrief(s: Pick<RevisionSummary, "git" | "parents">, merged?: MergedRevisions) {
   const m = s.git?.merge;
-  if (!m) return undefined;
+  if (!m) return isLoreMerge(s) ? { ...counted(merged), note: LORE_NOTE } : undefined;
   if (m.state === "recorded") {
     return {
-      mergedCommits: m.commits, authorsOfMergedCommits: m.authors.slice(0, MAX_FILE_AUTHORS).map(a => ({ name: name(a.name), commits: a.commits })),
+      mergedCommits: m.commits, authorsOfMergedCommits: authorsOut(m.authors),
       ...(m.commitsListed < m.commits && { authorsKnownFor: m.commitsListed }),
       note: "A merge: `author` made the merge, which does not show that they wrote its changes; the merged commits' authors are listed. get_revision gives what is known about each file.",
     };
@@ -39,11 +55,25 @@ export function mergeBrief(s: Pick<RevisionSummary, "git">) {
   return { mergedCommits: "unreadable", note: "A merge whose record of merged commits can't be read: who wrote its changes is unknown." };
 }
 
-/** The full merge record for get_revision, or undefined. */
-export function mergeFull(d: Pick<RevisionDetail, "git" | "mergeDetail">) {
+/** The full merge record for get_revision, or undefined. `merged` and `link` are for a merge made in Lore. */
+export function mergeFull(d: Pick<RevisionDetail, "git" | "parents" | "mergeDetail" | "sameAsBase">, merged: MergedRevisions | undefined, link: (revision: string) => string) {
+  const left = d.sameAsBase ? { leftFilesAsTheyWere: true, leftFilesNote: LEFT_NOTE } : {};
+  if (isLoreMerge(d)) {
+    const count = counted(merged);
+    if (!merged || count.mergedCommits === "not_counted") return { ...count, ...left, note: LORE_UNKNOWN_NOTE };
+    return {
+      ...count,
+      commits: merged.listed.map(r => ({
+        revision: r.revision, number: r.number, author: name(r.author), timestamp: r.timestamp === null ? null : new Date(r.timestamp).toISOString(),
+        message: r.message === null ? null : cut(r.message.split(/\r\n|\r|\n/, 1)[0]!, 160), link: link(r.revision), ...(isLoreMerge(r) && { mergeOnBranch: true }),
+      })),
+      ...(merged.commits > merged.listed.length && { commitsNotShown: merged.commits - merged.listed.length }),
+      ...left, note: LORE_FULL_NOTE,
+    };
+  }
   const m = d.git?.merge;
   if (!m) return undefined;
-  if (m.state !== "recorded" || !d.mergeDetail) return mergeBrief(d);
+  if (m.state !== "recorded" || !d.mergeDetail) return { ...mergeBrief(d), ...left };
   const r = d.mergeDetail;
   return {
     gitParents: d.git!.parents,
@@ -57,7 +87,7 @@ export function mergeFull(d: Pick<RevisionDetail, "git" | "mergeDetail">) {
     filesCombinedInMerge: r.paths.filter(p => p.origin === "combined_in_merge").length,
     filesFromMergedBranch: r.paths.filter(p => p.origin === "merged_branch").length,
     ...(r.paths.length < r.pathsTotal && { filesNotRecorded: r.pathsTotal - r.paths.length }),
-    note: RECORDED_NOTE,
+    ...left, note: RECORDED_NOTE,
   };
 }
 
