@@ -201,7 +201,7 @@ filters are tested on each row of a selected file.
 |---|---|
 | `query` | Case-insensitive substring of a row's text, operation, kind, object labels and ids, property path, before/after values or graph name, **or** of the row's file path (see below). |
 | `path` | Case-insensitive substring of the file's path or previous path. |
-| `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. A renamed object matches by either name. |
+| `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. A renamed object matches by either name, and a link by each node its row names. |
 | `property` | Case-insensitive substring of the property path (fields joined with `.`). A list position can be written `items[2]`, as rows show it, or `items.[2]`. |
 | `operation` | Exact operation: `added`, `removed`, `changed`, `renamed`, `rewired`, … |
 | `kind` | Exact change kind: `property`, `node`, `connection`, `variable`, `setting`, … |
@@ -224,8 +224,8 @@ evidence doesn't have or has only shortened, or could match something the row do
 - `no_record`: the report has no structured record for the row (its text is all there is), so
   `property` can't be tested, nor `operation` or `kind` without the event fields an Unreal row
   carries; `object` and `query` can match what the row shows, but not rule out the rest;
-- `cut`: the field the filter looks at (property path, object label, a value or the row text for
-  `query`) was shortened, and the text may be in the part left out;
+- `cut`: the field the filter looks at (property path, any name of the object, a value or the row
+  text for `query`) was shortened, and the text may be in the part left out;
 - `not_itemized`: the row stands for more than it lists. A node, object, component, variable, graph
   or animation curve that was added or removed is **one row, without its properties**, so
   `property: "volume_db"` can't be answered from the row of a new sound node. The same goes for a

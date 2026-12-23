@@ -138,6 +138,25 @@ function propertyTest({ record: r, handler }: Row, rest: Unlisted | null, wanted
   return parts.some(v => has(v.text, wanted)) ? "not_itemized" : parts.some(v => v.cut) ? "cut" : false;
 }
 
+/** Unity records a rename as another `m_Name` of the object, for a prefab instance as an override of it. */
+function isUnityRename({ handler, record: r }: Row): boolean {
+  if (handler === null || !ENGINE_HANDLERS.unity.includes(handler) || r?.op !== "changed" || r.field === undefined) return false;
+  return r.kind === "override" ? r.field.at(-2) === "m_Name" && r.field.at(-1) === "value" : r.field.length === 1 && r.field[0] === "m_Name";
+}
+
+/**
+ * The names a row has for its object besides its sections', and whether one was shortened: every node
+ * a link's text names (a rewired one also the node it was linked to before), an input action's own name
+ * (its section is only `[input]`), and both names of a renamed object.
+ */
+function otherNames(row: Row, op: string | undefined, kind: string | undefined): { names: (string | undefined)[]; cut?: boolean } {
+  const r = row.record;
+  if (kind === "link") return { names: [row.text.slice(row.text.indexOf(": ") + 1)], cut: r?.rowCut || r?.textCut };
+  if (kind === "input_action") return { names: r?.field ?? [], cut: r?.fieldCut };
+  if (op === "renamed" || isUnityRename(row)) return { names: [r?.before?.text, r?.after?.text], cut: r?.before?.cut || r?.after?.cut };
+  return { names: [] };
+}
+
 /**
  * Tests a row against every given row filter (AND). One definite failure makes it a non-match;
  * otherwise a filter the row's evidence can't decide makes it undetermined, never a non-match.
@@ -154,13 +173,10 @@ export function rowVerdict(row: Row, f: Filters, queryOnPath: boolean): Verdict 
     tests.push(found ? true : shortened ? "cut" : r === null ? "no_record" : rest !== null && !rest.shown ? "not_itemized" : false);
   }
   if (f.object !== undefined) {
-    const objects = [
-      ...(r?.section.flatMap(s => [s.label, s.id]) ?? []), e?.name, e?.graph?.name,
-      // A renamed object by both names, and an input action by its own (its section is only `[input]`).
-      ...(op === "renamed" ? [r?.before?.text, r?.after?.text] : []), ...(kind === "input_action" ? r?.field ?? [] : []),
-    ];
+    const others = otherNames(row, op, kind);
+    const objects = [...(r?.section.flatMap(s => [s.label, s.id]) ?? []), e?.name, e?.graph?.name, ...others.names];
     tests.push(objects.some(t => has(t, f.object!)) ? true
-      : r === null ? "no_record" : r.section.some(s => s.cut) ? "cut" : rest?.objects ? "not_itemized" : false);
+      : r === null ? "no_record" : others.cut || r.section.some(s => s.cut) ? "cut" : rest?.objects ? "not_itemized" : false);
   }
   if (f.property !== undefined) tests.push(propertyTest(row, rest, f.property));
   const exact = (value: string | undefined, wanted: string, leftOut: boolean | undefined): Test =>

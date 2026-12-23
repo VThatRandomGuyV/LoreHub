@@ -284,6 +284,23 @@ test("#82: a renamed object is found by both names", async () => {
   assert.equal((await one([renamed], { object: "player" })).outcome, "no_matches_complete");
 });
 
+test("#82: a shortened name makes a search partial, and a whole one keeps its complete no", async () => {
+  const actions = async (name: string): Promise<ReportFile> => {
+    const project = (body: string) => new TextEncoder().encode(`config_version=5\n\n[input]\n\n${body}`);
+    const out = await godotHandler.diff(project(""), project(`${name}={\n"deadzone": 0.5,\n"events": []\n}\n`), "project.godot");
+    return file("project.godot", (out.records as ProjectedRecord[]).map((record, i) => ({ text: out.summary[i]!, record })));
+  };
+  const renamed = (name: string) => godotFile("a.tscn", godotScene(`[node name="${name}" type="Node2D" parent="." unique_id=7]\n`), godotScene(`[node name="Enemy" type="Node2D" parent="." unique_id=7]\n`));
+  const long = `Jump${"x".repeat(250)}End`;
+  for (const [whole, shortened] of [[await actions("Jump"), await actions(long)], [await renamed("Jump"), await renamed(long)]] as const) {
+    assert.equal((await one([whole], { object: "end" })).outcome, "no_matches_complete");
+    const unsure = await one([shortened], { object: "end" });
+    assert.deepEqual([unsure.outcome, unsure.coverage.rowsUndetermined, unsure.coverage.partlySearched[0]!.files[0]!.rowsUndetermined], ["no_matches_partial", 1, { cut: 1 }]);
+    assert.deepEqual(matched([await one([shortened], { object: "jump" })]), ["1:0:rows:0"], "what is left of the name still matches");
+    assert.equal((await one([shortened], { object: "end", operation: "moved" })).outcome, "no_matches_complete");
+  }
+});
+
 test("#82: files that were not compared are a gap exactly when they may hold a match", async () => {
   const none = async (f: ReportFile, filters: Filters) => (await one([f], filters)).outcome;
   // Added or removed as a whole: nothing in it is listed. All of it came or went with the file.

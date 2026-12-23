@@ -185,6 +185,50 @@ test("an Unreal struct written as text never says no to its fields, and a plain 
   }
 });
 
+test("the object filter reads every name a row has for its object, and a shortened one never says no", async () => {
+  const long = "x".repeat(250);
+  // An input action's name is its property path: its section is only `[input]`.
+  const action = (name: string) => `config_version=5\n\n[input]\n\n${name && `${name}={\n"deadzone": 0.5,\n"events": []\n}\n`}`;
+  // A renamed object: Godot has an operation for it, Unity writes another `m_Name`, for a prefab instance as an override.
+  const godotNode = (name: string) => `[gd_scene format=3]\n\n[node name="Main" type="Node2D"]\n\n[node name="${name}" type="Node2D" parent="." unique_id=7]\n`;
+  const unityObject = (name: string) => yaml(`--- !u!1 &5\nGameObject:\n  m_Name: ${name}\n  m_IsActive: 1\n`);
+  const unityInstance = (name: string) => instance(`    - target: {fileID: 7, guid: ${G}, type: 3}\n      propertyPath: m_Name\n      value: ${name}\n      objectReference: {fileID: 0}\n`);
+  const renames: [string, (name: string) => string][] = [["a.tscn", godotNode], ["a.unity", unityObject], ["a.unity", unityInstance]];
+  const only = async (path: string, before: string, after: string) => { const rows = await textRows(path)(before, after); assert.equal(rows.length, 1, rows.map(r => r.text).join("\n")); return rows[0]!; };
+  const cases: [Row, Row, string?][] = [
+    [await only("project.godot", action(""), action("Jump")), await only("project.godot", action(""), action(`Jump${long}End`))],
+    [await only("project.godot", action("Jump"), action("")), await only("project.godot", action(`Jump${long}End`), action(""))],
+  ];
+  for (const [path, named] of renames) {
+    cases.push([await only(path, named("Jump"), named("Other")), await only(path, named(`Jump${long}End`), named("Other"))]);
+    // Godot's exact id of a node is its path now, in full, so the new name is found whole.
+    cases.push([await only(path, named("Other"), named("Jump")), await only(path, named("Other"), named(`Jump${long}End`)), path === "a.tscn" ? "match" : undefined]);
+  }
+  for (const [whole, shortened, end = "cut"] of cases) {
+    const at = `${whole.handler} ${whole.record!.kind} ${whole.record!.op}`;
+    assert.deepEqual([answer(whole, { object: "jump" }), answer(whole, { object: "end" })], ["match", "no"], `${at}: the whole name decides`);
+    assert.deepEqual([answer(shortened, { object: "jump" }), answer(shortened, { object: "end" })], ["match", end], `${at}: what is left of it can only match`);
+    assert.equal(answer(shortened, { object: "end", operation: "moved" }), "no", `${at}: another filter still decides`);
+  }
+  // Only a name counts: a shortened property path or value of another row decides nothing about its object.
+  const speech = (text: string) => `[gd_scene format=3]\n\n[node name="Main" type="Label"]\ntext = "${text}"\n`;
+  const value = await only("a.tscn", speech("Hi"), speech(`Hi ${long}End`));
+  assert.equal(value.record!.after!.cut, true);
+  assert.equal(answer(value, { object: "end" }), "no");
+  assert.equal(answer({ ...value, record: { ...value.record!, fieldCut: true } }, { object: "end" }), "no");
+});
+
+test("a link is found by each node its text names, also the one it was linked to before", async () => {
+  const from = (source: string) => blueprint({ graphs: [graph("G1", "EventGraph", [
+    node("N1", "Apply", [pin("Damage", "", [`${source}/Value`])]), ...[["N2", "Get Base"], ["N3", "Get Bonus"]].map(([id, title]) => node(id!, title!, [pin("Value", "", id === source ? ["N1/Damage"] : [], "out")])),
+  ])] });
+  const [rewired] = await snapshotRows(from("N2"), from("N3"));
+  assert.equal(rewired!.record!.op, "rewired");
+  for (const object of ["apply", "get base", "get bonus", "eventgraph"]) assert.equal(answer(rewired!, { object }), "match", object);
+  assert.equal(answer(rewired!, { object: "get hidden" }), "no");
+  assert.equal(answer({ ...rewired!, record: { ...rewired!.record!, rowCut: true } }, { object: "get hidden" }), "cut");
+});
+
 test("a list position in a property path is found as the row spells it, and as its parts are joined", async () => {
   const layers = (weight: number) => yaml(`--- !u!91 &9100000\nAnimatorController:\n  m_Name: P\n  m_AnimatorLayers:\n${["Base", "Upper"].map((n, i) => `  - serializedVersion: 5\n    m_Name: ${n}\n    m_DefaultWeight: ${i * weight}\n`).join("")}`);
   const grid = (v: number) => yaml(behaviour(1, `  grid:\n  - - 7\n  - - ${v}\n    - 7\n`));
