@@ -313,6 +313,29 @@ describe("automatic builds (reports are not discovered here: there is no process
     await builder.build(Buffer.from("one once more"));
     assert.deepEqual([files(h, "packages"), await last()], [["5.zip"], "5"]);
   });
+
+  test("two branches with one recipe each keep the package of their own head, also when it was built for the other", async t => {
+    const { h, builder, configuration } = await setup(t, { keepPackages: 1 });
+    h.lore.head = h.lore.release = R1;
+    const release = (await h.admin.call("POST", "/admin/v1/builds/configurations", { ...GODOT, name: "release", branch: "release" })).body.configuration;
+    for (const c of [configuration, release]) await automatic(h, c.id, true);
+    const failing = (await builder.claim()).body;
+    await builder.post("builds/1/failure", { leaseToken: failing.leaseToken, code: "engine_failed" });
+    await push(h, R2);
+    await builder.build(Buffer.from("two"));
+    await h.admin.call("POST", "/admin/v1/builds/1/retry");
+    await builder.build(Buffer.from("one"));
+    const last = async () => Object.fromEntries((await h.admin.call("GET", "/admin/v1/builds/configurations")).body.configurations.map((c: any) => [c.branch, c.lastSuccessfulBuildId]));
+    assert.deepEqual([files(h, "packages"), await last()], [["2.zip", "3.zip"], { main: "2", release: "3" }]);
+    await h.api.stop();
+    await h.restart();
+    assert.deepEqual([files(h, "packages"), await last()], [["2.zip", "3.zip"], { main: "2", release: "3" }]);
+    // Without the configuration it was built through, it is still release's.
+    await h.admin.call("POST", `/admin/v1/builds/configurations/${configuration.id}/remove`);
+    await h.api.stop();
+    await h.restart();
+    assert.deepEqual([files(h, "packages").includes("3.zip"), await last()], [true, { release: "3" }]);
+  });
 });
 
 describe("restarts and lost builders", () => {

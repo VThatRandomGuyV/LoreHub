@@ -124,9 +124,9 @@ export function registerBuildAdmin(app: FastifyInstance, options: BuildAdminOpti
   });
 
   app.post("/admin/v1/builds/configurations/:id/remove", async req => {
-    const { configuration, cancelled } = builds.removeConfiguration(idOf(req));
-    req.log.info({ configuration: configuration.id, cancelled: cancelled.map(b => b.id) }, "removed a build configuration");
-    return { configuration: shown(configuration), cancelled: cancelled.map(b => builds.view(b)) };
+    const { configuration, cancelled, skipped } = builds.removeConfiguration(idOf(req));
+    req.log.info({ configuration: configuration.id, cancelled: cancelled.map(b => b.id), skipped: skipped.map(b => b.id) }, "removed a build configuration");
+    return { configuration: shown(configuration), cancelled: cancelled.map(b => builds.view(b)), skipped: skipped.map(b => builds.view(b)) };
   });
 
   // ---------------------------------------------------------------- builds

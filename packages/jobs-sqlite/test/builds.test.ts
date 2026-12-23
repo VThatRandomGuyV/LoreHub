@@ -265,6 +265,76 @@ describe("automatic builds", () => {
     assert.equal(see(release, 3), null, "cancelled on purpose: not queued again");
   });
 
+  test("a success of a shared head counts for every configuration that has the head and the recipe, whoever asked for it", t => {
+    const { builds, configure, follow, see, run, start, succeed, last } = automatic(t);
+    const main = follow(), release = follow({ name: "release", branch: "release" });
+    const linux = follow({ name: "linux", branch: "release", recipe: { ...recipe, platform: "linux-x86_64" } });
+    see(main, 1);
+    see(release, 1);
+    builds.fail(start(), "t1", FAILED);
+    see(linux, 1);
+    builds.fail(start(), "t2", FAILED);
+    see(main, 2);
+    const two = start();
+    succeed(two);
+    run(main, 1, "retry");
+    const again = start();
+    succeed(again);
+    assert.deepEqual([last(main), last(release), last(linux)], [two, again, undefined], "release is still at the retried revision; linux has another recipe");
+    // The same through a configuration that has no heads of its own, and for a head release has had before.
+    see(release, 3);
+    builds.fail(start(), `t${builds.head(release.id)!.buildId}`, FAILED);
+    const hand = configure({ name: "hand", branch: "dev" });
+    run(hand, 3);
+    const three = start();
+    succeed(three);
+    run(main, 1, "retry");
+    succeed(start());
+    assert.deepEqual([last(main), last(release), last(hand)], [two, three, three], "and an older shared head doesn't replace it");
+  });
+
+  test("a shared build that was cancelled on purpose stays cancelled when its configuration is removed", t => {
+    for (const how of ["waiting", "running", "running, cancelled after the removal"]) {
+      const { builds, follow, see, start } = automatic(t);
+      const main = follow(), release = follow({ name: "release", branch: "release" });
+      const { id } = see(main, 1)!.build;
+      see(release, 1);
+      if (how !== "waiting") start();
+      if (how.endsWith("removal")) builds.removeConfiguration(main.id);
+      builds.cancel(id);
+      builds.removeConfiguration(main.id);
+      if (how !== "waiting") builds.fail(id, `t${id}`, FAILED);
+      assert.deepEqual([builds.get(id)!.state, see(release, 1), builds.list().length], ["cancelled", null, 1], how);
+    }
+    // Stopped by the removal alone: release gets a build of its own, once the running one has ended.
+    const { builds, follow, see, start } = automatic(t);
+    const main = follow(), release = follow({ name: "release", branch: "release" });
+    see(main, 1);
+    see(release, 1);
+    const id = start();
+    builds.removeConfiguration(main.id);
+    assert.equal(see(release, 1), null, "it is still stopping");
+    builds.fail(id, `t${id}`, FAILED);
+    assert.equal(see(release, 1)!.build.configurationId, release.id);
+  });
+
+  test("a waiting build goes when the last configuration that needs it is removed, unless it runs or somebody asked for it", t => {
+    for (const how of ["waiting", "running", "asked for"]) {
+      const { builds, follow, see, start, run } = automatic(t);
+      const main = follow(), release = follow({ name: "release", branch: "release" });
+      const { id } = see(main, 1)!.build;
+      see(release, 1);
+      if (how === "running") start();
+      if (how === "asked for") run(release, 1);
+      see(main, 2);
+      const removed = builds.removeConfiguration(release.id)!;
+      const { state, summary } = builds.get(id)!;
+      assert.deepEqual([removed.cancelled, removed.skipped.map(b => b.id), state, summary],
+        how === "waiting" ? [[], [id], "skipped", `Superseded by revision ${rev(2)}.`] : [[], [], how === "running" ? "running" : "queued", null], how);
+      assert.equal(builds.get(builds.head(main.id)!.buildId)!.state, "queued", "main's own head still waits");
+    }
+  });
+
   test("the last successful build is the one of the newest head that has one, whichever finishes last", t => {
     const { builds, follow, see, run, start, succeed, last } = automatic(t);
     const c = follow();

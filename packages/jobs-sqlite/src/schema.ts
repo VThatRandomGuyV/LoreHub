@@ -430,9 +430,12 @@ CREATE TRIGGER builds_ended BEFORE UPDATE ON builds
  *   nothing is concluded from it about the branch.
  * - `builds.skippable`: only discovery asked for this build, so a newer head may skip it while it
  *   waits. Every older build was asked for by the operator.
+ * - `builds.withdrawn`: stopped only because its configuration was removed, not by a cancel. It
+ *   doesn't settle the head of another configuration that shares it.
  */
 const V9 = `
 ALTER TABLE builds ADD COLUMN skippable INTEGER NOT NULL DEFAULT 0 CHECK (${bool("skippable")});
+ALTER TABLE builds ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0 CHECK (${bool("withdrawn")});
 ALTER TABLE build_configurations ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0 CHECK (${bool("automatic")});
 ALTER TABLE build_configurations ADD COLUMN last_successful_id INTEGER REFERENCES builds (id);
 ALTER TABLE build_configurations ADD COLUMN last_successful_head INTEGER NOT NULL DEFAULT 0 CHECK (last_successful_head >= 0);

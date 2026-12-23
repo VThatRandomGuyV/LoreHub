@@ -194,13 +194,20 @@ The question is about the repository's id. A renamed repository is still followe
 
 - a running build, which finishes;
 - a build the operator asked for, with `build run` or `build retry`, also if it was queued automatically before that;
-- a build that another configuration's newest head waits for. Two configurations with the same recipe, for `main` and `release` for example, share the build of a revision both have.
+- a build that another configuration's newest head waits for ([Configurations that share builds](#configurations-that-share-builds)).
 
 A build that [lost its builder](#builder) is queued again once, as always. An automatic one is not if its branch has moved on by then.
 
 **Turning it off** ends the checks. A build that waits already stays in the queue; `build cancel` removes it.
 
 **Existing installations.** The first start with this version changes the job store (migration 9), and older versions can't open it afterwards: [back it up](operations.md#backup-and-restore) first. Every configuration stays manual, and keeps the package it had protected.
+
+### Configurations that share builds
+
+Two configurations of a repository with the same recipe, for `main` and `release` for example, share the build of a revision both have. A success counts for both, whichever of them it was started for, and each keeps its own [last successful build](#last-successful-build). When one of them is removed:
+
+- A build that was stopped by that, and that the other one's newest head needs, is queued again for the other one at the next check. One that somebody had cancelled is not.
+- A build that waited only for the removed one's head is skipped.
 
 ## Last successful build
 
@@ -404,7 +411,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | File | |
 |---|---|
 | `packages/builds/test/builds.test.ts` | Recipes and their key, plain text, retention. |
-| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, the last successful build; migrations. |
+| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, shared builds, the last successful build; migrations. |
 | `packages/lore-client/test/checkout.test.ts` | The checkout with a fake Lore session. |
 | `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; automatic builds without report discovery, a replaced repository, which package stays; real listeners, no engine. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, packaging, messages. |

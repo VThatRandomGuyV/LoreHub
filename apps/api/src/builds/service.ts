@@ -160,7 +160,7 @@ export class Builds {
     return this.store.configure(input);
   }
 
-  removeConfiguration(id: string): { configuration: BuildConfiguration; cancelled: Build[] } {
+  removeConfiguration(id: string): { configuration: BuildConfiguration; cancelled: Build[]; skipped: Build[] } {
     const removed = this.store.removeConfiguration(id);
     if (!removed) throw new BuildRefused(404, "configuration_not_found", "there is no such build configuration");
     return removed;
