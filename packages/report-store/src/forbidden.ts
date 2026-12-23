@@ -165,8 +165,12 @@ const BREAK_BEFORE = /(?<=\\(?:[nrt]|u00[01][\da-f])|(?<![a-z])file:\/\/[^\s\/]*
  */
 const FOLDER_BEFORE = /(?<=…|(?:^|[^\p{L}\p{M}\p{N}_.\-@#$%])_*[\p{L}\p{N}][\p{L}\p{M}\p{N}_.\-]*)/uy;
 
-/** For a directory of one name: any character the name of a folder or an object can end with. After others (a space, a quote, `=`, `(`, `,`) a `/` starts at the root. */
-const NAME_BEFORE = /(?<=[\p{L}\p{M}\p{N}\p{So}\p{Pc}\p{Pd}\p{Pe}.~!@#$%+*…])/uy;
+/**
+ * For a directory of one name: any character the name of a folder or an object can end with. After others
+ * (a space, a quote, `=`, `(`, `,`) a `/` starts at the root. So it does after the `+` that marks an entry
+ * in a list of a config file (`+/data/a, +/data/b`), but not after the one that ends `C++`.
+ */
+const NAME_BEFORE = /(?<=[\p{L}\p{M}\p{N}\p{So}\p{Pc}\p{Pd}\p{Pe}.~!@#$%*…]|[^\s"'=(,]\+)/uy;
 
 /** Whether the directory found at `i` starts a path of this machine, rather than going on from what `before` matches. */
 function startsPath(s: string, i: number, before: RegExp): boolean {

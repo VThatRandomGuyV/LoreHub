@@ -29,7 +29,7 @@ test("text of game projects is not taken for a directory of the server", () => {
     // Folders named like a server's.
     "tmp/a.png", "Assets/tmp/a.png", "Assets/Data/Items.asset", "Game/Config/DefaultEngine.ini", "Tools/config/config.h", "Content/home/me.uasset", "UI/Home/Menu.tscn",
     "Assets/Foo (Old)/tmp/a.png", "Packages/com.example.kit/Samples~/tmp/a.png", "Assets/C#/tmp/a.cs", "Assets/素材/tmp/a.png", "Assets/旧（1）/tmp/a.png", "Assets/🎮/tmp/a.png",
-    "Assets//tmp/a.png", "./tmp/a.png", "../tmp/Enemy", "**/tmp/**", "…/tmp/a.png",
+    "Assets//tmp/a.png", "./tmp/a.png", "../tmp/Enemy", "**/tmp/**", "…/tmp/a.png", "Tools/Notepad++/config/langs.xml", "C++/data/a.h",
     "Content/Folder: directory moved from Content/tmp",
     // Engine paths, URLs and paths of other machines.
     "/Game/Config/Table.Table", "/Script/Engine.Actor", "res://tmp/level.tscn", "user://data/save.json", "https://example.com/tmp/a.png", "C:/tmp/rock.fbx", "path D:/data/rock.fbx",
@@ -56,7 +56,8 @@ test("a directory of the server is found wherever an absolute path can stand", (
     // Where no word ends before the path: a line break as the differs write it, the `+` of an Unreal list, a compiler option, a tag, a path that climbs out of the project.
     [String.raw`node Log: text "Build log:\nok" → "Build log:\n/home/me/game/build.sh: line 3: not found"`, "/home/me"], [String.raw`"a\t/home/me"`, "/home/me"], [String.raw`"a\u001b/home/me"`, "/home/me"],
     [String.raw`"see\n/config/runner.config.json"`, "/config"],
-    ["[Core.System] Paths: entries reordered: +../../../Engine/Content, +/home/me/UE/Content", "/home/me"], ["--compiler-flags=-I/home/me/sdk/include -L/home/me/sdk/lib", "/home/me"],
+    ["[Core.System] Paths: entries reordered: +../../../Engine/Content, +/home/me/UE/Content", "/home/me"], ["entries reordered: +/data/a, +/usr/b", "/data"], ["+/usr/b, +/data/a", "/data"],
+    ["--compiler-flags=-I/home/me/sdk/include -L/home/me/sdk/lib", "/home/me"],
     ["[code]/home/me/.config/game[/code]", "/home/me"], ["../../../home/me/audio/Game.wproj", "/home/me"], ["file://localhost/home/me/art/rock.blend", "/home/me"], ["ssh://git@host/home/me/game", "/home/me"],
     ["#!/home/me/bin/python", "/home/me"], ["$HOME/home/me", "/home/me"], ["Assets/Users/me/a.png: cannot read /Users/me/a.png", "/Users/me"],
     ["/var/lib/lorehub/data/jobs.db", "/var/lib/lorehub"], ["/var/lib/lorehub-runner/work/1", "/var/lib/lorehub"],

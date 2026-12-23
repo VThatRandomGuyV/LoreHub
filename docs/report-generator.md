@@ -390,6 +390,8 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
     such as an import path from a developer's PC on which LoreHub also runs.
   - It does not know a directory in another system's spelling: a Linux home seen
     from Windows (`//wsl.localhost/Ubuntu/home/me`) or in Wine (`Z:/home/me`).
+  - It does not find a directory of one name directly after a character that a
+    name can end with: `-I/config/app.json`, `../../config/app.json`.
 
 ## Store trust
 
