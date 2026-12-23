@@ -342,6 +342,14 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
       : g.state === "stored" ? { state: "stored", semantic: counted(g.semantic, "graph views"), layout: counted(g.layout, "graph views"), omitted: counted(g.omitted, "graph views") }
       : fail("graph views state is not stored or invalid");
   }
+  // Version 14. Optional: a list that doesn't add up says nothing, and the count stands alone.
+  if (o.notStoredByKind !== undefined) {
+    const kinds = lenient(() => arr(o.notStoredByKind, "kinds not stored").map(v => {
+      const k = obj(v, "kind not stored");
+      return { op: str(k.op, "op"), kind: str(k.kind, "kind"), ...(k.class !== undefined && { class: str(k.class, "class") }), count: counted(k.count, "count") };
+    }));
+    if (kinds && kinds.reduce((n, k) => n + k.count, 0) === s.eventsNotStored) s.notStoredByKind = kinds;
+  }
   // Limitations and records (processor version 7). Optional; a list that breaks any of the
   // server's rules reads as none, whole (F177: a partial file then reads as incomplete), and
   // records of the wrong shape as `invalid`.

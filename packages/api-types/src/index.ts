@@ -513,6 +513,12 @@ export interface SemanticDiff {
    * in this response = eventsShown.
    */
   eventsNotStored: number;
+  /**
+   * What eventsNotStored counts, by kind, the most first; the counts add up to it (processor
+   * version 14, the generic Unreal comparison, which then stores edits to existing objects first).
+   * Display text, may be cut. Absent when the report does not say, or when it did not fit.
+   */
+  notStoredByKind?: NotStoredKind[];
   /** The distinct ids of every graph the stored events name, shown or not, in order of first use. Never cut. */
   graphIds: string[];
   /** Whether both sides are byte-identical, when the handler said so. */
@@ -542,6 +548,9 @@ export interface SemanticDiff {
    */
   records?: { state: "legacy" | "stored" | "invalid" | "unavailable"; shown: number; items: ProjectedRecord[] };
 }
+
+/** Changes of one op and kind, as in a SemanticEvent. `class`: of whole objects added or removed; absent for the rarest ones, added up. */
+export interface NotStoredKind { op: string; kind: string; class?: string; count: number }
 
 /** The closed list of limitation codes (docs/design/replay-findings-bulk-plan.md, section 6). */
 export type LimitationCode =

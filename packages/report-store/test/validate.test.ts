@@ -103,6 +103,17 @@ test("F092: the differ's omitted-change count is a count when present; anything 
   for (const v of [-1, 1.5, "3", null, Number.NaN, 2 ** 53]) assert.deepEqual(validateCommitReport(omitted(v), KEY), { ok: true, malformed: ["b.uasset"] }, String(v));
 });
 
+test("what was left out by kind (version 14) is bounded and adds up to the omitted count, or the output is malformed", () => {
+  const kinds = (omittedByKind: unknown, omitted: object = { omittedChanges: 5 }) => withFile(1, f => { Object.assign(f.processing.output!.result as object, { omittedByKind, ...omitted }); });
+  const added = { op: "added", kind: "object", class: "Light", count: 3 }, edits = { op: "changed", kind: "property", count: 2 };
+  assert.deepEqual(validateCommitReport(kinds([added, edits]), KEY), { ok: true, malformed: [] });
+  const bad: Array<[unknown, object?]> = [
+    [[added]], [[added, { ...edits, count: 0 }], { omittedChanges: 3 }], [[added, { ...edits, count: "2" }]], [[{ ...added, class: 7 }, edits]], ["x"],
+    [[added, edits], {}], [Array(51).fill({ ...edits, count: 1 }), { omittedChanges: 51 }],
+  ];
+  for (const [value, omitted] of bad) assert.deepEqual(validateCommitReport(kinds(value, omitted), KEY), { ok: true, malformed: ["b.uasset"] }, JSON.stringify([value, omitted]).slice(0, 80));
+});
+
 test("status ok with malformed output: refused by default (the generator), only listed for a reader", () => {
   const files = good().slice(0, 2);
   files[1].processing.output!.summary = "x" as never;

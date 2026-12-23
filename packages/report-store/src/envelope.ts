@@ -274,12 +274,15 @@ export const isSemanticHandler = (handler: string | undefined): boolean => handl
  *   `identical: true` means `changes` is empty (F107).
  * - `before.class` / `after.class`: the asset label of each side, when known.
  * - `omittedChanges`: changes found beyond the handler's own limit and not kept (a count).
+ * - `omittedByKind`: what that count is made of, when the handler says (uasset-diff, version 14).
  */
 export interface SemanticResult {
   changes: unknown[];
   identical?: boolean;
   /** Changes the handler found beyond its own per-file limit, not kept: a count, when said. */
   omittedChanges?: number;
+  /** `omittedChanges` by op, kind and (whole objects) class; the counts add up to it. */
+  omittedByKind?: Array<{ op: string; kind: string; class?: string; count: number }>;
   before?: { class?: string } | null;
   after?: { class?: string } | null;
 }
@@ -302,6 +305,7 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (!isSide(result.before) || !isSide(result.after)) return false;
   // Changes the handler found but did not keep (its own per-file limit): a count, when said.
   if (result.omittedChanges !== undefined && !(Number.isSafeInteger(result.omittedChanges) && (result.omittedChanges as number) >= 0)) return false;
+  if (result.omittedByKind !== undefined && !isOmittedByKind(result.omittedByKind, result.omittedChanges)) return false;
   if (handler !== "uasset-diff") {
     const compared = output.status === "ok" || output.status === "partial";
     if (!result.changes.every(isObj)) return false;
@@ -317,6 +321,14 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
     && (e.kind !== "compiled" || (isCount(e.same) && isCount(e.of) && (e.same as number) >= 1 && (e.same as number) <= (e.of as number)))
     && (e.compiled === undefined || e.compiled === true));
 }
+
+/** The most kinds of omitted changes a result may list (uasset-diff lists at most 40, and one more for each op and kind). */
+const OMITTED_KINDS = 50;
+
+/** What `omittedChanges` counts, by kind: a bounded list whose counts add up to it. */
+const isOmittedByKind = (v: unknown, omitted: unknown): boolean => Array.isArray(v) && v.length <= OMITTED_KINDS
+  && v.every(k => isObj(k) && typeof k.op === "string" && typeof k.kind === "string" && isOptional(k.class, "string") && isCount(k.count) && (k.count as number) > 0)
+  && v.reduce((n: number, k) => n + (k as { count: number }).count, 0) === omitted;
 
 /** The most sources uasset-diff names for one input pin (its MAX_PIN_SOURCES). */
 const PIN_SOURCES = 4;

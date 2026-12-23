@@ -114,15 +114,43 @@ const count = (s: SemanticDiff) => plural(changesFound(s), "change");
 /**
  * What a file's change list leaves out, or null when it is complete. Says the three counts
  * apart: changes found by the reader, kept in the stored report, and received by this page.
+ * Followed by `notStoredLines` when the report says what it left out.
  */
 export function eventCountsNotice(s: SemanticDiff): string | null {
   const found = changesFound(s);
   if (s.eventsNotStored > 0) {
+    const kept = s.eventCount.toLocaleString("en-US");
     const received = s.eventsShown < s.eventCount ? `; this page received ${s.eventsShown.toLocaleString("en-US")} of them` : "";
-    return `The reader found ${plural(found, "change")} and the stored report keeps only the first ${s.eventCount.toLocaleString("en-US")}${received}. The rest are not listed anywhere.`;
+    return s.notStoredByKind === undefined
+      ? `The reader found ${plural(found, "change")} and the stored report keeps only the first ${kept}${received}. The rest are not listed anywhere.`
+      : `The reader found ${plural(found, "change")} and the stored report keeps ${kept} of them, edits to existing objects first${received}. Not listed anywhere:`;
   }
   if (s.eventsShown < s.eventCount) return `The page received ${s.eventsShown} of ${s.eventCount} events; the stored report has ${s.eventCount}.`;
   return null;
+}
+
+/** Types of objects named in a line of `notStoredLines`; the rest are added up. */
+const NOT_STORED_TYPES = 5;
+
+/**
+ * What the stored report does not keep, one line per kind of change, objects by their type:
+ * "348 objects removed: 111 StaticMeshComponent, 66 Light, and 171 of other types". Empty when the
+ * report doesn't say. Type names come from the repository: show the lines through visibleName.
+ */
+export function notStoredLines(s: SemanticDiff): string[] {
+  const kinds = s.notStoredByKind ?? [];
+  const sum = (list: typeof kinds) => list.reduce((n, k) => n + k.count, 0);
+  const number = (n: number) => n.toLocaleString("en-US");
+  const whole = (op: string) => {
+    const objects = kinds.filter(k => k.kind === "object" && k.op === op);
+    if (objects.length === 0) return [];
+    const named = objects.filter(k => k.class !== undefined).slice(0, NOT_STORED_TYPES);
+    const rest = sum(objects) - sum(named);
+    const types = [...named.map(k => `${number(k.count)} ${k.class}`), ...(rest > 0 ? [`${number(rest)} of other types`] : [])];
+    return [`${plural(sum(objects), "object")} ${op}${named.length > 0 ? `: ${new Intl.ListFormat("en").format(types)}` : ""}`];
+  };
+  const edits = sum(kinds.filter(k => !(k.kind === "object" && (k.op === "added" || k.op === "removed"))));
+  return [...(edits > 0 ? [`${plural(edits, "more edit")} to existing objects`] : []), ...whole("added"), ...whole("removed")];
 }
 
 /**
