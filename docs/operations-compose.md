@@ -27,7 +27,7 @@ under the first, seemed to be gone.
 |---|---|---|---|
 | `net` | Epic's Lore image (pinned digest), `sleep infinity` | 65534 | Holds the one private network namespace every other service joins, its published ports and the hostname `lorehub`. Runs no application code. |
 | `issuer` | LoreHub | 10003 | Serves the issuer's public keys on 127.0.0.1:41340 (`scripts/ops/lore-issuer.ts`). |
-| `lore` | `ghcr.io/epicgames/lore/loreserver:0.15.0@sha256:b4b52227…` | 10004 | The team's repositories: QUIC and gRPC on 41337 (TLS, JWT), health on 41339. |
+| `lore` | `ghcr.io/epicgames/lore/loreserver:0.16.0@sha256:7a2fb1ba…` | 10004 | The team's repositories: QUIC and gRPC on 41337 (TLS, JWT), health on 41339. |
 | `api` | LoreHub | 10001 | Browsing, the web app, jobs, discovery, grants, report publication. Loopback listeners 4300 (browser), 4301 (runner), 4302 (admin). |
 | `runner` | LoreHub | 10002 | Claims jobs over 127.0.0.1:4301 and runs the isolated workers. None of the API's state is mounted. |
 | `ingress-check` (profile `cloudflare`, one-shot) | LoreHub | 10001 | Start check before `cloudflared` ([Access](#access)). |

@@ -11,7 +11,7 @@
     "./credentials": "./src/credentials.ts"
   },
   "dependencies": {
-    "@lore-vcs/sdk": "0.15.0",
+    "@lore-vcs/sdk": "0.16.0",
     "@lorehub/core": "0.0.0"
   }
 }

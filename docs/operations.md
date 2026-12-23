@@ -425,7 +425,10 @@ history.
 - Tokens expire (`--days`). Re-mint with the same `--out` and `--owner`: the new file is private
   from creation and replaces the old one atomically. Then restart the unit.
 - To revoke every token at once, replace the issuer key: run `keygen` into a fresh directory,
-  swap it in, restart `lore-issuer` and `loreserver`, and re-mint.
+  swap it in, restart `lore-issuer` and `loreserver`, and re-mint. A Lore 0.16 server also
+  fetches the keys again on its own (`[server.auth.jwk] max_age_seconds`, 600 by default), so it
+  refuses the old tokens within about ten minutes even without a restart. If the issuer cannot be
+  reached then, the server keeps using the keys it has ([lore-0.16.md](lore-0.16.md)).
 - There is no per-token revocation list. Keep expiries short for people.
 
 **Observed on a disposable Lore 0.15.0 server** (Windows build, 2026-12-07):

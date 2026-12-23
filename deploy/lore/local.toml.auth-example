@@ -1,6 +1,6 @@
-# Additions to a Lore 0.15 server's local.toml for an authenticated, TLS-only server
-# (docs/operations.md, "Lore authentication" and "TLS"). Verified on a disposable Lore 0.15.0
-# server; see the operations document for what each line does and what was observed.
+# Additions to a Lore 0.15 or 0.16 server's local.toml for an authenticated, TLS-only server
+# (docs/operations.md, "Lore authentication" and "TLS"). Verified on disposable Lore 0.15.0
+# and 0.16.0 servers; see the operations document for what each line does and what was observed.
 
 # Verified TLS on QUIC and gRPC. Clients use lores://host:41337 and trust the private CA
 # (SSL_CERT_FILE). With [server.grpc.certificate] set, plain lore:// clients can no longer connect.
@@ -22,7 +22,7 @@ implicit_actions = []
 # Callers with a valid token can list repositories (LoreHub's repository page needs it).
 baseline_access = "reachable"
 
-# Lore 0.15 refuses [server.auth] without an OIDC section; nobody logs in through it here
+# Lore refuses [server.auth] without an OIDC section; nobody logs in through it here
 # (tokens are handed out by lore-token.ts), but the server reads the issuer's discovery document.
 [server.auth.oidc]
 client_id = "lore-cli"

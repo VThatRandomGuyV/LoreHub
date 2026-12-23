@@ -13,7 +13,7 @@ and `apps/cli/src/lorehub-git-import.ts`.
 
 ## Before you start
 
-- **Lore 0.15.0** (the pinned SDK). The importer builds each revision with the SDK's revision-tree
+- **Lore 0.16.0** (the pinned SDK). The importer builds each revision with the SDK's revision-tree
   API (`lore_revision_tree_*`, the route Epic points importers to in
   [EpicGames/lore#23](https://github.com/EpicGames/lore/issues/23)); it does not touch Lore's
   storage directly.

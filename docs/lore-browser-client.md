@@ -257,8 +257,8 @@ LOREHUB_LORE_URL=... npm test              # plus the freshness test: PUSHES one
 
 ## Known limitations
 
-- Not run on Linux (T004). The live tests ran on a Windows client against the
-  sandbox server, which has no authentication (T003).
+- The live tests ran against servers without authentication (T003): first from a Windows
+  client, since Lore 0.16 also on Linux ([lore-0.16.md](lore-0.16.md)).
 - The tree-entry limit is checked after Lore returns the whole listing, so a
   huge folder is still read into memory once.
 - How much tree data a remote storage handle fetches and keeps on a large
