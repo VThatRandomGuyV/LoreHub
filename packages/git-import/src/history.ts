@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { join } from "node:path";
 import { GitError, type GitObjects, type GitRepository } from "./git.ts";
+import { loreName } from "./lore-tree.ts";
 
 export interface Signature {
   name: string;
@@ -99,7 +100,12 @@ export type GitEntry =
   | { kind: "submodule"; mode: string; oid: string };
 
 /** A commit's tracked paths (`/`-separated, relative to the root), and paths that are not valid UTF-8. */
-export interface Snapshot { entries: Map<string, GitEntry>; undecodable: string[] }
+export interface Snapshot {
+  entries: Map<string, GitEntry>;
+  undecodable: string[];
+  /** Some directory holds two entries whose names Lore takes for the same (loreName). */
+  sameNames: boolean;
+}
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -112,6 +118,8 @@ export class TreeReader {
   #hashBytes: number;
   #cache = new Map<string, Array<[string, GitEntry]>>();
   #undecodable = new Map<string, string[]>();
+  /** Tree objects holding, at any depth, two entries of one directory whose names Lore takes for the same. */
+  #sameNames = new Set<string>();
 
   constructor(objects: GitObjects, objectFormat: "sha1" | "sha256") {
     this.#objects = objects;
@@ -120,7 +128,7 @@ export class TreeReader {
 
   async snapshot(treeOid: string): Promise<Snapshot> {
     const flat = await this.#flatten(treeOid);
-    return { entries: new Map(flat), undecodable: this.#undecodable.get(treeOid) ?? [] };
+    return { entries: new Map(flat), undecodable: this.#undecodable.get(treeOid) ?? [], sameNames: this.#sameNames.has(treeOid) };
   }
 
   async #flatten(treeOid: string): Promise<Array<[string, GitEntry]>> {
@@ -131,6 +139,7 @@ export class TreeReader {
     if (o.type !== "tree") throw new GitError(`${treeOid} is a ${o.type}, not a tree`);
     const out: Array<[string, GitEntry]> = [];
     const bad: string[] = [];
+    const names = new Set<string>();
     const d = o.data;
     let i = 0;
     while (i < d.length) {
@@ -148,9 +157,12 @@ export class TreeReader {
         bad.push(`(bytes ${nameBytes.toString("hex")})`);
         continue;
       }
+      if (names.has(loreName(name))) this.#sameNames.add(treeOid);
+      names.add(loreName(name));
       if (mode === "40000") {
         for (const [p, e] of await this.#flatten(oid)) out.push([`${name}/${p}`, e]);
         for (const p of this.#undecodable.get(oid) ?? []) bad.push(`${name}/${p}`);
+        if (this.#sameNames.has(oid)) this.#sameNames.add(treeOid);
       } else if (mode === "160000") out.push([name, { kind: "submodule", mode, oid }]);
       else if (mode === "120000") out.push([name, { kind: "symlink", mode, oid }]);
       else if (mode === "100644" || mode === "100755" || mode === "100664") out.push([name, { kind: "file", mode, oid }]);

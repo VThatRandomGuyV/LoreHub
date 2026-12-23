@@ -62,7 +62,8 @@ failure.
 - **Files:** every tracked regular file (`100644`, `100755`; the old `100664` is read as
   `100644`), with exactly the blob bytes Git committed. No checkout happens, so no filters, no
   end-of-line conversion and no `.gitattributes` processing. The executable bit is kept (Lore mode
-  `755`/`644`). Directories are the parents of files, as in Git.
+  `755`/`644`). Directories are the parents of files, as in Git. Names that change only in letter
+  case: see [Letter case](#letter-case).
 - **Git LFS:** a pointer file (spec v1) whose object is in the local LFS store is imported as the
   **object's bytes**, checked against the pointer's size and SHA-256 before and again after the
   upload (the source must not change during an import). A pointer is never imported as if it were
@@ -88,6 +89,21 @@ failure.
   **Email addresses are not written to Lore**; they stay in the local mapping. GPG signatures and
   `mergetag` headers are not kept (the inventory counts them): they sign the Git commit, which a
   Lore revision is not.
+
+## Letter case
+
+Git tells `Grid.gd` from `grid.gd`. Lore keeps the spelling of a name but compares names without
+their case (seen with Lore 0.16.0, whose comparison matched Unicode's lower-case mapping in every
+pair tried: `É` is `é`, `ß` is not `SS`). So:
+
+- **A name that changed only in case**, of a file or a folder, is renamed in place
+  (`lore_revision_tree_move`). Deleting it and adding the new spelling in the same revision would
+  bring the old name back. The files keep their Lore file ids, so their history goes on, and a
+  renamed folder's files are not uploaded again. This applies when a commit has a path that is not
+  in the last revision, and the last revision has the same path, in other letter case, that is not
+  in the commit. Whether Git calls the change a rename does not matter.
+- **Two paths of one commit that differ only in case**, files or folders, can't both be in Lore.
+  That is a blocker (below): nothing is left out or renamed to make them fit.
 
 ## Merges
 
@@ -140,6 +156,7 @@ The inventory lists them, and `import` refuses to start while any remains:
 | A shallow clone | Unshallow a copy (`git fetch --unshallow`). |
 | Git LFS objects missing locally | `git lfs fetch --all`, or `--omit-missing-lfs`. |
 | Symlinks, submodules, paths that are not valid UTF-8, LFS pointers with extensions, invalid 0-byte LFS pointers | `--omit-unsupported`. |
+| Two paths in one commit that differ only in letter case ([Letter case](#letter-case)) | None in the importer: the history must be rewritten, in a copy, so that no commit has both. |
 
 With `--omit-missing-lfs` / `--omit-unsupported` those files are **left out of the revision** and
 **recorded**: in `lorehub.omitted` on the revision, in the mapping, and in the `import` output.
@@ -259,8 +276,8 @@ get enqueued depends on how the repository is followed (docs/discovery.md):
   before and after their upload, Git objects by their ids.
 - Recovery is manual where the importer cannot prove what happened: a lock left by a crash, a
   damaged (not just unterminated) state file, or a server branch moved by someone else.
-- Paths that differ only in letter case, or a file and a directory of the same name in one commit,
-  have not been tested against Lore.
+- A history with two paths in one commit that differ only in letter case can't be imported
+  ([Letter case](#letter-case)).
 - Committed bytes only: content that Git filters other than LFS (e.g. `git-crypt`) would produce at
   checkout is imported as stored.
 - LoreHub's revision pages show the original message, the recorded author and committer names

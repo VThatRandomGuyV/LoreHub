@@ -8,7 +8,7 @@ export type { GitRepository } from "./git.ts";
 export { parseCommit, parseLfsPointer, parseSignature, TreeReader, gitBlobId } from "./history.ts";
 export type { Commit, LfsPointer, Signature } from "./history.ts";
 export { ContentResolver, planCommit, UnsupportedContentError } from "./plan.ts";
-export type { Content, OmitPolicy, PlannedCommit, Unsupported } from "./plan.ts";
+export type { CaseClash, Content, OmitPolicy, PlannedCommit, Unsupported } from "./plan.ts";
 export { inventory, isoDate } from "./inventory.ts";
 export type { Inventory } from "./inventory.ts";
 export { runImport, ImportRefused, METADATA, chainProblems, mappingProblems, metadataProblems, mergedFor, metadata } from "./importer.ts";
