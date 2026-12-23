@@ -713,6 +713,25 @@ test("an input whose source moves to a new node is a rewired link, never only a 
     ["Link rewired: Apply.Damage ← Get Old.Value (was Get Base.Value) (F)", "Link added: Get Base.Value → Apply.Bonus (F)"]);
 });
 
+test("a link from a reroute says what is behind it: another source, or the same one by another route", () => {
+  const get = (id: string, name: string, to: string[] = []) => node(id, `Get ${name}`, [output("Value", to)]);
+  const fed = (...links: string[]) => node("N1", "Apply", [input("Damage", "", links)]);
+  const direct = inGraph(fed("A/Value"), get("A", "A", ["N1/Damage"]), get("B", "B"));
+  const through = (knot: string, by: "A" | "B") => inGraph(fed(`${knot}/OutputPin`), get("A", "A", by === "A" ? [`${knot}/InputPin`] : []), get("B", "B", by === "B" ? [`${knot}/InputPin`] : []), reroute(knot, [`${by}/Value`], ["N1/Damage"]));
+  const row = (a: Snapshot, b: Snapshot) => lines(a, b).filter(l => l.startsWith("Link"));
+  assert.deepEqual(row(direct, through("K1", "B")), ["Link rewired: Apply.Damage ← Get B.Value, through a reroute (was Get A.Value) (F)"]);
+  // The editor's reroute dropped on a wire: the value is still the same.
+  assert.deepEqual(row(direct, through("K1", "A")), ["Link rewired: Apply.Damage ← Get A.Value (same source, now through a reroute) (F)"]);
+  assert.deepEqual(row(through("K1", "A"), direct), ["Link rewired: Apply.Damage ← Get A.Value (same source, no longer through a reroute) (F)"]);
+  // Every reroute reads the same: a replaced one is only its own two lines while the source behind it stays.
+  assert.deepEqual(lines(through("K1", "A"), through("K2", "A")), ["Node removed: Reroute (F, 2 links)", "Node added: Reroute (F, 2 links)"]);
+  assert.deepEqual(row(through("K1", "A"), through("K2", "B")), ["Link rewired: Apply.Damage ← Get B.Value, through a reroute (was Get A.Value) (F)"]);
+  // No source before.
+  const event = ofKind(diffSnapshots(inGraph(fed(), get("A", "A"), get("B", "B")), through("K1", "B")).at(-1)!, "link");
+  assert.equal(event.text, "Link added: Get B.Value → Apply.Damage, through a reroute (F)");
+  assert.deepEqual([event.from.node, event.source], ["K1", { node: "B", nodeName: "Get B", pin: "Value", only: true, reroutes: 1 }]);
+});
+
 test("exec pins, and links of a pin that is itself new, stay counted on the added node's line", () => {
   const exec = (name: string, direction: "in" | "out", links: string[]): Pin => ({ name, direction, type: "exec", defaultValue: "", links });
   const a = inGraph(node("N1", "Print", [exec("execute", "in", []), exec("then", "out", [])]));
@@ -731,6 +750,8 @@ test("a linked pin names only what the data shows: reroutes followed, sources bo
   assert.deepEqual(to(["R1/OutputPin"], reroute("R1", ["R2/OutputPin"], ["N1/Max", "R2/InputPin"]), reroute("R2", ["R1/OutputPin"], ["R1/InputPin"])).length, 1, "a loop ends");
   const five = ["A", "B", "C", "D", "E", "G"].map(id => node(id, `Get ${id}`, [output("Value", ["N1/Max"])]));
   assert.deepEqual(to(five.map(n => `${n.id}/Value`), ...five), ['Pin connected: Set Max.Max "10" → from Get A, Get B, Get C, Get D and 2 more (F)']);
+  // Two outputs of one name: the node was read, so it is named with the pin as saved.
+  assert.deepEqual(to(["N2/Value"], node("N2", "Break Hit", [output("Value", ["N1/Max"]), output("Value", [])])), ['Pin connected: Set Max.Max "10" → from Break Hit.Value (F)']);
   // Linked for certain, to a node that is missing, failed to decode or shares its id: no name.
   const unread = 'Pin connected: Set Max.Max "10" → from a node that could not be read (F)';
   assert.deepEqual(to(["N9/Value"]), [unread]);

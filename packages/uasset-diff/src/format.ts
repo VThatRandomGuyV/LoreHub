@@ -45,13 +45,16 @@ const sizes = (a: unknown, b: unknown) =>
 const elements = (v: unknown) => (isLargeArray(v) ? v.$array : Array.isArray(v) ? v.length : 0);
 const plural = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);
 
+/** Where in its new panel a moved widget is (events.ts `previous`): " (after Title)". */
+export const placeText = (previous: string | null | undefined): string =>
+  (previous === undefined ? "" : previous === null ? " (first in it)" : ` (after ${previous})`);
+
+const reroutes = (n: number) => (n === 1 ? "a reroute" : plural(n, "reroute"));
+
 /** Where a linked pin's value comes from: "from Get Health", "from Break Hit.Location (through a reroute)". */
 export function sourcesText(s: PinSources): string {
   if (s.from.length === 0) return "from a node that could not be read";
-  const names = s.from.map(f => {
-    const via = f.reroutes ? ` (through ${f.reroutes === 1 ? "a reroute" : plural(f.reroutes, "reroute")})` : "";
-    return `${f.only ? f.nodeName : pin(f)}${via}`;
-  });
+  const names = s.from.map(f => `${f.only ? f.nodeName : pin(f)}${f.reroutes ? ` (through ${reroutes(f.reroutes)})` : ""}`);
   const more = s.links - names.length;
   return `from ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
@@ -64,13 +67,18 @@ export function describe(e: ChangeEvent): string {
   const where = e.graph ? ` (${e.graph.name})` : "";
   switch (e.kind) {
     case "link": {
-      if (e.op === "rewired") {
-        const was = e.before ? pin(e.before) : "?";
-        return e.end === "from"
-          ? `Link rewired: ${pin(e.to)} ← ${pin(e.from)} (was ${was})${where}`
-          : `Link rewired: ${pin(e.from)} → ${pin(e.to)} (was ${was})${where}`;
+      // A reroute only lays out the wire: the output behind it is what the value comes from.
+      const now = e.source ?? e.from, was = e.sourceBefore ?? e.before;
+      const via = e.source?.reroutes ?? 0, wasVia = e.sourceBefore?.reroutes ?? 0;
+      if (e.op === "rewired" && e.end === "from") {
+        if ((via || wasVia) && was && now.node === was.node && now.pin === was.pin) {
+          const route = via === wasVia ? `through ${via === 1 ? "another reroute" : "other reroutes"}` : via ? `now through ${reroutes(via)}` : `no longer through ${reroutes(wasVia)}`;
+          return `Link rewired: ${pin(e.to)} ← ${pin(now)} (same source, ${route})${where}`;
+        }
+        return `Link rewired: ${pin(e.to)} ← ${pin(now)}${via ? `, through ${reroutes(via)}` : ""} (was ${was ? pin(was) : "?"})${where}`;
       }
-      return `Link ${e.op}: ${pin(e.from)} → ${pin(e.to)}${where}`;
+      const ends = `${pin(now)} → ${pin(e.to)}${via ? `, through ${reroutes(via)}` : ""}`;
+      return e.op === "rewired" ? `Link rewired: ${ends} (was ${e.before ? pin(e.before) : "?"})${where}` : `Link ${e.op}: ${ends}${where}`;
     }
     case "pin": {
       const at = `${e.owner.name}.${e.name}`;
@@ -99,7 +107,7 @@ export function describe(e: ChangeEvent): string {
       if (e.kind === "graph") return `${what} (${e.type}, ${plural(e.nodes ?? 0, "node")})`;
       if (e.kind === "node") return `${what} (${e.graph?.name}${e.links ? `, ${plural(e.links, "link")}` : ""})`;
       if (e.kind === "interface" || e.kind === "animation") return what;
-      if (e.kind === "widget") return `${what} (${e.class}${e.parent ? `, in ${e.parent}` : ""})`;
+      if (e.kind === "widget") return `${what} (${e.class}${e.parent ? `, ${e.previous === null ? "first " : ""}in ${e.parent}${e.previous ? ` after ${e.previous}` : ""}` : ""})`;
       return `${what} (${e.kind === "component" || e.kind === "object" ? e.class : e.type})`;
     }
     case "renamed":
@@ -111,7 +119,7 @@ export function describe(e: ChangeEvent): string {
       if (e.kind === "node" && e.field === "enabled") return `Node ${e.after ? "enabled" : "disabled"}: ${e.name}${where}`;
       if (e.kind === "node" && e.field === "comment") return `Node ${e.name}: comment ${q(e.before)} → ${q(e.after)}${where}`;
       const [a, b] = pair(e.field, e.before, e.after);
-      return `${subject(e.kind, e.name)}: ${e.field} ${a} → ${b}${where}`;
+      return `${subject(e.kind, e.name)}: ${e.field} ${a} → ${b}${placeText(e.previous)}${where}`;
     }
   }
   const unknown: never = e;

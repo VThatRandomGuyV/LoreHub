@@ -154,8 +154,8 @@ function buildScenesCompared(f: CompatibleFile): boolean {
 /** Changes of a Widget Blueprint's own widgets, animations and their variables' ids, by property name. */
 const WIDGET_PROPERTY = /^(?:WidgetTree|Animations|WidgetVariableNameToGuidMap)(?:[.[]|$)/;
 
-/** The compiled copy of the widgets and animations: objects of the generated class, by path. */
-const COMPILED_WIDGET_OBJECT = /(?:_C\.WidgetTree|_INST)(?:\.|$)/;
+/** The compiled copy of the widgets and animations ("<name>_INST", "WidgetAnimation_<n>"): objects of the generated class, by path. */
+const COMPILED_WIDGET_OBJECT = /(?:_C\.WidgetTree|_C\.WidgetAnimation_\d+|_INST)(?:\.|$)/;
 
 /**
  * A uasset-diff file that version 14 may tell differently, by its stored events:

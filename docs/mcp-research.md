@@ -358,7 +358,8 @@ with their `text` rendering attached:
 - `id` is the match key from §3, and `name` is the name after the change.
 - `graph`, `owner`, `field`, `before`/`after`, `inherited` and (class
   defaults) `variable` appear where they apply. Links have `from`/`to` endpoints; a rewire's `end` says which
-  end moved and `before` is where it was.
+  end moved and `before` is where it was. Where the link comes from a reroute node,
+  `source` (and `sourceBefore`) is the output behind it.
 - Reference fields (class, parent, base class, enum, type) carry full object
   paths in `before`/`after`; the text shows short names unless that would
   make the two sides look the same.

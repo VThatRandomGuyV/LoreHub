@@ -76,7 +76,7 @@ const isUnparsed = (v: unknown) => isObj(v) && "$unparsed" in v;
 /** An object the decoder failed on: left out of the diff (the result's status says it is partial). */
 const failed = (v: unknown) => isObj(v) && "$error" in v;
 
-function same(a: Value | undefined, b: Value | undefined): boolean {
+function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
   if (isObj(a) && isObj(b)) {
@@ -301,35 +301,41 @@ function nameable(g: Graph): Map<string, GraphNode> {
   return new Map(g.nodes.filter(n => !dup.has(n.id) && !failed(n.props)).map(n => [n.id, n]));
 }
 
-/** The output pin a saved link ("<node id>/<pin name>") names, or undefined when the data does not show exactly one. */
-function outputOf(nodes: Map<string, GraphNode>, link: string): { node: GraphNode; pin: GraphPin } | undefined {
+/** The node and the output pin (by name) a saved link ("<node id>/<pin name>") names, or undefined when the node could not be read. */
+function outputOf(nodes: Map<string, GraphNode>, link: string): { node: GraphNode; pin: string } | undefined {
   const i = link.indexOf("/");
   const node = nodes.get(link.slice(0, i));
-  const pins = node?.pins.filter(p => p.direction === "out" && p.name === link.slice(i + 1)) ?? [];
-  return node && pins.length === 1 ? { node, pin: pins[0]! } : undefined;
+  return node && { node, pin: link.slice(i + 1) };
 }
 
 /** How many reroute nodes in a row are followed back to where a value comes from. */
 const MAX_REROUTES = 32;
 
-/** What is linked to an input pin on one side (events.ts PinSources). */
-function sourcesOf(p: GraphPin, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string): PinSources {
-  const from = p.links.slice(0, MAX_PIN_SOURCES).flatMap((link): PinSource[] => {
-    let at = outputOf(nodes, link);
-    let reroutes = 0;
-    while (at?.node.class === "K2Node_Knot" && reroutes < MAX_REROUTES) {
-      const back = at.node.pins.find(q => q.direction === "in")?.links ?? [];
-      const next = back.length === 1 ? outputOf(nodes, back[0]!) : undefined;
-      if (!next) break; // the reroute itself is linked to nothing, or to something unreadable
-      at = next;
-      reroutes++;
-    }
-    if (!at) return [];
-    const outputs = at.node.pins.filter(q => q.direction === "out" && hasValue(q) && !q.split);
-    return [{ node: at.node.id, nodeName: label(at.node), pin: at.pin.name, ...(outputs.length === 1 && { only: true as const }), ...(reroutes && { reroutes }) }];
-  });
-  return { links: p.links.length, from, default: p.defaultValue };
+/** Where the value of a linked output comes from: the output itself, or for a reroute the one behind it. */
+function behind(nodes: Map<string, GraphNode>, link: string): { node: GraphNode; pin: string; reroutes: number } | undefined {
+  let at = outputOf(nodes, link);
+  let reroutes = 0;
+  while (at?.node.class === "K2Node_Knot" && reroutes < MAX_REROUTES) {
+    const back = at.node.pins.find(q => q.direction === "in")?.links ?? [];
+    const next = back.length === 1 ? outputOf(nodes, back[0]!) : undefined;
+    if (!next) break; // the reroute itself is linked to nothing, or to something unreadable
+    at = next;
+    reroutes++;
+  }
+  return at && { ...at, reroutes };
 }
+
+/** `behind` as an event names it. */
+function sourceOf(nodes: Map<string, GraphNode>, label: (n: GraphNode) => string, link: string): PinSource | undefined {
+  const at = behind(nodes, link);
+  if (!at) return undefined;
+  const outputs = at.node.pins.filter(q => q.direction === "out" && hasValue(q) && !q.split);
+  return { node: at.node.id, nodeName: label(at.node), pin: at.pin, ...(outputs.length === 1 && { only: true as const }), ...(at.reroutes && { reroutes: at.reroutes }) };
+}
+
+/** What is linked to an input pin on one side (events.ts PinSources). */
+const sourcesOf = (p: GraphPin, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string): PinSources =>
+  ({ links: p.links.length, from: p.links.slice(0, MAX_PIN_SOURCES).flatMap(link => sourceOf(nodes, label, link) ?? []), default: p.defaultValue });
 
 /** The graph a node owns ("graph:<id>" in its BoundGraph / EditorStateMachineGraph), if any. */
 function boundGraphId(n: GraphNode): string | null {
@@ -363,11 +369,17 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   const endpoint = (nodes: Map<string, GraphNode>, label: (n: GraphNode) => string, [n, p]: string[]): Endpoint =>
     ({ node: n, nodeName: nodes.get(n) ? label(nodes.get(n)!) : n, pin: p });
   const pinText = (e: Endpoint) => `${e.nodeName}.${e.pin}`;
+  /** The output behind the reroute a link comes from, for a link into an input that takes a value. */
+  const source = (key: string, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string): PinSource | undefined => {
+    const at = inputLinks.has(key) ? sourceOf(nodes, label, output(key)) : undefined;
+    return at?.reroutes ? at : undefined;
+  };
   const link = (key: string, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string) => {
     const [from, to] = endpoints(key);
-    const f = endpoint(nodes, label, from), t = endpoint(nodes, label, to);
-    return { from: f, to: t, name: `${pinText(f)} → ${pinText(t)}` };
+    const f = endpoint(nodes, label, from), t = endpoint(nodes, label, to), s = source(key, nodes, label);
+    return { from: f, to: t, name: `${pinText(f)} → ${pinText(t)}`, ...(s && { source: s }) };
   };
+  const output = (k: string) => k.slice(0, k.indexOf(" -> ")), target = (k: string) => k.slice(k.indexOf(" -> ") + 4);
   const la = links(ga), lb = links(gb);
   const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
   /** Links told by the event of the input they go into (PinEvent field "value"). */
@@ -448,7 +460,6 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
 
   // A removed and an added link that share one end are a rewire, not two changes. An input takes
   // its value from one place, so its old and new source are paired before links that share an output.
-  const output = (k: string) => k.slice(0, k.indexOf(" -> ")), target = (k: string) => k.slice(k.indexOf(" -> ") + 4);
   const rewired = new Map<string, string>();
   const taken = new Set<string>();
   const pairUp = (keys: string[], shareEnd: (r: string, a: string) => boolean) => {
@@ -460,6 +471,10 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   pairUp(removedLinks.filter(k => inputLinks.has(k)), (r, a) => target(r) === target(a));
   pairUp(removedLinks, (r, a) => output(r) === output(a) || target(r) === target(a));
   const gone = new Set<GraphNode>(m.removed), came = new Set<GraphNode>(m.added);
+  type Output = ReturnType<typeof outputOf>;
+  /** A node replaced by another that reads the same: the lines of the two nodes say it all. */
+  const replaced = (x: Output, y: Output) => !!x && !!y && gone.has(x.node) && came.has(y.node) && x.node.title === y.node.title && x.pin === y.pin;
+  const unchanged = (x: Output, y: Output) => replaced(x, y) || (!!x && !!y && x.node.id === y.node.id && x.pin === y.pin);
   for (const r of removedLinks) {
     const a = rewired.get(r);
     if (!a) {
@@ -468,11 +483,10 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     }
     // The input stayed and its source moved ("from"), or the output stayed and its target moved ("to").
     const end = target(a) === target(r) ? "from" : "to";
-    // A node replaced by another that reads the same: the lines of the two nodes say it all.
-    const was = outputOf(nodeA, output(r)), now = outputOf(nodeB, output(a));
-    if (end === "from" && was && now && gone.has(was.node) && came.has(now.node) && was.node.title === now.node.title && was.pin.name === now.pin.name) continue;
-    const [rFrom, rTo] = endpoints(r);
-    out.push({ op: "rewired", kind: "link", ...link(a, nodeB, labelB), graph, end, before: endpoint(nodeA, labelA, end === "from" ? rFrom : rTo) });
+    // All reroutes read the same, so what is behind them counts too.
+    if (end === "from" && replaced(outputOf(nodeA, output(r)), outputOf(nodeB, output(a))) && unchanged(behind(nodeA, output(r)), behind(nodeB, output(a)))) continue;
+    const [rFrom, rTo] = endpoints(r), before = end === "from" ? source(r, nodeA, labelA) : undefined;
+    out.push({ op: "rewired", kind: "link", ...link(a, nodeB, labelB), graph, end, before: endpoint(nodeA, labelA, end === "from" ? rFrom : rTo), ...(before && { sourceBefore: before }) });
   }
   for (const k of addedLinks) if (!taken.has(k)) out.push({ op: "added", kind: "link", ...link(k, nodeB, labelB), graph });
 }
@@ -620,20 +634,29 @@ function diffWidgetParts([a, b]: [WidgetParts, WidgetParts], renamed: Map<string
   };
   const compare = (kind: "widget" | "animation", saved: NamedPart[], after: NamedPart[]) => {
     const namesA = new Set(saved.map(p => p.name)), namesB = new Set(after.map(p => p.name));
-    const renames = new Map([...renamed].filter(([was, now]) => namesA.has(was) && !namesA.has(now) && namesB.has(now) && !namesB.has(was)));
-    const now = (name: string) => renames.get(name) ?? name;
+    const renames = new Map([...renamed].filter(([was, now]) => namesA.has(was) && namesB.has(now)));
+    // One that had the name a renamed one has now is another one, and gone: "\n" (in no object's name) keeps the two apart.
+    const taken = new Set([...renames.values()].filter(name => !renames.has(name)));
+    const now = (name: string) => renames.get(name) ?? (taken.has(name) ? `${name}\n` : name);
+    const shown = (name: string) => name.replace(/\n$/, "");
     const before = renames.size === 0 ? saved : saved.map(p => ({ ...p, name: now(p.name), ...(p.parent && { parent: now(p.parent) }), ...(p.children && { children: p.children.map(now) }) }));
     const was = new Map([...renames].map(([from, to]) => [to, from]));
-    const entity = (p: NamedPart) => ({ kind, id: p.name, name: p.name, class: p.class });
+    const entity = (p: NamedPart) => ({ kind, id: shown(p.name), name: shown(p.name), class: p.class });
+    const panels = [before, after].map(parts => new Map(parts.map(p => [p.name, p.children ?? []])));
+    /** The one before it in its panel (events.ts `previous`): nothing for one alone in it. */
+    const place = (p: NamedPart, side: 0 | 1) => {
+      const children = (p.parent ? panels[side]!.get(p.parent) : undefined) ?? [], i = children.indexOf(p.name);
+      return children.length > 1 && { previous: i > 0 ? shown(children[i - 1]!) : null };
+    };
     const m = match(before, after, p => p.name);
-    for (const p of m.removed) add({ op: "removed", ...entity(p), ...(p.parent && { parent: p.parent }) }, p);
-    for (const p of m.added) add({ op: "added", ...entity(p), ...(p.parent && { parent: p.parent }) }, p);
+    for (const p of m.removed) add({ op: "removed", ...entity(p), ...(p.parent && { parent: shown(p.parent) }), ...place(p, 0) }, p);
+    for (const p of m.added) add({ op: "added", ...entity(p), ...(p.parent && { parent: p.parent }), ...place(p, 1) }, p);
     for (const [x, y] of m.pairs) {
       const who = entity(y), rows: ChangeEvent[] = [];
       const old = was.get(y.name);
       if (old !== undefined) rows.push({ op: "renamed", ...who, before: old, after: y.name });
       field(rows, who, "class", x.classPath, y.classPath);
-      field(rows, who, "parent", x.parent, y.parent);
+      if (x.parent !== y.parent) rows.push({ op: "changed", ...who, field: "parent", before: x.parent && shown(x.parent), after: y.parent, ...place(y, 1) });
       diffProps(rows, { kind: "property", owner: { kind, id: y.name, name: y.name } }, ...(kind === "animation" ? animationByWidget(x.props, y.props) : [x.props, y.props] as const));
       for (const e of rows) add(e);
       order(who, "order of children", x.children, y.children);
@@ -656,9 +679,10 @@ function diffWidgetParts([a, b]: [WidgetParts, WidgetParts], renamed: Map<string
  * the copy's.
  */
 function diffCompiledCopy(own: PartEvent[], [a, b]: [WidgetParts, WidgetParts], renamed: Map<string, string>, out: ChangeEvent[]): void {
+  if (same(a, b)) return; // not compiled again, whatever the Blueprint's ids say was renamed since
   // Saved without its widgets on one side: one line, not one for each widget it no longer has.
   if (a.tree && b.tree && a.tree.unsaved !== b.tree.unsaved) {
-    out.push({ op: "changed", kind: "blueprint", name: "Blueprint", compiled: true, field: "saved widgets", before: a.tree.widgets.length, after: b.tree.widgets.length });
+    field(out, { kind: "blueprint", name: "Blueprint", compiled: true }, "saved widgets", a.tree.widgets.length, b.tree.widgets.length);
     a = { ...a, tree: { ...a.tree, widgets: [] } };
     b = { ...b, tree: { ...b.tree, widgets: [] } };
   }

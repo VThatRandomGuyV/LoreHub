@@ -33,6 +33,7 @@ describe("Unreal pins, widgets and large levels (processor version 14)", () => {
       "an animation": file([event(1, { op: "removed", kind: "property", owner: blueprint, name: "Animations[0]" })]),
       "the compiled widgets": file([changed({ kind: "property", owner: object("WBP_A_C.WidgetTree"), name: "RootWidget.Slots[0]" })]),
       "a compiled animation": file([event(1, { kind: "object", id: "WBP_A_C.Fade_INST" })]),
+      "a compiled animation named otherwise": file([changed({ kind: "property", owner: object("WBP_A_C.WidgetAnimation_609"), name: "MovieScene.Tracks[0]" })]),
       "a Blueprint not read in full": file([event(1, { kind: "variable" })], "partial"),
       "changes left out": file([changed(level)], "partial", { ...generic, omittedChanges: 5 }),
     };

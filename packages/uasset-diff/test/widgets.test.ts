@@ -77,12 +77,12 @@ test("a widget inserted between others is one line, and the compiled copy of it 
   const bars = (extra: Widget[]) => ({ root: panel("Canvas", [text("Title"), ...extra, text("Health"), text("Stamina")]) });
   const [a, b] = [widgetBlueprint(bars([])), widgetBlueprint(bars([panel("Frame", [text("Glow")], "Overlay")]))];
   assert.deepEqual(lines(a, b), [
-    "Widget added: Frame (Overlay, in Canvas)",
+    "Widget added: Frame (Overlay, in Canvas after Title)",
     "Widget added: Glow (TextBlock, in Frame)",
     "Compiled copy: has the same 2 changes to widgets and animations, not listed again",
   ]);
   assert.deepEqual(lines(b, a), [
-    "Widget removed: Frame (Overlay, in Canvas)",
+    "Widget removed: Frame (Overlay, in Canvas after Title)",
     "Widget removed: Glow (TextBlock, in Frame)",
     "Compiled copy: has the same 2 changes to widgets and animations, not listed again",
   ]);
@@ -134,10 +134,30 @@ test("a renamed widget is a rename only when the asset's ids prove it, and its i
   // Older assets save no ids. One id for two widgets, or an empty one, proves nothing either.
   for (const [x, y] of [[undefined, undefined], [{ Energy: id(2), Score: id(2) }, { Stamina: id(2), Score: id(2) }], [{ Energy: id(0) }, { Stamina: id(0) }]] as const) {
     assert.deepEqual(lines(widgetBlueprint(design("Energy", "Eng", x)), widgetBlueprint(design("Stamina", "Sta", y))).slice(0, 2), [
-      "Widget removed: Energy (TextBlock, in Canvas)",
-      "Widget added: Stamina (TextBlock, in Canvas)",
+      "Widget removed: Energy (TextBlock, first in Canvas)",
+      "Widget added: Stamina (TextBlock, first in Canvas)",
     ]);
   }
+  // The old name went to a new widget, or the new name was another widget's: the ids still say which is which.
+  const bar = (name: string, cls = "ProgressBar"): Widget => ({ name, class: cls, props: { Percent: 0.5 }, slot: {} });
+  const bars = (ids: Record<string, string>, ...children: Widget[]) => widgetBlueprint({ root: panel("Canvas", children), ids: { Canvas: id(1), ...ids } });
+  assert.deepEqual(lines(bars({ Bar: id(2) }, bar("Bar")), bars({ HealthBar: id(2), Bar: id(3) }, bar("HealthBar"), bar("Bar", "Overlay"))), [
+    "Widget added: Bar (Overlay, in Canvas after HealthBar)",
+    "Widget renamed: Bar → HealthBar (ProgressBar)",
+    "Compiled copy: has the same 2 changes to widgets and animations, not listed again",
+  ]);
+  const old = panel("Bar", [text("Label")], "Overlay");
+  assert.deepEqual(lines(bars({ Bar: id(2), NewBar: id(3), Label: id(4) }, old, bar("NewBar")), bars({ Bar: id(3), Label: id(4) }, bar("Bar"), text("Label"))), [
+    "Widget removed: Bar (Overlay, first in Canvas)",
+    "Widget Label: parent Bar → Canvas (after Bar)",
+    "Widget Label: Slot.$class OverlaySlot → CanvasPanelSlot",
+    "Widget renamed: NewBar → Bar (ProgressBar)",
+    "Compiled copy: has the same 4 changes to widgets and animations, not listed again",
+  ]);
+  // The copy was not compiled again: what the ids say of the Blueprint is not said of the copy.
+  const stale = { root: panel("Canvas", [bar("Bar"), bar("HealthBar")]) };
+  assert.deepEqual(lines(widgetBlueprint({ root: panel("Canvas", [bar("Bar")]), ids: { Bar: id(2) } }, { compiled: stale }), widgetBlueprint({ root: panel("Canvas", [bar("HealthBar")]), ids: { HealthBar: id(2) } }, { compiled: stale })),
+    ["Widget renamed: Bar → HealthBar (ProgressBar)"]);
   // Deleted and made again under its old name: the id is all that says so.
   assert.deepEqual(lines(widgetBlueprint(design("Energy", "Eng", { Energy: id(2) })), widgetBlueprint(design("Energy", "Eng", { Energy: id(4) }))), [
     `Blueprint: WidgetVariableNameToGuidMap[Energy] ${id(2)} → ${id(4)}`,
@@ -156,6 +176,31 @@ test("animations by name: inserted, edited, reordered", () => {
     "Blueprint: order of animations FadeIn, FadeOut → FadeOut, FadeIn",
     "Compiled copy: has the same change to widgets and animations, not listed again",
   ]);
+});
+
+test("a compiled animation named otherwise goes by its label; one only the copy has stays listed", () => {
+  // As UE 5.7 saves some copies: "WidgetAnimation_<n>", with the Blueprint's name as the label.
+  const numbered = (o: Map<string, UObject>) => {
+    const cls = o.get("WBP_Menu_C")!;
+    cls.props.Animations = (cls.props.Animations as string[]).map((path, i) => {
+      const animation = o.get(path)!;
+      o.delete(path);
+      Object.assign(animation, { name: `WidgetAnimation_${609 + i}`, path: `WBP_Menu_C.WidgetAnimation_${609 + i}` });
+      o.set(animation.path, animation);
+      return animation.path;
+    });
+  };
+  const design = (Length: number, labels = ["Show", "Hide"]): Design => ({ root: panel("Canvas", []), animations: labels.map(l => [l, { DisplayLabel: l, Length }]) });
+  const a = widgetBlueprint(design(1)), b = widgetBlueprint(design(2), { edit: numbered });
+  assert.deepEqual(lines(a, b), [
+    "Animation Show: Length 1 → 2",
+    "Animation Hide: Length 1 → 2",
+    "Compiled copy: has the same 2 changes to widgets and animations, not listed again",
+  ]);
+  assert.deepEqual(lines(a, widgetBlueprint(design(1), { compiled: design(1, ["Show", "Hide", "Old"]), edit: numbered })), ["Compiled copy: Animation added: Old"]);
+  // Two of one name: nothing says which is which.
+  const twice = widgetBlueprint(design(1), { compiled: { root: panel("Canvas", []), animations: [["Show", { DisplayLabel: "Show" }], ["Hide", { DisplayLabel: "Show" }]] }, edit: numbered });
+  assert.equal(twice.blueprint!.compiledWidgets!.animations, undefined);
 });
 
 test("an animation's bindings go by the widget they animate and their tracks by the property, not by their place", () => {
@@ -202,15 +247,27 @@ test("the compiled copy: what only it has is listed as its own, never counted as
   // Another value before, and a widget added to both that is not the same widget.
   const both = changes(widgetBlueprint(menu("B"), { compiled: menu("A") }), widgetBlueprint(menu("C", [text("Hint", { Text: "x" }), text("Tip")]), { compiled: menu("C", [text("Hint", { Text: "y" }), text("Tip")]) }));
   assert.deepEqual(both.map(c => c.text), [
-    "Widget added: Hint (TextBlock, in Canvas)",
-    "Widget added: Tip (TextBlock, in Canvas)",
+    "Widget added: Hint (TextBlock, in Canvas after Title)",
+    "Widget added: Tip (TextBlock, in Canvas after Hint)",
     "Widget Title: Text B → C",
     "Compiled copy: has 1 of the 3 changes to widgets and animations, not listed again",
-    "Compiled copy: Widget added: Hint (TextBlock, in Canvas), not the same as the Blueprint's",
+    "Compiled copy: Widget added: Hint (TextBlock, in Canvas after Title), not the same as the Blueprint's",
     "Compiled copy: Widget Title: Text A → C",
   ]);
   // Only the copy still had it, so nothing is said of the Blueprint's.
-  assert.deepEqual(lines(widgetBlueprint(menu("A"), { compiled: menu("A", [text("Old")]) }), widgetBlueprint(menu("A"))), ["Compiled copy: Widget removed: Old (TextBlock, in Canvas)"]);
+  assert.deepEqual(lines(widgetBlueprint(menu("A"), { compiled: menu("A", [text("Old")]) }), widgetBlueprint(menu("A"))), ["Compiled copy: Widget removed: Old (TextBlock, in Canvas after Title)"]);
+});
+
+test("the compiled copy: a widget at another place in its panel is not the same change", () => {
+  const box = (...names: string[]): Design => ({ root: panel("Box", names.map(n => text(n)), "VerticalBox") });
+  assert.deepEqual(lines(widgetBlueprint(box("A", "B")), widgetBlueprint(box("S", "A", "B"), { compiled: box("A", "B", "S") })), [
+    "Widget added: S (TextBlock, first in Box)",
+    "Compiled copy: Widget added: S (TextBlock, in Box after B)",
+  ]);
+  const moved = (...names: string[]): Design => ({ root: panel("Canvas", [...(names.includes("S") ? [] : [text("S")]), panel("Box", names.map(n => text(n)))]) });
+  const told = changes(widgetBlueprint(moved("A", "B")), widgetBlueprint(moved("S", "A", "B"), { compiled: moved("A", "B", "S") }));
+  assert.deepEqual(told.map(c => c.text), ["Widget S: parent Canvas → Box (first in it)", "Compiled copy: Widget S: parent Canvas → Box (after B)"]);
+  assert.deepEqual(told.map(c => eventRecord(c).after), [{ type: "ref", text: "Box (first in it)" }, { type: "ref", text: "Box (after B)" }]);
 });
 
 test("a compiled copy saved without its widgets is one line, not every widget gone", () => {
@@ -220,12 +277,25 @@ test("a compiled copy saved without its widgets is one line, not every widget go
     "Compiled copy: saved widgets 3 → 0",
     "Compiled copy: WidgetTree.RootWidget reset to the default (was Canvas)",
   ]);
+  // A copy that never had one is as empty as before.
+  assert.deepEqual(lines(widgetBlueprint({}), widgetBlueprint(menu, { compiled: null })).filter(l => l.includes("saved widgets")), []);
   assert.deepEqual(gone.map(c => eventRecord(c).section), [[{ label: "Compiled copy", id: "compiled" }], [{ label: "Compiled copy", id: "compiled" }]]);
 });
 
 test("a renamed asset does not change its widgets", () => {
   const menu: Design = { root: panel("Canvas", [text("Title"), panel("Box", [text("Score")], "VerticalBox")]), animations: [["FadeIn"]] };
   assert.deepEqual(lines(widgetBlueprint(menu), widgetBlueprint(menu, { asset: "WBP_MainMenu" })), []);
+});
+
+test("a widget's own variable called Slots is a property, not the children of a panel", () => {
+  const design = (extra: Widget[], Slots: Props[string]): Design => ({ root: panel("Canvas", [...extra, { name: "Bag", class: "WBP_Bag_C", props: { Slots }, slot: {} }, text("Title")]) });
+  for (const [was, now, change] of [[20, 24, "Slots 20 → 24"], [["Sword"], ["Bow"], "Slots[0] Sword → Bow"]] as const) {
+    assert.deepEqual(lines(widgetBlueprint(design([], was as Props[string])), widgetBlueprint(design([text("Hint")], now as Props[string]))), [
+      "Widget added: Hint (TextBlock, first in Canvas)",
+      `Widget Bag: ${change}`,
+      "Compiled copy: has the same 2 changes to widgets and animations, not listed again",
+    ]);
+  }
 });
 
 test("lists that don't prove which widget is which are compared as saved", () => {
@@ -237,6 +307,8 @@ test("lists that don't prove which widget is which are compared as saved", () =>
     "a reference that leads nowhere": o => { (o.get(tree)!.props.AllWidgets as string[])[2] = `${tree}.Gone`; },
     "a slot of another panel": o => { o.get(`${canvas}.CanvasPanelSlot_1`)!.props.Parent = `${tree}.Title`; },
     "two slots with one widget": o => { o.get(`${canvas}.CanvasPanelSlot_1`)!.props.Content = `${tree}.Title`; },
+    "a panel whose slot is gone": o => { (o.get(canvas)!.props.Slots as string[])[1] = `${canvas}.Gone`; },
+    "slots that could not be decoded": o => { o.get(canvas)!.props.Slots = { $unparsed: "ArrayProperty", bytes: 12, hash: "h" }; },
     "a list that could not be decoded": o => { o.get(tree)!.props.AllWidgets = { $unparsed: "ArrayProperty", bytes: 12, hash: "h" }; },
   };
   for (const [why, edit] of Object.entries(edits)) {

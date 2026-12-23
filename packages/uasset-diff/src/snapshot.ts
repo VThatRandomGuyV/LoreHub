@@ -473,7 +473,8 @@ function widgetTree(pkg: Package, owner: UObject): WidgetParts["tree"] | null {
   const inside = new Map<UObject, string[]>();
   const place = new Map<UObject, { panel: UObject; slot: UObject }>();
   for (const panel of widgets) {
-    if (panel.props.Slots === undefined) continue;
+    // A panel's `Slots` are objects of its own. A user widget may have a variable of that name.
+    if (!isUnparsed(panel.props.Slots) && !arr(panel.props.Slots).some(r => str(r).startsWith(`${panel.path}.`))) continue;
     const slots = ownListed(pkg, panel.props.Slots, panel);
     if (!slots) return null;
     const children: string[] = [];
@@ -495,7 +496,7 @@ function widgetTree(pkg: Package, owner: UObject): WidgetParts["tree"] | null {
         name: w.name, path: w.path, class: w.className, classPath: w.classPath,
         parent: at ? at.panel.name : null,
         ...(children && { children }),
-        props: { ...props(w, at ? ["Slots", "Slot"] : ["Slots"]), ...(at && { Slot: { $class: at.slot.className, ...props(at.slot, ["Parent", "Content"]) } }) },
+        props: { ...props(w, [...(children ? ["Slots"] : []), ...(at ? ["Slot"] : [])]), ...(at && { Slot: { $class: at.slot.className, ...props(at.slot, ["Parent", "Content"]) } }) },
       };
     }),
     props: props(tree, ["AllWidgets"]),
@@ -503,20 +504,25 @@ function widgetTree(pkg: Package, owner: UObject): WidgetParts["tree"] | null {
   };
 }
 
-/** The animations `owner` lists, by name without `suffix`; null when one is not its own object or lacks the suffix. */
+/**
+ * The animations `owner` lists, by name without `suffix`; null when one is not its own object or
+ * the names don't tell them apart. An object without the suffix ("WidgetAnimation_609") has its
+ * name only as its label.
+ */
 function widgetAnimations(pkg: Package, owner: UObject, suffix: string): NamedPart[] | null {
   const animations = ownListed(pkg, owner.props.Animations, owner);
-  if (!animations?.every(o => o.name.endsWith(suffix))) return null;
+  const names = (animations ?? []).map(o => (o.name.endsWith(suffix) ? o.name.slice(0, o.name.length - suffix.length) : str(o.props.DisplayLabel)));
+  if (!animations || names.includes("") || new Set(names).size !== names.length) return null;
   const claimed = new Set<UObject>();
-  return animations.map(o => ({
-    name: o.name.slice(0, o.name.length - suffix.length), path: o.path, class: o.className, classPath: o.classPath,
+  return animations.map((o, i) => ({
+    name: names[i]!, path: o.path, class: o.className, classPath: o.classPath,
     props: ownedProps(pkg, o, [], claimed),
   }));
 }
 
 /**
  * The widgets and animations of a Widget Blueprint (or, with `owner` its generated class, their
- * compiled copy: the compiler duplicates the tree, and each animation as "<name>_INST").
+ * compiled copy: the compiler duplicates the tree, and each animation, mostly as "<name>_INST").
  */
 function widgetParts(pkg: Package, owner: UObject | undefined, suffix = ""): WidgetParts | undefined {
   if (!owner || pkg.byPath.get(str(owner.props.WidgetTree))?.className !== "WidgetTree") return undefined;

@@ -17,7 +17,7 @@
  */
 import type { ChangeRecord, RecordSegment, RecordValue } from "@lorehub/core";
 import { isPinSources, type Change, type Owner } from "./events.ts";
-import { sourcesText } from "./format.ts";
+import { placeText, sourcesText } from "./format.ts";
 
 const RECORD_TEXT = 200;
 const MAX_ID = 1024;
@@ -133,7 +133,8 @@ function ownRecord(e: Change): ChangeRecord {
       // key, variable, component, widget, animation, interface: added, removed, renamed or a field change.
       const section = [segment(e.id !== undefined ? `${e.kind}:${e.id}` : undefined, e.name)];
       if (e.op === "renamed") return values({ ...base, section, ...field(["(name)"]) }, eventValue(e.before), eventValue(e.after));
-      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, fieldValue(e.field, e.before), fieldValue(e.field, e.after));
+      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, fieldValue(e.field, e.before),
+        e.previous === undefined ? fieldValue(e.field, e.after) : displayValue("ref", `${e.after}${placeText(e.previous)}`));
       return { ...base, section };
     }
   }

@@ -84,19 +84,23 @@ output as unverified.
   a pose) a link added or removed. Each names the other node even when it was
   added or removed in the same change; the other links of such a node (exec pins,
   outputs, pins that are new themselves) are only counted on its own line.
-  Reroute nodes are followed back to the node behind them. An end that can't be
-  read is said to be so. A default that changed while neither side uses it (the
-  pin is linked on both, or split into its members) is still reported, as "not
-  in use".
+  Reroute nodes only lay out a wire, so the output behind them is named: `Link rewired:
+  Apply.Damage ← Get B.Value, through a reroute (was Get A.Value)`. When that is the
+  same output as before, only the route changed, and the line says so: `(same source,
+  now through a reroute)`. An end that can't be read is said to be so. A default that
+  changed while neither side uses it (the pin is linked on both, or split into its
+  members) is still reported, as "not in use".
 - **Widgets are matched by name, never by their place in a list.** The editor keeps
   the names in a Widget Blueprint unique. A widget moved into another panel is one
   change of its `parent`; a panel whose children changed places says their order. An
   added or removed widget or animation is one line, without its own properties (as for
-  components and nodes). A rename is told only when the asset proves it: newer engine
-  versions save an id per widget variable, which follows a rename; without it, a renamed
-  widget is one removed and one added. If a file's widget list doesn't hold exactly the
-  widgets of its tree, or the panels and their slots disagree, nothing is guessed: the
-  lists are compared as saved, by position.
+  components and nodes). The line of an added, removed or moved widget says which one it
+  comes after in its panel. A rename is told only when the asset proves it: newer engine
+  versions save an id per widget variable, which follows a rename, also when another
+  widget has the old name now or had the new one before; without it, a renamed widget is
+  one removed and one added. If a file's widget list doesn't hold exactly the widgets of
+  its tree, or the panels and their slots disagree, nothing is guessed: the lists are
+  compared as saved, by position.
 - **Inside a widget animation, a binding goes by the widget it animates and a track by
   the property**: `Animation Fade: MovieScene.ObjectBindings[Title].Tracks[RenderOpacity]…`
   (`[Title.Slot]` is the widget's place in its panel). The engine sorts the bindings by a
@@ -105,12 +109,13 @@ output as unverified.
   that nothing tells apart, and the sections of a track, are compared by position.
 - **The compiled copy of the widgets is counted, not repeated.** The generated class
   holds a copy of the widgets and animations, which the compiler makes. It is compared
-  the same way. A change the copy shares with the Blueprint, with the very same content
-  (the whole widget, for one added or removed), is only counted, on one line: `Compiled
-  copy: has the same 113 changes to widgets and animations, not listed again`. Every
-  other change of the copy is listed as its own: `Compiled copy: Widget Title: Text A →
-  B`. A widget added or removed in both, but with other content, says so (`not the same as
-  the Blueprint's`). A copy saved without its widgets is one line (`saved widgets 27 → 0`).
+  the same way (an animation by its label when the copy's object has another name). A
+  change the copy shares with the Blueprint, with the very same content (the whole widget
+  and its place, for one added or removed), is only counted, on one line: `Compiled copy:
+  has the same 113 changes to widgets and animations, not listed again`. Every other
+  change of the copy is listed as its own: `Compiled copy: Widget Title: Text A → B`. A
+  widget added or removed in both, but with other content, says so (`not the same as the
+  Blueprint's`). A copy saved without its widgets is one line (`saved widgets 27 → 0`).
 - **Unparsed values are still compared.** A property the decoder can't read is
   kept as its byte hash (`$unparsed`), so a change to it is reported as
   "changed (undecoded value)" and is never silently equal. A named field built
@@ -362,8 +367,9 @@ decoded values as JSON (exact unless cut or undecoded).
   the node removed and a node added, because that is what the editor saves: a
   new node with a new GUID. An input that took its value from the old node and
   now takes it from the new one is a rewired link, unless both nodes read the
-  same. Pairing the nodes as a replacement would be a presentation feature on
-  top of the events, not part of the diff.
+  same (for a reroute: and what is behind it, too). Pairing the nodes as a
+  replacement would be a presentation feature on top of the events, not part of
+  the diff.
 - **A key deleted and re-added** with the same name, or a variable deleted and
   recreated, is removed + added (new identity), never a rename.
 - **Duplicated Blueprints share VarGuids.** Within one file this is handled

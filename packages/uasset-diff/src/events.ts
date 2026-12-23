@@ -51,6 +51,8 @@ export interface EntityEvent extends Base {
   class?: string;
   /** Widgets: the panel the widget is (or was) in. */
   parent?: string;
+  /** Widgets: the one before it in that panel, null for the first of several. */
+  previous?: string | null;
   /** Nodes: links on the node (they are not listed one by one). */
   links?: number;
   /** Graphs: node count. */
@@ -82,6 +84,8 @@ export interface FieldEvent extends Base {
   after: unknown;
   type?: string;
   class?: string;
+  /** Field "parent" of a widget: the one before it in the panel it is in now, null for the first of several. */
+  previous?: string | null;
 }
 
 /**
@@ -198,6 +202,9 @@ export interface LinkEvent extends Base {
   /** Rewired: the end that moved, and where it was. */
   end?: "from" | "to";
   before?: Endpoint;
+  /** `from` (and for a rewired "from" end, `before`) is a reroute node: the output behind it, where the value comes from. */
+  source?: PinSource;
+  sourceBefore?: PinSource;
 }
 
 export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | CompiledCopyEvent | PropertyEvent | PinEvent | LinkEvent | PackageDataEvent;
