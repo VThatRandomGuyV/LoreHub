@@ -362,7 +362,7 @@ test("#72: a project with folders named like the server's gets its report; the s
     assert.ok(made.ok, path);
     assert.ok(made.ok && made.envelope.report.files.some(f => f.path === path) && made.envelope.report.warnings.includes(text), "stored as it is");
   }
-  for (const text of ["cannot read /tmp/lorehub-lore-a1/content-3", "open '/root/lorehub/jobs.db'", "at file:///config/runner.config.json"]) {
+  for (const text of ["cannot read /tmp/lorehub-lore-a1/content-3", "open '/root/lorehub/jobs.db'", `cannot read "/root/private/backup"`, "at file:///config/runner.config.json"]) {
     const refused = await produce({ LOREHUB_FAKE_TEXT: text });
     assert.equal(!refused.ok && refused.code, "forbidden_content", text);
   }

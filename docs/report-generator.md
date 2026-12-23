@@ -380,7 +380,10 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
   | several names, `/home/me` | `/home/me` and anything below it, also in `-I/home/me/sdk` or `../../home/me` | where it goes on from a folder: `Assets/home/me/a.png` |
   | one name, `/config` | a path below it: `see /config/app.json` | `Assets/config/a.png`, `Button/config/Icon`, `/config` alone |
   | `/tmp` as the temp directory | what LoreHub puts there: `/tmp/lorehub…` | anything else in `/tmp`, which is the same on every machine |
-  | `/root` as the home directory (LoreHub runs as root) | `/root/.ssh`, `/root/app/server.log` | Godot's node paths as it writes them: `"/root/Global"` |
+  | `/root` as the home directory (LoreHub runs as root) | `/root/.ssh`, `/root/app/server.log` | Godot's node paths where its own syntax says so: `NodePath("/root/Global")`, `get_node("/root/Global")` |
+
+  A path in quotes alone, `"/root/Global"`, can also come from an error message, so it is refused.
+  This matters only when LoreHub runs as root, with `/root` as its home.
 
   What the search still gets wrong:
   - It refuses a neighbour whose name goes on after a `-`, `_` or `.`

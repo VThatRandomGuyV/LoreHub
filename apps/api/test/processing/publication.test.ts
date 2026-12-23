@@ -158,7 +158,7 @@ test("#72: validation judges paths as the producer does: text of a game project 
   };
   assert.equal(judge("Assets/TextMesh Pro/Resources/TMP Settings.asset", "Label: font changed from Assets/tmp/Old.asset to Assets/tmp/New.asset"), "valid");
   assert.equal(judge("Game/Config/DefaultEngine.ini", `Enemy: target changed from NodePath("/root/Global") to NodePath("/root/Main/Boss")`), "valid");
-  for (const text of ["cannot read /tmp/lorehub-lore-a1/content-3", "open '/root/lorehub/jobs.db'", "at file:///config/runner.config.json", "connect to lore.example.test:41337"]) {
+  for (const text of ["cannot read /tmp/lorehub-lore-a1/content-3", "open '/root/lorehub/jobs.db'", `cannot read "/root/private/backup"`, "at file:///config/runner.config.json", "connect to lore.example.test:41337"]) {
     assert.equal(judge("Content/a.uasset", text), "forbidden_content", text);
   }
 });

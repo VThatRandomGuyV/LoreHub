@@ -39,9 +39,13 @@ test("text of game projects is not taken for a directory of the server", () => {
     // Unity objects named like a server's directory, below names that end like a sentence; what others put in /tmp.
     "Button /tmp: m_IsActive 1 → 0", "=== UI ===/tmp_title: added", "Managers:/config: m_IsActive 1 → 0", "=== UI ===/config_panel: added", "[UI]/config/Icon: added",
     "run /tmp/build.sh", "cannot write to /tmp.", "HOME=/root", "/config",
-    // Absolute Godot node paths, as godot-diff stores them.
+    // Absolute Godot node paths, where Godot's own syntax says so: a NodePath in either form, a script saved in the scene, a connection's id.
     `target: NodePath("/root/Global") → NodePath("/root/Main/Player Two:position:x")`, `NodePath("/root")`, `NodePath("/root/Main/%Player:material:shader_parameter/tint")`,
     `conn:["Button","pressed","/root/Global","_on_pressed"]`, `script/source = "get_node(\\"/root/Global\\").play()"`, `NodePath("/root/Main/A very long na…`,
+    `target: ^"/root/Global" → ^"/root/Main"`, `Array[NodePath]([NodePath("/root/A"), NodePath("/root/B/C")])`, `{"text":"NodePath(\\"/root/Global\\")"}`,
+    `if has_node("/root/Global"): get_node_or_null( "/root/Main/Boss").queue_free()`, `var hud = $\\"/root/Main/Player HUD\\"`,
+    // A long value shortened at its start, anywhere before the quote.
+    `paths: …ath("/root/Main/A"), NodePath("/root/Main/B")]`, `…("/root/Main/A")`,
   ]) assert.equal(found(s, POSIX), null, s);
 });
 
@@ -61,9 +65,14 @@ test("a directory of the server is found wherever an absolute path can stand", (
     ["[code]/home/me/.config/game[/code]", "/home/me"], ["../../../home/me/audio/Game.wproj", "/home/me"], ["file://localhost/home/me/art/rock.blend", "/home/me"], ["ssh://git@host/home/me/game", "/home/me"],
     ["#!/home/me/bin/python", "/home/me"], ["$HOME/home/me", "/home/me"], ["Assets/Users/me/a.png: cannot read /Users/me/a.png", "/Users/me"],
     ["/var/lib/lorehub/data/jobs.db", "/var/lib/lorehub"], ["/var/lib/lorehub-runner/work/1", "/var/lib/lorehub"],
-    // Under root's home: everything that is not exactly a Godot node path, and LoreHub's own directories always.
+    // Under root's home: a path in quotes that nothing says is Godot's (it can be a message), also in the forms of a serialized one and beside a real node path.
+    ["cannot read \"/root/private/backup\"", "/root"], ["open \"/root/backup\"", "/root"], ["\"/root/private/backup\"", "/root"], ["open(\"/root/private/backup\")", "/root"], ["{\"dir\":\"/root/private/backup\"}", "/root"],
+    [String.raw`{"error":"cannot read \"/root/private/backup\""}`, "/root"], ["[\"/root/private\",\"/root/backup\"]", "/root"], ["cwd=\"/root/work\"", "/root"], ["copy conn:[\"/root/private/backup\"]", "/root"],
+    [`NodePath("/root/Global"): cannot read "/root/private/backup"`, "/root"], [`myNodePath("/root/private/backup")`, "/root"], [`target_node("/root/private/backup")`, "/root"], [`…"/root/private/backup"`, "/root"], [`…read("/root/private/backup")`, "/root"],
+    // Everything else that is not exactly a node path, and LoreHub's own directories always.
+    [`NodePath("/root/.ssh/id_ed25519")`, "/root"], [`get_node("/root/app/server.log")`, "/root"],
     ["\"/root/.ssh/id_ed25519\"", "/root"], ["\"/root/app/server.log\"", "/root"], ["\"/root/bin:/usr/bin\"", "/root"], ["cannot open /root/secret", "/root"], ["open '/root/secret'", "/root"],
-    ["at file:///root/app/main", "/root"], ["/root/secret", "/root"], ["\"/root/lorehub-data\"", "/root/lorehub-data"], ["NodePath(\"/root/lorehub-data/reports\")", "/root/lorehub-data"],
+    ["at file:///root/app/main", "/root"], ["/root/secret", "/root"], ["NodePath(\"/root/lorehub-data\")", "/root/lorehub-data"], ["NodePath(\"/root/lorehub-data/reports\")", "/root/lorehub-data"],
     [`"/root/${"a/".repeat(2000)}b"`, "/root"],
   ] as const) assert.equal(found(s, POSIX), dir, s);
 });

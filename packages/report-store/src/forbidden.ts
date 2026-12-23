@@ -184,17 +184,33 @@ function startsPath(s: string, i: number, before: RegExp): boolean {
 
 /**
  * `/root` is the home of a LoreHub that runs as root, and also how every absolute node path starts
- * in a Godot scene: `NodePath("/root/Global")`. Only text that is such a path, whole and in the
- * double quotes Godot writes, is let through: node names can't hold `.`, `:`, `/` or `"`, so
- * `/root/.ssh` or `/root/app/server.log` never is one. LoreHub's own directories under /root are
- * in the list by their full paths, and those are never let through.
+ * in a Godot scene: `NodePath("/root/Global")`. A text is let through only when both hold:
+ * - it is such a path, whole: node names can't hold `.`, `:`, `/` or `"`, so `/root/.ssh` or
+ *   `/root/app/server.log` never is one;
+ * - Godot's own syntax stands right before its double quote (NODE_PATH_BEFORE). The path alone can't
+ *   tell: `cannot read "/root/private/backup"` is an error message with the same form.
+ * LoreHub's own directories under /root are in the list by their full paths, and those are never
+ * let through.
  */
 const SCENE_ROOT = "/root";
 const NODE_PATH = /^\/root(?:\/[^/.:]+)*\/?(?::[^/:][^:]*)*$/;
 const MAX_NODE_PATH = 2000; // longer than any text a report keeps
 
+/**
+ * What stands before the quote of a node path: `NodePath(` or `^`, the two forms of the value in a
+ * scene, and in a script saved in the scene `$` or a function that takes a node's path. The quote is
+ * escaped where the text is itself quoted.
+ */
+const NODE_PATH_BEFORE = /(?:(?<![\w.])NodePath\(|\b(?:has_node|get_node|get_node_or_null)\(\s*|[\^$])\\*"$/;
+/** The same where a long value was shortened at its start: what is left of `NodePath(`. */
+const SHORTENED_BEFORE = /…(\w*\()\\*"$/;
+/** The id of a connection's record (godot-diff), which holds its two nodes as they are: `conn:["Button","pressed","/root/Global","_on_pressed"]`. */
+const CONNECTION_ID = /^conn:\["/;
+
 function isNodePath(s: string, i: number): boolean {
   if (s[i - 1] !== "\"") return false;
+  const before = s.slice(Math.max(0, i - 40), i), left = SHORTENED_BEFORE.exec(before);
+  if (!NODE_PATH_BEFORE.test(before) && !(left && "NodePath(".endsWith(left[1]!)) && !CONNECTION_ID.test(s)) return false;
   const path = /^[^"\\…]*/.exec(s.slice(i, i + MAX_NODE_PATH + 1))![0];
   return path.length <= MAX_NODE_PATH && NODE_PATH.test(path);
 }
