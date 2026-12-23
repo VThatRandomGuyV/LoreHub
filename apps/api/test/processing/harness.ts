@@ -57,7 +57,7 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
       if (branch !== "main") throw new BrowseError("branch_not_found", "branch not found");
       return { branch, revision: REV, repositoryId: lore.repositoryId };
     },
-    branches: unavailable, history: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
+    branches: unavailable, history: unavailable, merges: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
   } as RepositoryBrowser;
 }
 

@@ -83,6 +83,42 @@ export async function filesBelow(
   return files;
 }
 
+/** How far sameFiles looks: the revision page waits for it. */
+const COMPARE_LIMITS = { folders: 1000, timeMs: 2000 };
+
+/**
+ * Whether two loaded trees hold the same files: the same names, contents and modes in every folder.
+ * null: not established within `limits`.
+ *
+ * Lore has no hash to compare for a whole tree: a root folder's address is always zero. Every other
+ * folder's covers all that is below it, so a folder with the same address on both sides isn't
+ * opened. A different address doesn't mean that files differ (it also changes when a file is removed
+ * and the same one added again), so that folder's entries are compared.
+ */
+export async function sameFiles(
+  session: Pick<LoreSession, "treeResolve" | "treeEntries">, first: number, second: number, limits = COMPARE_LIMITS, now: () => number = () => performance.now(),
+): Promise<boolean | null> {
+  const deadline = now() + limits.timeMs;
+  const roots = [await session.treeResolve(first, ""), await session.treeResolve(second, "")];
+  if (roots[0] === null || roots[1] === null) return null;
+  const open: Array<[number, number]> = [[roots[0]!, roots[1]!]];
+  for (let folders = 1, pair = open.pop(); pair; folders++, pair = open.pop()) {
+    if (folders > limits.folders || now() >= deadline) return null;
+    const ones = await session.treeEntries(first, pair[0]);
+    const others = new Map((await session.treeEntries(second, pair[1])).map(e => [e.name, e]));
+    if (ones.length !== others.size) return false;
+    for (const one of ones) {
+      const other = others.get(one.name);
+      if (other === undefined || other.kind !== one.kind || other.mode !== one.mode) return false;
+      const sameHash = one.address.hash === other.address.hash, sameAddress = sameHash && one.address.context === other.address.context;
+      if (one.kind === 0) {
+        if (!sameAddress || /^0*$/.test(one.address.hash)) open.push([one.nodeId, other.nodeId]);
+      } else if (one.kind === 1 ? !sameHash || one.size !== other.size : !sameAddress) return false;
+    }
+  }
+  return true;
+}
+
 /** The part of LoreSession revisionTrees uses; tests pass a fake. */
 export type NodeSession = TreeSession & Pick<LoreSession, "treeResolve" | "treeNodeInfo">;
 
