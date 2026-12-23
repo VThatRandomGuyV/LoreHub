@@ -173,9 +173,11 @@ test("the compiled copy: what only it has is listed as its own, never counted as
     "Widget added: Tip (TextBlock, in Canvas)",
     "Widget Title: Text B → C",
     "Compiled copy: has 1 of the 3 changes to widgets and animations, not listed again",
-    "Compiled copy: Widget added: Hint (TextBlock, in Canvas)",
+    "Compiled copy: Widget added: Hint (TextBlock, in Canvas), not the same as the Blueprint's",
     "Compiled copy: Widget Title: Text A → C",
   ]);
+  // Only the copy still had it, so nothing is said of the Blueprint's.
+  assert.deepEqual(lines(widgetBlueprint(menu("A"), { compiled: menu("A", [text("Old")]) }), widgetBlueprint(menu("A"))), ["Compiled copy: Widget removed: Old (TextBlock, in Canvas)"]);
 });
 
 test("a compiled copy saved without its widgets is one line, not every widget gone", () => {

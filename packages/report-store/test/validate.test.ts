@@ -237,14 +237,14 @@ test("an input pin's connection change (version 14) is a default on one side and
   for (const e of bad) assert.deepEqual(pinEvent(e), { ok: true, malformed: ["b.uasset"] }, JSON.stringify(e));
 });
 
-test("a Widget Blueprint's compiled copy (version 14): a count that adds up, and a mark that is only true", () => {
+test("a Widget Blueprint's compiled copy (version 14): a count that adds up, and marks that are only true", () => {
   const stored = (event: Record<string, unknown>) => validateCommitReport(withFile(1, f => {
     (f.processing.output!.result as { changes: unknown[] }).changes = [{ op: "changed", name: "Compiled copy", text: "t", ...event }];
   }), KEY);
-  for (const e of [{ kind: "compiled", same: 3, of: 3 }, { kind: "compiled", same: 1, of: 3 }, { kind: "widget", compiled: true }, { kind: "widget" }]) {
+  for (const e of [{ kind: "compiled", same: 3, of: 3 }, { kind: "compiled", same: 1, of: 3 }, { kind: "widget", compiled: true }, { kind: "widget", compiled: true, differs: true }, { kind: "widget" }]) {
     assert.deepEqual(stored(e), { ok: true, malformed: [] }, JSON.stringify(e));
   }
-  for (const e of [{ kind: "compiled" }, { kind: "compiled", same: 4, of: 3 }, { kind: "compiled", same: 0, of: 3 }, { kind: "compiled", same: "3", of: 3 }, { kind: "widget", compiled: false }]) {
+  for (const e of [{ kind: "compiled" }, { kind: "compiled", same: 4, of: 3 }, { kind: "compiled", same: 0, of: 3 }, { kind: "compiled", same: "3", of: 3 }, { kind: "widget", compiled: false }, { kind: "widget", compiled: true, differs: "x" }]) {
     assert.deepEqual(stored(e), { ok: true, malformed: ["b.uasset"] }, JSON.stringify(e));
   }
 });

@@ -103,7 +103,8 @@ output as unverified.
   (the whole widget, for one added or removed), is only counted, on one line: `Compiled
   copy: has the same 113 changes to widgets and animations, not listed again`. Every
   other change of the copy is listed as its own: `Compiled copy: Widget Title: Text A →
-  B`. A copy saved without its widgets is one line (`saved widgets 27 → 0`).
+  B`. A widget added or removed in both, but with other content, says so (`not the same as
+  the Blueprint's`). A copy saved without its widgets is one line (`saved widgets 27 → 0`).
 - **Unparsed values are still compared.** A property the decoder can't read is
   kept as its byte hash (`$unparsed`), so a change to it is reported as
   "changed (undecoded value)" and is never silently equal. A named field built

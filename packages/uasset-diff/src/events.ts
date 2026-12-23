@@ -55,6 +55,8 @@ export interface EntityEvent extends Base {
   links?: number;
   /** Graphs: node count. */
   nodes?: number;
+  /** With `compiled`: the Blueprint has the same line for it, but what is in the copy's is not the same. */
+  differs?: true;
 }
 
 /** Same id on both sides, different name. */

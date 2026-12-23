@@ -59,7 +59,7 @@ export function sourcesText(s: PinSources): string {
 export function describe(e: ChangeEvent): string {
   if (e.compiled) {
     const { compiled, ...own } = e;
-    return `Compiled copy: ${describe(own as ChangeEvent).replace(/^Blueprint: /, "")}`;
+    return `Compiled copy: ${describe(own as ChangeEvent).replace(/^Blueprint: /, "")}${"differs" in e ? ", not the same as the Blueprint's" : ""}`;
   }
   const where = e.graph ? ` (${e.graph.name})` : "";
   switch (e.kind) {

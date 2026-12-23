@@ -319,7 +319,7 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
     && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string"))
     && (e.kind !== "pin" || isPinChange(e))
     && (e.kind !== "compiled" || (isCount(e.same) && isCount(e.of) && (e.same as number) >= 1 && (e.same as number) <= (e.of as number)))
-    && (e.compiled === undefined || e.compiled === true));
+    && [e.compiled, e.differs].every(mark => mark === undefined || mark === true));
 }
 
 /** The most kinds of omitted changes a result may list (uasset-diff lists at most 40, and one more for each op and kind), and their longest class name. */

@@ -621,11 +621,12 @@ function diffCompiledCopy(own: PartEvent[], [a, b]: [WidgetParts, WidgetParts], 
     a = { ...a, tree: { ...a.tree, widgets: [] } };
     b = { ...b, tree: { ...b.tree, widgets: [] } };
   }
-  const said = new Set(own.map(e => e.says));
+  const said = new Set(own.map(e => e.says)), lines = new Set(own.map(e => JSON.stringify(e.event)));
   const copy = diffWidgetParts([a, b], renamed);
   const rest = copy.filter(e => !said.has(e.says));
   if (rest.length < copy.length) out.push({ op: "changed", kind: "compiled", name: "Compiled copy", same: copy.length - rest.length, of: own.length });
-  for (const { event } of rest) out.push({ ...event, compiled: true });
+  // Added or removed in both, but not the same: its line alone would read as the Blueprint's, listed twice.
+  for (const { event } of rest) out.push({ ...event, compiled: true, ...(lines.has(JSON.stringify(event)) && { differs: true }) });
 }
 
 /**
