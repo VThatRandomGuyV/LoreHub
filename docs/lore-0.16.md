@@ -45,11 +45,19 @@ Official release binaries on Ubuntu 26.04, loopback, Node 22.23.5. Client and se
 | Browsing, API and Git import tests: SDK 0.16 on 0.15, and SDK 0.15 on a 0.16 server with a copied 0.15 store | pass |
 | One revision's report from all four SDK and server pairs | identical except the SDK version and the server URL |
 | The Compose `local.toml` (TLS, JWT) on a 0.16 server, with `max_age_seconds` lowered to 2 | valid token accepted, unknown key refused (17), accepted while the issuer was down, old token refused and new one accepted after a key change without a restart |
-| Git import of public game repositories (283 revisions: Unity, Godot, Unreal) and their reports | imported and processed |
+| Git import of 13 public game repositories (691 revisions: Unity, Godot, Unreal) and their reports | 12 imported as far as asked, 1 stopped early; 685 reports stored, 6 refused (see below) |
 
-Three live-test files expected results that `main` had already changed (a Material is now compared
+Four live-test files expected results that `main` had already changed (a Material is now compared
 generically instead of being unsupported, and a work directory keeps its progress file). They failed the
 same way on 0.15 and were corrected.
+
+Two defects showed up in the import run. Neither comes from the upgrade, and neither is fixed here:
+
+- The import stops at a commit that only changes the case of a file name (`grid.gd` to `Grid.gd`).
+  One repository stopped there after 66 of 267 commits. It does the same on 0.15.
+- On Linux, a report is refused (`forbidden_content`) when a changed path contains `/tmp` in any case,
+  as in `TMP Settings.asset` from Unity's TextMesh Pro. The check compares paths with the runner's
+  temporary directory. All 6 refused reports are of this kind.
 
 **Not checked:** the new image running under Docker (its layout was compared with the 0.15 image's
 and its binary run directly), live tests from a Windows or macOS client, and upgrading a real
