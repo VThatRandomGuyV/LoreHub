@@ -44,6 +44,8 @@ For a dedicated operational PR, rehearse on disposable data with a known prior i
 
 ## Monitor during use
 
+- **PR 71 replay defects (author-reported, pre-existing).** Git import stops at a case-only filename rename (one public history stopped after 66 of 267 commits); Linux report publication rejects ordinary changed paths containing `/tmp` case-insensitively (six reports with Unity TextMesh Pro paths refused). Reproduce narrowly when assigned, preferably before distribution if normal game imports are affected. Preserve precise name identity and the private-path leakage guard; do not disable it to accept reports. Record affected history and clear failure diagnostics. See [#71](reviews.md#pr-71--lore-016-upgrade). No fix or regeneration authorized.
+
 - **T001, T009, T015.** Measure aggregate page memory, long commits, stale mirrors and browsing responsiveness during a real job. Keep per-file limits. Add lazy rendering or cache eviction only for demonstrated pressure.
 - **T002.** Browser deadlines do not cancel every native operation. Preserve bounded admission, safe draining and diagnostics. Prioritize recovery if fresh clones or native calls repeatedly stall real use.
 - **T017.** Recheck immutable repository identity across shared links and reloads. Guard against repository recreation under the same name. Reject ambiguous links rather than choosing a similarly named file.
