@@ -10,7 +10,7 @@ import { describe } from "./format.ts";
 import { compareGeneric, VERIFIED_GENERIC_CLASSES, type SideCoverage } from "./generic.ts";
 import type { Change, ChangeEvent } from "./events.ts";
 import type { Props } from "./uasset/props.ts";
-import type { Limitation } from "@lorehub/core";
+import type { Limitation, Unreadable } from "@lorehub/core";
 
 export type Status = "ok" | "partial" | "unsupported" | "error";
 
@@ -37,6 +37,8 @@ export interface DiffResult {
   error?: string;
   /** Status unsupported because of a package format: which side, and why (asset data only, no paths). */
   reason?: string;
+  /** With `reason`: the same as a typed code for each side that was not read (#77). */
+  unreadable?: Unreadable;
   /**
    * Set when the asset class has no dedicated snapshot and the generic comparison ran
    * (generic.ts, docs/format-support.md "Generic comparison").
@@ -115,7 +117,8 @@ export function diffBytesDetailed(before: Uint8Array, after: Uint8Array, options
     const side = (d: Decoded) => ("snapshot" in d ? d.snapshot.asset : "unsupported" in d ? d.unsupported.asset : null);
     const reasons = ([["before", a], ["after", b]] as const)
       .flatMap(([name, d]) => ("unsupported" in d ? [`${name}: ${d.unsupported.message}`] : []));
-    return { result: { status: "unsupported", before: side(a), after: side(b), changes: [], warnings: [], identical, reason: reasons.join("; ") }, snapshots: null };
+    const unreadable: Unreadable = { ...("unsupported" in a && { before: a.unsupported.code }), ...("unsupported" in b && { after: b.unsupported.code }) };
+    return { result: { status: "unsupported", before: side(a), after: side(b), changes: [], warnings: [], identical, reason: reasons.join("; "), unreadable }, snapshots: null };
   }
   return { result: compareSnapshots(a.snapshot, b.snapshot, identical, options), snapshots: [a.snapshot, b.snapshot] };
 }

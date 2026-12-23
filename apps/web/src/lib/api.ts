@@ -16,10 +16,10 @@ import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
-  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeDetail, MergeSummary,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeDetail, MergeSummary, UnreadableCode,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
-import { entryKey, validLimitations } from "./report.ts";
+import { entryKey, UNREADABLE_WORDING, validLimitations } from "./report.ts";
 
 /** API error codes, plus the client's own: the API unreachable, a malformed response. */
 export type FailureCode = ErrorCode | "network" | "invalid_response";
@@ -347,6 +347,12 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
   // records of the wrong shape as `invalid`.
   if (o.limitations !== undefined) s.limitations = o.limitations === null ? null : validLimitations(o.limitations, s.status);
   if (o.records !== undefined) s.records = lenient(() => records(o.records)) ?? { state: "invalid", shown: 0, items: [] };
+  // Why a version could not be read (#77). A reason this page doesn't know is `other`.
+  if (o.unreadable !== undefined) {
+    const { before, after } = obj(o.unreadable, "unreadable");
+    const code = (v: unknown) => (typeof v === "string" && Object.hasOwn(UNREADABLE_WORDING, v) ? v as UnreadableCode : "other");
+    s.unreadable = { ...(before !== undefined && { before: code(before) }), ...(after !== undefined && { after: code(after) }) };
+  }
   const shownFits = handler === "uasset-diff" || s.events.length > 0
     ? s.eventsShown === s.events.length
     : s.eventsShown <= s.summary.length;

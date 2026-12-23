@@ -165,7 +165,7 @@ test("summary: gaps (failed, not compared, unsupported) are listed; generated on
   assert.equal(s.generated.gaps, 1);
   assert.ok(r.state === "available");
   assert.deepEqual(incompleteReasons(r, detail), [
-    "2 files could not be read", "1 file has an asset type the reader does not support", "1 file was not compared (limits or unreadable content)",
+    "2 files could not be read", "1 file was not compared (a format or type LoreHub does not support)", "1 file was not compared (limits or unreadable content)",
   ]);
 });
 

@@ -533,6 +533,11 @@ export interface SemanticDiff {
    */
   limitations?: Limitation[] | null;
   /**
+   * `unsupported` only: why each version of the file could not be read, as typed codes (#77). Never
+   * cut. A side left out was read. Absent when the handler gave no reason.
+   */
+  unreadable?: { before?: UnreadableCode; after?: UnreadableCode };
+  /**
    * Structured change records (processor version 7). `state` and `shown` are never cut:
    * - legacy: a report before version 7; stored: valid records; invalid: the stored records failed
    *   validation; unavailable: version 7, but none were stored for this file.
@@ -550,6 +555,9 @@ export type LimitationCode =
   | "tile_data_not_decoded" | "compared_as_whole" | "identity_unresolved";
 
 export interface Limitation { code: LimitationCode; count: number }
+
+/** The closed list of reasons a version of a file could not be read (docs/report-api.md, "Engine handlers"). */
+export type UnreadableCode = "unity_binary" | "unity_old_prefab" | "godot_3" | "unreal_before_5_4" | "other";
 
 /**
  * One section segment, outermost first. `id` is the exact identity the handler matched on (absent

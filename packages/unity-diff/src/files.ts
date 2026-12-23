@@ -7,7 +7,7 @@
  * its own outcome in the gate order of `decodeUnityText`; the file takes the stronger of the two.
  */
 import { readFileSync } from "node:fs";
-import type { ChangeRecord, Limitation } from "@lorehub/core";
+import type { ChangeRecord, Limitation, Unreadable, UnreadableCode } from "@lorehub/core";
 import { compareFiles, type Coverage, type UnityChange } from "./diff.ts";
 import { DEFAULT_LIMITS, MAX_CHANGES, type Limits } from "./limits.ts";
 import { isLegacy, SideModel } from "./model.ts";
@@ -43,6 +43,8 @@ export interface UnityDiffResult {
   records?: ChangeRecord[];
   /** For unsupported and error: why (side and a fixed reason, never input text). */
   reason?: string;
+  /** For unsupported: why, as a typed code for each side that was not read (#77). */
+  unreadable?: Unreadable;
   coverage?: Coverage;
 }
 
@@ -62,15 +64,15 @@ export const EXIT_CODES: Readonly<Record<UnityDiffStatus, number>> = { ok: 0, pa
 /** Whether a path is a Unity file this differ takes: scenes, prefabs, assets, materials, and (processor version 10) animation clips and animator controllers. */
 export const acceptsPath = (path: string): boolean => /\.(unity|prefab|asset|mat|anim|controller)$/i.test(path);
 
-type Side = { read: ReadResult } | { fail: "unsupported" | "error"; reason: string };
+type Side = { read: ReadResult } | { fail: "unsupported" | "error"; reason: string; code?: UnreadableCode };
 
 function readSide(bytes: Uint8Array, name: string, budget: Budget): Side {
   try {
     const read = readUnityBytes(bytes, budget);
-    if (isLegacy(read.docs)) return { fail: "unsupported", reason: `${name}: legacy prefab format, before Unity 2018.3` };
+    if (isLegacy(read.docs)) return { fail: "unsupported", reason: `${name}: legacy prefab format, before Unity 2018.3`, code: "unity_old_prefab" };
     return { read };
   } catch (e) {
-    if (e instanceof ReadError) return { fail: e.kind, reason: `${name}: ${e.message}` };
+    if (e instanceof ReadError) return { fail: e.kind, reason: `${name}: ${e.message}`, code: e.code };
     if (e instanceof RangeError) return { fail: "error", reason: `${name}: too large to read` };
     return { fail: "error", reason: `${name}: could not be read` };
   }
@@ -91,12 +93,14 @@ export function diffBytes(before: Uint8Array, after: Uint8Array, options: DiffOp
   const mb = "read" in b ? (identical ? ma : new SideModel(b.read)) : undefined;
   if (!ma || !mb) {
     const fails = [a, b].filter((s): s is Extract<Side, { fail: string }> => "fail" in s);
+    const status = fails.some(f => f.fail === "error") ? "error" : "unsupported";
     return {
-      status: fails.some(f => f.fail === "error") ? "error" : "unsupported",
+      status,
       identical,
       before: info(a, ma), after: info(b, mb),
       changes: [], warnings: [],
       reason: [...new Set(fails.map(f => (identical ? f.reason.replace(/^previous version: /, "") : f.reason)))].join("; "),
+      ...(status === "unsupported" && { unreadable: { ...("fail" in a && { before: a.code ?? "other" }), ...("fail" in b && { after: b.code ?? "other" }) } }),
     };
   }
   let comparison;

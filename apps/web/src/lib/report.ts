@@ -9,7 +9,7 @@
  */
 import type {
   ChangedPath, ChangeKind, InvalidReason, Limitation, LimitationCode, ProcessingCode, ReportCoverage, ReportFile, ReportLookup, RevisionDetail, RevisionReport,
-  SemanticDiff, SemanticEvent,
+  SemanticDiff, SemanticEvent, UnreadableCode,
 } from "@lorehub/api-types";
 import { formatSize } from "./format.ts";
 
@@ -146,6 +146,40 @@ const readFailed = (file: ReportFile): Outcome => ({
   text: file.handler === "uasset-diff" ? "Failed: the file could not be read as a supported Unreal package" : "Failed: the file could not be read by its handler",
 });
 
+/**
+ * Why a file could not be compared (#77), by typed reason: `now`, when this revision's version could
+ * not be read, with what helps later changes; `was`, when only the previous version could not;
+ * `count`, in the revision's list of reasons.
+ */
+export const UNREADABLE_WORDING: Record<UnreadableCode, { now: (path: string) => string; was: string; count: string }> = {
+  unity_binary: {
+    // Unity keeps some .asset files (lighting data, navigation meshes) binary whatever the setting.
+    now: path => `this Unity file is saved as binary. With Force Text, later changes can ${/\.asset$/i.test(path) ? "usually " : ""}be compared.`,
+    was: "the previous version of this Unity file is saved as binary",
+    count: "Unity files saved as binary",
+  },
+  unity_old_prefab: {
+    now: () => "this file uses Unity's prefab format from before 2018.3. Saved again in a newer Unity version, later changes can be compared.",
+    was: "the previous version uses Unity's prefab format from before 2018.3",
+    count: "Unity's prefab format from before 2018.3",
+  },
+  godot_3: {
+    now: () => "this file is in the Godot 3 format. LoreHub compares scenes and resources saved by Godot 4.",
+    was: "the previous version is in the Godot 3 format",
+    count: "the Godot 3 format",
+  },
+  unreal_before_5_4: {
+    now: () => "this asset was saved by an Unreal Engine version before 5.4. Saved again in 5.4 or newer, later changes can be compared.",
+    was: "the previous version was saved by an Unreal Engine version before 5.4",
+    count: "saved by an Unreal Engine version before 5.4",
+  },
+  other: {
+    now: () => "LoreHub does not support this file's format or type",
+    was: "LoreHub does not support the previous version's format or type",
+    count: "a format or type LoreHub does not support",
+  },
+};
+
 const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
   added: () => ({ tone: "neutral", text: "Added" }),
   removed: () => ({ tone: "neutral", text: "Removed" }),
@@ -155,9 +189,9 @@ const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
   }),
   no_handler: () => ({ tone: "not-compared", text: "Not compared: no semantic diff for this file type" }),
   handler_unsupported: f => {
-    const identical = f.semantic?.identical ?? null;
-    const bytes = identical === null ? "whether the bytes differ was not recorded" : identical ? "the bytes are identical" : "the bytes differ";
-    return { tone: "not-compared", text: `Not supported: ${f.semantic?.assetClass ?? "this asset type"} (${bytes})` };
+    const { before, after } = f.semantic?.unreadable ?? {};
+    const why = before && !after ? `${UNREADABLE_WORDING[before].was}. Later changes can be compared.` : UNREADABLE_WORDING[after ?? "other"].now(f.path);
+    return { tone: "not-compared", text: `Not compared: ${why}${f.semantic?.identical ? " (the two versions are identical)" : ""}` };
   },
   file_limit: () => ({ tone: "not-compared", text: "Not compared: over this report's file limit" }),
   size_limit: () => ({ tone: "not-compared", text: "Not compared: larger than this report's size limit" }),
@@ -291,7 +325,7 @@ export interface CommitSignals {
   failed: number;
   /** Not compared because of the report's limits, or content that could not be read. */
   notCompared: number;
-  /** A handler exists, but not for this asset type. */
+  /** A handler exists, but does not read this file's format or type. */
   unsupported: number;
   /** No semantic comparison exists for this file type (code, text, images): their text diffs stand. */
   noHandler: number;
@@ -328,10 +362,18 @@ export const commitIncomplete = (s: CommitSignals): boolean => s.incomplete + s.
 export function incompleteReasons(r: Extract<Reconciled, { state: "available" }>, detail: RevisionDetail): string[] {
   const signals = commitSignals(r, detail.changes);
   const mismatched = r.unmatched.length + r.disagreeing.length + r.absent.length > 0;
+  const unsupported = new Map<UnreadableCode, number>(); // by reason (#77)
+  for (const c of detail.changes) {
+    const e = r.entry(c);
+    if (e.state !== "matched" || e.file.code !== "handler_unsupported") continue;
+    const { before, after } = e.file.semantic?.unreadable ?? {};
+    const code = after ?? before ?? "other";
+    unsupported.set(code, (unsupported.get(code) ?? 0) + 1);
+  }
   return [
     signals.incomplete > 0 ? `${plural(signals.incomplete, "file was", "files were")} compared incompletely` : null,
     signals.failed > 0 ? `${plural(signals.failed, "file")} could not be read` : null,
-    signals.unsupported > 0 ? `${plural(signals.unsupported, "file has", "files have")} an asset type the reader does not support` : null,
+    ...[...unsupported].map(([code, n]) => `${plural(n, "file was", "files were")} not compared (${UNREADABLE_WORDING[code].count})`),
     signals.notCompared > 0 ? `${plural(signals.notCompared, "file was", "files were")} not compared (limits or unreadable content)` : null,
     detail.incomplete ? "some changed entries could not be classified" : null,
     mismatched ? "the report and this revision's details don't fully match" : null,

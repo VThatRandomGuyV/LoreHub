@@ -15,6 +15,7 @@
  *   no comments), so plain scalars run to the end of the line.
  * - **Fixed messages.** An error names the line and a fixed reason, never the input text.
  */
+import type { UnreadableCode } from "@lorehub/core";
 import { DEFAULT_LIMITS, SNIFF_BYTES, type Limits } from "./limits.ts";
 
 export type Node = Scalar | Mapping | Sequence | Ref;
@@ -85,9 +86,11 @@ export interface ReadResult {
 /** A side that could not be read: `unsupported` (not a Unity text file) or `error`. */
 export class ReadError extends Error {
   readonly kind: "unsupported" | "error";
-  constructor(kind: "unsupported" | "error", message: string) {
+  readonly code: UnreadableCode;
+  constructor(kind: "unsupported" | "error", message: string, code: UnreadableCode = "other") {
     super(message);
     this.kind = kind;
+    this.code = code;
   }
 }
 
@@ -198,7 +201,7 @@ function lineEndAt(bytes: Uint8Array, at: number): number {
 export function decodeUnityText(bytes: Uint8Array, limits: Limits = DEFAULT_LIMITS): string {
   if (bytes.length > limits.maxFileBytes) throw new ReadError("error", `larger than the ${Math.floor(limits.maxFileBytes / 1048576)} MiB limit`);
   const body = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes;
-  if (body.subarray(0, SNIFF_BYTES).indexOf(0) >= 0) throw new ReadError("unsupported", "binary file (a NUL byte in the first 8 KiB)");
+  if (body.subarray(0, SNIFF_BYTES).indexOf(0) >= 0) throw new ReadError("unsupported", "binary file (a NUL byte in the first 8 KiB)", "unity_binary");
   let at = startsWithBytes(body, 0, DIRECTIVE_YAML) ? lineEndAt(body, DIRECTIVE_YAML.length) : -1;
   if (at > 0 && startsWithBytes(body, at, DIRECTIVE_TAG)) {
     const end = at + DIRECTIVE_TAG.length;
