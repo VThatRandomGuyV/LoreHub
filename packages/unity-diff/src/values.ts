@@ -139,8 +139,8 @@ export function showScalar(text: string, limit = MAX_VALUE_TEXT): string {
  * so the cost is bounded by `limit` whatever the scalar's length (F171): the whole scalar is
  * never escaped just to learn whether its display was cut.
  */
-export function showScalarBounded(text: string, limit = MAX_VALUE_TEXT): { text: string; cut: boolean } {
-  if (needsQuotes(text)) {
+export function showScalarBounded(text: string, limit = MAX_VALUE_TEXT, quoted = needsQuotes(text)): { text: string; cut: boolean } {
+  if (quoted) {
     const quoted = JSON.stringify(cut(text, limit));
     return { text: cut(quoted, limit), cut: text.length > limit || quoted.length > limit };
   }

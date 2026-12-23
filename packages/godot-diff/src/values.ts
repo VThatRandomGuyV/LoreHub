@@ -143,6 +143,12 @@ export function cut(s: string, limit: number): string {
 
 /** How much of two long values is compared to find where they differ; past it, each is cut from its start. */
 export const MAX_COMPARED_TEXT = 1024 * 1024;
+/**
+ * How much text is written out for that in one file, all its values together; past it, each value is
+ * cut from its start. A reference is written as its resource's whole path, so a small file can hold
+ * a thousand values that each take up MAX_COMPARED_TEXT.
+ */
+export const MAX_COMPARED_TOTAL = 16 * MAX_COMPARED_TEXT;
 /** A first difference this near the start shows when each side is cut from its start; otherwise this many characters lead up to it. */
 const NEAR_START = 100, LEAD = 60;
 
@@ -186,6 +192,8 @@ export function renderBounded(v: Value, side: Side | null, limit: number): { tex
   const out: string[] = [];
   let length = 0;
   let full = false;
+  // Nothing past the limit is shown, so nothing past it is quoted: a string or a path can be megabytes long.
+  const quoted = (s: string) => quote(s.length > limit ? s.slice(0, limit + 1) : s);
   const put = (s: string) => {
     if (full) return;
     out.push(s);
@@ -196,13 +204,13 @@ export function renderBounded(v: Value, side: Side | null, limit: number): { tex
     if (full) return;
     if (side) {
       const ext = refId(v, "ExtResource");
-      if (ext !== undefined) return put(`ExtResource(${quote(side.extLabel(ext) ?? ext)})`);
+      if (ext !== undefined) return put(`ExtResource(${quoted(side.extLabel(ext) ?? ext)})`);
       const sub = refId(v, "SubResource");
-      if (sub !== undefined) return put(`SubResource(${quote(side.subLabel(sub) ?? sub)})`);
+      if (sub !== undefined) return put(`SubResource(${quoted(side.subLabel(sub) ?? sub)})`);
     }
     switch (v.t) {
       case "num": return put(v.text);
-      case "str": return put(v.p + quote(v.v));
+      case "str": return put(v.p + quoted(v.v));
       case "id": return put(v.name);
       case "pair": walk(v.k); put(": "); return walk(v.v);
       case "arr": put("["); list(v.items); return put("]");

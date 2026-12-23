@@ -553,11 +553,17 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 **Long changed values** (processor version 15, #73). Two sides that differ, at least one of them too
 long to show, are cut at the same place: 60 characters before their first difference, each cut end
 marked "…", never through a surrogate pair. When they differ within the first 100 characters, each is
-cut from its start, as before and as a value on one side only always is. When all that differs fits,
-the end of the window is the same on both sides too; otherwise there may be more differences than the
-row shows, and the page says so. To find the first difference, a value is written out up to 1 Mi
-characters (`MAX_COMPARED_TEXT`), and a value kept as plain text to its end. Two values that read the
-same because they refer to other objects of the same names are shown with the objects' ids.
+cut from its start, as before and as a value on one side only always is; there the record of a list, a
+map or a reference has `cut` but may lack the "…". When all that differs fits, the end of the window is
+the same on both sides too; otherwise there may be more differences than the row shows, and the page
+says so. When only one side needs quotes, both are quoted.
+
+To find the first difference, a value is written out up to 1 Mi characters (`MAX_COMPARED_TEXT`), and a
+value kept as plain text to its end. All the values of a file together are written out up to 16 Mi
+characters (`MAX_COMPARED_TOTAL`), because a short reference can stand for a long name; past that, each
+is cut from its start, and two that read the same then are marked on the page as differing in a part
+that is not shown. Two values that read the same because they refer to other objects of the same names
+are shown with the objects' ids.
 
 ### Measurements
 

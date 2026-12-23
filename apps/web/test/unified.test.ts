@@ -91,6 +91,7 @@ test("#73: a shortened pair says that it may differ elsewhere too, and a pair th
     ["one shortened", pair(exact("list", "[]"), cut("[1, 2…")), "there may be more differences"],
     ["shortened before the difference", pair(cut("[1, 2…"), cut("[1, 2…")), "they differ in a part that is not shown"],
     ["two objects of one name", pair({ type: "ref", text: "Material Skin" }, { type: "ref", text: "Material Skin" }), "a different object with the same name"],
+    ["two resources of one path", pair({ type: "ref", text: 'ExtResource("res://art/brick.png")' }, { type: "ref", text: 'ExtResource("res://art/brick.png")' }), "the same path with another id"],
     ["a list naming them", pair({ type: "list", text: "[Material Skin]" }, { type: "list", text: "[Material Skin]" }), "the values differ, but read the same here"],
   ];
   for (const [what, r, want] of cases) assert.equal(pairRemark(r), want, what);

@@ -187,7 +187,45 @@ test("Godot: a long value is shown where it differs, in a scene and in the proje
   assert.ok(p.before!.text.includes("69, 70, 71") && p.after!.text.includes("69, 700, 71"));
 });
 
+test("Godot: one long path named many times takes up a file's compared text; past it, values are cut from the start", () => {
+  // 260 KiB of source; written out, each side of each value passes 1 Mi characters.
+  const refs = Array(55).fill('ExtResource("1")').join(", ");
+  const scene = (n: number) => `[gd_scene format=3]\n\n[ext_resource type="Script" path="res://${x(20000, "p")}.gd" id="1"]\n\n[node name="A" type="Node"]\nfirst = [${x(250, "1")}, ${n}, ${refs}]\n${Array.from({ length: 200 }, (_, i) => `p${i} = [${refs}, ${n}]\n`).join("")}last = [${x(250, "1")}, ${n}, ${refs}]\nshort = ${n}\n`;
+  const { records } = run(godotHandler, "a.tscn", scene(1), scene(2));
+  assert.equal(records.length, 203);
+  const row = (name: string) => records.find(r => r.field![0] === name)!;
+  assertPair(row("first").before!.text, row("first").after!.text, "the budget is not used up yet");
+  const last = row("last");
+  assert.deepEqual([last.before!.text === last.after!.text, last.before!.cut, last.after!.cut, last.before!.text.length], [true, true, true, LIMIT], "the page says that they differ in a part not shown");
+  assert.deepEqual([row("short").before!.text, row("short").after!.text], ["1", "2"]);
+});
+
 // ---------------------------------------------------------------- Unreal
+
+test("a quote that only one side needs hides no difference", () => {
+  const line = "a long line of dialogue ".repeat(12), body = (v: string) => asset(114, "MonoBehaviour", `  m_Name: A\n  m_Text: ${v}\n`);
+  const u = run(unityHandler, "Assets/A.asset", body(`${line}End`), body(`"${line}Fin "`)).records[0]!;
+  const c = run(configHandler, "Config/DefaultGame.ini", `[A]\nK=${line}End\n`, `[A]\nK="${line}Fin "\n`).records[0]!;
+  for (const r of [u, c]) {
+    assertPair(r.before!.text, r.after!.text, "End and Fin");
+    assert.ok(r.before!.text.endsWith('dialogue End"') && r.after!.text.endsWith('dialogue Fin "'), r.before!.text);
+  }
+});
+
+test("Unreal config: an edited entry of a list keeps its two rows, both cut where they differ", () => {
+  const entry = (name: string, v: string) => `+Profiles=(Name="${name}",${Array.from({ length: 30 }, (_, i) => `Channel${i}=${i === 20 ? v : "Block"}`).join(",")})\n`;
+  const ini = (...entries: string[]) => `[/Script/Engine.CollisionProfile]\n${entries.join("")}`;
+  const path = "Config/DefaultEngine.ini", a = entry("A", "Block"), b = entry("B", "Block"), other = entry("B", "Ignore");
+  const o = run(configHandler, path, ini(a, b, a), ini(a, other, a)), [gone, come] = o.records;
+  assert.deepEqual(o.records.map(r => [r.op, r.kind]), [["removed", "entry"], ["added", "entry"]]);
+  assert.ok(gone!.before!.text.startsWith("+…") && gone!.before!.text.includes("Channel20=Block") && come!.after!.text.includes("Channel20=Ignore"), gone!.before!.text);
+  assertPair(gone!.before!.text.slice(1), come!.after!.text.slice(1), "the entry");
+  assert.ok(o.summary[0]!.includes("Channel20=Block") && o.summary[1]!.includes("Channel20=Ignore") && o.records.every(r => r.textCut));
+  // Which entry became which isn't clear with more than one at a place: each is cut from its start.
+  for (const [p, q] of [[ini(a, b), ini(other)], [ini(b), ini(other, entry("B", "Overlap"))]]) {
+    for (const r of run(configHandler, path, p!, q!).records) assert.match((r.before ?? r.after)!.text, /^\+\(Name="/);
+  }
+});
 
 test("Unreal: a long config value and a long asset property are shown where they differ", () => {
   const ini = (v: string) => `[/Script/Game.Settings]\nTable=(${Array.from({ length: 40 }, (_, i) => `Key${i}=${i === 30 ? v : i}`).join(",")})\n`;

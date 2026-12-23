@@ -77,13 +77,10 @@ export function cutPair(a: string, b: string, limit: number): [string, string] |
   return [side(a), side(b)];
 }
 
-/** A decoded value as a record value; undefined stays absent (not saved on that side). */
-export function eventValue(v: unknown, ref = false): RecordValue | undefined {
-  const whole = wholeValue(v, ref);
-  return whole && whole.text.length > RECORD_TEXT ? { type: whole.type, text: `${whole.text.slice(0, RECORD_TEXT - 1)}…`, cut: true } : whole;
-}
+const cutValue = (v: RecordValue | undefined): RecordValue | undefined =>
+  v && v.text.length > RECORD_TEXT ? { type: v.type, text: `${v.text.slice(0, RECORD_TEXT - 1)}…`, cut: true } : v;
 
-/** eventValue before a long text is cut. */
+/** A decoded value as a record value, not cut yet; undefined stays absent (not saved on that side). */
 function wholeValue(v: unknown, ref: boolean): RecordValue | undefined {
   if (v === undefined) return undefined;
   if (isObj(v) && "$unparsed" in v) return { type: "other", text: "(undecoded)" };
@@ -115,8 +112,8 @@ function field(segs: string[]): Pick<ChangeRecord, "field" | "fieldCut"> {
 function values(r: ChangeRecord, before: unknown, after: unknown, ref = false): ChangeRecord {
   const x = wholeValue(before, ref), y = wholeValue(after, ref);
   const pair = x && y && cutPair(x.text, y.text, RECORD_TEXT);
-  const b = pair ? { type: x!.type, text: pair[0], cut: true as const } : eventValue(before, ref);
-  const a = pair ? { type: y!.type, text: pair[1], cut: true as const } : eventValue(after, ref);
+  const b = pair ? { type: x!.type, text: pair[0], cut: true as const } : cutValue(x);
+  const a = pair ? { type: y!.type, text: pair[1], cut: true as const } : cutValue(y);
   if (b) r.before = b;
   if (a) r.after = a;
   return r;

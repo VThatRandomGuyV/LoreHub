@@ -64,8 +64,8 @@ export const PROCESSOR_VERSION = "15";
  *   unchanged, so `servableAsCurrent` leaves out only the reports with such a file
  *   (`buildScenesCompared`).
  * - Version 15 (#73, #77) cuts the two sides of a changed value that is too long to show whole
- *   around their first difference; version 11 cut each from its start, where two different values
- *   can read the same. It compares Unity's quality levels and Godot 3's script classes entry by
+ *   around their first difference, and the two rows of an edited Unreal config entry likewise;
+ *   version 11 cut each from its start, where two different values can read the same. It compares Unity's quality levels and Godot 3's script classes entry by
  *   entry instead of as one such value. And it stores why a file was not compared as a typed code
  *   (`result.unreadable`), which the API also reads from an older report's fixed sentence.
  *   Everything else is unchanged, so `servableAsCurrent` leaves out only the reports with such a
@@ -158,30 +158,43 @@ const LISTS_BY_ENTRY: Readonly<Record<string, string>> = { "unity-diff": "m_Qual
 /** Version 15 still cuts two long values from their start when they first differ at most this far in (NEAR_START in each differ). */
 const CUT_FROM_START = 100;
 
-/** The shortest text of a change that may be a cut one; a record says so itself (`cut`). */
-const CUT_TEXT = 200;
+/** The shortest value in a change that may be a cut one; a record says so itself (`cut`). */
+const CUT_TEXT = 199;
+
+/** The value in a config entry's stored text, `+Key=value`. */
+const entryValue = (text: unknown): string => String(text).slice(String(text).indexOf("=") + 1);
 
 /**
  * Whether version 15 shows one of the file's changed values otherwise: one of the lists above, or
  * two sides, at least one of them shortened, whose stored texts have more than their first 100
- * characters in common. Read from the stored values only: the ones of the changes, but for
- * uasset-diff, which keeps them there as decoded, and the ones of the records.
+ * characters in common, once both are quoted if one is. The two sides can also be an Unreal config
+ * entry that was removed and the one added right after it. Read from the stored values only: the
+ * ones of the changes, but for uasset-diff, which keeps them there as decoded, and the ones of the
+ * records.
  */
 function longValuesCompared(f: CompatibleFile): boolean {
   const output = isRecord(f.processing.output) ? f.processing.output : undefined;
   const result = output && isRecord(output.result) ? output.result : undefined;
   const list = f.processing.handler === undefined ? undefined : LISTS_BY_ENTRY[f.processing.handler];
-  const cutElsewhere = (a: string, b: string): boolean => {
+  const alike = (a: string, b: string): boolean => {
     let same = 0;
     while (same <= CUT_FROM_START && same < a.length && a[same] === b[same]) same++;
     return same > CUT_FROM_START;
   };
+  const cutElsewhere = (a: string, b: string): boolean => alike(a, b) || alike(JSON.stringify(a), b) || alike(a, JSON.stringify(b));
+  const long = (a: string, b: string): boolean => Math.max(a.length, b.length) >= CUT_TEXT && cutElsewhere(a, b);
   if (f.processing.handler !== "uasset-diff" && Array.isArray(result?.changes)) {
+    let removed: Record<string, unknown> | undefined; // the config entry the row before says was removed
     for (const c of result.changes as unknown[]) {
-      if (!isRecord(c) || typeof c.before !== "string" || typeof c.after !== "string") continue;
+      if (!isRecord(c)) continue;
+      if (c.op === "added" && removed && c.field === removed.field && c.target === removed.target && long(entryValue(removed.before), entryValue(c.after))) return true;
+      removed = f.processing.handler === "unreal-config-diff" && c.kind === "entry" && c.op === "removed" ? c : undefined;
+      if (typeof c.before !== "string" || typeof c.after !== "string") continue;
       if (list !== undefined && c.field === list) return true;
-      if (Math.max(c.before.length, c.after.length) >= CUT_TEXT && cutElsewhere(c.before, c.after)) return true;
+      if (long(c.before, c.after)) return true;
     }
+    // The change limit left out what followed: perhaps the entry this one became.
+    if (removed && output?.status === "partial" && entryValue(removed.before).length >= CUT_TEXT) return true;
   }
   return Array.isArray(f.records) && (f.records as unknown[]).some(r => isRecord(r) && isRecord(r.before) && isRecord(r.after)
     && (r.before.cut === true || r.after.cut === true) && cutElsewhere(String(r.before.text), String(r.after.text)));

@@ -136,10 +136,22 @@ function settingValue(c: ConfigCommand): RecordValue {
   return c.raw ? { type: "string", text: c.value } : { type: "string", text: c.value, exact: true };
 }
 
-/** A command as display text (`+Value`), never exact. */
-function commandValue(c: ConfigCommand): RecordValue {
+/** A command as display text (`+Value`), never exact; `part` is what to show of a value too long to show whole. */
+function commandValue(c: ConfigCommand, part?: string): RecordValue {
+  if (part !== undefined) return { type: "other", text: `${OP_SYMBOL[c.op]}${part}`, cut: true };
   const text = `${OP_SYMBOL[c.op]}${showValue(c.value)}`;
   return text.length > RECORD_TEXT ? { type: "other", text: cut(text, RECORD_TEXT), cut: true } : { type: "other", text };
+}
+
+/**
+ * Two values as shown, cut around their first difference when one is too long to show whole, never
+ * both before it (#73); undefined when cutting each from its start shows it as well. A quote only
+ * one side needs is no difference: both get it.
+ */
+function valuePair(x: string, y: string, limit: number): [string, string] | undefined {
+  const xt = showValue(x), yt = showValue(y);
+  if (xt.length <= limit && yt.length <= limit) return undefined;
+  return xt === x && yt === y ? cutPair(x, y, limit) : cutPair(JSON.stringify(x), JSON.stringify(y), limit);
 }
 
 class Comparer {
@@ -248,8 +260,7 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
     if (c.full) return void c.omitted++;
     const x = ca[0], y = cb[0];
     const xt = x && showValue(x.value), yt = y && showValue(y.value);
-    // Too long to show whole: both sides cut around their first difference, never both before it (#73).
-    const pair = xt !== undefined && yt !== undefined ? cutPair(xt, yt, MAX_VALUE_TEXT) : undefined;
+    const pair = x && y && valuePair(x.value, y.value, MAX_VALUE_TEXT);
     const bv = pair ? pair[0] : xt && cut(xt, MAX_VALUE_TEXT), av = pair ? pair[1] : yt && cut(yt, MAX_VALUE_TEXT);
     const valueCut = bv !== xt || av !== yt;
     // A record holds the value itself, which may fit where its quoted text is too long.
@@ -262,7 +273,7 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
     return;
   }
 
-  const shownCommand = (k: string, x: ConfigCommand) => `${OP_SYMBOL[x.op]}${cut(k, MAX_VALUE_TEXT)}=${cut(showValue(x.value), MAX_VALUE_TEXT)}`;
+  const shownCommand = (k: string, x: ConfigCommand, part = cut(showValue(x.value), MAX_VALUE_TEXT)) => `${OP_SYMBOL[x.op]}${cut(k, MAX_VALUE_TEXT)}=${part}`;
   const isCut = (k: string, x: ConfigCommand) => k.length > MAX_VALUE_TEXT || showValue(x.value).length > MAX_VALUE_TEXT;
 
   if (sameMultiset(ca, cb)) {
@@ -283,7 +294,12 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
   }
 
   const keyA = a?.name ?? key, keyB = b?.name ?? key;
-  for (const s of editScript(ca, cb)) {
+  const steps = editScript(ca, cb);
+  const kept = (i: number) => (steps[i]?.t ?? "same") === "same";
+  /** The two sides of an entry that was edited: one removed and one added at its place, each alone there. Still two rows. */
+  let edited: [string, string] | undefined;
+  for (const [i, s] of steps.entries()) {
+    if (s.t !== "ins") edited = undefined;
     if (s.t === "same") continue;
     if (c.full) {
       c.omitted++;
@@ -292,13 +308,17 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
     if (s.t === "ins") {
       const x = cb[s.b]!;
       const at = cb.length > 1 ? ` (entry ${s.b + 1} of ${cb.length})` : "";
-      c.add({ op: "added", kind: "entry", target, field, after: shownCommand(keyB, x), text: `[${cut(sectionName, MAX_VALUE_TEXT)}] added ${shownCommand(keyB, x)}${at}` },
-        { ...base, after: commandValue(x) }, leadCut || isCut(keyB, x));
+      const shown = shownCommand(keyB, x, edited?.[1]);
+      c.add({ op: "added", kind: "entry", target, field, after: shown, text: `[${cut(sectionName, MAX_VALUE_TEXT)}] added ${shown}${at}` },
+        { ...base, after: commandValue(x, edited?.[1]) }, leadCut || edited !== undefined || isCut(keyB, x));
     } else {
       const x = ca[s.a]!;
       const at = ca.length > 1 ? ` (was entry ${s.a + 1} of ${ca.length})` : "";
-      c.add({ op: "removed", kind: "entry", target, field, before: shownCommand(keyA, x), text: `[${cut(sectionName, MAX_VALUE_TEXT)}] removed ${shownCommand(keyA, x)}${at}` },
-        { ...base, before: commandValue(x) }, leadCut || isCut(keyA, x));
+      const next = steps[i + 1], y = next?.t === "ins" ? cb[next.b]! : undefined;
+      if (y && y.op === x.op && kept(i - 1) && kept(i + 2)) edited = valuePair(x.value, y.value, RECORD_TEXT - 1);
+      const shown = shownCommand(keyA, x, edited?.[0]);
+      c.add({ op: "removed", kind: "entry", target, field, before: shown, text: `[${cut(sectionName, MAX_VALUE_TEXT)}] removed ${shown}${at}` },
+        { ...base, before: commandValue(x, edited?.[0]) }, leadCut || edited !== undefined || isCut(keyA, x));
     }
   }
 }

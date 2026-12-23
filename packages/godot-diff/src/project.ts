@@ -32,7 +32,7 @@ import { JOY_AXES, JOY_BUTTONS, keyName, MOUSE_BUTTONS } from "./keys.ts";
 import { parseConfig, type Value } from "./parse.ts";
 import { ModelError } from "./model.ts";
 import { changedValue, fieldOf, godotValue, segment, shownValue } from "./records.ts";
-import { cut, equal, identityText, MAX_VALUE_TEXT, render, type Resolver, type Side } from "./values.ts";
+import { cut, equal, identityText, MAX_COMPARED_TOTAL, MAX_VALUE_TEXT, render, type Resolver, type Side } from "./values.ts";
 
 /** Whether a path is a Godot project settings file. */
 export const acceptsProjectPath = (path: string): boolean => /(?:^|\/)project\.godot$/i.test(path);
@@ -248,6 +248,7 @@ class ProjectComparer {
   readonly changes: GodotChange[] = [];
   readonly records: ChangeRecord[] = [];
   omitted = 0;
+  private readonly compared = { left: MAX_COMPARED_TOTAL };
   private readonly max: number;
 
   constructor(max: number) {
@@ -286,7 +287,7 @@ class ProjectComparer {
    */
   value(target: string, lead: string, section: RecordSegment[], field: string[], before: Value | undefined, after: Value | undefined): void {
     if (this.full) return void this.omitted++;
-    const both = before && after && changedValue(before, NO_REFS, after, NO_REFS);
+    const both = before && after && changedValue(before, NO_REFS, after, NO_REFS, this.compared);
     const rec = { section, ...fieldOf(field), ...(both ? both.values : { ...(before && { before: godotValue(before, NO_REFS) }), ...(after && { after: godotValue(after, NO_REFS) }) }) };
     const name = cut(field.join("/"), 200);
     const b = both ? both.before : before && shownText(before), a = both ? both.after : after && shownText(after);

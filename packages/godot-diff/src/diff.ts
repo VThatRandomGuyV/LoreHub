@@ -24,7 +24,7 @@ import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } f
 import type { Prop, Value } from "./parse.ts";
 import { changedValue, fieldOf, godotValue, labelSection, segment, shownValue, textValue } from "./records.ts";
 import { cellBox, decodeTiles, diffTiles, MAX_TILE_REASONS, showBox, showCell, type TileDecode } from "./tiles.ts";
-import { cut, equal, hasReference, identityText, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
+import { cut, equal, hasReference, identityText, MAX_COMPARED_TOTAL, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
 /** project.godot (project.ts) adds `setting`, `input_action`, `input_event` and `autoload`. */
@@ -137,6 +137,7 @@ class Comparer {
   private readonly codes = new Map<LimitationCode, number>();
   private readonly max: number;
   private omitted = 0;
+  private readonly compared = { left: MAX_COMPARED_TOTAL };
   private unresolvedKeys = 0;
   private readonly warnings: string[] = [];
   private readonly partial: string[] = [];
@@ -305,7 +306,7 @@ class Comparer {
     if (this.full) return void this.omitted++;
     const [A, B] = this.sides;
     if (a && b) {
-      const { before, after, values } = changedValue(a, A, b, B);
+      const { before, after, values } = changedValue(a, A, b, B, this.compared);
       this.field(kind, target, field, before, after, { ...info, ...values });
     } else this.field(kind, target, field, a && render(a, A), b && render(b, B), { ...info, ...(a && { before: godotValue(a, A) }), ...(b && { after: godotValue(b, B) }) });
   }

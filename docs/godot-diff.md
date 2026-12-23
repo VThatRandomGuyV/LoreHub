@@ -301,7 +301,8 @@ versions write the same text except `config/features` (`"4.4"` / `"4.6"`).
   optional `field` / `before` / `after`, and `text`. These are display texts, and each is
   bounded on its own: values at 200 characters (two sides of a changed value are cut around their
   first difference, from processor version 15: see "Long changed values" in
-  [unity-diff.md](unity-diff.md#limits), which works the same way), and labels (node paths and
+  [unity-diff.md](unity-diff.md#limits), which works the same way, the limit for a whole file
+  included: a resource reference is written out as its whole path), and labels (node paths and
   names, resource labels, connections, property names) at 200 characters, cut with "…". A summary line is at
   most 1000 characters. Matching never uses these texts: it uses the exact values and
   positions, so two sub-resources whose labels read the same after cutting are still told

@@ -53,6 +53,28 @@ describe("reports from before processor version 15 (#73)", () => {
     }
   });
 
+  test("not served where only one side of a value is quoted, or a config entry was edited", () => {
+    const quoted = (t: string) => JSON.stringify(t), a = `${x(150, 'say "x" ')}End`;
+    for (const handler of ["unity-diff", "unreal-config-diff"]) {
+      const records = handler === "unreal-config-diff" ? undefined : false; // a config record holds the values without quotes
+      assert.equal(served(file(a, quoted(`${a}Fin `), { handler, ...(records === false && { records }) })), false, handler);
+      assert.equal(served(file(x(300), quoted(`y${x(300)} `), { handler })), true, `${handler}: differs near the start`);
+    }
+    const entries = (rows: [op: string, value: string, field?: string][], status = "ok") => {
+      const f = file("1", "2", { handler: "unreal-config-diff", records: false });
+      const changes = rows.map(([op, value, field = "Paths"]) => ({ op, kind: "entry", target: "/Script/A", field, [op === "added" ? "after" : "before"]: `+${field}=${stored(value).text}`, text: "a row" }));
+      return { ...f, processing: { ...f.processing, output: { ...f.processing.output, status, result: { ...f.processing.output.result, changes } } } } as unknown as ReturnType<typeof file>;
+    };
+    const [old, now] = [`${x(150)}a${x(100)}`, `${x(150)}b${x(100)}`];
+    assert.equal(served(entries([["removed", old], ["added", now]])), false);
+    assert.equal(served(entries([["removed", old], ["added", quoted(`${now} `)]])), false);
+    assert.equal(served(entries([["removed", old], ["added", now, "Other"]])), true, "another key");
+    assert.equal(served(entries([["removed", old], ["added", `y${now}`]])), true, "differs near the start");
+    assert.equal(served(entries([["removed", `${x(150)}a`], ["added", `${x(150)}b`]])), true, "both shown whole");
+    assert.equal(served(entries([["removed", old]])), true, "removed only");
+    assert.equal(served(entries([["removed", old]], "partial")), false, "the entry added there may be one of the rows left out");
+  });
+
   test("not served with a changed list of quality levels or Godot 3 script classes", () => {
     for (const [handler, field] of [["unity-diff", "m_QualitySettings"], ["godot-diff", "_global_script_classes"]] as const) {
       assert.equal(served(file("[]", "[{}]", { handler, field })), false, field);

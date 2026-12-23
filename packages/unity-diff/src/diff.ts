@@ -13,7 +13,7 @@
  * ones are counted, and the result is partial (F124).
  */
 import {
-  MAX_CHANGE_TEXT, MAX_CHANGES, MAX_COMPARED_TEXT, MAX_EXAMPLE_TEXT, MAX_EXAMPLES, MAX_FIELD_REASONS, MAX_FIELD_TEXT, MAX_KEY_TEXT, MAX_NAMED_MEMBERS,
+  MAX_CHANGE_TEXT, MAX_CHANGES, MAX_COMPARED_TEXT, MAX_COMPARED_TOTAL, MAX_EXAMPLE_TEXT, MAX_EXAMPLES, MAX_FIELD_REASONS, MAX_FIELD_TEXT, MAX_KEY_TEXT, MAX_NAMED_MEMBERS,
   MAX_NESTED_ELEMENTS, MAX_NESTED_ROWS, MAX_ORDER_CELLS, MAX_ORDER_MEMBERS, MAX_VALUE_TEXT,
 } from "./limits.ts";
 import {
@@ -195,6 +195,8 @@ class Comparer {
   private readonly notCompared = new Set<string>();
   private notComparedMore = 0;
   private orderMembers = 0;
+  /** Text written out to compare long values (MAX_COMPARED_TOTAL). */
+  private comparedText = 0;
   private readonly cov: Coverage;
 
   constructor(a: SideModel, b: SideModel, max: number) {
@@ -287,9 +289,16 @@ class Comparer {
    */
   private pairShown(a: Node, b: Node): { before: string; after: string; values: { before: RecordValue; after: RecordValue } } {
     const x = nodeValue(a, this.A), y = nodeValue(b, this.B);
-    if (x.cut || y.cut) {
+    if ((x.cut || y.cut) && this.comparedText < MAX_COMPARED_TOTAL) {
+      // A quote only one side needs is no difference: both get it.
+      const quoted = [a, b].some(n => n.k === "s" && needsQuotes(n.text));
       // Text shown as it is (an image's bytes) is compared to its end; anything that has to be built first, up to a limit.
-      const whole = (n: Node, labels: SideModel | null) => (n.k === "s" && !needsQuotes(n.text) ? n.text : render(n, labels, MAX_COMPARED_TEXT));
+      const whole = (n: Node, labels: SideModel | null) => {
+        if (n.k === "s" && !quoted) return n.text;
+        const text = n.k === "s" ? showScalarBounded(n.text, MAX_COMPARED_TEXT, true).text : render(n, labels, MAX_COMPARED_TEXT);
+        this.comparedText += text.length;
+        return text;
+      };
       let s = whole(a, this.A), t = whole(b, this.B);
       const same = s === t;
       if (same) { s = whole(a, null); t = whole(b, null); }

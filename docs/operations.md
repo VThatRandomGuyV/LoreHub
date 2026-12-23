@@ -225,7 +225,8 @@ Nothing regenerates them automatically.
   apply: stop every version-10 runner and drain or cancel version-10 jobs first.
 - **Version 15 (long values and typed reasons, #73 and #77).** The two sides of a changed value that
   is too long to show whole are cut around their first difference; before, each was cut from its
-  start, where two different values can read the same. `unity-diff` compares quality levels
+  start, where two different values can read the same. The removed and the added row of an edited
+  Unreal config entry are cut in the same way. `unity-diff` compares quality levels
   ([unity-diff.md](unity-diff.md#quality-levels)) and `godot-diff` Godot 3's script classes
   ([godot-diff.md](godot-diff.md#project-settings-projectgodot)) entry by entry instead of as one such
   value. Why a file was not compared is stored as a typed code; the API reads the same from the fixed

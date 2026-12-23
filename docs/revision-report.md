@@ -420,7 +420,8 @@ box ("Show source text diff").
   The two sides of a long value are cut around their first difference, which need not be the only
   one: "(shortened; there may be more differences)". Two different values that read the same say so:
   "they differ in a part that is not shown" (past the part that is searched for a difference), "a
-  different object with the same name" (references) or "the values differ, but read the same here".
+  different object with the same name" (references), "the same path with another id" (Godot's
+  `ExtResource`) or "the values differ, but read the same here".
   A row in its original text gets the same remark after it.
 - **Undecoded data** (Unreal native serialization, `$native`; values the reader
   marks "(undecoded)"; package payloads) is one amber note line with each

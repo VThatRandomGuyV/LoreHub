@@ -550,14 +550,16 @@ export interface Worded {
 /**
  * What a change's two values leave unsaid, in words, or null (#73). A shortened value shows its first
  * difference, not every one. Values that read the same differ all the same: past the part shown, by
- * the object a name stands for, or in a way their text does not show.
+ * the object a name stands for, by the id of a path (Godot's `ExtResource`), or in a way their text
+ * does not show.
  */
 export function pairRemark(r: ProjectedRecord | null): string | null {
   if (!r?.before || !r.after) return null;
   const cut = r.before.cut === true || r.after.cut === true;
   if (r.before.text !== r.after.text) return cut ? "there may be more differences" : null;
   if (cut) return "they differ in a part that is not shown";
-  return r.before.type === "ref" && r.after.type === "ref" ? "a different object with the same name" : "the values differ, but read the same here";
+  if (r.before.type !== "ref" || r.after.type !== "ref") return "the values differ, but read the same here";
+  return r.before.text.startsWith("ExtResource(\"res://") ? "the same path with another id" : "a different object with the same name";
 }
 
 /**

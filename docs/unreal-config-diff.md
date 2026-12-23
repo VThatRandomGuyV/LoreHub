@@ -84,7 +84,10 @@ Values are shown as written, quoted (JSON) when empty, with edge spaces, control
 leading quote. Values and names are cut at 200 characters in a row (`textCut` on the record) and in
 the row's `target`, `field`, `before` and `after`, and a row's text at 1,000. The two sides of a
 changed setting are cut around their first difference (processor version 15, #73): see "Long changed
-values" in [unity-diff.md](unity-diff.md#limits), which works the same way. At most 1,000 rows a
+values" in [unity-diff.md](unity-diff.md#limits), which works the same way. So are the two rows of an
+edited entry: one removed and one added right at its place, with the same operator, no other entry
+removed or added there. They stay two rows. With more than one there, which became which is not
+certain, and each is cut from its start. At most 1,000 rows a
 file (`MAX_CHANGES`), and at most 2 MiB of rows (`MAX_RESULT_BYTES`: the rows as UTF-8 JSON, in the
 result and in the summary), so one file can't take much of the 16 MiB stored-report limit; the rest
 are counted (`omittedChanges`) and the file is partial with `changes_truncated`. Records are
