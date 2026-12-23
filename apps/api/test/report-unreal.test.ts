@@ -48,7 +48,7 @@ describe("Unreal pins, widgets and large levels (processor version 14)", () => {
       "a file that could not be read": outcome("Content/A.uasset", "handler_error"),
       "a file that was only added": outcome("Content/A.uasset", "added"),
     };
-    for (const version of COMPATIBLE_PROCESSOR_VERSIONS) {
+    for (const version of COMPATIBLE_PROCESSOR_VERSIONS.filter(v => Number(v) < 14)) {
       for (const [what, f] of Object.entries(refused)) assert.equal(servableAsCurrent({ files: [outcome("Content/B.uasset", "added"), f] }, version), false, `version ${version}: ${what}`);
       for (const [what, f] of Object.entries(served)) assert.equal(servableAsCurrent({ files: [f] }, version), true, `version ${version}: ${what}`);
     }

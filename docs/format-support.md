@@ -97,6 +97,12 @@ output as unverified.
   widget is one removed and one added. If a file's widget list doesn't hold exactly the
   widgets of its tree, or the panels and their slots disagree, nothing is guessed: the
   lists are compared as saved, by position.
+- **Inside a widget animation, a binding goes by the widget it animates and a track by
+  the property**: `Animation Fade: MovieScene.ObjectBindings[Title].Tracks[RenderOpacity]…`
+  (`[Title.Slot]` is the widget's place in its panel). The engine sorts the bindings by a
+  random id, so animating one more widget moves the others in the list. A binding goes by
+  its id where the asset doesn't tie that id to one widget, the same on both sides. Entries
+  that nothing tells apart, and the sections of a track, are compared by position.
 - **The compiled copy of the widgets is counted, not repeated.** The generated class
   holds a copy of the widgets and animations, which the compiler makes. It is compared
   the same way. A change the copy shares with the Blueprint, with the very same content

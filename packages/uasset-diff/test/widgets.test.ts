@@ -158,6 +158,39 @@ test("animations by name: inserted, edited, reordered", () => {
   ]);
 });
 
+test("an animation's bindings go by the widget they animate and their tracks by the property, not by their place", () => {
+  const track = (property: string, props: Props = {}): Props => ({ $class: `${property}Track`, PropertyBinding: { PropertyPath: property }, ...props });
+  const bound = (widget: string, n: number, Tracks: Props[] = [], SlotWidgetName = "None") => ({ id: id(n), widget: { ...(widget && { WidgetName: widget }), SlotWidgetName }, Tracks });
+  const animation = (...bindings: ReturnType<typeof bound>[]) => {
+    // As the engine keeps them: one entry per id, sorted by it.
+    const scene = [...new Map(bindings.map(b => [b.id, b])).values()].sort((x, y) => (x.id < y.id ? -1 : 1));
+    return widgetBlueprint({ root: panel("Canvas", []), animations: [["Fade", {
+      AnimationBindings: bindings.map(({ id, widget }) => ({ ...widget, AnimationGuid: id })),
+      MovieScene: { Possessables: scene.map(b => ({ Guid: b.id, Name: b.widget.WidgetName ?? "" })), ObjectBindings: scene.map(b => ({ ObjectGuid: b.id, Tracks: b.Tracks })) },
+    }]] });
+  };
+  const told = (a: Snapshot, b: Snapshot) => changes(a, b).flatMap(c => (c.kind === "property" ? [`${c.op} ${c.name.replace("MovieScene.", "")}`] : []));
+  const move = track("RenderTransform"), fade = track("RenderOpacity");
+  const a = animation(bound("Image", 2, [move]));
+  // One more animated widget, sorted before the other, and one more track before the one that was there.
+  assert.deepEqual(told(a, animation(bound("Image", 2, [fade, { ...move, DisplayName: "Move" }]), bound("Title", 1, [fade]))), [
+    "added AnimationBindings[Title]", "added ObjectBindings[Image].Tracks[RenderOpacity]", "changed ObjectBindings[Image].Tracks[RenderTransform].DisplayName", "added ObjectBindings[Title]", "added Possessables[Title]",
+  ]);
+  // Bound again: another id for the same widget. A widget's place in its panel is a binding of its own.
+  assert.deepEqual(told(a, animation(bound("Image", 5, [move]))), ["changed AnimationBindings[Image].AnimationGuid", "changed ObjectBindings[Image].ObjectGuid", "changed Possessables[Image].Guid"]);
+  assert.deepEqual(told(a, animation(bound("Image", 2, [move]), bound("Image", 1, [], "CanvasPanelSlot_0"))), ["added AnimationBindings[Image.Slot]", "added ObjectBindings[Image.Slot]", "added Possessables[Image.Slot]"]);
+  // A name that is not one and the same binding on both sides proves nothing: the id does.
+  assert.deepEqual(told(a, animation(bound("Photo", 2, [move]))), [`changed AnimationBindings[${id(2)}].WidgetName`, `changed Possessables[${id(2)}].Name`]);
+  const added = (n: number) => ["AnimationBindings", "ObjectBindings", "Possessables"].map(list => `added ${list}[${id(n)}]`);
+  assert.deepEqual(told(a, animation(bound("Image", 2, [move]), bound("Image", 1))), added(1));
+  assert.deepEqual(told(a, animation(bound("Image", 2, [move]), bound("", 1))), added(1));
+  // Two widgets that share a binding: what is animated is neither one's own.
+  assert.deepEqual(told(animation(bound("Image", 2), bound("Title", 2)), animation(bound("Image", 2), bound("Title", 2, [fade]))), [`added ObjectBindings[${id(2)}].Tracks[RenderOpacity]`]);
+  // Entries that nothing tells apart are compared by their place, as saved.
+  assert.deepEqual(told(animation(bound("Image", 2), bound("Title", 2)), animation(bound("Image", 2), bound("Title", 2), bound("Logo", 3))), ["added AnimationBindings[2]", "added ObjectBindings[Logo]", "added Possessables[Logo]"]);
+  assert.deepEqual(told(animation(bound("Image", 2, [move, move])), animation(bound("Image", 2, [move, move, fade]))), ["added ObjectBindings[Image].Tracks[2]"]);
+});
+
 test("the compiled copy: what only it has is listed as its own, never counted as the same", () => {
   const menu = (Text: string, extra: Widget[] = []): Design => ({ root: panel("Canvas", [text("Title", { Text }), ...extra]) });
   // The Blueprint was not compiled again: nothing in the copy changed, and nothing says it did.

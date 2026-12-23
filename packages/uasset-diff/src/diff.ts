@@ -566,6 +566,47 @@ function renamedParts(a: Props | undefined, b: Props | undefined): Map<string, s
   return new Map([...before].flatMap(([id, name]) => { const now = after.get(id); return now !== undefined && now !== name ? [[name, now] as const] : []; }));
 }
 
+/** Both sides with the list `name` keyed by `key` ("[key]"), or as they are when an entry of either has no key or shares it. */
+function keyedBy(a: Props, b: Props, name: string, key: (entry: Props) => Value | undefined): [Props, Props] {
+  const keyed = (v: Value | undefined): Props | null => {
+    if (!Array.isArray(v)) return null;
+    const keys = v.map(e => (isObj(e) ? key(e) : undefined));
+    return keys.every(k => typeof k === "string") && new Set(keys).size === keys.length ? Object.fromEntries(v.map((e, i) => [`[${String(keys[i])}]`, e])) : null;
+  };
+  const x = keyed(a[name]), y = keyed(b[name]);
+  return x && y ? [{ ...a, [name]: x }, { ...b, [name]: y }] : [a, b];
+}
+
+/**
+ * An animation's bindings by the widget each one animates, and their tracks by the property. The
+ * engine keeps the bindings sorted by a random id, so animating one more widget moves the others.
+ * A binding goes by its id where the saved bindings don't tie it to one widget, the same on both sides.
+ */
+function animationByWidget(a: Props, b: Props): [Props, Props] {
+  /** Each binding's id and its widget, or that widget's place in its panel. */
+  const widgets = (p: Props) => (Array.isArray(p.AnimationBindings) ? p.AnimationBindings : []).flatMap(e => (isObj(e) && typeof e.AnimationGuid === "string" && typeof e.WidgetName === "string"
+    ? [[e.AnimationGuid, `${e.WidgetName}${(e.SlotWidgetName ?? "None") === "None" ? "" : ".Slot"}`] as const] : []));
+  const before = widgets(a), after = widgets(b), was = new Map(before), now = new Map(after);
+  const shared = new Set([before, after].flatMap(l => [...duplicateIds(l.map(([id]) => id)), ...duplicateIds(l.map(([, name]) => name))]));
+  const label = (id: Value | undefined) => {
+    if (typeof id !== "string") return undefined;
+    const old = was.get(id), name = now.get(id) ?? old;
+    return name === undefined || shared.has(id) || shared.has(name) || (old !== undefined && old !== name) ? id : name;
+  };
+  const [x, y] = keyedBy(a, b, "AnimationBindings", e => label(e.AnimationGuid));
+  if (!isObj(x.MovieScene) || !isObj(y.MovieScene)) return [x, y];
+  const [s, t] = keyedBy(...keyedBy(x.MovieScene, y.MovieScene, "Possessables", e => label(e.Guid)), "ObjectBindings", e => label(e.ObjectGuid));
+  if (isObj(s.ObjectBindings) && isObj(t.ObjectBindings)) {
+    const from = { ...s.ObjectBindings }, to = { ...t.ObjectBindings };
+    for (const [k, p] of Object.entries(from)) {
+      const q = to[k];
+      if (isObj(p) && isObj(q)) [from[k], to[k]] = keyedBy(p, q, "Tracks", e => (isObj(e.PropertyBinding) ? e.PropertyBinding.PropertyPath : undefined));
+    }
+    return [{ ...x, MovieScene: { ...s, ObjectBindings: from } }, { ...y, MovieScene: { ...t, ObjectBindings: to } }];
+  }
+  return [{ ...x, MovieScene: s }, { ...y, MovieScene: t }];
+}
+
 /** An event, and all it stands for: an added or removed widget has properties its event does not list. */
 interface PartEvent { event: ChangeEvent; says: string }
 
@@ -593,7 +634,7 @@ function diffWidgetParts([a, b]: [WidgetParts, WidgetParts], renamed: Map<string
       if (old !== undefined) rows.push({ op: "renamed", ...who, before: old, after: y.name });
       field(rows, who, "class", x.classPath, y.classPath);
       field(rows, who, "parent", x.parent, y.parent);
-      diffProps(rows, { kind: "property", owner: { kind, id: y.name, name: y.name } }, x.props, y.props);
+      diffProps(rows, { kind: "property", owner: { kind, id: y.name, name: y.name } }, ...(kind === "animation" ? animationByWidget(x.props, y.props) : [x.props, y.props] as const));
       for (const e of rows) add(e);
       order(who, "order of children", x.children, y.children);
     }
