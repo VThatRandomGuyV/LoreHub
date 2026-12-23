@@ -12,11 +12,16 @@
  * Look: GitHub's Primer design system (MIT; @primer/react components, @primer/primitives tokens,
  * Octicons). Tailwind stays for layout utilities only. Its colour names below point at
  * Primer's functional tokens, so the few custom parts (semantic change rows, file boxes) follow
- * Primer's theme. The tokens are defined on ThemeProvider's element (data-color-mode), not on
- * :root, so the theme is `inline`: utilities use Primer's var() directly, resolved where they apply.
+ * Primer's theme. The tokens are defined on the elements with data-color-mode (<html> and
+ * ThemeProvider's own), not on :root, so the theme is `inline`: utilities use Primer's var()
+ * directly, resolved where they apply.
+ *
+ * Light or dark follows the reader's system. The media query in dark.css decides it, and
+ * index.html carries the attributes it needs, so the first paint already has the right colours.
  */
 @import "@primer/primitives/dist/css/primitives.css";
 @import "@primer/primitives/dist/css/functional/themes/light.css";
+@import "@primer/primitives/dist/css/functional/themes/dark.css";
 
 @theme inline {
   --font-sans: var(--fontStack-sansSerif);

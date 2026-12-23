@@ -14,7 +14,7 @@ const services = createServices((input, init) => fetch(input, init));
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeProvider colorMode="light">
+    <ThemeProvider colorMode="auto">
       <BaseStyles>
         <ServicesProvider services={services}>
           <BrowserRouter>

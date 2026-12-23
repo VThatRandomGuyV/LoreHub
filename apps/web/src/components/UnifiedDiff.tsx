@@ -51,6 +51,8 @@ function Swatch({ value }: { value: ShownValue }) {
   if (!value.rgba) return null;
   return (
     <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" className="mr-1 inline-block align-[-1px]">
+      {/* A see-through colour lies on its own chequered ground, so that it looks the same on a light and a dark page. */}
+      {value.rgba[3] < 1 && <><rect x="1" y="1" width="10" height="10" fill="#fff" /><path d="M1 1h5v10h5V6H1z" fill="#ccc" /></>}
       <rect x="0.5" y="0.5" width="11" height="11" rx="2" fill={swatchFill(value.rgba)} stroke="currentColor" strokeOpacity="0.3" />
     </svg>
   );
