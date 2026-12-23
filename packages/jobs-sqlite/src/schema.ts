@@ -413,6 +413,49 @@ CREATE TRIGGER builds_ended BEFORE UPDATE ON builds
   BEGIN SELECT RAISE(ABORT, 'a build that has ended never changes; only its package may be removed'); END;
 `;
 
+/**
+ * Version 9 (automatic game builds; docs/builds.md): the switch, the branch heads discovery saw,
+ * and each configuration's last successful build.
+ *
+ * - `build_configurations.automatic`: off for every configuration made before this migration.
+ * - `build_heads`: one row each time discovery saw a configuration's branch at another revision
+ *   than before. The ids are the order of observation; a branch that returns to an older revision
+ *   gets a new row. `build_id` is the build that answers for the head, written with it in one
+ *   transaction. It may belong to another configuration with the same recipe, and changes only
+ *   when that build had to be queued again.
+ * - `build_configurations.last_successful_id`: the build whose package is kept whatever happens.
+ *   `last_successful_head` is its place among the heads: a success of an earlier head doesn't
+ *   replace it. For a build that belongs to no head it is the newest head at that time (0: none).
+ *   Existing configurations keep the package version 8 protected, the one that finished last;
+ *   nothing is concluded from it about the branch.
+ * - `builds.skippable`: only discovery asked for this build, so a newer head may skip it while it
+ *   waits. Every older build was asked for by the operator.
+ */
+const V9 = `
+ALTER TABLE builds ADD COLUMN skippable INTEGER NOT NULL DEFAULT 0 CHECK (${bool("skippable")});
+ALTER TABLE build_configurations ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0 CHECK (${bool("automatic")});
+ALTER TABLE build_configurations ADD COLUMN last_successful_id INTEGER REFERENCES builds (id);
+ALTER TABLE build_configurations ADD COLUMN last_successful_head INTEGER NOT NULL DEFAULT 0 CHECK (last_successful_head >= 0);
+UPDATE build_configurations SET last_successful_id = (SELECT b.id FROM builds b
+  WHERE b.configuration_id = build_configurations.id AND b.state = 'succeeded' AND b.package_removed_at IS NULL ORDER BY b.finished_at DESC, b.id DESC LIMIT 1)
+  WHERE removed_at IS NULL;
+
+CREATE TABLE build_heads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  configuration_id INTEGER NOT NULL REFERENCES build_configurations (id),
+  branch TEXT NOT NULL CHECK (length(branch) BETWEEN 1 AND 255),
+  revision TEXT NOT NULL CHECK ${hex("revision", 64)},
+  observed_at INTEGER NOT NULL CHECK (observed_at >= 0),
+  build_id INTEGER NOT NULL REFERENCES builds (id)
+) STRICT;
+CREATE INDEX build_heads_by_configuration ON build_heads (configuration_id, id);
+CREATE INDEX build_heads_by_build ON build_heads (build_id);
+CREATE TRIGGER build_heads_no_delete BEFORE DELETE ON build_heads BEGIN SELECT RAISE(ABORT, 'observed heads are kept'); END;
+CREATE TRIGGER build_heads_history BEFORE UPDATE ON build_heads
+  WHEN NEW.id IS NOT OLD.id OR NEW.configuration_id IS NOT OLD.configuration_id OR NEW.branch IS NOT OLD.branch OR NEW.revision IS NOT OLD.revision OR NEW.observed_at IS NOT OLD.observed_at
+  BEGIN SELECT RAISE(ABORT, 'an observed head does not change'); END;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
@@ -423,6 +466,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 6, name: "repository creators and provisioning intents", sql: V6 }),
   Object.freeze({ version: 7, name: "discovery enrollments", sql: V7 }),
   Object.freeze({ version: 8, name: "game builds", sql: V8 }),
+  Object.freeze({ version: 9, name: "automatic game builds", sql: V9 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

@@ -232,6 +232,89 @@ test("a queued build waits its turn only if a connected builder may build its re
   assert.deepEqual(await waiting(), [[OTHER, "no_builder"], [ID, "queued"]], "it is known only by the build it holds then");
 });
 
+describe("automatic builds (reports are not discovered here: there is no processing.discovery)", () => {
+  const [R1, R2, R3] = ["1", "2", "3"].map(d => d.repeat(64)) as [string, string, string];
+  const automatic = (h: Harness, id: string, enabled: unknown) => h.admin.call("POST", `/admin/v1/builds/configurations/${id}/automatic`, { enabled });
+  const listed = async (h: Harness) => (await h.admin.call("GET", "/admin/v1/builds")).body.builds.reverse().map((b: any) => `${b.id} ${b.revision[0]} ${b.trigger} ${b.state}`);
+  const push = async (h: Harness, revision: string) => { h.lore.head = revision; await h.api.buildDiscovery!.check(); };
+
+  test("off by default; on, the present head and each new one it sees, once, also across a restart", async t => {
+    const { h, builder, configuration } = await setup(t);
+    assert.equal(h.api.discovery, null);
+    await push(h, R1);
+    assert.deepEqual([configuration.automatic, await listed(h)], [false, []]);
+    const on = await automatic(h, configuration.id, true);
+    assert.deepEqual([on.body.configuration.automatic, on.body.configuration.head.revision, on.body.configuration.head.buildId, on.body.configuration.lastCheck.code], [true, R1, "1", null]);
+    const failing = (await builder.claim()).body;
+    await builder.post("builds/1/failure", { leaseToken: failing.leaseToken, code: "script_errors" });
+    await push(h, R1);
+    await push(h, R2);
+    await Promise.all([h.api.buildDiscovery!.check(), h.api.buildDiscovery!.check()]);
+    assert.deepEqual(await listed(h), ["1 1 automatic failed", "2 2 automatic queued"]);
+    await h.api.stop();
+    await h.restart();
+    await push(h, R2);
+    assert.deepEqual(await listed(h), ["1 1 automatic failed", "2 2 automatic queued"]);
+
+    await push(h, R3);
+    const { build } = await show(h, "2");
+    assert.deepEqual([build.state, build.summary, build.waiting, /moved on/.test(build.message)], ["skipped", `Superseded by revision ${R3}.`, null, true]);
+    assert.equal((await run(h, configuration.id)).body.build.skippable, false, "a request for the waiting head takes it over");
+    await push(h, R1);
+    assert.deepEqual((await listed(h)).slice(2), ["3 3 automatic queued", "4 1 automatic queued"], "back at the revision that failed: a new head");
+    assert.equal((await automatic(h, configuration.id, false)).body.configuration.automatic, false);
+    await push(h, R2);
+    assert.equal((await listed(h)).length, 4);
+    for (const enabled of ["on", undefined]) assert.equal((await automatic(h, configuration.id, enabled)).body.code, "bad_request");
+    assert.equal((await automatic(h, "99", true)).body.code, "configuration_not_found");
+  });
+
+  test("nothing is built of a repository that took the name, nor while Lore can't say where the branch is", async t => {
+    const { h, configuration } = await setup(t), OTHER = "9".repeat(32);
+    await automatic(h, configuration.id, true);
+    const outcome = async () => [(await listed(h)).length, ...(await h.admin.status()).builds.automatic.configurations.map((c: any) => c.lastCheck.code)];
+    h.lore.repositoryId = OTHER;
+    await push(h, R1);
+    assert.deepEqual(await outcome(), [1, "repository_not_found"], "only the build of the head before");
+    assert.equal((await automatic(h, configuration.id, true)).body.code, "repository_not_found");
+    assert.equal((await h.admin.call("POST", "/admin/v1/builds/configurations", GODOT)).body.configuration.automatic, false, "the new repository's own opt-in is manual");
+    // Replaced between the listing and the branch lookup.
+    let asked = 0;
+    Object.defineProperty(h.lore, "repositoryId", { configurable: true, get: () => (asked++ ? OTHER : ID) });
+    await push(h, R1);
+    assert.deepEqual([await outcome(), asked], [[1, "repository_not_found"], 2]);
+    Object.defineProperty(h.lore, "repositoryId", { value: ID });
+    h.lore.down = true;
+    await push(h, R1);
+    assert.deepEqual(await outcome(), [1, "lore_unavailable"]);
+    h.lore.down = false;
+    await push(h, R1);
+    assert.deepEqual(await outcome(), [2, null], "the original repository is there again");
+  });
+
+  test("the package of the newest successful head stays: after a failure, after an older revision's retry, and until a rollback is built", async t => {
+    const { h, builder, configuration } = await setup(t, { keepPackages: 1 });
+    const last = async () => (await h.admin.call("GET", "/admin/v1/builds/configurations")).body.configurations[0].lastSuccessfulBuildId;
+    await push(h, R1);
+    await automatic(h, configuration.id, true);
+    await builder.build(Buffer.from("one"));
+    await push(h, R2);
+    await builder.build(Buffer.from("two"));
+    assert.deepEqual([files(h, "packages"), await last()], [["2.zip"], "2"]);
+    await push(h, R3);
+    const failing = (await builder.claim()).body;
+    await builder.post("builds/3/failure", { leaseToken: failing.leaseToken, code: "engine_failed" });
+    assert.deepEqual([files(h, "packages"), await last()], [["2.zip"], "2"]);
+    await h.admin.call("POST", "/admin/v1/builds/1/retry");
+    await builder.build(Buffer.from("one again"));
+    assert.deepEqual([files(h, "packages"), await last(), (await show(h, "4")).build.state], [["2.zip"], "2", "succeeded"]);
+    await push(h, R1);
+    assert.deepEqual([files(h, "packages"), await last(), (await listed(h)).at(-1)], [["2.zip"], "2", "5 1 automatic queued"]);
+    await builder.build(Buffer.from("one once more"));
+    assert.deepEqual([files(h, "packages"), await last()], [["5.zip"], "5"]);
+  });
+});
+
 describe("restarts and lost builders", () => {
   test("a running build goes on after an API restart; what the stop left half done is cleared", async t => {
     const { h, token, builder, configuration } = await setup(t);

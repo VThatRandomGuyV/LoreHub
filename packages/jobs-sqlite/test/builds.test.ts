@@ -172,6 +172,200 @@ describe("ends", () => {
   });
 });
 
+describe("automatic builds", () => {
+  /** `see(c, n)`: discovery saw c's branch at revision n. `build(...)`: the next builds are claimed together and succeed in the order given. */
+  function automatic(t: { after(fn: () => void): void }) {
+    const s = open(t), { builds, claim, clock } = s;
+    const see = (c: { id: string; branch: string }, n: number, available = true) => builds.observe({ configurationId: c.id, branch: c.branch, revision: rev(n) }, () => available);
+    const follow = (change: Partial<ConfigurationInput> = {}) => builds.setAutomatic(s.configure(change).id, true)!;
+    const run = (c: { id: string }, n: number, trigger: "manual" | "retry" = "manual") => builds.enqueue({ configurationId: c.id, revision: rev(n), trigger, reuse: trigger === "manual" })!.build;
+    const succeed = (id: string) => { clock.advance(1); assert.equal(builds.succeed(id, `t${id}`, RESULT)!.state, "succeeded"); };
+    const start = () => { const next = builds.list({ state: "queued" }).at(-1)!; assert.equal(claim(`t${next.id}`, { concurrent: 9 })!.id, next.id); return next.id; };
+    const last = (c: { id: string }) => builds.lastSuccessful().get(c.id)?.[0]?.id;
+    const states = () => builds.list().reverse().map(b => `${b.id} ${b.trigger} ${b.state}`);
+    return { ...s, see, follow, run, succeed, start, last, states };
+  }
+
+  test("off until it is turned on; then one build per head, however that build ends and whatever the settings become", t => {
+    const { builds, configure, claim, see, states } = automatic(t);
+    const manual = configure();
+    assert.deepEqual([manual.automatic, see(manual, 1), states()], [false, null, []]);
+    const c = builds.setAutomatic(manual.id, true)!;
+    const first = see(c, 1)!;
+    assert.deepEqual([first.created, first.build.trigger, first.build.revision, first.skipped, builds.head(c.id)!.buildId], [true, "automatic", rev(1), [], first.build.id]);
+    assert.equal(see(c, 1), null, "seen again while it waits");
+    claim("t1");
+    builds.fail(first.build.id, "t1", FAILED);
+    configure({ recipe: { ...recipe, projectDir: "game" }, timeoutMs: 5000 });
+    assert.equal(builds.configuration(c.id)!.automatic, true, "configuring it again leaves the switch alone");
+    assert.equal(see(c, 1), null, "nor after it failed or the recipe changed");
+    assert.equal(builds.observe({ configurationId: c.id, branch: "dev", revision: rev(2) }, () => true), null, "a check of a branch it no longer follows");
+    builds.setAutomatic(c.id, false);
+    assert.equal(see(c, 2), null, "a check that was under way when it was turned off");
+    builds.setAutomatic(c.id, true);
+    assert.equal(see(c, 1), null, "off and on again is no new head");
+    assert.deepEqual(states(), ["1 automatic failed"]);
+    builds.removeConfiguration(c.id);
+    assert.deepEqual([see(c, 3), builds.setAutomatic(c.id, true), configure().automatic], [null, null, false], "a new opt-in starts with it off");
+  });
+
+  test("a newer head skips waiting builds that only discovery asked for", t => {
+    const { builds, clock, claim, follow, see, run, states } = automatic(t);
+    const c = follow(), linux = follow({ name: "linux", recipe: { ...recipe, platform: "linux-x86_64" } });
+    see(c, 1);
+    claim("t1");
+    run(c, 7); // 2: a revision of its own
+    see(c, 2); // 3
+    see(linux, 2); // 4
+    see(c, 3); // 5
+    assert.equal(run(c, 3).id, "5", "asked for by hand as well");
+    const { build, skipped } = see(c, 4)!; // 6
+    assert.deepEqual([build.id, skipped], ["6", []]);
+    assert.deepEqual(states(), ["1 automatic running", "2 manual queued", "3 automatic skipped", "4 automatic queued", "5 automatic queued", "6 automatic queued"]);
+    const gone = builds.get("3")!;
+    assert.deepEqual([gone.summary, gone.code, gone.startedAt, gone.finishedAt], [`Superseded by revision ${rev(3)}.`, null, null, T0]);
+    // Asked for again on purpose, it is no longer discovery's to skip.
+    assert.equal(run(c, 2, "retry").id, "7");
+    // The running build's builder is lost: the branch has moved on, so it is not queued again.
+    clock.advance(1000);
+    assert.equal(builds.sweep(0)[0]!.requeued, null);
+    see(c, 5); // 8
+    assert.deepEqual(states().slice(4), ["5 automatic queued", "6 automatic skipped", "7 retry queued", "8 automatic queued"]);
+  });
+
+  test("a lost build of the present head is queued again, and is still only discovery's", t => {
+    const { builds, clock, claim, follow, see } = automatic(t);
+    const c = follow();
+    see(c, 1);
+    claim("t1");
+    clock.advance(1000);
+    const again = builds.sweep(0)[0]!.requeued!;
+    assert.deepEqual([again.trigger, again.skippable, builds.head(c.id)!.buildId], ["requeue", true, again.id]);
+    assert.equal(see(c, 1), null);
+    assert.deepEqual(see(c, 2)!.skipped.map(b => b.id), [again.id]);
+  });
+
+  test("two configurations with one recipe share a build, and neither takes it from the other", t => {
+    const { builds, follow, see, start, succeed, last } = automatic(t);
+    const main = follow(), release = follow({ name: "release", branch: "release" });
+    const shared = see(main, 1)!.build;
+    assert.deepEqual([see(release, 1)!.created, builds.head(release.id)!.buildId], [false, shared.id]);
+    assert.deepEqual(see(main, 2)!.skipped, [], "it is still release's newest head");
+    assert.equal(start(), shared.id);
+    succeed(shared.id);
+    assert.deepEqual([last(main), last(release)], [shared.id, shared.id]);
+    // The configuration a waiting build belongs to is removed: the other one gets its own.
+    const next = see(main, 3)!.build;
+    see(release, 3);
+    builds.removeConfiguration(main.id);
+    assert.equal(builds.get(next.id)!.state, "cancelled");
+    const own = see(release, 3)!;
+    assert.deepEqual([own.created, own.build.configurationId, see(release, 3)], [true, release.id, null]);
+    builds.cancel(own.build.id);
+    assert.equal(see(release, 3), null, "cancelled on purpose: not queued again");
+  });
+
+  test("the last successful build is the one of the newest head that has one, whichever finishes last", t => {
+    const { builds, follow, see, run, start, succeed, last } = automatic(t);
+    const c = follow();
+    see(c, 1);
+    const one = start();
+    see(c, 2);
+    const two = start();
+    succeed(two);
+    succeed(one);
+    assert.equal(last(c), two, "the older head finished later");
+    run(c, 1, "retry");
+    succeed(start());
+    run(c, 9);
+    succeed(start());
+    assert.equal(last(c), two, "nor a retry of it, nor a revision that never was a head");
+    builds.setAutomatic(c.id, false);
+    run(c, 1, "retry");
+    succeed(start());
+    assert.equal(last(c), two, "nor once automatic builds are off");
+    builds.setAutomatic(c.id, true);
+    see(c, 3);
+    builds.fail(start(), builds.head(c.id)!.buildId.replace(/^/, "t"), FAILED);
+    assert.equal(last(c), two, "a failure changes nothing");
+    run(c, 2, "retry");
+    const again = start();
+    succeed(again);
+    assert.equal(last(c), again, "a second success of the same head");
+  });
+
+  test("a branch that returns to an older revision is a new head: its package counts again, or it is built again", t => {
+    const { builds, follow, see, start, succeed, last } = automatic(t);
+    const c = follow();
+    for (const n of [1, 2]) { see(c, n); succeed(start()); }
+    const back = see(c, 1)!;
+    assert.deepEqual([back.created, back.build.id, last(c)], [false, "1", "1"], "its package is still there");
+    const forward = see(c, 2, false)!;
+    assert.deepEqual([forward.created, forward.build.id, last(c)], [true, "3", "1"], "this one's is not, so the one before stays until the new build is done");
+    succeed(start());
+    assert.equal(last(c), "3");
+    assert.deepEqual([see(c, 4)!.created, see(c, 2)!.skipped.map(b => b.revision)], [true, [rev(4)]], "back again before the newer head was built");
+    assert.throws(() => builds.observe({ configurationId: c.id, branch: "main", revision: "main" }, () => true), /full revision hash/);
+  });
+
+  test("without automatic builds the one that finished last counts; turning them on keeps it until a head succeeds", t => {
+    const { builds, configure, see, run, start, succeed, last } = automatic(t);
+    const c = configure();
+    for (const n of [5, 4]) run(c, n);
+    const [five, four] = [start(), start()];
+    succeed(four);
+    succeed(five);
+    assert.equal(last(c), five);
+    builds.setAutomatic(c.id, true);
+    see(c, 6);
+    run(c, 7);
+    const six = start();
+    succeed(start());
+    assert.equal(last(c), five, "a revision that is no head doesn't replace it");
+    succeed(six);
+    assert.equal(last(c), six);
+    // A later success by hand while it is off, then an old head's: the old head doesn't take over.
+    builds.setAutomatic(c.id, false);
+    run(c, 8);
+    const eight = start();
+    succeed(eight);
+    run(c, 6, "retry");
+    succeed(start());
+    assert.equal(last(c), eight);
+  });
+});
+
+test("migration 9 changes nothing about existing configurations: manual, and the package that finished last stays the protected one", () => {
+  const path = join(dir, "v8.db");
+  const { DatabaseSync } = loadSqlite();
+  const old = new DatabaseSync(path);
+  migrateWith(old, MIGRATIONS.slice(0, 8), () => T0);
+  const json = JSON.stringify(recipe);
+  old.prepare("INSERT INTO runners (id, name, token_hash, servers, repositories, created_at, revoked_at, kind) VALUES (?, 'b', ?, ?, NULL, ?, NULL, 'builds')").run("f".repeat(32), "2".repeat(64), JSON.stringify([SERVER]), T0);
+  for (const [name, removed] of [["windows", null], ["empty", null], ["gone", T0]] as const) {
+    old.prepare("INSERT INTO build_configurations (server, repository_id, repository_name, name, branch, recipe, timeout_ms, created_at, updated_at, removed_at) VALUES (?, ?, 'game', ?, 'main', ?, 60000, ?, ?, ?)").run(SERVER, REPO, name, json, T0, T0, removed);
+  }
+  const build = (configuration: number, n: number, finished: number | null, removedAt: number | null = null) => old.prepare(`INSERT INTO builds (configuration_id, server, repository_id, revision, recipe, recipe_key, timeout_ms, trigger, state, cancel_requested,
+    queued_at, builder_id, token_hash, lease_expires_at, started_at, finished_at, package_name, package_bytes, package_sha256, package_removed_at) VALUES (?, ?, ?, ?, ?, ?, 60000, 'manual', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(configuration, SERVER, REPO, rev(n), json, "3".repeat(64), finished ? "succeeded" : "queued", T0, ...(finished ? ["f".repeat(32), "4".repeat(64), T0, T0, finished, "g.zip", 1, "5".repeat(64), removedAt] : Array<null>(9).fill(null)));
+  build(1, 1, T0 + 30);
+  build(1, 2, T0 + 20);
+  build(1, 3, T0 + 40, T0 + 50);
+  build(1, 4, null);
+  build(3, 5, T0 + 10);
+  old.close();
+  const jobs = new SqliteJobStore({ path, clock: new FakeClock(T0) });
+  try {
+    const builds = new SqliteBuildStore(jobs);
+    assert.deepEqual([SCHEMA_VERSION, builds.configurations(true).map(c => [c.name, c.automatic])], [9, [["empty", false], ["gone", false], ["windows", false]]]);
+    assert.deepEqual([...builds.lastSuccessful()].map(([id, found]) => [id, found.map(b => b.id)]), [["1", ["1", "2"]]]);
+    assert.deepEqual([builds.get("4")!.state, builds.get("4")!.skippable, builds.head("1")], ["queued", false, null], "what the operator queued is never skipped");
+    assert.equal(connectionOf(jobs).prepare("SELECT last_successful_id AS id FROM build_configurations WHERE id = 1").get()!.id, 1);
+  } finally {
+    jobs.close();
+  }
+});
+
 test("migration 8 keeps what version 7 has: its runners stay report runners", () => {
   const path = join(dir, "v7.db");
   const { DatabaseSync } = loadSqlite();
@@ -183,7 +377,7 @@ test("migration 8 keeps what version 7 has: its runners stay report runners", ()
   try {
     assert.deepEqual(jobs.listRunners().map(r => [r.name, r.kind]), [["r", "reports"]]);
     assert.throws(() => connectionOf(jobs).exec("UPDATE runners SET kind = 'builds'"), /only by revocation/);
-    assert.deepEqual([SCHEMA_VERSION, new SqliteBuildStore(jobs).configurations()], [8, []]);
+    assert.deepEqual([SCHEMA_VERSION, new SqliteBuildStore(jobs).configurations()], [9, []]);
   } finally {
     jobs.close();
   }

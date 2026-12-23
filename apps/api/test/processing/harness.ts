@@ -29,8 +29,8 @@ export async function freePorts(n: number): Promise<number[]> {
   return [...ports];
 }
 
-/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, and REV on its branch `main`. */
-export interface FakeLore { repositoryId: string; base: string | null; calls: number }
+/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, and `head` (default REV) on its branch `main`; no listing while it is `down`. */
+export interface FakeLore { repositoryId: string; base: string | null; calls: number; head?: string; down?: boolean }
 
 export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrowser {
   const unavailable = async () => { throw new BrowseError("lore_unavailable", "no Lore server in this test"); };
@@ -38,6 +38,7 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
     stats: () => opened.stats(),
     repositories: async (server: string) => {
       lore.calls++;
+      if (lore.down) await unavailable();
       return [{ server, name: "game", id: lore.repositoryId }];
     },
     revision: async (_server: string, name: string, revision: string): Promise<RevisionDetail> => {
@@ -55,7 +56,7 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
     resolveBranch: async (_server: string, _name: string, branch: string, guard?: (id: string) => void) => {
       guard?.(lore.repositoryId);
       if (branch !== "main") throw new BrowseError("branch_not_found", "branch not found");
-      return { branch, revision: REV, repositoryId: lore.repositoryId };
+      return { branch, revision: lore.head ?? REV, repositoryId: lore.repositoryId };
     },
     branches: unavailable, history: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
   } as RepositoryBrowser;

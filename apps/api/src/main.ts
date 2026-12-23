@@ -15,7 +15,7 @@
  *
  * With a `builds` section (docs/builds.md), a fourth loopback listener for builders. It closes
  * first of the four at shutdown and leaves running builds to their builders, which report to the
- * next start.
+ * next start. Automatic builds have a discovery of their own, whether or not reports have one.
  *
  * Shutdown on SIGINT or SIGTERM: stop accepting connections and finish
  * in-flight HTTP requests, then close the LoreBrowser, which waits for every
@@ -34,6 +34,7 @@ import { DEFAULT_PROVISIONING_LIMITS } from "@lorehub/jobs-sqlite";
 import type { JWTVerifyGetKey } from "jose";
 import { Access } from "./access.ts";
 import { buildBuilderListener } from "./builds/builder-routes.ts";
+import { BuildDiscovery } from "./builds/discovery.ts";
 import { Builds } from "./builds/service.ts";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
@@ -68,6 +69,8 @@ export interface RunningApi {
   /** The builder listener's address and the builds service, when builds are configured. */
   builderUrl: string | null;
   builds: Builds | null;
+  /** Finds new heads for automatic builds, when builds are configured. */
+  buildDiscovery: BuildDiscovery | null;
   /** Durable processing, when configured. */
   processing: Processing | null;
   /** The supervised runner (profile A, stage 4b), when configured. */
@@ -163,6 +166,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let adminApp: FastifyInstance | undefined;
   let builderApp: FastifyInstance | undefined;
   let builds: Builds | null = null;
+  let buildDiscovery: BuildDiscovery | null = null;
   let processing: Processing | null = null;
   let supervisor: RunnerSupervisor | null = null;
   let discovery: Discovery | null = null;
@@ -173,9 +177,9 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   const stop = () => {
     stopping ??= (async () => {
       try {
-        // Discovery first (no new jobs), then the supervised runner, while its API still answers:
+        // Discovery first (no new jobs or builds), then the supervised runner, while its API still answers:
         // it ends its attempt and exits.
-        await discovery?.stop();
+        await Promise.all([discovery?.stop(), buildDiscovery?.stop()]);
         await supervisor?.stop();
         await builderApp?.close();
         await Promise.all([server?.close(), runnerApp?.close(), adminApp?.close()]);
@@ -290,6 +294,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       if (config.builds) {
         const opened = processing;
         builds = new Builds({ dir: config.builds.dir, limits: config.builds.limits, jobs: opened.jobs, log: (level, fields, message) => built.log[level](fields, message) });
+        buildDiscovery = new BuildDiscovery({ builds, browser, serverIdOf: key => opened.serverIdOf(key), log: (level, fields, message) => built.log[level](fields, message) });
         builderApp = buildBuilderListener(builds, { port: config.builds.listen.port, builderOf: token => opened.runnerOf(token, "builds"), logger, timeouts: knobs.timeouts });
       }
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
@@ -297,7 +302,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         port: p.admin.port, browser, logger, timeouts: knobs.timeouts, access, provisioner,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
-        discovery, builds,
+        discovery, builds: builds && buildDiscovery && { service: builds, discovery: buildDiscovery },
       });
     }
 
@@ -306,6 +311,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     const adminUrl = p && adminApp ? await listenLoopback(adminApp, p.admin.host, p.admin.port) : null;
     const builderUrl = config.builds && builderApp ? await listenLoopback(builderApp, config.builds.listen.host, config.builds.listen.port) : null;
     builds?.start();
+    buildDiscovery?.start();
     if (p?.runner.supervise && supervisedToken !== null && runnerUrl) {
       supervisor = new RunnerSupervisor({
         name: p.runner.supervise.name, config: p.runner.supervise.config, api: runnerUrl, token: supervisedToken, forbidden: processing!.forbiddenStrings,
@@ -318,7 +324,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     discovery?.start();
     // S2: recovery of pending creations runs in the background, after the listeners are up: startup never waits for Lore.
     provisioner?.start();
-    return { url, runnerUrl, adminUrl, builderUrl, builds, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
+    return { url, runnerUrl, adminUrl, builderUrl, builds, buildDiscovery, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
   } catch (e) {
     await stop();
     throw e;
@@ -360,7 +366,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   console.log(`LoreHub API listening on ${api.url}`);
   if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
-  if (api.builderUrl) console.log(`game builds are on: builder listener on ${api.builderUrl}, ${api.builds!.store.configurations().length} configured, files in ${api.builds!.files.root} (docs/builds.md)`);
+  if (api.builderUrl) console.log(`game builds are on: builder listener on ${api.builderUrl}, ${api.builds!.store.configurations().length} configured (${api.buildDiscovery!.status().configurations.length} automatic), files in ${api.builds!.files.root} (docs/builds.md)`);
   if (api.discovery) {
     const d = api.discovery.status();
     console.log(`discovering new revisions of ${d.capacity.configured} configured and ${d.capacity.enrolled + d.capacity.coveredByConfiguration} enrolled repositories (limit ${d.capacity.limit}) every ${d.intervalMs / 1000} s (docs/discovery.md)`);

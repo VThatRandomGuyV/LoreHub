@@ -15,7 +15,7 @@ export type {
   EnrollmentState, DiscoveryEnrollment, DiscoveryCapacity, DiscoveryUsage,
 } from "./sqlite-store.ts";
 export { SqliteBuildStore, BUILD_CONFIGURATION_NAME } from "./build-store.ts";
-export type { Build, BuildConfiguration, BuildPackage, ClaimOffer, ConfigurationInput, EndedBuild, FinishedPackage } from "./build-store.ts";
+export type { Build, BuildConfiguration, BuildHead, BuildPackage, ClaimOffer, ConfigurationInput, EndedBuild, FinishedPackage, Observation } from "./build-store.ts";
 export { backupJobStore, BackupError, checkJobStoreFile } from "./backup.ts";
 export type { BackupResult, JobStoreCounts } from "./backup.ts";
 export { MIGRATIONS, SCHEMA_VERSION, APPLICATION_ID, SchemaError, schemaVersion } from "./schema.ts";

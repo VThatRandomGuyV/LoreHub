@@ -8,6 +8,9 @@
  *
  * `run` without a revision takes the head of the configuration's trusted branch at that moment.
  * What is queued is always a full revision hash the server knows.
+ *
+ * `configurations/:id/automatic` is the switch for automatic builds (discovery.ts). Turning it on
+ * checks the branch before it answers.
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { BUILD_STATES, PLATFORMS, RecipeError, parseRecipe, type BuildState } from "@lorehub/builds";
@@ -15,6 +18,7 @@ import { BUILD_CONFIGURATION_NAME, type BuildConfiguration } from "@lorehub/jobs
 import { BrowseError } from "@lorehub/lore-client";
 import { createReadStream } from "node:fs";
 import type { RepositoryBrowser } from "../server.ts";
+import type { BuildDiscovery } from "./discovery.ts";
 import { BuildRefused, type Builds } from "./service.ts";
 
 export const DEFAULT_TIMEOUT_MINUTES = 60;
@@ -24,6 +28,7 @@ const REVISION = /^[0-9a-f]{64}$/;
 
 export interface BuildAdminOptions {
   builds: Builds;
+  discovery: BuildDiscovery;
   browser: Pick<RepositoryBrowser, "repositories" | "repository" | "resolveBranch" | "revision">;
   serverKeyOf(id: string): string | undefined;
   serverIdOf(key: string): string | null;
@@ -51,7 +56,7 @@ export function registerBuildsOff(app: FastifyInstance): void {
 }
 
 export function registerBuildAdmin(app: FastifyInstance, options: BuildAdminOptions): void {
-  const { builds, browser } = options;
+  const { builds, browser, discovery } = options;
 
   /** The configuration's repository as the server lists it now, by id. */
   const repositoryOf = async (c: BuildConfiguration) => {
@@ -65,11 +70,17 @@ export function registerBuildAdmin(app: FastifyInstance, options: BuildAdminOpti
   const only = (repositoryId: string) => (id: string) => {
     if (id !== repositoryId) throw new BuildRefused(409, "identity_changed", "the repository changed meanwhile; try again");
   };
-  const shown = (c: BuildConfiguration) => ({ ...c, server: options.serverIdOf(c.server) ?? c.server });
+  /** A configuration, the branch head discovery saw last, its last check, and the build whose package is always kept. */
+  const shown = (c: BuildConfiguration, last = builds.lastSuccessful()) => ({
+    ...c, server: options.serverIdOf(c.server) ?? c.server, head: builds.store.head(c.id), lastCheck: c.automatic ? discovery.lastCheck(c.id) : null, lastSuccessfulBuildId: last.get(c.id)?.id ?? null,
+  });
 
   // ---------------------------------------------------------------- configurations
 
-  app.get("/admin/v1/builds/configurations", async () => ({ configurations: builds.store.configurations().map(shown) }));
+  app.get("/admin/v1/builds/configurations", async () => {
+    const last = builds.lastSuccessful();
+    return { configurations: builds.store.configurations().map(c => shown(c, last)) };
+  });
 
   app.post("/admin/v1/builds/configurations", async (req, reply) => {
     const b = fields(req, ["server", "repository", "name", "branch", "engine", "engineVersion", "projectDir", "platform", "options", "timeoutMinutes"]);
@@ -102,6 +113,16 @@ export function registerBuildAdmin(app: FastifyInstance, options: BuildAdminOpti
     return reply.code(created ? 201 : 200).send({ created, configuration: shown(configuration) });
   });
 
+  app.post("/admin/v1/builds/configurations/:id/automatic", async req => {
+    const id = idOf(req), { enabled } = fields(req, ["enabled"]);
+    if (typeof enabled !== "boolean") throw bad("enabled must be true or false");
+    if (enabled) await repositoryOf(builds.configuration(id)); // refused now rather than failing every minute
+    const c = builds.setAutomatic(id, enabled);
+    req.log.info({ configuration: id, repositoryId: c.repositoryId, branch: c.branch, enabled }, "set a build configuration's automatic builds");
+    if (enabled) await discovery.check();
+    return { configuration: shown(c) };
+  });
+
   app.post("/admin/v1/builds/configurations/:id/remove", async req => {
     const { configuration, cancelled } = builds.removeConfiguration(idOf(req));
     req.log.info({ configuration: configuration.id, cancelled: cancelled.map(b => b.id) }, "removed a build configuration");
@@ -116,6 +137,8 @@ export function registerBuildAdmin(app: FastifyInstance, options: BuildAdminOpti
     if (b.revision !== undefined && (typeof b.revision !== "string" || !REVISION.test(b.revision))) throw bad("revision must be a full revision hash (64 hex)");
     const c = builds.configuration(b.configurationId);
     const { server, name } = await repositoryOf(c);
+    // The head of a branch that discovery follows is recorded as such first, and this request then takes over its build.
+    if (c.automatic && b.revision === undefined) await discovery.check();
     const revision = b.revision === undefined
       ? (await browser.resolveBranch(server, name, c.branch, only(c.repositoryId))).revision
       : (await browser.revision(server, name, b.revision, only(c.repositoryId))).revision;

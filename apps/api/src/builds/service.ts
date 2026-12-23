@@ -8,7 +8,7 @@
  */
 import { randomBytes } from "node:crypto";
 import {
-  BUILD_FAILURES, LEASE_MS, MAX_LOG_BYTES, isActive, isBuildFailure, planRetention, plainText, summaryText,
+  BUILD_FAILURES, LEASE_MS, MAX_LOG_BYTES, SKIPPED, isActive, isBuildFailure, planRetention, plainText, summaryText,
   type ClaimAnswer, type ClaimRequest, type FailureRequest, type InstalledEngines, type ResultRequest,
 } from "@lorehub/builds";
 import { hashToken } from "@lorehub/jobs";
@@ -53,7 +53,7 @@ export class BuildRefused extends Error {
 const stale = () => new BuildRefused(409, "stale", "this build is no longer this builder's");
 const storageFull = () => new BuildRefused(507, "storage_full", "there is no room for this package within the configured limits");
 
-type Log = (level: "info" | "warn" | "error", fields: Record<string, unknown>, message: string) => void;
+export type Log = (level: "info" | "warn" | "error", fields: Record<string, unknown>, message: string) => void;
 
 export interface BuildsOptions {
   /** The builds directory (absolute). */
@@ -70,7 +70,7 @@ interface SeenBuilder { name: string; at: number; engines: InstalledEngines; ser
 export type Waiting = "no_builder" | "queued";
 
 export interface BuildView extends Omit<Build, "leaseExpiresAt"> {
-  /** What the failure code means. */
+  /** What the failure code means, or why the build was skipped. */
   message: string | null;
   waiting: Waiting | null;
   durationMs: number | null;
@@ -172,6 +172,31 @@ export class Builds {
     return c;
   }
 
+  /** Turns automatic builds on or off for a configuration. */
+  setAutomatic(id: string, on: boolean): BuildConfiguration {
+    const c = this.store.setAutomatic(id, on);
+    if (!c) throw new BuildRefused(404, "configuration_not_found", "there is no such build configuration");
+    return c;
+  }
+
+  /** Discovery read `revision` as the present head of the configuration's branch. */
+  observe(c: BuildConfiguration, revision: string): void {
+    const seen = this.store.observe({ configurationId: c.id, branch: c.branch, revision }, b => this.available(b));
+    if (!seen) return;
+    this.#log("info", { configuration: c.id, branch: c.branch, revision, build: seen.build.id, skipped: seen.skipped.map(b => b.id) },
+      seen.created ? "queued a build for a new head of a trusted branch" : "a new head of a trusted branch has a build already");
+  }
+
+  /** Each configuration's last successful build whose package is really there, by configuration id. */
+  lastSuccessful(): Map<string, Build> {
+    const found = new Map<string, Build>();
+    for (const [id, candidates] of this.store.lastSuccessful()) {
+      const last = candidates.find(b => this.available(b));
+      if (last) found.set(id, last);
+    }
+    return found;
+  }
+
   /** Queues `revision`. A build of the same revision and recipe that is queued, running or still has its package is returned instead. */
   run(configurationId: string, revision: string): { build: Build; created: boolean } {
     const c = this.configuration(configurationId);
@@ -204,7 +229,7 @@ export class Builds {
     const { leaseExpiresAt: _, ...shown } = build;
     return {
       ...shown,
-      message: build.code === null ? null : BUILD_FAILURES[build.code],
+      message: build.state === "skipped" ? SKIPPED : build.code === null ? null : BUILD_FAILURES[build.code],
       waiting: build.state !== "queued" ? null : this.#connected().some(b => canBuild(b, build)) ? "queued" : "no_builder",
       durationMs: build.startedAt === null ? null : (build.finishedAt ?? this.#now()) - build.startedAt,
       logBytes: this.files.size("logs", build.id) ?? 0,
@@ -362,8 +387,9 @@ export class Builds {
   }
 
   #retention(incoming: number) {
+    const last = new Set([...this.lastSuccessful().values()].map(b => b.id));
     return planRetention(this.#kept().map(({ build, inUse }) => ({
-      buildId: build.id, configurationId: build.configurationId, inUse, bytes: build.package!.bytes, finishedAt: build.finishedAt!,
+      buildId: build.id, configurationId: build.configurationId, inUse, last: last.has(build.id), bytes: build.package!.bytes, finishedAt: build.finishedAt!,
     })), { keep: this.limits.keepPackages, maxBytes: this.limits.maxStoredBytes }, incoming);
   }
 
