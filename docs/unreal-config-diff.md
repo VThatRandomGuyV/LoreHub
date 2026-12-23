@@ -82,7 +82,9 @@ Per section and key, the two command lists are compared in file order, value by 
 
 Values are shown as written, quoted (JSON) when empty, with edge spaces, control characters or a
 leading quote. Values and names are cut at 200 characters in a row (`textCut` on the record) and in
-the row's `target`, `field`, `before` and `after`, and a row's text at 1,000. At most 1,000 rows a
+the row's `target`, `field`, `before` and `after`, and a row's text at 1,000. The two sides of a
+changed setting are cut around their first difference (processor version 15, #73): see "Long changed
+values" in [unity-diff.md](unity-diff.md#limits), which works the same way. At most 1,000 rows a
 file (`MAX_CHANGES`), and at most 2 MiB of rows (`MAX_RESULT_BYTES`: the rows as UTF-8 JSON, in the
 result and in the summary), so one file can't take much of the 16 MiB stored-report limit; the rest
 are counted (`omittedChanges`) and the file is partial with `changes_truncated`. Records are
@@ -121,7 +123,8 @@ One record per row (processor version 7 contract):
   matched on), label `[Name]` as written in the current version;
 - field: the key as written;
 - kind `setting` (op `added`, `changed`, `removed`): `before` / `after` are strings, exact when
-  complete and decoded;
+  complete and decoded. A long value of a changed setting is the same shortened text as in the row
+  (`cut`, never exact);
 - kind `entry` (op `added`, `removed`, `reordered`): the command as display text (`+value`), never
   exact.
 

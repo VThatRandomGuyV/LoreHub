@@ -355,6 +355,7 @@ one job at a time beside interactive browsing.
 | API memory | `MemoryHigh=768M`, `MemoryMax=1G` | cgroup (`lorehub-api.service`) |
 | Tasks, open files | 256 tasks, 4096 files per unit | systemd |
 | Concurrency | 1 runner × 1 job; browser: 8 Lore calls running, 32 queued; report reads: 4 queued | runner loop, `limits`, `reportLimits` |
+| File downloads from the browser | 1 GiB per file, 4 at once, so up to 4 GiB in `data/tmp` while they are sent (`limits.maxDownloadBytes`, `limits.maxConcurrentDownloads`) | API ([browser-api.md](browser-api.md#large-files)) |
 | Free disk to claim | 2 GiB (`minFreeMiB`) | runner, statfs |
 | Stored report | 16 MiB | worker, runner, API |
 

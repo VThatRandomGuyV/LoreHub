@@ -642,7 +642,7 @@ and expandable details. Changed paths never wait for the report.
 | `diffed`, `ok`, 0 events, `identical: true` | "No changes". |
 | `diffed`, handler `partial` | "Partial: N changes found; some data could not be decoded" plus warnings. Never "no changes". |
 | `no_handler` | "Not compared: no semantic diff for this file type" (text diff offered if text). |
-| `handler_unsupported` | "Not supported: <assetClass>" plus whether the bytes differ. |
+| `handler_unsupported` | "Not supported: <assetClass>" plus whether the bytes differ. Since #77: "Not compared:" and the typed reason ([revision-report.md](../revision-report.md#why-a-file-was-not-compared)). |
 | `file_limit` / `size_limit` | "Not compared: over this report's file limit" / "… larger than this report's size limit". Never "Failed". |
 | `read_failed` / `no_content` | "Not compared: the content could not be read when the report was made". |
 | `handler_threw` / `handler_error` / `malformed_output` | "Failed: the file could not be read as a supported Unreal package" / "… the stored result is malformed". |

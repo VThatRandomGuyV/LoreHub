@@ -19,7 +19,9 @@ const result = diffBytes(beforeBytes, afterBytes); // never throws for bad input
 ```
 
 LoreHub registers it as the `godot-diff` handler (`apps/cli/src/report/handlers.ts`), from
-processor version 4.
+processor version 4. Processor version 15 (#73) cuts the two sides of a long value where they differ
+(see "Result shape") and compares Godot 3's list of script classes class by class (see "Project
+settings").
 
 ## What is read
 
@@ -36,7 +38,10 @@ Statuses:
 
 - `ok`: everything was compared.
 - `partial`: something was left out, and `partialReasons` says what.
-- `unsupported`: a binary file or a Godot 3 file.
+- `unsupported`: a binary file or a Godot 3 file. For a scene or resource, `unreadable` gives the
+  reason for each side that was not read, as a typed code (processor version 15, #77): `godot_3`
+  (text format 1 or 2) or `other`. The page's words for each are in
+  [revision-report.md](revision-report.md#why-a-file-was-not-compared).
 - `error`: malformed text, with the side and line. It never throws.
 
 Strings follow Godot's own reader (`VariantParser`, 4.6) for escapes. An escaped UTF-16 lead
@@ -255,12 +260,14 @@ From processor version 8 (G1.5 PR 4a) the handler also takes any path ending in 
 | A setting at its default is not written | A removed line reads "unset (was …)": the file does not say the default |
 | `config_version` before the first section is not a setting: each assignment is converted to an int and checked in turn, and the first one above `CONFIG_VERSION` (5) stops the loading, whatever follows | Each assignment is checked in file order while reading, so a newer version is `unsupported` even when a later assignment is older or later text is malformed. A value that is not a whole number written as one (a string, float, `null`, `true`, hex, or more than 9 digits, which the engine would convert) is also refused as `unsupported` rather than guessed. The last version is compared as a setting (`config_version: 4 → 5`). Older ones (Godot 3) are compared as written, without the engine's `_convert_to_last_version` renames |
 
-**Changes.** Values compare whole and structurally (as node properties do), with three exceptions:
+**Changes.** Values compare whole and structurally (as node properties do), except input actions,
+autoloads and script classes:
 
 | Setting | Rows |
 |---|---|
 | `[input]` actions (`{"deadzone": …, "events": [Object(InputEvent…, …), …]}`) | An action added or removed, with its events listed; each key changed (`deadzone 0.5 → 0.2`); each event added (`(event 2 of 3)`, its place in the current list) or removed (`(was event 2 of 2)`); one "events reordered" row when the kept events changed order, showing the run that moved with `…` for the ends that did not. The rows give the current list exactly. Events are compared as exact values, repeats counted. Each is described from its saved properties: the key (`Ctrl+S (physical)`, names from Godot's key table, `src/keys.ts`), mouse button, joypad button or axis, and `on device N` unless it is −1 (all devices). The description is display only: two events with the same description are never matched; when an added and a removed event read the same, both rows say so, and different events with the same description in a reordered row are numbered (`A (physical) #1`) |
 | `[autoload]` entries (`"*res://game.gd"`) | Added (with where it loads: `loaded first` or `loaded after Game`), removed, the path changed, the global variable (`*`) enabled or disabled, and one "load order" row when the autoloads on both sides changed order (their order is the engine's load order), showing the run that moved. The rows give the current load order exactly |
+| `_global_script_classes` (Godot 3 keeps the project's script classes here, as a list sorted by name; processor version 15) | A row per class added, removed or changed, by its `class` name: `_global_script_classes Party: {"base": "Node", …} → {"base": "Node2D", …}`. The record's field is `["_global_script_classes", "Party"]`. Only when both sides are such a list, with each name once and the classes of both in the same order; otherwise the list is one changed value |
 | Anything else | `[display] window/size/viewport_width: 1152 → 1920`, `… set to …`, `… unset (was …)`. A setting outside any section reads `config_version: 4 → 5`. The main scene is `[application] run/main_scene` |
 
 An action or autoload of another shape, such as a hand-written value that is not a dictionary or
@@ -292,14 +299,16 @@ versions write the same text except `config/features` (`"4.4"` / `"4.6"`).
 
 - `changes`: one element per leading summary line, each with `op`, `kind`, `target`, an
   optional `field` / `before` / `after`, and `text`. These are display texts, and each is
-  bounded on its own: values at 200 characters, and labels (node paths and names, resource
-  labels, connections, property names) at 200 characters, cut with "…". A summary line is at
+  bounded on its own: values at 200 characters (two sides of a changed value are cut around their
+  first difference, from processor version 15: see "Long changed values" in
+  [unity-diff.md](unity-diff.md#limits), which works the same way), and labels (node paths and
+  names, resource labels, connections, property names) at 200 characters, cut with "…". A summary line is at
   most 1000 characters. Matching never uses these texts: it uses the exact values and
   positions, so two sub-resources whose labels read the same after cutting are still told
   apart. A sub-resource label shows a dictionary key in its position cut to 40 characters;
 - `identical`;
 - `before.class` / `after.class`: `PackedScene`, or the resource's type or script class;
-- `warnings`, `partialReasons`, `omittedChanges`;
+- `warnings`, `partialReasons`, `omittedChanges`, `unreadable` (see "What is read");
 - `coverage`: node, resource and connection counts, including how each was matched.
 
 **Processor version 7** ([report-api.md](report-api.md#limitations-and-records)). The handler
@@ -365,8 +374,9 @@ cells, and compare each pair's output with hand-written expected lines.
   base and script defaults are not computed; only this file's own entries are compared.
 - A renamed or moved instance root (and its overrides) reads as removed plus added.
 - A changed value is reported whole. Arrays and dictionaries are not diffed element by
-  element, and long values are cut at 200 characters. `tile_map_data` on a `TileMapLayer` is the
-  exception (see "Tile maps").
+  element, and long values are cut at 200 characters, around their first difference. The
+  exceptions are `tile_map_data` on a `TileMapLayer` (see "Tile maps") and the lists named under
+  "Project settings".
 - Tile data is decoded only on nodes declared `TileMapLayer` in this file on both sides. An
   override on a node inside an instanced scene, a node whose type changed, a `TileMap` (the
   pre-4.3 node) and `TileSet` resources keep the whole-value comparison. Tile set sources are
