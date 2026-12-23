@@ -8,6 +8,16 @@ December 23, 2026 · [#71](https://github.com/VThatRandomGuyV/LoreHub/pull/71) m
 
 ### PR 85 — Godot builds and shared build infrastructure
 
+**December 23, 2026 · Re-review · Recommend merge** at [43aa4d0](https://github.com/VThatRandomGuyV/LoreHub/commit/43aa4d088fae8d9bc1c50631f70f3291584f3c7a) against 5ac1762. Open and mergeable. [Author response](https://github.com/VThatRandomGuyV/LoreHub/pull/85#issuecomment-8002263402) · [Previous review](https://github.com/VThatRandomGuyV/LoreHub/blob/e033cec1047232e043d064764503eb6e55f60f1d/planning/reviews.md).
+
+- **F1 resolved.** The final transaction honors cancellation. Direct cancellation and configuration removal before the result and during publication all returned cancelled on both attempts. The earlier ZIP remained and no incoming file remained.
+- **F2 resolved.** Checksum and flush precede serialized admission, publication and retention. With a 100-byte limit and 1 byte stored, concurrent 70-byte submissions produced one success and one storage_full, leaving 71 bytes.
+- **F3 resolved.** The eligible repository showed queued and the excluded repository showed no_builder before and after service restart.
+
+Reviewed the nine changed files since 3212118 and independently replayed these cases with Node 24, SQLite and temporary files using the PR service, store, file handling and retention with stubbed dependencies. The author's integration and Godot results are in the response above. The reviewer did not rerun the full suite, Compose or Godot. Back up the job store before the first API startup with migration 8, even with builds disabled.
+
+#### Initial review (superseded)
+
 **December 23, 2026 · Request changes** at [3212118](https://github.com/VThatRandomGuyV/LoreHub/pull/85/changes/32121183e869ac96b608f96fd705d0a3fa026479). Open and mergeable. Two blockers and one diagnostic issue.
 
 - **F1 · Blocking.** In packages/jobs-sqlite/src/build-store.ts, succeed accepts a running lease even after cancel_requested is set. Cancelling after upload and then sending the result left a succeeded record and ZIP. Check cancellation in the final transaction, settle as cancelled and clean up the file without pruning earlier successes. Cover configuration removal too.
