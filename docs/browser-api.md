@@ -219,7 +219,9 @@ An imported Git merge has a single Lore parent and a record of its own (`git.mer
 It is a request of its own so that a list never waits for it, and nothing is stored. One merge may
 ask Lore for 1,000 revisions and one request for 2,000, and no call starts more than 5 s after the
 first (`MERGE_LIMITS` in `packages/lore-client/src/merges.ts`). The newest merges come first, and a
-very long one leaves enough for everyday ones after it.
+very long one leaves enough for everyday ones after it. Two such requests run at a time; more of
+them wait (at most `maxQueuedLoreCalls`, then `busy`), without a place among the
+`maxConcurrentLoreCalls`.
 
 `RevisionDetail.sameAsBase` is `true` on a merge of either kind whose files are proven to be its
 first parent's: Lore lists no difference, and a comparison of both trees finds none in any folder

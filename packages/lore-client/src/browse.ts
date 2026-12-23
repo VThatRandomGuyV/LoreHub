@@ -64,6 +64,8 @@ export const DEFAULT_HISTORY_LIMIT = 30;
 /** Merged commits listed for each merge unless asked otherwise, and the most in one answer (the merges asked about × the commits of each). */
 export const DEFAULT_MERGED_COMMITS = 3;
 export const MAX_MERGED_COMMITS = 300;
+/** Merge lookups that run at once. One can take seconds, and holds one of `maxConcurrentLoreCalls`; the others wait without one. */
+export const MAX_CONCURRENT_MERGE_LOOKUPS = 2;
 /**
  * How many revisions back a file history looks for a path that has no file at the revision it
  * starts from: a removed file, or an earlier file at the same path. Lore reads each of them (about
@@ -504,6 +506,8 @@ export class LoreBrowser {
   private readonly servers: Map<string, ServerTarget>;
   private readonly mirrors: MirrorStore;
   private readonly limiter: Limiter;
+  /** In front of `limiter`, for merge lookups. */
+  private readonly mergeLookups: Limiter;
   private readonly maps = new Map<string, RepositoryMap>();
   private readonly log: (message: string) => void;
   private readonly lister: NonNullable<BrowserOptions["lister"]>;
@@ -515,6 +519,7 @@ export class LoreBrowser {
   private constructor(options: BrowserOptions, limits: BrowseLimits, limiter: Limiter, mirrors: MirrorStore) {
     this.limits = limits;
     this.limiter = limiter;
+    this.mergeLookups = new Limiter({ maxConcurrent: MAX_CONCURRENT_MERGE_LOOKUPS, maxQueued: limits.maxQueuedLoreCalls });
     this.mirrors = mirrors;
     this.log = options.log ?? (() => {});
     this.lister = options.lister ?? listRepositories;
@@ -549,7 +554,7 @@ export class LoreBrowser {
     if (!this.closing) {
       this.closing = (async () => {
         try {
-          await this.limiter.close();
+          await Promise.all([this.mergeLookups.close(), this.limiter.close()]);
         } finally {
           await this.mirrors.close();
         }
@@ -559,7 +564,8 @@ export class LoreBrowser {
   }
 
   stats(): BrowserStats {
-    return { ...this.limiter.stats(), clones: this.mirrors.usage() };
+    const calls = this.limiter.stats();
+    return { ...calls, queued: calls.queued + this.mergeLookups.stats().queued, clones: this.mirrors.usage() };
   }
 
   serverIds(): string[] {
@@ -698,7 +704,8 @@ export class LoreBrowser {
    * lists) brought in: the revisions that a history along first parents leaves out (merges.ts),
    * counted, with their authors and the newest `commits` of each merge.
    *
-   * Lore calls: `revisionHistory` for that line, then for the merged sides within MERGE_LIMITS.
+   * Lore calls: `revisionHistory` for that line, then for the merged sides within MERGE_LIMITS. At most
+   * MAX_CONCURRENT_MERGE_LOOKUPS at once; the time limit counts from the call, waiting included.
    */
   async merges(serverId: string, name: string, revision: string, options: { limit?: number; commits?: number } = {}, guard?: RepositoryGuard): Promise<MergesPage> {
     requireHash(revision, "revision");
@@ -707,7 +714,8 @@ export class LoreBrowser {
     if (!Number.isInteger(commits) || commits < 0 || limit * commits > MAX_MERGED_COMMITS) {
       throw new BrowseError("bad_request", `commits must be a whole number, and limit times commits at most ${MAX_MERGED_COMMITS}`);
     }
-    return this.run("merged revisions", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+    const label = "merged revisions", deadline = performance.now() + this.limits.requestTimeoutMs;
+    return this.mergeLookups.run(() => this.run(label, op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
       const line = await session.history(revision, limit + 1);
       if (line.length === 0) throw new BrowseError("revision_not_found", "revision not found");
       const found = await mergedRevisions(line, limit, (from, length) => session.history(from, length));
@@ -718,7 +726,7 @@ export class LoreBrowser {
           authors: authorTally(m.merged.map(r => recordedName(r.metadata["created-by"]))), listed: m.merged.slice(0, commits).map(toRevisionSummary),
         })),
       };
-    }));
+    }), deadline - performance.now()), this.limits.requestTimeoutMs, label);
   }
 
   /**
@@ -863,7 +871,7 @@ export class LoreBrowser {
     return server;
   }
 
-  private run<T>(label: string, fn: (op: Operation) => Promise<T>): Promise<T> {
+  private run<T>(label: string, fn: (op: Operation) => Promise<T>, timeoutMs = this.limits.requestTimeoutMs): Promise<T> {
     return this.limiter.run(async op => {
       try {
         return await fn(op);
@@ -872,7 +880,7 @@ export class LoreBrowser {
         if (error.code === "lore_error" || error.code === "lore_unavailable") this.log(`${label}: ${error.message}${error.detail ? ` (${error.detail})` : ""}`);
         throw error;
       }
-    }, this.limits.requestTimeoutMs, label);
+    }, timeoutMs, label);
   }
 
   /** `repositoryList`; replaces the server's name to id map. */

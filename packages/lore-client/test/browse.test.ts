@@ -507,6 +507,41 @@ test("the merges of a page: what each brought in, counted by recorded name, with
   assert.deepEqual(fake.calls, []);
 });
 
+test("two merge lookups run at once: the others wait without taking a place from anyone else", async t => {
+  let release!: () => void;
+  const fake: Fake = { calls: [], hold: { call: "history aaaa 2", until: new Promise<void>(r => { release = r; }) } };
+  const { browser } = setup(t, { fake, limits: { maxConcurrentLoreCalls: 3, maxQueuedLoreCalls: 3 } });
+  await browser.repositories("local");
+  const lookups = Array.from({ length: 5 }, () => browser.merges("local", "game", h(3), { limit: 1 }));
+  await rejectsWith(browser.merges("local", "game", h(3), { limit: 1 }), "busy");
+  assert.deepEqual([browser.stats().running, browser.stats().queued], [2, 3]);
+  assert.equal((await browser.history("local", "game", h(3), { limit: 5 })).revisions.length, 3, "a page of history doesn't wait for them");
+  assert.equal(fake.calls.filter(c => c === "history aaaa 2").length, 2);
+  release();
+  assert.equal((await Promise.all(lookups)).length, 5);
+  assert.deepEqual([browser.stats().running, browser.stats().queued], [0, 0]);
+});
+
+test("a merge lookup's time limit counts its wait, and shutdown refuses the ones that wait", async t => {
+  let release!: () => void;
+  const hold = () => ({ call: "history aaaa 2", until: new Promise<void>(r => { release = r; }) });
+  const fake: Fake = { calls: [], hold: hold() };
+  const { browser } = setup(t, { fake, limits: { requestTimeoutMs: 60 } });
+  const look = () => browser.merges("local", "game", h(3), { limit: 1 });
+  const started = performance.now();
+  await Promise.all([look(), look(), look()].map(p => rejectsWith(p, "timeout")));
+  assert.ok(performance.now() - started < 1000);
+  release();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual([browser.stats().running, browser.stats().queued], [0, 0]);
+  fake.hold = hold();
+  const waiting = [look(), look(), look()].map(p => p.then(() => "answered", (e: BrowseError) => e.code));
+  const closing = browser.close();
+  release();
+  await closing;
+  assert.equal((await Promise.all(waiting))[2], "busy");
+});
+
 test("a merge without listed changes is said to have left the files as they were only when both trees prove it", async t => {
   const line = [revisionOf(3, 3, [2, 9], "Ann", ""), revisionOf(2, 2, [1], "Ann", "nothing either"), revisionOf(1, 1, [], "Ann", "base")];
   const file = (hash: string) => [{ nodeId: 5, name: "a.gd", kind: 1, size: 1, mode: 0, address: { hash, context: "id" } }];
