@@ -78,10 +78,14 @@ export const NEWER_SEARCH_REVISIONS = 2000;
 /** The fewest characters of a revision id that are looked up: what LoreHub's pages show. */
 export const SHORT_REVISION_LENGTH = 12;
 /**
- * How many revisions the lookup of a shortened id reads, over all branches, newest first. Lore has no
- * such lookup, so LoreHub reads histories: 1,300 revisions took 0.8 s on a local server.
+ * How many different revisions the lookup of a shortened id reads, over all branches, and for how
+ * long. Lore has no such lookup, so LoreHub reads histories, at least one for each branch whose head
+ * no other branch has.
  */
 export const REVISION_SEARCH_LIMIT = 5000;
+export const REVISION_SEARCH_MS = 5000;
+/** Lookups of shortened ids that run at once. One holds one of `maxConcurrentLoreCalls` for up to REVISION_SEARCH_MS; the others wait without one. */
+export const MAX_CONCURRENT_ID_LOOKUPS = 2;
 
 export interface BrowserOptions {
   /** The server-owned data directory (clones, lock, temp files). Only one process may use it. */
@@ -542,19 +546,19 @@ async function newerPage(session: BrowseSession, anchor: string, first: Revision
 
 /**
  * The revisions whose id starts with `short`, among those the branch `heads` lead to: their own
- * lines of history and, at a merge, the merged one's. All lines are read in turn, newest first, so
- * a limit that cuts the search short leaves out the oldest revisions, not a whole branch.
- * `complete`: every revision was read.
+ * lines of history and, at a merge, the merged one's. The first head's line, the default branch's, is
+ * read first, up to half of REVISION_SEARCH_LIMIT: the others mostly start in it, and end where they
+ * meet a revision read before. The rest is read in turn, newest first, so a limit that cuts the
+ * search short leaves out the oldest revisions rather than a whole branch. `searched`: how many
+ * different revisions were read; `complete`: these were all.
  */
-async function revisionsStartingWith(session: BrowseSession, heads: string[], short: string): Promise<{ found: string[]; complete: boolean }> {
-  const seen = new Set<string>(), found: string[] = [];
-  const lines = heads.map(at => ({ at, length: 16 }));
-  let left = REVISION_SEARCH_LIMIT;
+async function revisionsStartingWith(session: BrowseSession, heads: string[], short: string): Promise<{ found: string[]; searched: number; complete: boolean }> {
+  const seen = new Set<string>(), found: string[] = [], until = performance.now() + REVISION_SEARCH_MS;
+  const lines = heads.map((at, i) => ({ at, length: i === 0 ? 64 : 2, first: i === 0 }));
   for (let line = lines.shift(); line !== undefined; line = lines.shift()) {
     if (seen.has(line.at)) continue;
-    if (left <= 0) return { found, complete: false };
-    const page = await session.history(line.at, Math.min(line.length, left));
-    left -= page.length;
+    if (seen.size >= REVISION_SEARCH_LIMIT || performance.now() >= until) return { found, searched: seen.size, complete: false };
+    const page = await session.history(line.at, Math.min(line.length, REVISION_SEARCH_LIMIT - seen.size));
     let next: string | undefined;
     for (const { revision, parents } of page) {
       next = undefined;
@@ -563,11 +567,14 @@ async function revisionsStartingWith(session: BrowseSession, heads: string[], sh
       if (revision.startsWith(short)) found.push(revision);
       const [parent, ...merged] = nonZero(parents);
       next = parent;
-      lines.push(...merged.map(at => ({ at, length: 16 })));
+      lines.push(...merged.map(at => ({ at, length: 2, first: false })));
     }
-    if (next !== undefined) lines.push({ at: next, length: Math.min(line.length * 2, 256) });
+    if (next === undefined) continue;
+    const rest = { ...line, at: next, length: Math.min(line.length * 2, 256) };
+    if (line.first && seen.size < REVISION_SEARCH_LIMIT / 2) lines.unshift(rest);
+    else lines.push(rest);
   }
-  return { found, complete: true };
+  return { found, searched: seen.size, complete: true };
 }
 
 // ---------------------------------------------------------------- the browser
@@ -581,6 +588,8 @@ export class LoreBrowser {
   private readonly servers: Map<string, ServerTarget>;
   private readonly mirrors: MirrorStore;
   private readonly limiter: Limiter;
+  /** In front of `limiter`, for lookups of shortened ids. */
+  private readonly idLookups: Limiter;
   private readonly maps = new Map<string, RepositoryMap>();
   private readonly log: (message: string) => void;
   private readonly lister: NonNullable<BrowserOptions["lister"]>;
@@ -594,6 +603,7 @@ export class LoreBrowser {
   private constructor(options: BrowserOptions, limits: BrowseLimits, limiter: Limiter, mirrors: MirrorStore) {
     this.limits = limits;
     this.limiter = limiter;
+    this.idLookups = new Limiter({ maxConcurrent: MAX_CONCURRENT_ID_LOOKUPS, maxQueued: limits.maxQueuedLoreCalls });
     this.mirrors = mirrors;
     this.log = options.log ?? (() => {});
     this.lister = options.lister ?? listRepositories;
@@ -628,7 +638,7 @@ export class LoreBrowser {
     if (!this.closing) {
       this.closing = (async () => {
         try {
-          await this.limiter.close();
+          await Promise.all([this.idLookups.close(), this.limiter.close()]);
         } finally {
           await this.mirrors.close();
         }
@@ -638,7 +648,8 @@ export class LoreBrowser {
   }
 
   stats(): BrowserStats {
-    return { ...this.limiter.stats(), clones: this.mirrors.usage() };
+    const calls = this.limiter.stats();
+    return { ...calls, queued: calls.queued + this.idLookups.stats().queued, clones: this.mirrors.usage() };
   }
 
   serverIds(): string[] {
@@ -763,24 +774,28 @@ export class LoreBrowser {
    * The full id of the revision whose id starts with `short` (12 to 63 characters), among the
    * revisions the server's branches lead to (revisionsStartingWith). Never guessed: two such
    * revisions are `ambiguous_revision`, none is `revision_not_found`, and one found by a search that
-   * its limit cut short is not `complete`. The text goes to no Lore call, which would read one of
+   * a limit cut short is not `complete`. The text goes to no Lore call, which would read one of
    * digits only as a revision number. The list of branches may be a second old (`branches`), so a
-   * revision pushed just now may need another try.
+   * revision pushed just now may need another try. At most MAX_CONCURRENT_ID_LOOKUPS at once; the
+   * request's time limit counts from the call, waiting included.
    */
   async resolveRevision(serverId: string, name: string, short: string, guard?: RepositoryGuard): Promise<ResolvedRevision> {
     if (typeof short !== "string" || !/^[0-9a-f]*$/.test(short) || short.length < SHORT_REVISION_LENGTH || short.length > 63) {
       throw new BrowseError("bad_request", `a shortened revision id has ${SHORT_REVISION_LENGTH} to 63 lower-case hex characters`);
     }
-    return this.run("revision lookup", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
-      const heads = (await session.branches()).filter(b => b.location === BranchLocation.REMOTE && !b.archived).map(b => b.latest);
-      const { found, complete } = await revisionsStartingWith(session, nonZero(heads), short);
+    const label = "revision lookup", deadline = performance.now() + this.limits.requestTimeoutMs;
+    return this.idLookups.run(() => this.run(label, op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+      const main = (await session.repository()).defaultBranchName;
+      const branches = (await session.branches()).filter(b => b.location === BranchLocation.REMOTE && !b.archived);
+      const heads = [...branches.filter(b => b.name === main), ...branches.filter(b => b.name !== main)].map(b => b.latest);
+      const { found, searched, complete } = await revisionsStartingWith(session, nonZero(heads), short);
       if (found.length > 1) throw new BrowseError("ambiguous_revision", `more than one revision id starts with ${short}`);
       if (found.length === 0) {
         throw new BrowseError("revision_not_found", complete ? `no revision on this repository's branches has an id that starts with ${short}`
-          : `none of the newest ${REVISION_SEARCH_LIMIT} revisions has an id that starts with ${short}; older ones were not searched`);
+          : `none of the ${searched} revisions searched has an id that starts with ${short}; this repository has more, which were not searched`);
       }
       return { repositoryId, revision: found[0]!, complete };
-    }));
+    }), deadline - performance.now()), this.limits.requestTimeoutMs, label);
   }
 
   /**
@@ -978,7 +993,7 @@ export class LoreBrowser {
     return server;
   }
 
-  private run<T>(label: string, fn: (op: Operation) => Promise<T>): Promise<T> {
+  private run<T>(label: string, fn: (op: Operation) => Promise<T>, timeoutMs = this.limits.requestTimeoutMs): Promise<T> {
     return this.limiter.run(async op => {
       try {
         return await fn(op);
@@ -987,7 +1002,7 @@ export class LoreBrowser {
         if (error.code === "lore_error" || error.code === "lore_unavailable") this.log(`${label}: ${error.message}${error.detail ? ` (${error.detail})` : ""}`);
         throw error;
       }
-    }, this.limits.requestTimeoutMs, label);
+    }, timeoutMs, label);
   }
 
   /** `repositoryList`; replaces the server's name to id map. */

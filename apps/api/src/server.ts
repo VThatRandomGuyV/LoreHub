@@ -794,8 +794,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       stream.destroy();
       throw e;
     }
-    // Nobody listens for the timeout, so Node ends the connection. (Fastify's inject has no real socket.)
-    if (reply.raw.socket instanceof Socket) reply.raw.socket.setTimeout(options.downloadIdleMs ?? DOWNLOAD_IDLE_MS);
+    // The request's connection, not the answer's: an answer that waits behind another one on the same
+    // connection (HTTP/1.1 pipelining) has none yet, and never hears that it closed. Nobody listens
+    // for the timeout, so Node ends the connection. (Fastify's inject has no real socket.)
+    const { socket } = req.raw;
+    if (socket instanceof Socket) {
+      const left = () => { stream.destroy(); };
+      if (socket.destroyed) left();
+      else {
+        socket.setTimeout(options.downloadIdleMs ?? DOWNLOAD_IDLE_MS);
+        socket.once("close", left);
+        stream.once("close", () => socket.off("close", left));
+      }
+    }
     return asAttachment(reply, path, repositoryId).header("content-length", size).send(stream);
   });
 

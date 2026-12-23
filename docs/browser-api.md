@@ -193,10 +193,14 @@ LoreHub shows the first 12 characters of a revision's id. `/resolve?revision=` g
   only an archived branch has is not found, and one pushed within the last second may not be yet (the
   branch list's age, above).
 - Two such revisions are 409 `ambiguous_revision`; none is 404 `revision_not_found`.
-- Lore has no such lookup, so LoreHub reads the histories, newest first, up to 5,000 revisions
-  (0.8 s for 1,300 on a local server). Past that, `revision_not_found` says that older ones were not
-  searched, and a revision that was found comes with `complete: false`: an older one could start the
-  same way, so a client asks before it goes on.
+- Lore has no such lookup, so LoreHub reads the histories: the default branch first, then the others
+  up to where they meet a revision already read. It stops after 5,000 different revisions or 5 seconds.
+  Then `revision_not_found` says that there are more revisions, which were not searched, and a
+  revision that was found comes with `complete: false`: another one could start the same way, so a
+  client asks before it goes on.
+- Every branch with revisions of its own costs a call to Lore. On a local server, 1,300 revisions on
+  one branch took 1.1 s, and 330 branches with one revision each 1.6 to 2.4 s. At most two lookups run
+  at once. More of them wait, and take no place that other pages need.
 - Permission is checked as for every other repository route. The text itself is never passed to Lore,
   which would read one of digits only as a revision number.
 
@@ -216,7 +220,10 @@ move or copy recorded in Lore. For an older page, ask again with `next.revision`
 | `copied` | The last entry copied the file; the original's history is not followed. |
 | `unknown` | Lore's list stopped without an addition: older changes may be missing. |
 
-An `added` entry followed by older ones means that an earlier, separate file had the same path.
+An `added` entry followed by older ones means that an earlier, separate file or folder had the same
+path. The list doesn't say which of the two it was; `pathKind` is about the newest entry. Lore itself
+can list a folder in a revision in which nothing below it changed: seen in the first commit made with
+the Lore command line after a Git import.
 What a merge entry leaves out, and why a Git import's renames are not followed, is in
 [lore-sdk-browsing.md](lore-sdk-browsing.md#per-path-history). A path with nothing at `{rev}` or
 in the 500 revisions before it is 404 `path_not_found`.

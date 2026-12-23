@@ -528,14 +528,44 @@ test("a shortened revision id gives the full one: on any branch and past merges,
   assert.deepEqual(fake.calls, []);
 });
 
-test("the search for a shortened id stops after 5,000 revisions and says so", async t => {
+test("the search for a shortened id stops after 5,000 different revisions and says so", async t => {
   // main has 6,000 revisions; a second branch leaves it at number 5,990.
   const history = [...line(6000, longId), { revision: "b".repeat(64), revisionNumber: 5991, parents: [longId(5990), ZERO] as [string, string], metadata: {} }];
   const { browser, fake } = setup(t, { repo: () => ({ id: ID_A, name: "game", history, branches: [branch("main", longId(6000)), branch("side", "b".repeat(64))] }) });
   assert.deepEqual(await browser.resolveRevision("local", "game", "b".repeat(12)), { repositoryId: ID_A, revision: "b".repeat(64), complete: false }, "found, but an older one may start like this too");
   const read = fake.calls.filter(c => c.startsWith("history")).map(c => Number(c.split(" ")[2])).reduce((a, b) => a + b, 0);
-  assert.equal(read, 5000);
-  await assert.rejects(browser.resolveRevision("local", "game", "c".repeat(12)), { code: "revision_not_found", message: `none of the newest 5000 revisions has an id that starts with ${"c".repeat(12)}; older ones were not searched` });
+  assert.equal(read, 5001, "only the one where the second branch meets main is read twice");
+  await assert.rejects(browser.resolveRevision("local", "game", "c".repeat(12)), { code: "revision_not_found", message: `none of the 5000 revisions searched has an id that starts with ${"c".repeat(12)}; this repository has more, which were not searched` });
+});
+
+test("many branches don't use up the search for a shortened id: main is read first, the others only until they meet it", async t => {
+  // 400 branches with a revision of their own, and 400 that point into main.
+  const own = (i: number) => "b" + i.toString(16).padStart(63, "0");
+  const history = [...line(30, longId), ...Array.from({ length: 400 }, (_, i) => ({ revision: own(i), revisionNumber: 31, parents: [longId(1 + i % 30), ZERO] as [string, string], metadata: {} }))];
+  const branches = Array.from({ length: 400 }, (_, i) => [branch(`a${i}`, own(i)), branch(`b${i}`, longId(1 + i % 30))]).flat();
+  const { browser, fake } = setup(t, { repo: () => ({ id: ID_A, name: "game", history, branches: [...branches, branch("main", longId(30))] }) });
+  assert.deepEqual(await browser.resolveRevision("local", "game", "c".repeat(11) + "1").catch(e => (e as BrowseError).message), `no revision on this repository's branches has an id that starts with ${"c".repeat(11)}1`, "all were read");
+  const reads = fake.calls.filter(c => c.startsWith("history")).map(c => Number(c.split(" ")[2]));
+  assert.deepEqual([reads.length, reads[0], Math.max(...reads.slice(1))], [401, 64, 2]);
+
+  // Slow reads: a second each.
+  const start = performance.now(), before = fake.calls.length;
+  t.mock.method(performance, "now", () => start + 1000 * fake.calls.slice(before).filter(c => c.startsWith("history")).length);
+  await assert.rejects(browser.resolveRevision("local", "game", "c".repeat(12)), { code: "revision_not_found", message: `none of the 34 revisions searched has an id that starts with ${"c".repeat(12)}; this repository has more, which were not searched` });
+  assert.equal(fake.calls.slice(before).filter(c => c.startsWith("history")).length, 5);
+});
+
+test("two lookups of shortened ids run at once; more of them wait without a place that other reads need", async t => {
+  let release!: () => void;
+  const fake: Fake = { calls: [], hold: { call: "history cf5b 64", until: new Promise<void>(r => { release = r; }) } };
+  const history = [{ revision: R2, revisionNumber: 1, parents: [ZERO, ZERO] as [string, string], metadata: {} }];
+  const { browser } = setup(t, { fake, limits: { maxConcurrentLoreCalls: 3 }, repo: () => ({ id: ID_A, name: "game", history, branches: [branch("main", R2)] }) });
+  const lookups = Array.from({ length: 5 }, () => browser.resolveRevision("local", "game", R2.slice(0, 12)));
+  await browser.branches("local", "game");
+  const { running, queued } = browser.stats();
+  release();
+  assert.deepEqual([running, queued], [2, 3]);
+  assert.deepEqual((await Promise.all(lookups)).map(r => r.revision), Array(5).fill(R2));
 });
 
 test("invalid input is refused before any Lore call", async t => {

@@ -42,7 +42,7 @@ export function FullRevision() {
     <>
       {header}
       <div role="note" className="rounded-md border border-chg/40 bg-chg-soft px-4 py-3 text-sm text-fg">
-        <p>One of the newest revisions starts with <span className="font-mono">{rev}</span>. This repository has more revisions than LoreHub searches, and an older one could start the same way.</p>
+        <p>One revision starts with <span className="font-mono">{rev}</span>. LoreHub didn't search all of this repository's revisions, and another one could start the same way.</p>
         <p className="mt-1"><Link to={to} replace className="text-link underline">Open revision <span className="font-mono" title={revision}>{shortHash(revision)}</span></Link></p>
       </div>
     </>

@@ -7,9 +7,9 @@ import type { FileHistoryEntry, FileHistoryPage } from "@lorehub/api-types";
 import { mergeOf } from "./merge.ts";
 import { visibleName } from "./text.ts";
 
-/** What the page calls the thing at the path. */
-export type Noun = "file" | "folder";
-export const nounOf = (kind: FileHistoryPage["pathKind"] | undefined): Noun => (kind === "directory" ? "folder" : "file");
+/** What the page calls the thing at the path; both when it isn't known which. */
+export type Noun = "file" | "folder" | "file or folder";
+export const nounOf = (kind: FileHistoryPage["pathKind"] | undefined): Noun => (kind === "directory" ? "folder" : kind === null ? "file or folder" : "file");
 
 /**
  * Whether the opened path is there at the opened revision, from the newest entry of its history
@@ -28,7 +28,14 @@ export function fileAt(newest: FileHistoryEntry | undefined, path: string):
 export const startsOverAt = (page: Pick<FileHistoryPage, "entries" | "next">, i: number): boolean =>
   page.entries[i]!.kind === "added" && (i < page.entries.length - 1 || page.next !== null);
 
-/** Whether the earlier one was a file or a folder isn't in the list: a file can take a removed folder's path. */
+/**
+ * What entry `i` is about, or what follows the list (`i` its length): the page's `pathKind`, which is
+ * the newest entry's. Whether an earlier one was a file or a folder isn't in the list (null): a file
+ * can take a removed folder's path.
+ */
+export const kindAt = (page: Pick<FileHistoryPage, "entries" | "next" | "pathKind">, i: number): FileHistoryPage["pathKind"] =>
+  page.entries.slice(0, i).some((_, j) => startsOverAt(page, j)) ? null : page.pathKind;
+
 export const EARLIER_ONE = "Another file or folder had the same path before. The one above was added as a new one; the changes below are the earlier one's.";
 
 /**

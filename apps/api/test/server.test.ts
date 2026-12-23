@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -245,13 +245,15 @@ test("browser errors map to the documented status codes, with no-store and clien
 // ---------------------------------------------------------------- downloads over a real socket
 
 /** A server on a real socket whose downloads are read from one 32 MiB file, far more than a socket buffers. */
-async function downloadServer(t: { after(fn: () => unknown): void }, options: { idleMs?: number; lore?: () => Promise<void> } = {}) {
+async function downloadServer(t: { after(fn: () => unknown): void }, options: { idleMs?: number; lore?: () => Promise<void>; blob?: Promise<void> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "lorehub-api-test-"));
   const bytes = Buffer.alloc(32 * 1024 * 1024, "LoreHub's test file. ");
   writeFileSync(join(dir, "big.bin"), bytes);
   const streams: Readable[] = [];
+  const fake = fakeBrowser().browser;
   const browser: RepositoryBrowser = {
-    ...fakeBrowser().browser,
+    ...fake,
+    blob: async (...args) => { await options.blob; return fake.blob(...args); },
     download: async () => {
       await options.lore?.();
       const stream = createReadStream(join(dir, "big.bin"));
@@ -267,7 +269,14 @@ async function downloadServer(t: { after(fn: () => unknown): void }, options: { 
   const request = (method = "GET") => httpRequest({ host: "127.0.0.1", port, method, path: `/api/repos/local/game/download/${h(3)}?path=big.bin`, headers: { host: `127.0.0.1:${port}` } });
   /** The response, with nothing read from it yet. */
   const open = (method?: string) => new Promise<IncomingMessage>((resolve, reject) => { request(method).on("response", resolve).on("error", reject).end(); });
-  return { app, bytes, streams, request, open };
+  /** A connection that asks for a file's content and, without waiting for it, for the download, and reads nothing. */
+  const pipelined = () => {
+    const get = (route: string) => `GET /api/repos/local/game/${route}/${h(3)}?path=big.bin HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`;
+    const socket = connect(port, "127.0.0.1").on("error", () => {});
+    socket.write(get("blob") + get("download"));
+    return socket;
+  };
+  return { app, bytes, streams, request, open, pipelined };
 }
 const until = async (what: string, check: () => boolean) => {
   for (let i = 0; i < 400 && !check(); i++) await new Promise(r => setTimeout(r, 5));
@@ -318,6 +327,23 @@ test("a download ends when its reader takes nothing for a while, not when it is 
   assert.equal(streams[0]!.closed, false, "a slow reader keeps its download");
   await until("closed for a reader that stopped", () => streams[0]!.closed); // nothing read any more
   slow.destroy();
+});
+
+test("a download whose turn on its connection hasn't come closes its file when the reader leaves, or takes nothing for a while", async t => {
+  let release!: () => void;
+  const blob = new Promise<void>(r => { release = r; }); // the answer in front of the download
+  t.after(() => release());
+  const leaving = await downloadServer(t, { blob });
+  const reader = leaving.pipelined();
+  await until("ready to be sent", () => leaving.streams.length === 1);
+  assert.equal(leaving.streams[0]!.closed, false);
+  reader.destroy();
+  await until("closed after the reader left", () => leaving.streams[0]!.closed);
+
+  const idle = await downloadServer(t, { blob, idleMs: 300 });
+  const stalled = idle.pipelined();
+  await until("closed for a reader that waits too long", () => idle.streams[0]?.closed === true);
+  stalled.destroy();
 });
 
 test("shutting down ends the downloads being sent instead of waiting for their readers", async t => {

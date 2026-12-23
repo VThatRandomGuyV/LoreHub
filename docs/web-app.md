@@ -73,8 +73,9 @@ branch again.
 have these in place of `{rev}`. `FullRevision` (`src/components/FullRevision.tsx`) stands around
 every `{rev}` route: it asks `/resolve?revision=` and goes on to the same address with the full id,
 which every page reads by. An id that fits two revisions or none is said to, with a link to the
-commits. In a repository with more than 5,000 revisions the reader is asked first, since an older one
-could start the same way ([browser-api.md](browser-api.md#shortened-revision-ids)).
+commits. When LoreHub couldn't search all revisions (more than 5,000, or many branches), the reader is
+asked first, since another one could start the same way
+([browser-api.md](browser-api.md#shortened-revision-ids)).
 
 **Titles (#83).** The browser tab names what the page shows, the most specific part first, as a tab
 cuts the end: `big.bin at 9a52571cb14e · lab · LoreHub` (`src/lib/title.ts`; every page passes its
@@ -156,7 +157,11 @@ What this means for navigation:
   types. If the revision doesn't list the path, a note says so and nothing is opened. "Older" puts the API's `next` in the URL (`from`, `at`).
   The page states each gap where it occurs: an earlier file at the same path, what a merge leaves
   out (different for Lore merges and imported Git merges), and why the list ends
-  ([browser-api.md](browser-api.md)). "View file" shows on every page only when the first page's
+  ([browser-api.md](browser-api.md)). The earlier one may have been a folder where the later one is a
+  file, or the other way round, so its entries say "file or folder" and have no link of their own to
+  it, only to the revision. A folder can also be listed in a revision in which nothing below it
+  changed: Lore itself does that, seen in the first commit made with the Lore command line after a
+  Git import. "View file" shows on every page only when the first page's
   newest entry says that the path is a file at `{hash}`; for a removed or moved file the page says
   so instead. It doesn't detect reverts or
   infer authors.
