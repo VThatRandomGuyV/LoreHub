@@ -355,17 +355,17 @@ test("generic: over the limit, edits to existing objects are kept before whole o
 });
 
 test("generic: with more edits than the limit, every edited object keeps its first ones; under the limit nothing moves", () => {
-  // One object with 1,500 edits before 200 objects with two each and undecoded data.
+  // One object with 1,500 edits before 200 objects with two each and undecoded data: a value, and the bytes after the properties.
   const level = (v: number, extra: number) => pkg([
     { path: "Map", className: "World", props: Object.fromEntries(Array.from({ length: extra }, (_, i) => [`P${String(i).padStart(4, "0")}`, v])) },
-    ...Array.from({ length: 200 }, (_, i) => ({ path: `Map.O${i}`, className: "Actor", props: { A: v, B: v }, tail: [v] })),
+    ...Array.from({ length: 200 }, (_, i) => ({ path: `Map.O${i}`, className: "Actor", props: { A: v, B: v, Raw: { $unparsed: "StructProperty", bytes: 4, hash: `h${v}` } }, tail: [v] })),
   ], { trailer: [1] });
   const r = compare(level(1, 1500), level(2, 1500));
   const of = (name: string) => r.changes.filter(c => c.kind === "property" && c.owner!.name === name).length;
   assert.deepEqual([r.changes.length, of("Map"), of("Map.O0"), of("Map.O199")], [MAX_GENERIC_EVENTS, 600, 2, 2]);
   // An object's edits stay together, in the order found.
   assert.deepEqual(texts(r).slice(600, 603), ["Object Map.O0: A 1 → 2", "Object Map.O0: B 1 → 2", "Object Map.O1: A 1 → 2"]);
-  assert.deepEqual(r.omittedByKind, [{ op: "changed", kind: "property", count: 1100 }]);
+  assert.deepEqual(r.omittedByKind, [{ op: "changed", kind: "property", count: 1300 }]);
 
   // A class name is cut to the length the report store accepts.
   const many = (n: number) => pkg([{ path: "Map", className: "World" }, ...Array.from({ length: n }, (_, i) => ({ path: `Map.N${i}`, className: "L".repeat(300) }))]);

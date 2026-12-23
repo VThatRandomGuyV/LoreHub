@@ -303,7 +303,7 @@ function mostTelling(events: ChangeEvent[]): ChangeEvent[] {
   const seen = new Map<string, number>();
   /** How many edits of its object come before this one. */
   const nth = (e: ChangeEvent) => {
-    if (e.name === "$native" || e.name === "$object") return Number.MAX_SAFE_INTEGER;
+    if (e.name === "$native" || e.name === "$object" || (e.kind === "property" && (isUnparsed(e.before) || isUnparsed(e.after)))) return Number.MAX_SAFE_INTEGER;
     const object = e.kind === "property" && e.owner ? e.owner.name : e.name, n = seen.get(object) ?? 0;
     seen.set(object, n + 1);
     return n;
