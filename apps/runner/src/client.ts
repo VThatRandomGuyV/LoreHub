@@ -53,16 +53,17 @@ export class RunnerClient {
 
   /** Sends the envelope's bytes with their length and digest (section 10.4). */
   result(jobId: string, leaseToken: string, bytes: Buffer, digest: string, options: CallOptions): Promise<Called> {
-    return this.#send(`/runner/v1/jobs/${jobId}/result`, bytes, {
+    return this.send(`/runner/v1/jobs/${jobId}/result`, bytes, {
       "content-type": "application/octet-stream", "x-lorehub-lease-token": leaseToken, "x-lorehub-digest": digest,
     }, options);
   }
 
   #json(path: string, body: object, options: CallOptions): Promise<Called> {
-    return this.#send(path, Buffer.from(JSON.stringify(body), "utf8"), { "content-type": "application/json" }, options);
+    return this.send(path, Buffer.from(JSON.stringify(body), "utf8"), { "content-type": "application/json" }, options);
   }
 
-  #send(path: string, body: Buffer, headers: Record<string, string>, options: CallOptions): Promise<Called> {
+  /** One POST with the token. The game builder's calls go through it too (apps/builder); `headers` win over the runner's own. */
+  send(path: string, body: Buffer, headers: Record<string, string>, options: CallOptions): Promise<Called> {
     return new Promise<Called>(resolve => {
       let settled = false;
       /** Set once the answer's status line has arrived: from then on, a connection error still ends with the answer. */

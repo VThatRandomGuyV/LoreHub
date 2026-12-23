@@ -26,3 +26,5 @@ export type { BrowseErrorCode } from "./errors.ts";
 export { canonicalServerUrl, serverKey, parseRepositoryUrl } from "./server-url.ts";
 export type { ServerTarget } from "./mirrors.ts";
 export { DataDirLock } from "./mirrors.ts";
+export { checkoutRevision, CheckoutError } from "./checkout.ts";
+export type { CheckoutErrorCode, CheckoutLimits, CheckoutRequest, CheckoutResult } from "./checkout.ts";

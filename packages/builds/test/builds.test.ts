@@ -1,0 +1,69 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { MAX_SUMMARY_CHARS, parseRecipe, plainText, planRetention, RecipeError, recipeKey, summaryText, type KeptPackage, type Recipe } from "@lorehub/builds";
+
+const GODOT = { engine: "godot", engineVersion: "4.8", platform: "windows-x86_64" };
+
+describe("recipes", () => {
+  test("one normal form, whatever the operator left out or wrote with a trailing slash", () => {
+    const plain: Recipe = { engine: "godot", engineVersion: "4.8", projectDir: "", platform: "windows-x86_64", options: {} };
+    assert.deepEqual(parseRecipe(GODOT), plain);
+    assert.deepEqual(parseRecipe({ ...GODOT, projectDir: ".", options: {} }), plain);
+    assert.equal(parseRecipe({ ...GODOT, projectDir: "client/game/" }).projectDir, "client/game");
+    assert.deepEqual(parseRecipe(parseRecipe({ ...GODOT, options: { preset: "Steam build" } })).options, { preset: "Steam build" });
+  });
+
+  test("what is not a fixed recipe is refused, with a reason", () => {
+    const refused = (change: object, reason: RegExp) => assert.throws(() => parseRecipe({ ...GODOT, ...change }), (e: Error) => e instanceof RecipeError && reason.test(e.message), JSON.stringify(change));
+    refused({ engine: "unreal" }, /engine must be one of: godot/);
+    refused({ engine: "constructor" }, /engine must be one of/);
+    for (const engineVersion of ["4", "4.x", "latest", "4.8.0", "4.08", "4.8-stable", "5.0", "4.8 "]) refused({ engineVersion }, /exact Godot 4 release/);
+    refused({ engineVersion: "4.2.2" }, /4\.3 or later/);
+    refused({ platform: "macos" }, /platform must be one of/);
+    for (const projectDir of ["../other", "/etc", "a/../b", "a//b", "C:\\game", "a\nb"]) refused({ projectDir }, /project directory/);
+    // There is no way to add a command or a flag.
+    refused({ command: "rm -rf /" }, /unknown recipe setting "command"/);
+    refused({ options: { args: "--script" } }, /unknown Godot option "args"/);
+  });
+
+  test("the key covers everything the recipe fixes, and stays the same between releases", () => {
+    const key = recipeKey(parseRecipe(GODOT));
+    // Changing this value makes every finished build unknown: raise RECIPE_VERSION on purpose instead.
+    assert.equal(key, "172d5e8304f018254738f56f67a1082e62c8eb9d86575e26bc3584c64bd62a69");
+    const others = [{ engineVersion: "4.8.1" }, { projectDir: "game" }, { platform: "linux-x86_64" }, { options: { preset: "Demo" } }].map(c => recipeKey(parseRecipe({ ...GODOT, ...c })));
+    assert.equal(new Set([key, ...others]).size, 5);
+  });
+});
+
+describe("engine output as plain text", () => {
+  test("colours, titles, links, control and direction characters are gone; text, tabs and lines stay", () => {
+    assert.equal(plainText("\x1b[1;31mERROR:\x1b[0m\tLöwe 🦁\r\nnext\rlast"), "ERROR:\tLöwe 🦁\nnext\nlast");
+    assert.equal(plainText("\x1b]0;title\x07a\x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\b\0\x08\x7f\x9b"), "alinkb");
+    assert.equal(plainText("abc\u202egnp.exe\u2066x"), "abcgnp.exex");
+  });
+
+  test("a summary is a few short lines", () => {
+    assert.equal(summaryText("\n\x1b[31m one  \n\n two\n"), " one\n two");
+    const many = summaryText(Array.from({ length: 40 }, (_, i) => `line ${i} ${"x".repeat(1000)}`).join("\n"));
+    assert.ok(many.length <= MAX_SUMMARY_CHARS);
+    assert.match(summaryText(Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n")), /line 11\n… and 28 more lines \(see the log\)$/);
+  });
+});
+
+describe("which packages are kept", () => {
+  const kept = (buildId: number, configurationId: string, bytes: number, inUse = true): KeptPackage => ({ buildId: String(buildId), configurationId, inUse, bytes, finishedAt: buildId });
+
+  test("the newest of each configuration stays even when nothing else fits", () => {
+    const packages = [kept(1, "a", 60), kept(2, "a", 60), kept(3, "b", 60)];
+    assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 1000 }), { remove: [], fits: true });
+    assert.deepEqual(planRetention(packages, { keep: 1, maxBytes: 1000 }), { remove: ["1"], fits: true });
+    assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 150 }), { remove: ["1"], fits: true });
+    assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 150 }, 40), { remove: ["1"], fits: false }, "the last passing packages are not given up for a new one");
+  });
+
+  test("a removed configuration's packages go first, then the oldest", () => {
+    const packages = [kept(1, "a", 50), kept(2, "a", 50), kept(3, "a", 50), kept(4, "gone", 50, false)];
+    assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 150 }), { remove: ["4"], fits: true });
+    assert.deepEqual(planRetention(packages, { keep: 5, maxBytes: 100 }), { remove: ["4", "1"], fits: true });
+  });
+});

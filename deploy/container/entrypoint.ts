@@ -2,9 +2,9 @@
  * Entry point of the LoreHub image (docs/operations-compose.md; design
  * docs/design/docker-compose-distribution.md §12.2). No dependencies.
  *
- *   entrypoint.ts api | runner        run that service under the wrapper
- *   entrypoint.ts health api|runner   the Compose healthcheck: 0 only while the service runs
- *   entrypoint.ts <command> [args…]   pass-through, for one-off tools: runs the command, nothing else
+ *   entrypoint.ts api | runner | builder   run that service under the wrapper
+ *   entrypoint.ts health <service>         the Compose healthcheck: 0 only while the service runs
+ *   entrypoint.ts <command> [args…]        pass-through, for one-off tools: runs the command, nothing else
  *
  * Docker's restart policies can't exclude exit codes, so a service that needs an operator would
  * restart in a loop. The wrapper holds instead: the container stays up, reports unhealthy, and
@@ -12,7 +12,7 @@
  *
  * **Start**, in order; the first that applies decides:
  * 1. `LOREHUB_TEST_FAULT` is removed from the service's environment (as systemd's
- *    `UnsetEnvironment=`). The runner runs under `nice -n 10`.
+ *    `UnsetEnvironment=`). The runner and the builder run under `nice -n 10`.
  * 2. The role's hold flag exists (`/run/lorehub-hold/<role>`, a read-only mount): held,
  *    `maintenance`. The flag is set and cleared by a maintenance operation, never by the wrapper.
  * 3. API only: a `.restore-staging-*` directory in the state directory (the parent of `dataDir`):
@@ -43,8 +43,10 @@ import { constants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export type Role = "api" | "runner";
-export const ROLES: readonly Role[] = ["api", "runner"];
+export type Role = "api" | "runner" | "builder";
+/** Each service, and the environment variable that names its configuration file. */
+const CONFIG_ENV: { readonly [R in Role]: string } = { api: "LOREHUB_CONFIG", runner: "LOREHUB_RUNNER_CONFIG", builder: "LOREHUB_BUILDER_CONFIG" };
+export const ROLES = Object.keys(CONFIG_ENV) as readonly Role[];
 
 /** The environment variable that arms the API's test faults (apps/api/src/processing/faults.ts). */
 export const FAULT_ENV = "LOREHUB_TEST_FAULT";
@@ -143,15 +145,15 @@ export function gatherFacts(paths: RolePaths): StartFacts {
 /** A role's paths, from its configuration file (relative paths resolve against the file's directory, as the services do). */
 export function rolePaths(role: Role, env: NodeJS.ProcessEnv): RolePaths {
   const holdFlag = join(env.LOREHUB_HOLD_DIR ?? DEFAULT_HOLD_DIR, role);
-  const configPath = role === "api" ? env.LOREHUB_CONFIG : env.LOREHUB_RUNNER_CONFIG;
-  if (!configPath) throw new Error(`set ${role === "api" ? "LOREHUB_CONFIG" : "LOREHUB_RUNNER_CONFIG"}`);
+  const configPath = env[CONFIG_ENV[role]];
+  if (!configPath) throw new Error(`set ${CONFIG_ENV[role]}`);
   const config = JSON.parse(readFileSync(configPath, "utf8")) as { dataDir?: unknown; workRoot?: unknown };
   const base = dirname(resolve(configPath));
   if (role === "api") {
     const dataDir = resolve(base, typeof config.dataDir === "string" ? config.dataDir : ".lorehub-data");
     return { lock: join(dataDir, "lorehub.lock"), restoreState: dirname(dataDir), holdFlag };
   }
-  if (typeof config.workRoot !== "string") throw new Error("the runner configuration has no workRoot");
+  if (typeof config.workRoot !== "string") throw new Error(`the ${role} configuration has no workRoot`);
   return { lock: join(resolve(base, config.workRoot), "runner.lock"), restoreState: null, holdFlag };
 }
 
@@ -159,7 +161,7 @@ export function rolePaths(role: Role, env: NodeJS.ProcessEnv): RolePaths {
 export function serviceCommand(role: Role, node = process.execPath): string[] {
   return role === "api"
     ? [node, ...NODE_FLAGS, join(APP, "apps/api/src/main.ts")]
-    : ["nice", "-n", "10", node, ...NODE_FLAGS, join(APP, "apps/runner/src/main.ts")];
+    : ["nice", "-n", "10", node, ...NODE_FLAGS, join(APP, `apps/${role}/src/main.ts`)];
 }
 
 /** The environment of anything the wrapper starts: never the test fault switch. */
@@ -293,7 +295,7 @@ export async function health(role: Role, env: NodeJS.ProcessEnv, statusFile: str
     console.error(`${status}, but that process is gone`);
     return 1;
   }
-  if (role === "runner") return 0;
+  if (role !== "api") return 0;
   // The API: any HTTP answer means it is alive (cloudflare-access mode answers 401 without a token).
   const config = JSON.parse(readFileSync(env.LOREHUB_CONFIG!, "utf8")) as { listen?: { host?: string; port?: number } };
   const host = config.listen?.host ?? "127.0.0.1";
@@ -313,7 +315,7 @@ function main(argv: string[]): void {
   if (first === "health") {
     const role = rest[0] as Role;
     if (!ROLES.includes(role)) {
-      console.error("usage: entrypoint.ts health api|runner");
+      console.error(`usage: entrypoint.ts health ${ROLES.join("|")}`);
       process.exit(2);
     }
     health(role, process.env, statusFile).then(code => process.exit(code), e => {
@@ -322,24 +324,25 @@ function main(argv: string[]): void {
     });
     return;
   }
-  if (first === "api" || first === "runner") {
+  if (ROLES.includes(first as Role)) {
+    const role = first as Role;
     if (rest.length) {
-      console.error(`usage: entrypoint.ts ${first} (no arguments)`);
+      console.error(`usage: entrypoint.ts ${role} (no arguments)`);
       process.exit(2);
     }
     let paths: RolePaths;
     try {
-      paths = rolePaths(first, process.env);
+      paths = rolePaths(role, process.env);
     } catch (e) {
       // The service itself reports configuration errors (exit 2), which the wrapper then holds.
-      console.error(`wrapper: cannot read the ${first} configuration for its start checks: ${(e as Error).message}`);
-      paths = { lock: "/nonexistent/lock", restoreState: null, holdFlag: join(process.env.LOREHUB_HOLD_DIR ?? DEFAULT_HOLD_DIR, first) };
+      console.error(`wrapper: cannot read the ${role} configuration for its start checks: ${(e as Error).message}`);
+      paths = { lock: "/nonexistent/lock", restoreState: null, holdFlag: join(process.env.LOREHUB_HOLD_DIR ?? DEFAULT_HOLD_DIR, role) };
     }
-    supervise({ role: first, command: serviceCommand(first), paths, statusFile, env: process.env });
+    supervise({ role, command: serviceCommand(role), paths, statusFile, env: process.env });
     return;
   }
   if (!first) {
-    console.error("usage: entrypoint.ts api | runner | health api|runner | <command> [args…]");
+    console.error(`usage: entrypoint.ts ${ROLES.join(" | ")} | health ${ROLES.join("|")} | <command> [args…]`);
     process.exit(2);
   }
   passThrough(argv);
