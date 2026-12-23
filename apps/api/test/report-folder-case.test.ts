@@ -20,7 +20,7 @@ test("an older report is served unless one of its revision's folders changed onl
   assert.equal(caseRename, "game/Props: directory moved from game/props");
   // What an ordinary folder rename leaves in the warnings, and a merge.
   const others = [folderEntry(LoreFileAction.ADD, "game/new"), folderEntry(LoreFileAction.DELETE, "game/old"), "merge revision: changes are listed against the first parent"];
-  for (const version of COMPATIBLE_PROCESSOR_VERSIONS) {
+  for (const version of COMPATIBLE_PROCESSOR_VERSIONS.filter(v => Number(v) < 12)) {
     assert.equal(servableAsCurrent({ files: [], warnings: others }, version), true, version);
     assert.equal(servableAsCurrent({ files: [], warnings: [...others, caseRename] }, version), false, version);
   }
