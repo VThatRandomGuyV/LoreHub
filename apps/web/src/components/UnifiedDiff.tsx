@@ -27,6 +27,9 @@ const LINE: Record<Tone, { row: string; gutter: string; word: string }> = {
  */
 export const TEXT_CELL = "min-w-min max-w-[calc(100cqw-1.5rem)] px-2 whitespace-pre-wrap break-normal";
 
+/** A part of a text its place on the page already says: not drawn or copied, still read by a screen reader. */
+const Implied = ({ text }: { text: string }) => (text === "" ? null : <span className="sr-only select-none">{visibleMessage(text)}</span>);
+
 /**
  * Diff lines, full width. Rows rather than a table: a table gives every row the width of its widest
  * line, so one long hash would push every other line's end out of view on a narrow screen.
@@ -84,15 +87,25 @@ export function ValueRow({ line, paired, trailing }: { line: ValueLine; paired: 
   );
 }
 
-/** A row in its original wording, as sent: coloured by its op (added, removed, otherwise neutral). */
-export function TextRow({ op, text, cut, trailing, below }: { op: string; text: string; cut: boolean; trailing?: ReactNode; below?: ReactNode }) {
+/**
+ * A row in its original wording, as sent: coloured by its op (added, removed, otherwise neutral). In
+ * a tree, `indent` is its step's padding class and `shown` the part of the text (from, to) that is
+ * drawn; the whole text is then its title.
+ */
+export function TextRow({ op, text, cut, trailing, below, indent = "", shown = [0, text.length] }: {
+  op: string; text: string; cut: boolean; trailing?: ReactNode; below?: ReactNode; indent?: string; shown?: [number, number];
+}) {
   const tone = toneOf(op);
   const { marker, word } = opMarker(op);
+  const [from, to] = shown;
+  const whole = from === 0 && to === text.length;
   return (
     <div className={`flex ${LINE[tone].row}`} data-line={tone}>
       <Gutter tone={tone} marker={marker} word={`${visibleName(word)}:`} />
-      <div className={TEXT_CELL}>
-        {showSpaces(visibleMessage(text))}
+      <div className={`${TEXT_CELL} ${indent}`}>
+        <Implied text={text.slice(0, from)} />
+        <span title={whole ? undefined : visibleMessage(text)}>{showSpaces(visibleMessage(text.slice(from, to)))}</span>
+        <Implied text={text.slice(to)} />
         {cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
         {trailing}
         {below}

@@ -184,6 +184,14 @@ identity, is counted in "N other changes", so the parts add up to the rows.
 Missing evidence never reads as zero: an incomplete file shows its total and its
 Incomplete label.
 
+In a Unity file a GameObject and each of its components are rows of their own, so
+an objects part says what it counts (#81): "15 GameObjects (43 components) added",
+never "58 objects added". What a row is comes from its typed ids, not its text
+(`unityThings` in `src/lib/changeview.ts`): a component's section names its
+GameObject, and an object is a GameObject when a component was added or removed
+with it, since every GameObject has at least its Transform. The rest, such as a
+prefab instance or a material, are "objects".
+
 ## Finding files: search, type filters and the tree (PR #64)
 
 A bar above the changed files narrows the list in a large revision. Its state
@@ -419,9 +427,10 @@ box ("Show source text diff").
 with a field is red and green lines (`rawValueLines`): the label is the exact
 field path, the values exactly as stored, any type, display-only included; a
 `changed` record with one side absent has "not saved in the file" in its place.
-Below them, its section with ids and its record field by field (op, kind, both
-values with type, `exact` and cut flags, cut and editor-only flags;
-`recordFacts`, `sectionFacts`), where an absent side reads "not provided". A
+Below them, its section with ids and its record field by field (op, kind, the
+`parent` id of a whole object when it has one, both values with type, `exact` and
+cut flags, cut and editor-only flags; `recordFacts`, `sectionFacts`), where an
+absent side reads "not provided". A
 record without a field (a whole object added or removed, a connection) keeps
 its original text. A fold is listed row by row. Nothing in Raw is reworded. The
 owner asked for red and green lines in Raw too (December 20, 2026).
@@ -436,7 +445,7 @@ only from handler- and kind-specific templates (F174):
 
 | Handler | Kinds worded | Label |
 |---|---|---|
-| Unity | `property`; `override` (a changed value of one prefab override); `key` (a changed value of one animation key) | Unity's `ObjectNames.NicifyVariableName`: `m_LocalPosition.y` → `Local Position.y`, `m_Materials[0].m_Color` → `Materials[0] › Color`; an override's property path, noted "prefab override", its target in the tooltip; "Sprite key at 0.25 s", noted "animation key" |
+| Unity | `property`; `override` (one prefab override, added, removed or changed); `key` (a changed value of one animation key) | Unity's `ObjectNames.NicifyVariableName`: `m_LocalPosition.y` → `Local Position.y`, `m_Materials[0].m_Color` → `Materials[0] › Color`; an override's property path by the same rule (`saleItems.Array.data[0]` → `Sale Items[0]`), noted "prefab override", its target in the tooltip; "none or empty" for an override that sets neither a value nor a reference; "Sprite key at 0.25 s", noted "animation key" |
 | Godot | `node`, `sub_resource`, `resource` (not `@` attributes, except a `@name` rename); `group` on `@groups`; `setting`; a changed `@type`, `@instance`, external resource `@path` or file `@uid` | the inspector's `capitalize` for snake_case (`linear_velocity` → `Linear Velocity`); "Name" for a rename; "Groups"; settings keep their key; "Type", "Instance of", "Path", "UID" |
 | Unreal | `property`; `default` (class defaults); `pin` (a pin's default or type); `package` (undecoded payloads, a note) | `FName::NameToDisplayString`: `RelativeLocation.Z` → `Relative Location.Z`, a bool's `b` dropped; the pin's name, noted "pin default" or "pin type"; "Engine data" for `$native`; "Package payloads" |
 | Unreal config | `setting` | the key as stored |
@@ -444,13 +453,15 @@ only from handler- and kind-specific templates (F174):
 Labels (`src/lib/labels.ts`) are each engine's own mechanical display rule, no
 dictionary, applied only to segments that are plain identifiers; anything else is
 shown as stored. A label that two different fields of one file would share is not
-used (`distinctLabels`). The exact field path is the label's tooltip and is in Raw.
+used (`distinctLabels`; a prefab override's is compared within its own prefab
+instance). The exact field path is the label's tooltip and is in Raw.
 A row keeps its original text when:
 - it is not drawn in its section (Other changes, editor-only), so only its text
   names its object (package data, which names no object, is the exception);
 - its record is missing, its text or field is cut, or it has no field;
-- an addition or removal has a value that is not exact, or a value is untyped
-  display text (`other`, such as "(3 elements)" or a tilemap summary);
+- an addition or removal has a value that is not exact (a prefab override's may
+  be: what it sets is often a reference, shown by its object's name), or a value
+  is untyped display text (`other`, such as "(3 elements)" or a tilemap summary);
 - its kind or field shape has no template (list and set rows, connections,
   build scene rows, other external resource and file header fields, Blueprint events outside a
   node, component or defaults section, animation curves and controller rows,
@@ -477,20 +488,28 @@ the plain view above, unchanged. Each engine file's Readable table runs:
    renames, rows in their original wording), with category headings as before.
 2. **Repeated changes**, when the file has any.
 3. **Objects added or removed**, per category ("Objects added or removed",
-   "Nodes added or removed", "Connections added or removed" …), in the same
-   sections and context lines. A whole object added or removed is drawn once with
-   "· N more added inside it" when objects below it were added or removed with it
-   (`FileView.nested`): only when complete section ids put them below it, under the
-   highest such object with the same op. An id chain that two whole-object rows
-   share proves nothing, cut or editor-only ones included, so neither row is
-   nested nor takes others in. "Show them" lists each nested row in its original
-   wording. When another object of the file reads the same (its path below the
-   nest included), a nest gets its context line with its id and a nested row
-   shows its id, also when the other object is past the preview; a unique name
-   gets nothing extra. Unity components nest under their
-   GameObject and Unreal sub-objects under their actor; Godot ids are one segment
-   (a node path is a label, not an id chain), so nothing nests there. Sibling
-   folds (`ENTITY_FOLD_MIN`) work as before and never include a nested row.
+   "Nodes added or removed", "Connections added or removed" …; in a Unity file
+   "Objects and components added or removed"), in the same sections and context
+   lines. A whole object added or removed is drawn once with what was added or
+   removed inside it (`FileView.nested`): "· 14 GameObjects and 43 components
+   added inside it" for Unity, "· N more added inside it" for Unreal. Only complete
+   typed ids put a row inside another: the id chain of its own section (a Unity
+   component under its GameObject, an Unreal sub-object under its actor) or, for a
+   Unity object, the `parent` its record names (#81, processor version 13). It
+   goes under the highest such object with the same op. An id chain that two
+   whole-object rows share proves nothing, cut or editor-only ones included, so
+   neither row is nested nor takes others in; neither do parents that go round in
+   a loop. "Show them" lists the nested rows as a tree, each object's components
+   before the objects inside it, indented by up to `NEST_LEVELS` = 8 steps. A
+   Unity row there shows the part of its original text that its place does not
+   say: under `Volume`, "Canvas: added (GameObject)" for "Volume/Canvas: added
+   (GameObject)". The whole text is its tooltip, a screen reader reads all of it,
+   and it is drawn whole when the part is not certain. When another object of the
+   file reads the same (its whole path), a nest gets its context line with its id
+   and a nested row shows its id, also when the other object is past the preview;
+   a unique name gets nothing extra. Godot ids are one segment (a node path is a
+   label, not an id chain), so nothing nests there. Sibling folds
+   (`ENTITY_FOLD_MIN`) work as before and never include a nested row.
 4. **Engine data**: in an Unreal level (asset class `World`), every `$native`
    change that has its undecoded note is one amber line, "85 engine data changes,
    in a form LoreHub does not decode", which opens to each object's path and
@@ -837,6 +856,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 |---|---|
 | `test/report.test.ts` | Response checks, matching, wording, groups, cache, late answers |
 | `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records. Readable change groups: an Unreal level (edits first, a removed actor with its parts nested, engine data collapsed with sizes, the preview count, Raw unchanged, other assets not collapsed), nesting only by complete ids (same op, highest ancestor, a shared chain never nested), Godot flat ids and sibling folds, many parts nested without a fold, same-named nests and nested rows told apart by id in the preview (F1), a cut competing row preventing nesting (F2) |
+| `test/unity-objects.test.ts` | #81: Unity objects added or removed as a tree (only by proven parents; loops, missing, competing and older rows stay apart), the text a place in the tree leaves out, what the header and headings count, prefab overrides in words and their labels |
 | `test/unified.test.ts` | PR #62: previous above new from typed records only, the changed part (numbers, vectors, references), context lines and duplicate names, labels and clashes, summary lines, Raw facts |
 | `test/summary.test.ts` | Generated and local classes and their evidence, source look-alikes, the summary's buckets, order, bounds, counts and coverage |
 | `test/filetypes.test.ts` | PR #63: each category from the path, names not read for meaning, exact asset classes and their handlers, independence from generated files; named counts of distinct identities, other changes, fallback to the total |
@@ -882,7 +902,9 @@ Almost all of a lookup is the repository list that every lookup asks for.
   Linux.
 - **Change view (G1.5):**
   - Godot removals carry no id by the handler's design, so they are under "Other changes";
-  - Unity list and placeholder rows, and reference-valued overrides that are added or removed, keep their original text;
+  - Unity list and placeholder rows keep their original text;
+  - the tree of Unity objects needs a report of processor version 13; an older one lists each object with its components. An object below one that was already there, or that only changed, starts a tree of its own;
+  - a prefab instance added or removed counts as an "object": its record does not say what it is, only its text does;
   - Godot signal connections and Blueprint links are named by the handler with a direction arrow (`Timer.timeout → Main._on_timeout`); the name is free text, so the page shows it as sent. Changing that is a handler change;
   - floats are shown as the handler wrote them, and references in full;
   - no handler flags editor-only changes yet, so that block never appears;

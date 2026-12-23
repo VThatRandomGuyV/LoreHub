@@ -15,6 +15,9 @@ import { formatSize } from "./format.ts";
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
+/** "a", "a and b", "a, b and c". */
+export const listOf = (parts: readonly string[]): string => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "");
+
 // ---------------------------------------------------------------- reconciliation
 
 type EntryId = Pick<ChangedPath, "kind" | "path" | "previousPath">;

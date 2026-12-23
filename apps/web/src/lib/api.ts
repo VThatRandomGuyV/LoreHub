@@ -376,6 +376,7 @@ function segment(v: unknown): RecordSegment {
 function record(v: unknown): ProjectedRecord {
   const o = obj(v, "record");
   const r: ProjectedRecord = { op: str(o.op, "record op"), kind: str(o.kind, "record kind"), section: arr(o.section, "record section").map(segment) };
+  if (o.parent !== undefined) r.parent = str(o.parent, "record parent");
   if (o.field !== undefined) r.field = strings(o.field, "record field");
   const before = recordValue(o.before), after = recordValue(o.after);
   if (before) r.before = before;
