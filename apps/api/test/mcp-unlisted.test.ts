@@ -61,15 +61,16 @@ const list = (name: string, thing: string) => (thing ? `  ${name}:\n${thing}` : 
 const key = (time: number, slope: number) => `      - serializedVersion: 3\n        time: ${time}\n        value: 1\n        inSlope: ${slope}\n`;
 const curve = (keys: string) => `  - curve:\n      serializedVersion: 2\n      m_Curve:\n${keys}      m_PreInfinity: 2\n      m_PostInfinity: 2\n      m_RotationOrder: 4\n    attribute: m_Alpha\n    path: Body\n    classID: 212\n    script: {fileID: 0}\n`;
 const clip = (curves: string, events = "") => yaml(`--- !u!74 &7400000\nAnimationClip:\n  m_Name: Walk\n${list("m_FloatCurves", curves)}${list("m_Events", events)}`);
+const placeholder = (source: number, prefab: number, enabled: number, script: number) => `--- !u!114 &3 stripped\nMonoBehaviour:\n  m_CorrespondingSourceObject: {fileID: ${source}, guid: ${G}, type: 3}\n`
+  + `  m_PrefabInstance: {fileID: ${prefab}}\n  m_PrefabAsset: {fileID: 0}\n  m_GameObject: {fileID: 0}\n  m_Enabled: ${enabled}\n  m_EditorHideFlags: 0\n`
+  + `  m_Script: {fileID: ${script}, guid: ${G}, type: 3}\n  m_Name: \n  m_EditorClassIdentifier: \n`;
 const event = (value: number) => `  - time: 0.5\n    functionName: Step\n    floatParameter: ${value}\n`;
 const instance = (overrides: string, added = "") => yaml(`--- !u!1001 &100\nPrefabInstance:\n  m_ObjectHideFlags: 0\n  serializedVersion: 2\n  m_Modification:\n    serializedVersion: 3\n    m_TransformParent: {fileID: 0}\n`
   + `  ${list("m_Modifications", overrides)}    m_RemovedComponents: []\n    m_RemovedGameObjects: []\n    m_AddedGameObjects: []\n  ${list("m_AddedComponents", added)}  m_SourcePrefab: {fileID: 100100000, guid: ${G}, type: 3}\n`);
 
 const UNITY: Case[] = [
   unity("object", "a.unity", t => yaml(behaviour(1, "  m_Name: A\n"), t), behaviour(2, "  m_Name: B\n  speed: 1\n"), behaviour(2, "  m_Name: B\n  speed: 2\n")),
-  unity("placeholder", "a.unity", t => yaml(behaviour(1, "  m_Name: A\n"), t),
-    `--- !u!1 &3 stripped\nGameObject:\n  m_CorrespondingSourceObject: {fileID: 5, guid: ${G}, type: 3}\n  m_PrefabInstance: {fileID: 4}\n  m_PrefabAsset: {fileID: 0}\n`,
-    `--- !u!1 &3 stripped\nGameObject:\n  m_CorrespondingSourceObject: {fileID: 6, guid: ${G}, type: 3}\n  m_PrefabInstance: {fileID: 7}\n  m_PrefabAsset: {fileID: 0}\n`),
+  unity("placeholder", "a.unity", t => yaml(behaviour(1, "  m_Name: A\n"), t), placeholder(5, 4, 1, 11500000), placeholder(6, 7, 0, 11500001)),
   unity("curve", "a.anim", t => clip(t), curve(key(0, 1)), curve(key(0, 2) + key(1, 0))),
   unity("key", "a.anim", t => clip(curve(key(0, 1) + t)), key(1, 1), key(1, 2)),
   unity("event", "a.anim", t => clip("", t), event(1), event(2)),
@@ -138,6 +139,7 @@ test("a row for a whole thing never says no to what a change inside it is listed
         possible({ kind: record!.kind });
         if (record!.field !== undefined) possible({ property: record!.field.at(-1)!.toLowerCase() });
       }
+      if (c.kind === "placeholder") for (const property of ["m_script", "m_enabled"]) possible({ property });
       // Decided whatever is inside: its operation, and its object unless other objects are in it too.
       assert.equal(answer(whole, { property: "speed", operation: "changed" }), "no", at);
       const nested = c.kind === "graph" || (c.handler === "uasset-diff" && c.kind === "node");

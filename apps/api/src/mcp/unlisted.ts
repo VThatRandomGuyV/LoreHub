@@ -45,7 +45,11 @@ export const WHOLE_ROWS: Table = {
   },
   "unity-diff": {
     object: { property: any, kinds: "any" },
-    placeholder: { property: named("m_CorrespondingSourceObject", "m_PrefabInstance", "m_PrefabAsset"), kinds: [] },
+    // The three references, and what Unity also writes on the placeholder of a script (MonoBehaviour).
+    placeholder: {
+      property: named("m_CorrespondingSourceObject", "m_PrefabInstance", "m_PrefabAsset", "m_GameObject", "m_Enabled", "m_EditorHideFlags", "m_Script", "m_Name", "m_EditorClassIdentifier"),
+      kinds: [],
+    },
   },
   // A graph or a node went with its nodes, pins, links and nested graphs.
   "uasset-diff": {
