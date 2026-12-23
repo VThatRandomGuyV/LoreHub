@@ -195,6 +195,12 @@ test("Unreal: a long config value and a long asset property are shown where they
   assertPair(c.records[0]!.before!.text, c.records[0]!.after!.text, "the setting");
   assert.ok(c.summary[0]!.includes("Key29=29,Key30=30,Key31=31") && c.summary[0]!.includes("Key29=29,Key30=31,Key31=31"), c.summary[0]);
 
+  // A value that fits, whose quoted text in the row does not: the row is cut, the record holds the value.
+  const spaced = (n: number) => `${x(197)}${n} `;
+  const q = run(configHandler, "Config/DefaultGame.ini", `[A]\nK="${spaced(1)}"\n`, `[A]\nK="${spaced(2)}"\n`);
+  assert.deepEqual([q.records[0]!.before, q.records[0]!.after], [1, 2].map(n => ({ type: "string", text: spaced(n), exact: true })));
+  assert.equal(q.summary[0], `[A] K: …${x(60)}1 " → …${x(60)}2 "`);
+
   const code = (n: string) => `float3 c = 0;\n${"c += sample(uv);\n".repeat(30)}return c * ${n};\n${"// end\n".repeat(30)}`;
   const e = { op: "changed", kind: "property", name: "Code", owner: { kind: "object", id: "M_Bg.Custom", name: "M_Bg.Custom" }, before: code("0.5"), after: code("0.25"), text: "" } as const;
   const r = eventRecord(e);

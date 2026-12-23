@@ -252,8 +252,10 @@ function compareKey(c: Comparer, sectionName: string, sec: RecordSegment[], a: C
     const pair = xt !== undefined && yt !== undefined ? cutPair(xt, yt, MAX_VALUE_TEXT) : undefined;
     const bv = pair ? pair[0] : xt && cut(xt, MAX_VALUE_TEXT), av = pair ? pair[1] : yt && cut(yt, MAX_VALUE_TEXT);
     const valueCut = bv !== xt || av !== yt;
+    // A record holds the value itself, which may fit where its quoted text is too long.
+    const long = pair && (x!.value.length > RECORD_TEXT || y!.value.length > RECORD_TEXT);
     const part = (text: string): RecordValue => ({ type: "string", text, cut: true });
-    const rec = { ...base, ...(x && { before: pair ? part(pair[0]) : settingValue(x) }), ...(y && { after: pair ? part(pair[1]) : settingValue(y) }) };
+    const rec = { ...base, ...(x && { before: long ? part(pair[0]) : settingValue(x) }), ...(y && { after: long ? part(pair[1]) : settingValue(y) }) };
     if (x && y) c.add({ op: "changed", kind: "setting", target, field, before: bv, after: av, text: `${lead}: ${bv} → ${av}` }, rec, leadCut || valueCut);
     else if (y) c.add({ op: "added", kind: "setting", target, field, after: av, text: `${lead}: set to ${av}` }, rec, leadCut || valueCut);
     else if (x) c.add({ op: "removed", kind: "setting", target, field, before: bv, text: `${lead}: no longer set in this file (was ${bv})` }, rec, leadCut || valueCut);

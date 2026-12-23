@@ -89,7 +89,7 @@ The stored file is a `lorehub.stored-report/v1` envelope: `key`,
 (the profile it was generated under), `generatedAt`, `durationMs`, and the
 `report` (`lorehub.commit-report/v1`).
 
-`PROCESSOR_VERSION` (in `packages/report-store/src/key.ts`, now `11`, since unity-diff compares the build's scene list scene by scene;
+`PROCESSOR_VERSION` (in `packages/report-store/src/key.ts`, now `15`, since long values are cut around their first difference (#73);
 the history is in [operations.md](operations.md#upgrading-the-processor-version)) must be bumped by hand when a code change could alter a report for the
 same input and limits: handler behaviour, classification, report shape or outcome codes.
 An installation upgrades the API and its runners together
