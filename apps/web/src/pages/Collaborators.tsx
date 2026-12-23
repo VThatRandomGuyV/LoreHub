@@ -26,7 +26,7 @@ export function CollaboratorsPage() {
   const entry = repos.data?.find(r => r.name === repo);
   const owner = entry?.access === "owner";
   const collaborators = useCollaborators(server, owner ? entry.id : undefined);
-  const header = <RepoHeader server={server} repo={repo} active="access" repositoryId={entry?.id} />;
+  const header = <RepoHeader server={server} repo={repo} active="access" repositoryId={entry?.id} title={["Access"]} />;
 
   if (repos.isPending) return <>{header}<Loading label="Loading…" /></>;
   if (repos.isError) return <>{header}<ErrorView error={repos.error} onRetry={() => repos.refetch()} /></>;

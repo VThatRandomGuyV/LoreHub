@@ -1,14 +1,21 @@
 /** Page frame, repository header with Code/Commits tabs, the revision pin notice, path breadcrumbs and boxes, built on Primer. */
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Link } from "react-router";
 import { shortHash } from "../lib/format.ts";
 import { commitsTab } from "../lib/refstate.ts";
 import { pathSegments, routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
+import { pageTitle } from "../lib/title.ts";
 import { Breadcrumbs as PrimerBreadcrumbs, Header, Label, UnderlineNav } from "@primer/react";
 import { CodeIcon, CommitIcon, LogoMark, RepoIcon } from "./Icons.tsx";
 
 export const linkText = "text-link hover:underline";
+
+/** Names the browser tab (lib/title.ts). Every page calls it once, a repository's through RepoHeader. */
+export function useTitle(...parts: string[]): void {
+  const title = pageTitle(parts);
+  useEffect(() => { document.title = title; }, [title]);
+}
 
 /** GitHub's dark top bar (Primer Header). */
 export function Layout({ children }: { children: ReactNode }) {
@@ -34,13 +41,16 @@ export function Layout({ children }: { children: ReactNode }) {
  * was reached from (its current head, resolved on arrival), even from an older snapshot; a
  * page without branch context links to the pinned revision's history (lib/refstate.ts).
  */
-export function RepoHeader({ server, repo, active, rev, branch, branchRoute, repositoryId }: {
+export function RepoHeader({ server, repo, active, rev, branch, branchRoute, repositoryId, title = [] }: {
   /** `access`: the collaborators page (S1), which is neither tab. */
   server: string; repo: string; active: "files" | "history" | "revision" | "file" | "access"; rev?: string; branch?: string | null;
   /** A branch route: a null `branch` means the default branch. */
   branchRoute?: boolean;
   repositoryId?: string;
+  /** What the page shows, for the browser tab, the most specific first; the repository follows. */
+  title?: string[];
 }) {
+  useTitle(...title, visibleName(repo));
   const current = (on: boolean) => (on ? "page" as const : undefined);
   const commits = commitsTab(server, repo, rev, branch, branchRoute);
   return (

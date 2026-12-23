@@ -20,7 +20,7 @@ import { MergeOrigin } from "../components/MergeOrigin.tsx";
 import { ChangeView, type ViewMode } from "../components/ChangeView.tsx";
 import { useReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
-import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading } from "../components/States.tsx";
+import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading, REVISION_FORM } from "../components/States.tsx";
 import { AutoTextDiff, TextDiffToggle, type TextTotals } from "../components/TextDiff.tsx";
 import { FileTypeIcon, STATUS, StatusMark, typeTitle } from "../components/FileType.tsx";
 import { isRevisionHash } from "../lib/api.ts";
@@ -61,8 +61,12 @@ export function RevisionPage() {
   // Two repositories under one name: nothing of either is shown (design 4.2).
   if (conflict) return <><RepoHeader server={server} repo={repo} active="files" /><IdentityMismatch error={conflict} /></>;
 
-  const header = <RepoHeader server={server} repo={repo} active="revision" rev={valid ? rev : undefined} branch={branch} repositoryId={detail.data?.repositoryId} />;
-  if (!valid) return <>{header}<ErrorView error={invalidAddress("A revision must be a full 64-character lower-case hash.")} /></>;
+  const name = visibleMessage(firstLine(detail.data?.message ?? ""));
+  const header = (
+    <RepoHeader server={server} repo={repo} active="revision" rev={valid ? rev : undefined} branch={branch} repositoryId={detail.data?.repositoryId}
+      title={valid ? (name === "" ? [`Revision ${shortHash(rev)}`] : [name, shortHash(rev)]) : []} />
+  );
+  if (!valid) return <>{header}<ErrorView error={invalidAddress(REVISION_FORM)} /></>;
   if (detail.isPending) return <>{header}<Loading label="Loading the revision…" /></>;
   if (detail.isError) return <>{header}<ErrorView error={detail.error} onRetry={() => detail.refetch()} /></>;
 

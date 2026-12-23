@@ -76,6 +76,10 @@ export function queries(api: Api) {
     resolve: (server: string, repo: string, branch: string, visit: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "resolve", branch, visit], queryFn: ({ signal }) => api.resolve(server, repo, branch, signal), ...perVisit }),
 
+    /** The full id behind a shortened one. A push can add the revision, or another one that starts the same. */
+    revisionId: (server: string, repo: string, short: string, visit: string) =>
+      queryOptions({ queryKey: [...repoKey(server, repo), "live", "revision-id", short, visit], queryFn: ({ signal }) => api.resolveRevision(server, repo, short, signal), ...perVisit }),
+
     report: (server: string, repo: string, rev: string, entry: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "report", rev, entry], queryFn: ({ signal }) => api.report(server, repo, rev, signal), ...perVisit }),
     // A graph answer belongs to one report generation, which never changes: cached by it. A

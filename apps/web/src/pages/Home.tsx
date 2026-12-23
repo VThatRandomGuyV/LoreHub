@@ -9,7 +9,7 @@ import { Link } from "react-router";
 import type { RepositorySummary, ServerSummary } from "@lorehub/api-types";
 import { RepoIcon } from "../components/Icons.tsx";
 import { Button, Label } from "@primer/react";
-import { Box, linkText } from "../components/Layout.tsx";
+import { Box, linkText, useTitle } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
 import { groupRepositories, PRIVACY_NOTICE } from "../lib/access.ts";
 import { routes } from "../lib/routes.ts";
@@ -17,6 +17,7 @@ import { visibleName } from "../lib/text.ts";
 import { useRepositories, useServerConflict, useServers } from "../queries.ts";
 
 export function Home() {
+  useTitle("Repositories");
   const servers = useServers();
   if (servers.isPending) return <Loading label="Loading servers…" />;
   if (servers.isError) return <ErrorView error={servers.error} onRetry={() => servers.refetch()} />;

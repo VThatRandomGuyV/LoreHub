@@ -79,6 +79,9 @@ const HINTS: Partial<Record<FailureCode, string>> = {
 
 const RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>(["identity_unavailable", "busy", "timeout", "lore_unavailable", "lore_error", "network", "internal_error", "invalid_response"]);
 
+/** What the revision in an address may be: also said for one too short to look up (FullRevision). */
+export const REVISION_FORM = "A revision is written as its full id (64 characters, 0–9 and a–f), or at least the first 12 of them.";
+
 /** A failure detected before any request, e.g. an invalid hash or path in the address. */
 export function invalidAddress(message: string): ApiFailure {
   return new ApiFailure("bad_request", message, null);

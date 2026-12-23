@@ -43,6 +43,8 @@ export type AppError = ApiFailure | IdentityMismatchError | SupersededError;
 
 export const REVISION_HASH = /^[0-9a-f]{64}$/;
 export const isRevisionHash = (value: string): boolean => REVISION_HASH.test(value);
+/** The start of a revision's id, long enough to look it up: LoreHub shows the first 12 characters. */
+export const isShortRevision = (value: string): boolean => /^[0-9a-f]{12,63}$/.test(value);
 
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "bad_request", "unauthenticated", "forbidden_host", "not_found", "unknown_server", "repository_not_found", "branch_not_found", "branch_empty",
