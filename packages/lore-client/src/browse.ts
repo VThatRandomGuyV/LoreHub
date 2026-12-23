@@ -291,10 +291,10 @@ function requireName(value: unknown, what: string): string {
 
 const nonZero = (hashes: readonly string[]) => hashes.filter(h => !ZERO_HASH.test(h));
 
-/** A size for a message, e.g. "5 MiB" or "1.3 GiB". */
+/** A size for a message, e.g. "5 MiB" or "1.3 GiB". Rounded up, so that a file just over a limit doesn't read as within it. */
 function inUnits(bytes: number): string {
   const [unit, size] = bytes >= 1024 ** 3 ? ["GiB", 1024 ** 3] as const : bytes >= 1024 ** 2 ? ["MiB", 1024 ** 2] as const : ["KiB", 1024] as const;
-  return `${Number((bytes / size).toFixed(1))} ${unit}`;
+  return `${Math.ceil((bytes / size) * 10) / 10} ${unit}`;
 }
 const timeOrNull = (t: number) => (t > 0 ? t : null);
 
@@ -966,7 +966,9 @@ export class LoreBrowser {
   private tooLarge(size: number): BrowseError {
     const { maxBlobBytes, maxDownloadBytes } = this.limits;
     const downloadable = size <= maxDownloadBytes;
-    return new BrowseError("too_large", `This file is ${inUnits(size)}. LoreHub shows files up to ${inUnits(maxBlobBytes)}${downloadable ? "" : ` and downloads files up to ${inUnits(maxDownloadBytes)}`}.`,
+    // An operator turns downloads off with a limit no file here can meet: nothing to say of it then.
+    const downloads = downloadable || maxDownloadBytes <= maxBlobBytes ? "" : ` and downloads files up to ${inUnits(maxDownloadBytes)}`;
+    return new BrowseError("too_large", `This file is ${inUnits(size)}. LoreHub shows files up to ${inUnits(maxBlobBytes)}${downloads}.`,
       { ...(downloadable && { reason: "downloadable" }) });
   }
 

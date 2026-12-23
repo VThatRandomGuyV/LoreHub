@@ -599,9 +599,10 @@ test("a file over the size limit says so and is downloaded instead: streamed fro
   const content = "0123456789".repeat(20_000);
   const { browser, fake, dataDir } = setup(t, { limits: { maxBlobBytes: 5 * 1024 * 1024, maxDownloadBytes: 20 * 1024 * 1024 }, repo: () => ({
     id: ID_A, name: "game", history: line(3), content: { "movie.mp4-ctx": content },
-    nodes: { "movie.mp4": { kind: 1, size: 6.5 * 1024 * 1024 }, "world.bin": { kind: 1, size: 21 * 1024 * 1024 }, "Art": { kind: 0, size: 0 } },
+    nodes: { "movie.mp4": { kind: 1, size: 6.5 * 1024 * 1024 }, "just.bin": { kind: 1, size: 5 * 1024 * 1024 + 1 }, "world.bin": { kind: 1, size: 21 * 1024 * 1024 }, "Art": { kind: 0, size: 0 } },
   }) });
   await assert.rejects(browser.blob("local", "game", h(3), "movie.mp4"), { code: "too_large", reason: "downloadable", message: "This file is 6.5 MiB. LoreHub shows files up to 5 MiB." });
+  await assert.rejects(browser.blob("local", "game", h(3), "just.bin"), { reason: "downloadable", message: "This file is 5.1 MiB. LoreHub shows files up to 5 MiB." });
   const beyond = { code: "too_large", reason: undefined, message: "This file is 21 MiB. LoreHub shows files up to 5 MiB and downloads files up to 20 MiB." };
   await assert.rejects(browser.blob("local", "game", h(3), "world.bin"), beyond);
   await assert.rejects(browser.download("local", "game", h(3), "world.bin"), beyond);
@@ -616,6 +617,9 @@ test("a file over the size limit says so and is downloaded instead: streamed fro
   let text = "";
   for await (const chunk of file.stream) text += chunk;
   assert.equal(text, content);
+
+  const off = setup(t, { limits: { maxBlobBytes: 100, maxDownloadBytes: 1 } }).browser;
+  await assert.rejects(off.blob("local", "game", h(3), "Content/big.bin"), { code: "too_large", reason: undefined, message: /LoreHub shows files up to 0\.1 KiB\.$/ }, "downloads turned off");
 });
 
 test("downloads at once are limited, each until its file is closed; a refused or failed one takes no place", async t => {

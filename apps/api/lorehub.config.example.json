@@ -7,6 +7,8 @@
   ],
   "limits": {
     "maxBlobBytes": 5242880,
+    "maxDownloadBytes": 1073741824,
+    "maxConcurrentDownloads": 4,
     "maxTreeEntries": 5000,
     "maxConcurrentLoreCalls": 8,
     "maxQueuedLoreCalls": 32,
