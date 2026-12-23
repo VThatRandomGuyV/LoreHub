@@ -29,7 +29,7 @@ import {
   BranchLocation, LoreCallError, LoreErrorCodes, LoreSession, createRepository, listRepositories,
   type FileRevisionData, type RepositoryListing, type RepositorySpec, type RevisionWithMetadata, type TreeNode,
 } from "./sdk.ts";
-import { withRevisionTree } from "./tree.ts";
+import { filesBelow, withRevisionTree } from "./tree.ts";
 
 // ---------------------------------------------------------------- configuration
 
@@ -726,18 +726,20 @@ export class LoreBrowser {
 
   /**
    * `revisionInfo` with metadata, then the changed paths against the first parent
-   * (`revisionDiff`, or `revisionInfo` with delta for a first revision). No content is read.
+   * (`revisionDiff`, or `revisionInfo` with delta for a first revision; the revision's tree too
+   * when a folder moved, see listChanges). No content is read.
    */
   async revision(serverId: string, name: string, revision: string, guard?: RepositoryGuard): Promise<RevisionDetail> {
     requireHash(revision, "revision");
-    return this.run("revision detail", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+    return this.run("revision detail", op => this.withRepository(op, serverId, name, guard, async ({ session, mirror, repositoryId, serverUrl }) => {
       const r = await session.revisionWithMetadata(revision);
       if (ZERO_HASH.test(r.revision)) throw new BrowseError("revision_not_found", "revision not found");
       const summary = toRevisionSummary(r);
       const base = summary.parents[0] ?? null;
       const warnings: string[] = [];
       if (summary.parents.length > 1) warnings.push(`merge revision: changes are listed against the first parent ${base}`);
-      const listed = await listChanges(session, r.revision, base);
+      const listed = await listChanges(session, r.revision, base, folders =>
+        withRevisionTree(session, { serverUrl, repositoryId, revision: r.revision }, tree => filesBelow(session, tree, folders), detail => mirror.markSuspect(detail)));
       warnings.push(...listed.warnings);
       const changes = listed.changes.map((c): ChangedPath => c.type === "root"
         ? { path: c.path, kind: "added", contentChanged: true }

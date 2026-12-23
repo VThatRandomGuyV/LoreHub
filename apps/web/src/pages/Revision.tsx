@@ -228,8 +228,8 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
   );
   const reasons = useMemo(() => (available ? incompleteReasons(available, d) : []), [available, d]);
   const { panel, control } = useReportPanel({ server, repo, detail: d, report, reconciled });
-  // Folders Lore lists beside their files say nothing the list doesn't (lib/report.ts isFolderNote).
-  const warnings = useMemo(() => withoutFolderNotes(d.warnings), [d.warnings]);
+  // Folders Lore lists beside their files say nothing the list doesn't (lib/report.ts withoutFolderNotes).
+  const warnings = useMemo(() => withoutFolderNotes(d.warnings, d.changes), [d.warnings, d.changes]);
 
   return (
     <>

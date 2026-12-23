@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classify, classifyRootDelta, LoreFileAction } from "../src/classify.ts";
+import { listChanges } from "../src/revision.ts";
 import type { DiffEntry } from "../src/sdk.ts";
 
 const ZERO = { hash: "0".repeat(64), context: "0".repeat(32) };
@@ -61,6 +62,68 @@ test("a file replaced by a directory is the file removed; an unknown action is u
   const replaced = classify(entry({ oldIsFile: true, newIsFile: false, oldAddress: at("cc"), newAddress: at("dd") }));
   assert.equal(replaced.type === "file" && replaced.kind, "removed");
   assert.deepEqual(classify(entry({ action: 5 })), { type: "other", path: "p", note: "unknown Lore file action 5; not processed", unaccounted: true });
+});
+
+// ---------------------------------------------------------------- a folder renamed only in case (issue #80)
+
+const { KEEP, ADD, DELETE, MOVE } = LoreFileAction;
+const file = (action: number, path: string, before: string, after: string, fromPath = "") => entry({
+  action, path, fromPath, oldIsFile: before !== "", newIsFile: after !== "", oldAddress: before ? at(before) : ZERO, newAddress: after ? at(after) : ZERO,
+});
+const folder = (path: string, fromPath: string) => entry({ action: MOVE, path, fromPath, oldIsFile: false, newIsFile: false, oldAddress: at("d1"), newAddress: at("d1") });
+/** Lists a revision from `entries`; `tree` is every file below the asked folders in the revision's tree (path → content). */
+const list = async (entries: DiffEntry[], tree: Record<string, string> | null) => {
+  const asked: string[][] = [];
+  const listed = await listChanges({ delta: async () => assert.fail("no delta"), diff: async () => entries }, "r2", "r1", async folders => {
+    asked.push(folders);
+    if (tree === null) assert.fail("the tree is read only when a folder moved");
+    return Object.entries(tree).map(([path, hash]) => ({ path, address: at(hash) }));
+  });
+  const files = listed.changes.map(c => c.type === "root" ? "root" : [c.kind, c.path, c.previousPath ?? "", c.contentChanged ? "changed" : "same"].join(" "));
+  return { listed, asked, files };
+};
+
+test("a folder renamed only in case moved with its files, which Lore's diff leaves out when unchanged", async () => {
+  // Lore 0.16: revisionDiff answers `props` → `Props` with the folder's entry alone.
+  const { listed, asked, files } = await list([folder("Props", "props")], { "Props/a.tres": "a1", "Props/sub/b.tres": "b1" });
+  assert.deepEqual(asked, [["Props"]]);
+  assert.deepEqual(files, ["moved Props/a.tres props/a.tres same", "moved Props/sub/b.tres props/sub/b.tres same"]);
+  const [a] = listed.changes;
+  assert.deepEqual(a, {
+    type: "file", kind: "moved", path: "Props/a.tres", previousPath: "props/a.tres", contentChanged: false,
+    before: { path: "props/a.tres", address: `${"a1".padEnd(64, "0")}-01a22a41` }, after: { path: "Props/a.tres", address: `${"a1".padEnd(64, "0")}-01a22a41` },
+  });
+  assert.deepEqual([listed.warnings, listed.incomplete], [["Props: directory moved from props"], false]);
+});
+
+test("files changed, added, removed or moved in such a folder keep what the diff says, with the path they had", async () => {
+  const { asked, files } = await list([
+    folder("Props", "props"), folder("Props/Lamps", "props/lamps"),
+    file(KEEP, "Props/a.tres", "a1", "a2"), file(ADD, "Props/new.tres", "", "c1"), file(DELETE, "props/old.tres", "c2", ""),
+    file(MOVE, "Props/B.tres", "b1", "b1", "props/b.tres"), file(MOVE, "other/c.tres", "c3", "c4", "props/c.tres"),
+    file(KEEP, "Props/Lamps/x.tres", "e1", "e2"), file(KEEP, "PropsRoom.tscn", "f1", "f2"),
+    // A file replaced by a folder of the same name: only the removed file, under its old path.
+    file(KEEP, "Props/readme", "ab", ""), file(ADD, "Props/readme/intro.txt", "", "cd"),
+  ], {
+    "Props/a.tres": "a2", "Props/new.tres": "c1", "Props/B.tres": "b1", "Props/Lamps/x.tres": "e2", "Props/Lamps/y.tres": "e3", "Props/readme/intro.txt": "cd", "Props/z.tres": "bb",
+  });
+  assert.deepEqual(asked, [["Props"]], "one walk covers the folder inside it");
+  assert.deepEqual(files, [
+    "moved Props/a.tres props/a.tres changed", "added Props/new.tres  changed", "removed props/old.tres  changed",
+    "moved Props/B.tres props/b.tres same", "moved other/c.tres props/c.tres changed",
+    "moved Props/Lamps/x.tres props/lamps/x.tres changed", "modified PropsRoom.tscn  changed",
+    "removed props/readme  changed", "added Props/readme/intro.txt  changed",
+    "moved Props/Lamps/y.tres props/lamps/y.tres same", "moved Props/z.tres props/z.tres same",
+  ]);
+});
+
+test("an empty folder's rename is still named, and other revisions never read the tree", async () => {
+  const empty = await list([folder("Empty", "empty")], {});
+  assert.deepEqual([empty.files, empty.listed.warnings], [[], ["Empty: directory moved from empty"]]);
+  const ordinary = await list([
+    entry({ path: "old", action: DELETE, oldIsFile: false, newIsFile: false }), entry({ path: "new", action: ADD, oldIsFile: false, newIsFile: false }), file(MOVE, "new/a.tres", "a1", "a1", "old/a.tres"),
+  ], null);
+  assert.deepEqual([ordinary.asked, ordinary.files], [[], ["moved new/a.tres old/a.tres same"]]);
 });
 
 test("a first revision's delta: files are added, directories are notes, anything else is unaccounted", () => {

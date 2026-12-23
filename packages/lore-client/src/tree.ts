@@ -18,7 +18,7 @@
  * handle and tree per revision for the life of one opened revision (openRevision's size
  * lookups, stage P), and releases them on close with the same checks.
  */
-import type { LoreSession, TreeNode } from "./sdk.ts";
+import type { Address, LoreSession, TreeNode } from "./sdk.ts";
 
 /** The part of LoreSession withRevisionTree uses; tests pass a fake. */
 export type TreeSession = Pick<LoreSession, "storageOpen" | "storageClose" | "treeLoad" | "treeClose">;
@@ -57,6 +57,30 @@ export async function withRevisionTree<T>(
     }
     if (failures.length) onReleaseFailure(failures.join("; "));
   }
+}
+
+/**
+ * Every file below `folders` of a loaded tree, with its content address: one treeChildren call for
+ * each folder. A linked repository, there or among `folders`, holds none of this repository's files.
+ */
+export async function filesBelow(
+  session: Pick<LoreSession, "treeResolve" | "treeNodeInfo" | "treeChildren">, tree: number, folders: readonly string[],
+): Promise<Array<{ path: string; address: Address }>> {
+  const files: Array<{ path: string; address: Address }> = [];
+  for (const folder of folders) {
+    const root = await session.treeResolve(tree, folder);
+    if (root === null) throw new Error("a folder of the revision's changes is not in its tree");
+    if ((await session.treeNodeInfo(tree, root)).kind !== 0) continue;
+    const open = [{ path: folder, node: root }];
+    for (let dir = open.pop(); dir; dir = open.pop()) {
+      for (const child of await session.treeChildren(tree, dir.node)) {
+        const path = `${dir.path}/${child.name}`;
+        if (child.kind === 0) open.push({ path, node: child.nodeId });
+        else if (child.kind === 1) files.push({ path, address: child.address });
+      }
+    }
+  }
+  return files;
 }
 
 /** The part of LoreSession revisionTrees uses; tests pass a fake. */

@@ -103,13 +103,32 @@ From `history` on the scratch repository:
   listed once, at the merge; the merged branch's own revisions of it are left out. A file the
   merged branch added is listed by that branch's revisions, and the merge is left out.
 - **Git imports.** The importer writes a rename as a removal and an addition, so the history
-  under the old name isn't connected. A Git merge is one ordinary revision with one Lore parent
+  under the old name isn't connected (except a name that changed only in letter case,
+  [git-import.md](git-import.md#letter-case)). A Git merge is one ordinary revision with one Lore parent
   ([git-import.md](git-import.md#what-is-imported)), so the rule above doesn't apply: the merge is
   always listed, and a file its branch added is listed as added by the merge. The branch's own
   commits aren't in Lore.
 - **Asked by a path the file was moved away from**, the list starts at that move; changes after it
   are only in the new path's history.
 - **Errors:** 82 no file found, 79 unknown revision, 4 an absolute Windows path.
+
+## Folder case
+
+Lore keeps the case of a name but compares names without it (Lore 0.16.0, disposable server,
+2026-12-23). So when a folder is renamed only in letter case, `props` to `Props`, `revisionDiff`
+pairs its files by path as if nothing had moved:
+
+- The folder is one entry: a move (action 3) with `fromPath`, neither side a file. A folder inside
+  it whose case changed too has its own.
+- A file in it whose content did not change is **not listed at all**. A changed one is listed as
+  kept (action 0) under its new path, without the old one. Added and removed files are listed as
+  usual, removed ones under their old path.
+- `revisionInfo` with delta does list the files, with `fromPath`, but not for a merge. LoreHub
+  therefore reads the moved folder's files from the revision's tree: one `revisionTreeListChildren`
+  for each folder below it (`listChanges` in `packages/lore-client/src/revision.ts`).
+
+Any other folder rename is listed as a removed and an added folder, with a move for each file. A
+renamed file is listed as a move, also when only its case changed.
 
 ## Freshness of a bare clone
 

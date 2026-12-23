@@ -49,7 +49,10 @@ list of changes is never presented as a complete one.
 **Folder entries are not warnings.** Lore lists each added or removed folder
 as `<path>: directory added` (or `removed`) among the details' and the report's
 warnings. One real Unreal revision listed dozens. The page leaves those lines
-out (`withoutFolderNotes`); every other warning stays.
+out (`withoutFolderNotes`); every other warning stays. A folder renamed only in
+letter case (`Props: directory moved from props`) is left out when a file in it
+is listed; an empty one keeps its line. The report's box repeats no warning that
+the details give above it (`reportWarnings`).
 
 **Generated and local files** are counted in the files' header; the count is a
 button that opens their group. `src/lib/summary.ts` still classes every changed

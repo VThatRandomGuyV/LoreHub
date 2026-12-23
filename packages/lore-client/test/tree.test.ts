@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withRevisionTree, type TreeSession } from "../src/tree.ts";
-import { LoreCallError } from "../src/sdk.ts";
+import { filesBelow, withRevisionTree, type TreeSession } from "../src/tree.ts";
+import { LoreCallError, type TreeNode } from "../src/sdk.ts";
 
 const T = { serverUrl: "lore://h:1", repositoryId: "repo", revision: "rev" };
 
@@ -40,6 +40,21 @@ test("closes the storage handle when the tree fails to load", async () => {
   const { session, calls } = fakeSession({ treeLoad: true });
   await assert.rejects(withRevisionTree(session, T, async () => "never", () => {}), (e: unknown) => e instanceof LoreCallError && e.code === 79);
   assert.deepEqual(calls, ["storage open lore://h:1", "tree load 7 repo rev", "storage close 7"]);
+});
+
+test("filesBelow: every file below the given folders, with its address; a linked repository holds none", async () => {
+  const names: Record<number, string> = { 1: "Props", 2: "sub", 3: "a.tres", 4: "b.tres", 5: "Shared", 6: "deep", 7: "c.tres", 8: "Link" };
+  const kinds: Record<number, number> = { 1: 0, 2: 0, 3: 1, 4: 1, 5: 2, 6: 0, 7: 1, 8: 2 };
+  const below: Record<number, number[]> = { 1: [2, 3, 5], 2: [4, 6], 6: [7] };
+  const node = (nodeId: number): TreeNode => ({ nodeId, name: names[nodeId]!, kind: kinds[nodeId]!, size: 1, address: { hash: `h${nodeId}`, context: `c${nodeId}` } });
+  const session = {
+    treeResolve: async (_tree: number, path: string) => ({ Props: 1, Link: 8 })[path] ?? null,
+    treeNodeInfo: async (_tree: number, id: number) => node(id),
+    treeChildren: async (_tree: number, id: number) => (below[id] ?? assert.fail(`node ${id} is not a folder of this repository`)).map(node),
+  };
+  const files = await filesBelow(session, 3, ["Props", "Link"]);
+  assert.deepEqual(files.map(f => `${f.path} ${f.address.hash}-${f.address.context}`).sort(), ["Props/a.tres h3-c3", "Props/sub/b.tres h4-c4", "Props/sub/deep/c.tres h7-c7"]);
+  await assert.rejects(filesBelow(session, 3, ["Gone"]), /not in its tree/);
 });
 
 test("a failed close is reported, the other handle is still closed, and the operation's result stands", async () => {
