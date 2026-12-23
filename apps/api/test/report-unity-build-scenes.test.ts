@@ -47,9 +47,10 @@ describe("Unity build scene list (processor version 11, W5)", () => {
       return { path, processing: { handler: "unity-diff", output: { status: "ok", summary: [], warnings: [], result: { identical: false, changes: [], before: info, after: info } } } };
     };
     for (const version of COMPATIBLE_PROCESSOR_VERSIONS) {
+      const same = version === "11"; // it compares a build scene list as the current version does
       assert.equal(servableAsCurrent({ files: [unity("Assets/Data.asset", "MonoBehaviour Data")] }, version), true, version);
-      assert.equal(servableAsCurrent({ files: [unity("Assets/Data.asset", "MonoBehaviour Data"), unity(PATH, "EditorBuildSettings")] }, version), false, version);
-      assert.equal(servableAsCurrent({ files: [unity("Backup/Copy.asset", "EditorBuildSettings")] }, version), false, version);
+      assert.equal(servableAsCurrent({ files: [unity("Assets/Data.asset", "MonoBehaviour Data"), unity(PATH, "EditorBuildSettings")] }, version), same, version);
+      assert.equal(servableAsCurrent({ files: [unity("Backup/Copy.asset", "EditorBuildSettings")] }, version), same, version);
       // Added, removed or unchanged: not compared, so nothing differs.
       assert.equal(servableAsCurrent({ files: [{ path: PATH, processing: { code: "added" } }] }, version), true, version);
     }

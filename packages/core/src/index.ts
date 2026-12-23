@@ -117,11 +117,15 @@ export interface RecordValue {
  * i for uasset-diff); it adds no row. `before` / `after` absent: the value is not saved on that
  * side. `field` is the property path in segments; `fieldCut`: a segment was shortened.
  * `textCut`: the handler cut change i's text. `editorOnly`: only from a cited list (none yet).
+ * `parent` (unity-diff, processor version 13): on a whole object added or removed, the id of the
+ * object that directly holds it on that side, as that object's own section has it; absent at the
+ * top and when the file does not prove it.
  */
 export interface ChangeRecord {
   op: string;
   kind: string;
   section: RecordSegment[];
+  parent?: string;
   field?: string[];
   fieldCut?: true;
   before?: RecordValue;

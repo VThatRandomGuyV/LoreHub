@@ -223,6 +223,18 @@ Nothing regenerates them automatically.
   plus the same one. Such a report stays on disk, is not served, and the page shows that a report of
   another version exists. Regenerate only the revisions you choose; the job and runner steps below
   apply: stop every version-10 runner and drain or cancel version-10 jobs first.
+- **Version 13 (Unity prefab parts, #78 and #81).** `unity-diff`
+  ([unity-diff.md](unity-diff.md#identity-and-matching)) compares the fields Unity writes on a stripped
+  `MonoBehaviour` instead of calling the file incomplete, and an added or removed prefab override that
+  sets a reference shows that reference instead of an empty text. The record of an added or removed
+  object also names the object that holds it. Nothing else changes. Every version-11 report is served as
+  current unless it has a Unity file that is partial because of a placeholder's fields, or a prefab
+  override added or removed with an empty value; versions 10 to 2 keep the rules above, plus the same
+  one (before version 7, any partial Unity file, because its reasons were not stored as types). A
+  version-11 report that is served lists its new objects one by one instead of as a tree. A report that
+  is not served stays on disk, and the page shows that a report of another version exists. Regenerate
+  only the revisions you choose; the job and runner steps below apply: stop every version-11 runner and
+  drain or cancel version-11 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

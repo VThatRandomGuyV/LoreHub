@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "11";
+export const PROCESSOR_VERSION = "13";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -63,8 +63,14 @@ export const PROCESSOR_VERSION = "11";
  *   where version 10 gave one row with the whole list, cut at 200 characters. Everything else is
  *   unchanged, so `servableAsCurrent` leaves out only the reports with such a file
  *   (`buildScenesCompared`).
+ * - Version 13 (#78, #81) changes two outcomes of unity-diff: the six fields Unity writes on a
+ *   stripped MonoBehaviour are compared instead of making the file partial, and an added or removed
+ *   prefab override that sets a reference shows that reference as its value instead of an empty text.
+ *   `servableAsCurrent` leaves out only the reports with such a file (`prefabPartsReworded`). It also
+ *   adds the optional record field `parent`; a version-11 report without it says the same changes
+ *   (the page lists its new objects apart instead of as one tree).
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["10", "9", "8", "7", "6", "5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -145,6 +151,21 @@ function buildScenesCompared(f: CompatibleFile): boolean {
   return [result?.before, result?.after].some(side => isRecord(side) && side.class === "EditorBuildSettings");
 }
 
+/**
+ * A unity-diff file that version 13 reports differently, by its stored fields alone:
+ * - partial because of a placeholder's fields (a stripped MonoBehaviour's are compared now), or
+ *   partial without the typed limitations that would tell (before version 7); or
+ * - with a prefab override added or removed whose value is empty: if it sets a reference, that is its
+ *   value now. One that sets neither says the same, but these fields cannot tell the two apart.
+ */
+function prefabPartsReworded(f: CompatibleFile): boolean {
+  const output = f.processing.handler === "unity-diff" && isRecord(f.processing.output) ? f.processing.output : undefined;
+  if (output?.status === "partial" && !(Array.isArray(output.limitations) && output.limitations.every(l => isRecord(l) && l.code !== "placeholder_unrecognized"))) return true;
+  const result = output && isRecord(output.result) ? output.result : undefined;
+  const changes = Array.isArray(result?.changes) ? (result.changes as unknown[]) : [];
+  return changes.some(c => isRecord(c) && c.kind === "override" && (c.op === "added" ? c.after : c.op === "removed" ? c.before : undefined) === '""');
+}
+
 /** A stored file, as far as `servableAsCurrent` reads it. */
 export interface CompatibleFile {
   path: string;
@@ -153,6 +174,8 @@ export interface CompatibleFile {
 
 /**
  * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. None
+ * does with a file whose placeholders or overrides version 13 reports differently
+ * (`prefabPartsReworded`); besides that, a version-11 report does. No older one
  * does with a compared build scene list (version 11); besides that, a version-10 report does. No
  * report of version 9 or older does when it left a changed `.anim` / `.controller` file
  * `no_handler`, or has a unity-diff file that its stored fields cannot show to be free of
@@ -177,6 +200,8 @@ export interface CompatibleFile {
  * automatically.
  */
 export function servableAsCurrent(report: { files: CompatibleFile[] }, version: string): boolean {
+  if (report.files.some(prefabPartsReworded)) return false;
+  if (version === "11") return true;
   if (report.files.some(buildScenesCompared)) return false;
   if (version === "10") return true;
   if (["9", "8", "7", "6"].includes(version)) return !report.files.some(f => newlyHandled(f, version) || animationCompared(f));
