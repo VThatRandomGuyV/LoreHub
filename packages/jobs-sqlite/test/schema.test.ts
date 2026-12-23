@@ -43,7 +43,7 @@ describe("a new database file", () => {
     assert.equal(one(db, "PRAGMA application_id").application_id, APPLICATION_ID);
     assert.deepEqual(db.prepare("SELECT version, name, checksum, applied_at FROM schema_migrations").all().map(r => ({ ...r })),
       MIGRATIONS.map(m => ({ version: m.version, name: m.name, checksum: checksum(m.sql), applied_at: T0 })));
-    assert.equal(SCHEMA_VERSION, 7, "migration 7 (self-service S3): discovery enrollments");
+    assert.equal(SCHEMA_VERSION, 8, "migration 8 (docs/builds.md): game builds");
     assert.equal(SCHEMA_VERSION, MIGRATIONS.length);
     store.enqueue(keyOf(0));
     assert.ok(existsSync(`${path}-wal`), "commits go to the WAL");
@@ -393,17 +393,17 @@ describe("runtime floor (PD-2) and package boundary", () => {
     assert.equal(engines("packages/jobs-sqlite/package.json"), ">=22.13");
   });
 
-  test("src imports only node:crypto, node:fs, node:path, node:sqlite (types), @lorehub/jobs and its own files", () => {
+  test("src imports only node:crypto, node:fs, node:path, node:sqlite (types), the pure rules in @lorehub/jobs and @lorehub/builds, and its own files", () => {
     const src = join(ROOT, "packages/jobs-sqlite/src");
     for (const f of readdirSync(src)) {
       const text = readFileSync(join(src, f), "utf8");
       for (const m of text.matchAll(/^\s*(?:import|export)\s[^;]*?from\s+"([^"]+)"/gms)) {
         const spec = m[1];
-        assert.ok(["node:crypto", "node:fs", "node:path", "node:sqlite", "@lorehub/jobs"].includes(spec) || spec.startsWith("./"), `${f} imports ${spec}`);
+        assert.ok(["node:crypto", "node:fs", "node:path", "node:sqlite", "@lorehub/jobs", "@lorehub/builds"].includes(spec) || spec.startsWith("./"), `${f} imports ${spec}`);
         if (spec === "node:sqlite") assert.match(m[0], /import type/, `${f} loads node:sqlite eagerly`);
       }
     }
     const pkg = JSON.parse(readFileSync(join(ROOT, "packages/jobs-sqlite/package.json"), "utf8"));
-    assert.deepEqual(pkg.dependencies, { "@lorehub/jobs": "0.0.0" });
+    assert.deepEqual(pkg.dependencies, { "@lorehub/builds": "0.0.0", "@lorehub/jobs": "0.0.0" });
   });
 });

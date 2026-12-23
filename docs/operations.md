@@ -57,7 +57,7 @@ Profile A (the API supervising a runner as its own user) stays a development and
 |---|---|---|
 | `lore-issuer.service` | [scripts/ops/lore-issuer.ts](../scripts/ops/lore-issuer.ts): serves the issuer's public keys to the Lore server | 127.0.0.1:41340 |
 | `loreserver.service` | the Lore server (Epic's; configured as below) | 41337 (QUIC and gRPC, TLS), 41339 (HTTP health) |
-| `lorehub-api.service` | `apps/api/src/main.ts` | 127.0.0.1:4300 (browser/API), 4301 (runner), 4302 (admin) |
+| `lorehub-api.service` | `apps/api/src/main.ts` | 127.0.0.1:4300 (browser/API), 4301 (runner), 4302 (admin); 4303 (builder) only with [game builds](builds.md) |
 | `lorehub-runner.service` | `apps/runner/src/main.ts` | none (calls 4301) |
 | `cloudflared.service` (with Cloudflare Access only) | Cloudflare's tunnel connector, installed by the command the dashboard gives ([access-control.md](access-control.md#setting-up-cloudflare)) | none: outbound to Cloudflare, forwards to 127.0.0.1:4300 only |
 

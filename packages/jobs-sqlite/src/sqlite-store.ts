@@ -47,11 +47,16 @@ export interface SqliteJobStoreOptions {
   busyTimeoutMs?: number;
 }
 
+/** What a runner's token is good for (migration 8): report jobs, or game builds (a builder). Never both. */
+export type RunnerKind = "reports" | "builds";
+export const RUNNER_KINDS: readonly RunnerKind[] = Object.freeze(["reports", "builds"]);
+
 /** A runner record (migration 2, section 12). The token is kept only as its SHA-256. */
 export interface RunnerRecord {
   /** 32 hex, random. */
   id: string;
   name: string;
+  kind: RunnerKind;
   tokenHash: string;
   /** Server keys whose jobs this runner gets (its scope, section 13.6). */
   servers: string[];
@@ -425,7 +430,9 @@ export class SqliteJobStore implements JobStore {
   // ----- runners (migration 2) -----
 
   /** Adds a runner record. The caller makes the token and passes its hash; the id is random. */
-  addRunner(input: { name: string; tokenHash: string; servers: readonly string[]; repositories?: readonly string[] | null }): RunnerRecord {
+  addRunner(input: { name: string; kind?: RunnerKind; tokenHash: string; servers: readonly string[]; repositories?: readonly string[] | null }): RunnerRecord {
+    const kind = input.kind ?? "reports";
+    if (!RUNNER_KINDS.includes(kind)) throw new TypeError("a runner's kind must be reports or builds");
     if (typeof input.name !== "string" || !RUNNER_NAME.test(input.name)) throw new TypeError("a runner name is 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit");
     if (!/^[0-9a-f]{64}$/.test(input.tokenHash)) throw new TypeError("tokenHash must be 64 hex");
     if (!Array.isArray(input.servers) || input.servers.length === 0 || !input.servers.every(k => /^[0-9a-f]{16}$/.test(k))) throw new TypeError("servers must be a non-empty list of server keys");
@@ -438,9 +445,9 @@ export class SqliteJobStore implements JobStore {
       const id = Buffer.from(this.#random(16)).toString("hex");
       const servers = [...new Set(input.servers)].sort();
       const repos = repositories === null ? null : [...new Set(repositories)].sort();
-      this.#sql("INSERT INTO runners (id, name, token_hash, servers, repositories, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, NULL)")
-        .run(id, input.name, input.tokenHash, JSON.stringify(servers), repos === null ? null : JSON.stringify(repos), now);
-      return deepFreeze({ id, name: input.name, tokenHash: input.tokenHash, servers, repositories: repos, createdAt: now, revokedAt: null });
+      this.#sql("INSERT INTO runners (id, name, kind, token_hash, servers, repositories, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)")
+        .run(id, input.name, kind, input.tokenHash, JSON.stringify(servers), repos === null ? null : JSON.stringify(repos), now);
+      return deepFreeze({ id, name: input.name, kind, tokenHash: input.tokenHash, servers, repositories: repos, createdAt: now, revokedAt: null });
     });
   }
 
@@ -1339,7 +1346,7 @@ function checkCapacity(c: DiscoveryCapacity): void {
 
 function decodeRunner(row: Record<string, unknown>): RunnerRecord {
   return deepFreeze({
-    id: row.id as string, name: row.name as string, tokenHash: row.token_hash as string,
+    id: row.id as string, name: row.name as string, kind: row.kind as RunnerKind, tokenHash: row.token_hash as string,
     servers: JSON.parse(row.servers as string) as string[],
     repositories: row.repositories === null ? null : JSON.parse(row.repositories as string) as string[],
     createdAt: row.created_at as number, revokedAt: row.revoked_at as number | null,

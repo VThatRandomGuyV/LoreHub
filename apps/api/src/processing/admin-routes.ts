@@ -34,15 +34,20 @@
  * with discovery off), which automatic enrollment never overrides. Each is one job store
  * transaction; the next pass follows it, without a restart. `access/stale` also lists enrollments
  * of ids the listing no longer shows.
+ *
+ * Game builds (docs/builds.md): `builds*`, in builds/admin-routes.ts. A runner registered with
+ * `kind: "builds"` is a builder: its token opens the builder listener only.
  */
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import { JOB_STATES, InvalidTransitionError, UnknownJobError, isJobState, type Job, type JobKey, type StoreEvent } from "@lorehub/jobs";
-import { ENROLLMENT_STATES, GRANT_ROLES, GrantError, PROVISIONING_STATES, RUNNER_NAME, RunnerExistsError, type DiscoveryEnrollment, type EnrollmentState, type GrantRole, type ProvisioningIntent, type ProvisioningState } from "@lorehub/jobs-sqlite";
+import { ENROLLMENT_STATES, GRANT_ROLES, GrantError, PROVISIONING_STATES, RUNNER_KINDS, RUNNER_NAME, RunnerExistsError, type DiscoveryEnrollment, type EnrollmentState, type GrantRole, type ProvisioningIntent, type ProvisioningState, type RunnerKind } from "@lorehub/jobs-sqlite";
 import { BrowseError } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION } from "@lorehub/report-store";
 import type { Access } from "../access.ts";
+import { registerBuildAdmin, registerBuildsOff } from "../builds/admin-routes.ts";
+import { BuildRefused, type Builds } from "../builds/service.ts";
 import { ProvisioningRefused, type Provisioner } from "../provisioning.ts";
 import type { RepositoryBrowser } from "../server.ts";
 import { PROCESSING_TIMEOUTS, SAFE_SERIALIZERS, bearer, checkLoopback, refuse, serverFactory, type ListenerTimeouts } from "./listeners.ts";
@@ -59,7 +64,7 @@ const SERVER_KEY = /^[0-9a-f]{16}$/;
 export interface AdminListenerOptions {
   port: number;
   /** Resolves repositories and revisions for enqueue (the API's LoreBrowser). */
-  browser: Pick<RepositoryBrowser, "repositories" | "revision" | "stats">;
+  browser: Pick<RepositoryBrowser, "repositories" | "repository" | "resolveBranch" | "revision" | "stats">;
   logger?: FastifyServerOptions["logger"];
   timeouts?: ListenerTimeouts;
   /**
@@ -75,6 +80,8 @@ export interface AdminListenerOptions {
   access?: Pick<Access, "mode" | "issuer" | "community"> | null;
   /** Self-service S2: repository creation (its intents, retry and abandon). */
   provisioner?: Provisioner | null;
+  /** Game builds, when the configuration turns them on. */
+  builds?: Builds | null;
 }
 
 /**
@@ -138,6 +145,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     if (error instanceof RunnerExistsError) return refuse(reply, 409, "runner_exists", error.message);
     if (error instanceof GrantError) return refuse(reply, error.code === "grant_not_found" || error.code === "principal_not_found" ? 404 : 409, error.code, error.message);
     if (error instanceof BrowseError) return refuse(reply, BROWSE_STATUS[error.code] ?? 502, error.code, error.message);
+    if (error instanceof BuildRefused) return refuse(reply, error.status, error.code, error.message);
     if (error instanceof InvalidTransitionError) return refuse(reply, 409, "invalid_transition", error.message);
     if (error instanceof ProvisioningRefused) {
       const [status, code] = PROVISIONING_REFUSED[error.code] ?? [409, error.code];
@@ -263,6 +271,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
       supervisedRunner: options.supervisedRunner ? supervisedRunnerHealth(options.supervisedRunnerName ?? "supervised", options.supervisedRunner()) : null,
       discovery: options.discovery ? options.discovery.status() : null,
       provisioning: options.provisioner ? options.provisioner.status() : null,
+      builds: options.builds ? options.builds.status() : null,
       // The browser's Lore activity (item 4, F079: no longer on the browser listener's health with sign-in).
       loreCalls: (({ running, queued, timedOutStillRunning }) => ({ running, queued, timedOutStillRunning }))(options.browser.stats()),
       ...processing.stats(),
@@ -275,8 +284,10 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     const body = req.body;
     if (!isObject(body) || typeof body.name !== "string" || !RUNNER_NAME.test(body.name) || !Array.isArray(body.servers) || body.servers.length === 0 || body.servers.length > 64
       || (body.repositories !== undefined && body.repositories !== null && (!Array.isArray(body.repositories) || body.repositories.length === 0 || body.repositories.length > 1000))) {
-      throw new AdminError(400, "bad_request", "a runner needs { name, servers[, repositories] }");
+      throw new AdminError(400, "bad_request", "a runner needs { name, servers[, repositories][, kind] }");
     }
+    const kind = body.kind ?? "reports";
+    if (!RUNNER_KINDS.includes(kind as RunnerKind)) throw new AdminError(400, "bad_request", `a runner's kind must be ${RUNNER_KINDS.join(" or ")}`);
     const servers = body.servers.map(s => {
       if (typeof s !== "string") throw new AdminError(400, "bad_request", "servers are configured server ids or server keys");
       const key = processing.serverKeyOf(s) ?? (SERVER_KEY.test(s) ? s : null);
@@ -285,13 +296,13 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     });
     const repositories = Array.isArray(body.repositories) ? body.repositories : null;
     if (repositories && !repositories.every(r => typeof r === "string" && REPOSITORY_ID.test(r))) throw new AdminError(400, "bad_request", "repositories are repository ids (32 hex)");
-    const { runner, token } = processing.addRunner({ name: body.name, servers, repositories: repositories as string[] | null });
+    const { runner, token } = processing.addRunner({ name: body.name, kind: kind as RunnerKind, servers, repositories: repositories as string[] | null });
     // The token is shown once; only its hash is stored.
-    return reply.code(201).send({ runner: { id: runner.id, name: runner.name, servers: runner.servers, repositories: runner.repositories, createdAt: runner.createdAt }, token });
+    return reply.code(201).send({ runner: { id: runner.id, name: runner.name, kind: runner.kind, servers: runner.servers, repositories: runner.repositories, createdAt: runner.createdAt }, token });
   });
 
   app.get("/admin/v1/runners", async (_req, reply) => reply.send({
-    runners: processing.jobs.listRunners().map(r => ({ id: r.id, name: r.name, servers: r.servers, repositories: r.repositories, createdAt: r.createdAt, revokedAt: r.revokedAt })),
+    runners: processing.jobs.listRunners().map(r => ({ id: r.id, name: r.name, kind: r.kind, servers: r.servers, repositories: r.repositories, createdAt: r.createdAt, revokedAt: r.revokedAt })),
   }));
 
   app.post("/admin/v1/runners/:name/revoke", async (req, reply) => {
@@ -583,6 +594,17 @@ export function buildAdminListener(processing: Processing, options: AdminListene
     // A configured target still follows it: the configuration is the administrator's too, and wins.
     return reply.send({ enrollment: enrollmentView(result.enrollment), changed: result.changed, capacity: usage() });
   });
+
+  // ---------------------------------------------------------------- game builds (docs/builds.md)
+
+  if (options.builds) {
+    registerBuildAdmin(app, {
+      builds: options.builds, browser: options.browser,
+      serverKeyOf: server => processing.serverKeyOf(server), serverIdOf: key => processing.serverIdOf(key),
+    });
+  } else {
+    registerBuildsOff(app);
+  }
 
   return app;
 }

@@ -1,18 +1,21 @@
 /**
  * @lorehub/jobs-sqlite: the JobStore of @lorehub/jobs on SQLite (`node:sqlite`, stage 3 of
- * docs/design/report-processing-pipeline.md; notes in docs/jobs-sqlite.md). Job metadata only:
- * reports stay in the file report store.
+ * docs/design/report-processing-pipeline.md; notes in docs/jobs-sqlite.md), and the build store
+ * (docs/builds.md) on the same file. Metadata only: reports stay in the file report store, logs
+ * and packages in the builds directory.
  */
 export {
-  SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, GrantError, RUNNER_NAME, PRINCIPAL_SEEN_REFRESH_MS, GRANT_ROLES,
+  SqliteJobStore, ConcurrentUpdateError, RunnerExistsError, GrantError, RUNNER_NAME, RUNNER_KINDS, PRINCIPAL_SEEN_REFRESH_MS, GRANT_ROLES,
   ProvisioningError, PROVISIONING_STATES, DEFAULT_PROVISIONING_LIMITS, HOUR_MS, ENROLLMENT_STATES, enrollmentKey,
 } from "./sqlite-store.ts";
 export type {
-  SqliteJobStoreOptions, RunnerRecord, CheckpointRef, DiscoveryCheckpoint, PrincipalRef, PrincipalRecord, PrincipalWithGrants, RepositoryKey, RepositoryEntry,
+  SqliteJobStoreOptions, RunnerRecord, RunnerKind, CheckpointRef, DiscoveryCheckpoint, PrincipalRef, PrincipalRecord, PrincipalWithGrants, RepositoryKey, RepositoryEntry,
   GrantRole, GrantEntry, RepositoryAccess, ReadableRepository, Collaborator, PrincipalLookup,
   CreatorRecord, ProvisioningState, ProvisioningFailure, ProvisioningIntent, ProvisioningLimits,
   EnrollmentState, DiscoveryEnrollment, DiscoveryCapacity, DiscoveryUsage,
 } from "./sqlite-store.ts";
+export { SqliteBuildStore, BUILD_CONFIGURATION_NAME } from "./build-store.ts";
+export type { Build, BuildConfiguration, BuildPackage, ClaimOffer, ConfigurationInput, EndedBuild, FinishedPackage } from "./build-store.ts";
 export { backupJobStore, BackupError, checkJobStoreFile } from "./backup.ts";
 export type { BackupResult, JobStoreCounts } from "./backup.ts";
 export { MIGRATIONS, SCHEMA_VERSION, APPLICATION_ID, SchemaError, schemaVersion } from "./schema.ts";

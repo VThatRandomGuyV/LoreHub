@@ -7,6 +7,7 @@
   "license": "AGPL-3.0-only",
   "dependencies": {
     "@lorehub/api-types": "0.0.0",
+    "@lorehub/builds": "0.0.0",
     "@lorehub/jobs": "0.0.0",
     "@lorehub/jobs-sqlite": "0.0.0",
     "@lorehub/lore-client": "0.0.0",

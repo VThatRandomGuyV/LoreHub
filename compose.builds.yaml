@@ -1,0 +1,89 @@
+# Game builds for a Docker Compose installation of LoreHub (docs/builds.md, "With Docker Compose").
+# Optional, and a project of its own: compose.yaml and ./lorehub don't know it.
+#
+#   docker compose -f compose.builds.yaml up -d
+#
+# Two containers, because building a game runs the project's own code:
+# - `builder` holds the credentials: its token for the API and a Lore token that can only read. It
+#   checks revisions out and never runs project code. It shares LoreHub's network namespace, where
+#   the API's builder listener and Lore are.
+# - `engine` runs the game engine. It has no network, no credential and no capability, a read-only
+#   root filesystem, its own limits, and one writable directory that it shares with the builder.
+#   It ends after every build and Docker starts it again, with the new directory that the builder
+#   has made meanwhile: what one build leaves running never sees the next one.
+# Neither of them has the Docker socket.
+
+name: lorehub-builds
+
+x-service: &service
+  image: ${LOREHUB_IMAGE:-lorehub:local}
+  pull_policy: never
+  user: "10007:10007"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  builder:
+    <<: *service
+    # The running installation's namespace. When `net` was recreated, recreate this container too.
+    network_mode: container:lorehub-net-1
+    command: [builder]
+    environment:
+      LOREHUB_BUILDER_CONFIG: /config/builder.config.json
+      SSL_CERT_FILE: /etc/lorehub/lore-ca.pem
+      HOME: /var/lib/lorehub-builder
+    volumes:
+      - "${LOREHUB_ROOT:?set LOREHUB_ROOT in .env}/data/builder:/var/lib/lorehub-builder"
+      - "${LOREHUB_ROOT}/config/builder:/config:ro"
+      - "${LOREHUB_ROOT}/config/lore-ca.pem:/etc/lorehub/lore-ca.pem:ro"
+      - "${LOREHUB_ROOT}/secrets/builder:/run/secrets/builder:ro"
+    tmpfs:
+      - "/tmp:size=64m"
+      - "/run/lorehub:size=1m,uid=10007,gid=10007,mode=0700"
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpu_shares: 512
+    pids_limit: 256
+    ulimits: { nofile: 4096 }
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, node, --experimental-strip-types, --no-warnings, /opt/lorehub/app/deploy/container/entrypoint.ts, health, builder]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  engine:
+    <<: *service
+    # No init: the engine process is the container's first process. So nothing the project runs can
+    # stop or kill it, and when it ends, after a build, a cancel or a timeout, everything ends.
+    init: false
+    entrypoint:
+      - node
+      - --disable-sigusr1 # this signal would open Node.js's debugger to the project
+      - --experimental-strip-types
+      - --no-warnings
+      - /opt/lorehub/app/apps/builder/src/engine-main.ts
+      - --engines=/engines/engines.json
+      - --exchange=/exchange
+      - --socket
+    command: []
+    network_mode: none
+    volumes:
+      - "${LOREHUB_ROOT}/engines:/engines:ro"
+      - "${LOREHUB_ROOT}/data/builder/work/exchange:/exchange"
+    tmpfs: ["/tmp:size=64m"]
+    # Browsing stays responsive while a game builds: the engine yields the CPU to everything else.
+    mem_limit: ${LOREHUB_BUILD_MEMORY:-4g}
+    memswap_limit: ${LOREHUB_BUILD_MEMORY:-4g}
+    cpus: ${LOREHUB_BUILD_CPUS:-4}
+    cpu_shares: 128
+    pids_limit: 1024
+    ulimits: { nofile: 65536, core: 0 }
+    stop_grace_period: 5s

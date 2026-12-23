@@ -37,6 +37,7 @@ find which call is slow (T002) rather than to raise timeouts.
 | `webDir` | `apps/web/dist`, if built | The built web app to serve, relative to the configuration file's directory. When it is set, it must load or startup fails; the default is served only if `npm run web:build` produced it. |
 | `reportsDir`, `reportLimits` | `.lorehub-reports`, the approved limits | The semantic report store and its limits ([report-api.md](report-api.md)). |
 | `processing` | absent: browse only | Durable report processing (stage 4a): `{ "runner": { "host"?, "port"? }, "admin": { "host"?, "port"? } }`, ports 4301 and 4302 by default, loopback hosts only, three different ports ([processing.md](processing.md#turning-it-on)). |
+| `builds` | absent: no builds | Game builds, with `processing` only: `{ "dir"?, "listen"?: { "host"?, "port"? }, "limits"? }`; the builder listener is on port 4303 by default, loopback only ([builds.md](builds.md#builder-configuration)). |
 | `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.

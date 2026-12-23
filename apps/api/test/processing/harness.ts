@@ -29,7 +29,7 @@ export async function freePorts(n: number): Promise<number[]> {
   return [...ports];
 }
 
-/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`. */
+/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, and REV on its branch `main`. */
 export interface FakeLore { repositoryId: string; base: string | null; calls: number }
 
 export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrowser {
@@ -48,7 +48,16 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
         repositoryId: lore.repositoryId, base: lore.base, changes: [], warnings: [], incomplete: false,
       };
     },
-    repository: unavailable, branches: unavailable, resolveBranch: unavailable, history: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
+    repository: async (server: string, name: string, guard?: (id: string) => void) => {
+      guard?.(lore.repositoryId);
+      return { server, name, id: lore.repositoryId, defaultBranch: "main", description: "", createdAt: null };
+    },
+    resolveBranch: async (_server: string, _name: string, branch: string, guard?: (id: string) => void) => {
+      guard?.(lore.repositoryId);
+      if (branch !== "main") throw new BrowseError("branch_not_found", "branch not found");
+      return { branch, revision: REV, repositoryId: lore.repositoryId };
+    },
+    branches: unavailable, history: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
   } as RepositoryBrowser;
 }
 
@@ -76,14 +85,17 @@ export interface HarnessOptions extends StartOptions {
   discovery?: DiscoveryConfig;
   /** Item 4: the browser listener's identity mode (default development). */
   auth?: ApiConfig["auth"];
+  /** Game builds (docs/builds.md) with these limits (default: no builds section). */
+  builds?: object;
 }
 
-/** A temporary directory with a configuration that enables processing on three free ports. */
-export async function makeConfig(dir: string): Promise<ApiConfig> {
-  const [browser, runner, admin] = await freePorts(3);
+/** A temporary directory with a configuration that enables processing on three free ports, and builds on a fourth. */
+export async function makeConfig(dir: string, builds?: object): Promise<ApiConfig> {
+  const [browser, runner, admin, builder] = await freePorts(4);
   return parseConfig({
     listen: { host: "127.0.0.1", port: browser }, dataDir: "data", reportsDir: "reports",
     servers: SERVERS, processing: { runner: { port: runner }, admin: { port: admin } }, auth: { mode: "development" },
+    ...(builds && { builds: { dir: "builds", listen: { port: builder }, limits: builds } }),
   }, dir);
 }
 
@@ -96,7 +108,7 @@ export async function harness(t: { after(fn: () => unknown): void }, options: Ha
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     });
   }
-  const config = await makeConfig(dir);
+  const config = await makeConfig(dir, options.builds);
   if (options.supervise) config.processing!.runner.supervise = { config: options.supervise.config, name: options.supervise.name ?? "supervised" };
   if (options.discovery) config.processing!.discovery = options.discovery;
   if (options.auth) config.auth = options.auth;

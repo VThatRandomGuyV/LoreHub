@@ -1,0 +1,9 @@
+{
+  "api": "http://127.0.0.1:4303",
+  "tokenFile": "/run/secrets/builder/builder.token",
+  "workRoot": "/var/lib/lorehub-builder/work",
+  "servers": [{ "url": "lores://127.0.0.1:41337" }],
+  "loreAccessTokenFile": "/run/secrets/builder/lore.token",
+  "sandbox": { "kind": "socket" },
+  "limits": { "maxCheckoutMiB": 20480, "maxFiles": 200000, "minFreeMiB": 10240 }
+}

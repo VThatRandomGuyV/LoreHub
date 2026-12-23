@@ -16,11 +16,13 @@ An npm workspaces monorepo:
 | `packages/git-import` | Imports one Git branch's first-parent history into a new Lore repository (`lorehub-git-import`, [docs/git-import.md](docs/git-import.md)). |
 | `packages/report-store` | The stored semantic report contract (store layout, checks, validation). |
 | `packages/api-types` | The browser API's JSON contract (types only). |
+| `packages/builds` | The rules of game builds: recipes, states, retention, the builder protocol ([docs/builds.md](docs/builds.md)). |
 | `apps/api` | The read-only browser API (`docs/browser-api.md`); also serves the web app. |
 | `apps/web` | The repository browser web app (`docs/web-app.md`). |
+| `apps/builder` | Builds games: checks a revision out and runs the game engine in a separate, isolated process ([docs/builds.md](docs/builds.md)). |
 | `apps/cli` | `lorehub-diff`, `lorehub-lore`, `lorehub-admin` and `lorehub-git-import`. |
 | `scripts/` | Development scripts (seeding a Lore test repository, building a Git import demo repository); `scripts/ops/` operations tools. |
-| `Dockerfile`, `compose.yaml`, `deploy/container/`, `lorehub` | The single-host Docker Compose distribution and its installation helper (`./lorehub setup`, `mint-token`, `admin`, `unlock`; [docs/operations-compose.md](docs/operations-compose.md)). `deploy/systemd/` is the systemd installation ([docs/operations.md](docs/operations.md)). |
+| `Dockerfile`, `compose.yaml`, `deploy/container/`, `lorehub` | The single-host Docker Compose distribution and its installation helper (`./lorehub setup`, `mint-token`, `admin`, `unlock`; [docs/operations-compose.md](docs/operations-compose.md)). `deploy/systemd/` is the systemd installation ([docs/operations.md](docs/operations.md)). `compose.builds.yaml` adds the builder. |
 | `docs/` | Design notes, format support, the Lore integration. |
 
 Requires Node 22.13 or newer (for `node:sqlite`, used by the job store; see
@@ -105,3 +107,10 @@ revision page shows them ([docs/revision-report.md](docs/revision-report.md)).
 An optional, read-only MCP endpoint (off by default) lets a person's own AI
 client, such as Claude Code, list revisions and search the stored semantic
 changes across history; see [docs/mcp.md](docs/mcp.md).
+
+## Game builds
+
+LoreHub can build a Godot game from a Lore revision, on your own machine, and keep the package
+with its log. Builds are off by default; you turn them on, supply the engine, and choose which
+repository and branch may be built. So far they are started and read with `lorehub-admin`. See
+[docs/builds.md](docs/builds.md).

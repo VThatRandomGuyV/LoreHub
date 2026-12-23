@@ -16,6 +16,13 @@ samples/
 # Local API configuration (copy apps/api/lorehub.config.example.json)
 lorehub.config.json
 
+# Game builds (docs/builds.md): the API's logs and packages, and a development builder's files
+.lorehub-builds/
+/builder.config.json
+/builder.token
+/builder-work/
+/engines.json
+
 # Built web app (npm run web:build)
 apps/web/dist/
 

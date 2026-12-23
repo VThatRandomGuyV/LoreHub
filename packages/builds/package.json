@@ -1,0 +1,11 @@
+{
+  "name": "@lorehub/builds",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Game build rules shared by the API, the job store and the builder: recipes and build identity, states, failure codes, the builder protocol, plain-text cleaning and package retention. Pure: no SDK, HTTP, database or filesystem.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}
