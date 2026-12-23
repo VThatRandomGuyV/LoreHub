@@ -33,6 +33,9 @@
  *                is a pin default shown only in the views; "workdir" means the job's work directory
  *   views-leak   views, plus the job's work directory in a semantic event's text
  *
+ * LOREHUB_FAKE_PATH and LOREHUB_FAKE_TEXT add an added file of that path and a repository
+ * warning of that text to a "valid" report.
+ *
  *   noisy        writes 4 MiB to stderr and 1 MiB to stdout (waiting for each pipe to drain),
  *                then valid
  *   noisy-hang   writes to stderr and stdout without end, never finishes
@@ -112,6 +115,7 @@ export async function fakeReport(job: WorkerJob, plain = false): Promise<CommitR
       { path: "c.fake", kind: "modified", contentChanged: true, before: version("c.fake", "x"), after: version("c.fake", "y") },
       { path: "d.fake", kind: "modified", contentChanged: true, before: version("d.fake", "x"), after: version("d.fake", "bad") },
       { path: "e.txt", kind: "modified", contentChanged: true, before: version("e.txt", "x"), after: version("e.txt", "y") },
+      ...(process.env.LOREHUB_FAKE_PATH ? [{ path: process.env.LOREHUB_FAKE_PATH, kind: "added", contentChanged: true, after: version(process.env.LOREHUB_FAKE_PATH, "x") }] : []),
     ].filter(c => !plain || !["b.fake", "d.fake"].includes(c.path)) as FileChange[],
   }, [handler], { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
 }
@@ -267,6 +271,7 @@ async function run(job: WorkerJob): Promise<void> {
     }
   }
   const report = await fakeReport(job, mode === "plain");
+  if (process.env.LOREHUB_FAKE_TEXT) report.warnings.push(process.env.LOREHUB_FAKE_TEXT);
   if (mode === "wrong-repo") report.repository.id = "d".repeat(32);
   if (mode === "wrong-revision") report.revision.id = "e".repeat(64);
   if (mode === "wrong-base") report.revision.base = null;

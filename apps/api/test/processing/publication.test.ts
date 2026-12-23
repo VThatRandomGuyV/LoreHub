@@ -10,10 +10,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reportKeyOf, type JobKey } from "@lorehub/jobs";
-import { KeyLock, LOCKS_DIR, LockReleaseError, ReportStore, defaultLockEnvironment, keyDirSegments, lockFileName, lockStagingName, type LockEnvironment, PROCESSOR_VERSION } from "@lorehub/report-store";
-import { observePublication, performActions, publishResult, type PublishHooks, type PublishOutcome } from "../../src/processing/publication.ts";
-import { BASE, ID, REV, SERVER_KEYS, sha256 } from "./harness.ts";
-import { envelope, gen } from "../report-fixtures.ts";
+import { KeyLock, LOCKS_DIR, LockReleaseError, ReportStore, defaultLockEnvironment, forbiddenStrings, keyDirSegments, lockFileName, lockStagingName, type LockEnvironment, PROCESSOR_VERSION } from "@lorehub/report-store";
+import { observePublication, performActions, publishResult, validateResult, type PublishHooks, type PublishOutcome } from "../../src/processing/publication.ts";
+import { BASE, ID, REV, SERVERS, SERVER_KEYS, sha256 } from "./harness.ts";
+import { envelope, event, diffed, gen, outcome, report } from "../report-fixtures.ts";
 
 const KEY: JobKey = { server: SERVER_KEYS.local, repositoryId: ID, revision: REV, baseline: `first-parent:${BASE}`, processorVersion: PROCESSOR_VERSION };
 const RK = reportKeyOf(KEY);
@@ -144,4 +144,21 @@ test("F053: KeyLock.release keeps the lock owned when the removal fails, and a l
   writeFileSync(other.path, "{ trunc");
   assert.throws(() => other.release(), LockReleaseError);
   assert.equal(readFileSync(other.path, "utf8"), "{ trunc", "left in place");
+});
+
+test("#72: validation judges paths as the producer does: text of a game project passes, the API's own paths do not", t => {
+  const s = setup(t);
+  // The directories of a LoreHub on Linux that runs as root in a container, whatever this platform is.
+  const forbidden = forbiddenStrings({ url: SERVERS[0]!.url, serverUrl: SERVERS[0]!.url, directories: ["/tmp", "/root", "/config"] });
+  const judged = join(s.dir, "judged.part");
+  const judge = (path: string, text: string) => {
+    writeFileSync(judged, JSON.stringify(envelope([outcome(path, "added"), diffed("Main.tscn", [event(1, { text })])], { key: RK, generation: G })));
+    const v = validateResult(judged, { key: KEY, forbidden });
+    return v.kind === "refused" ? v.code : v.kind;
+  };
+  assert.equal(judge("Assets/TextMesh Pro/Resources/TMP Settings.asset", "Label: font changed from Assets/tmp/Old.asset to Assets/tmp/New.asset"), "valid");
+  assert.equal(judge("Game/Config/DefaultEngine.ini", `Enemy: target changed from NodePath("/root/Global") to NodePath("/root/Main/Boss")`), "valid");
+  for (const text of ["cannot read /tmp/lorehub-lore-a1/content-3", "open '/root/lorehub/jobs.db'", "at file:///config/runner.config.json", "connect to lore.example.test:41337"]) {
+    assert.equal(judge("Content/a.uasset", text), "forbidden_content", text);
+  }
 });

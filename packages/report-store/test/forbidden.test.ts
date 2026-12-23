@@ -1,0 +1,90 @@
+// The forbidden-string check (issue #72): text of real game projects passes, a path of this
+// machine never does. The lists are written out, so POSIX and Windows rules run on every platform.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, parse, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { findForbidden, forbiddenStrings, machineDirectories } from "../src/index.ts";
+
+const SERVER = { url: "lore://lore.example.test:41337/game", serverUrl: "lore://lore.example.test:41337" };
+const list = (...directories: string[]) => forbiddenStrings({ ...SERVER, directories });
+
+/** A LoreHub that runs as root in a container, with short directories: the hardest case for a game project. */
+const POSIX = list("/tmp", "/root", "/home/me", "/data", "/config/", "/var/lib/lorehub", "/root/lorehub-data");
+const WINDOWS = list("C:\\Users\\me\\AppData\\Local\\Temp\\", "C:\\Users\\me", "\\\\nas\\share\\lorehub");
+
+/** Every string both as a value and as a key. */
+const found = (s: string, forbidden: string[]) => {
+  const hits = [findForbidden({ files: [{ path: "a", value: s }] }, forbidden), findForbidden({ [s]: 1 }, forbidden)];
+  assert.equal(hits[0], hits[1], s);
+  return hits[0];
+};
+
+test("text of game projects is not taken for a directory of the server", () => {
+  for (const s of [
+    // TextMesh Pro, as Unity writes it (the paths of issue #72).
+    "Assets/TextMesh Pro/Resources/TMP Settings.asset", "Assets/TextMesh Pro/Shaders/TMPro.cginc.meta", "Assets/TextMesh Pro/Shaders/TMP_SDF.shader",
+    // Folders named like a server's.
+    "tmp/a.png", "Assets/tmp/a.png", "Assets/Data/Items.asset", "Game/Config/DefaultEngine.ini", "Tools/config/config.h", "Content/home/me.uasset", "UI/Home/Menu.tscn",
+    "Assets/Foo (Old)/tmp/a.png", "Packages/com.example.kit/Samples~/tmp/a.png", "Assets/C#/tmp/a.cs", "Assets/素材/tmp/a.png", "Assets/旧（1）/tmp/a.png", "Assets/🎮/tmp/a.png",
+    "Assets//tmp/a.png", "./tmp/a.png", "../tmp/Enemy", "**/tmp/**", "…/tmp/a.png",
+    "Content/Folder: directory moved from Content/tmp",
+    // Engine paths, URLs and paths of other machines.
+    "/Game/Config/Table.Table", "/Script/Engine.Actor", "res://tmp/level.tscn", "user://data/save.json", "https://example.com/tmp/a.png", "C:/tmp/rock.fbx", "path D:/data/rock.fbx",
+    "/home/melissa/rock.fbx", "/tmpfs/a", "C:/Users/me/Desktop/rock.fbx",
+    // Absolute Godot node paths, as godot-diff stores them.
+    `target: NodePath("/root/Global") → NodePath("/root/Main/Player Two:position:x")`, `NodePath("/root")`, `NodePath("/root/Main/%Player:material:shader_parameter/tint")`,
+    `conn:["Button","pressed","/root/Global","_on_pressed"]`, `script/source = "get_node(\\"/root/Global\\").play()"`, `NodePath("/root/Main/A very long na…`,
+  ]) assert.equal(found(s, POSIX), null, s);
+});
+
+test("a directory of the server is found wherever an absolute path can stand", () => {
+  for (const [s, dir] of [
+    ["/tmp", "/tmp"], ["/tmp/", "/tmp"], ["/tmp/lorehub-lore-a1/content-3", "/tmp"], ["//tmp/a", "/tmp"],
+    ["ENOENT: no such file or directory, open '/tmp/a'", "/tmp"], ["cannot write to /tmp.", "/tmp"], ["at run (/tmp/a.js:1:2)", "/tmp"], ["at file:///tmp/a.js:1:2", "/tmp"],
+    ["path=/tmp/a", "/tmp"], ["cwd:/tmp/a", "/tmp"], ["a,/tmp/b", "/tmp"], ["[/tmp/a]", "/tmp"], ["<path>/tmp/a</path>", "/tmp"], ["{\"dir\":\"/tmp/a\"}", "/tmp"], ["`/tmp/a`", "/tmp"], ["“/tmp/a”", "/tmp"],
+    ["C:/x → /tmp/a", "/tmp"], ["Assets/tmp/a.png: cannot read /tmp/a", "/tmp"], ["PATH=/usr/bin:/home/me/bin", "/home/me"],
+    ["/home/me", "/home/me"], ["HOME=/home/me", "/home/me"], ["/home/me.old/a", "/home/me"], ["/data/lore", "/data"], ["see /config/runner.config.json", "/config"],
+    ["/var/lib/lorehub/data/jobs.db", "/var/lib/lorehub"], ["/var/lib/lorehub-runner/work/1", "/var/lib/lorehub"],
+    // Under root's home: everything that is not exactly a Godot node path, and LoreHub's own directories always.
+    ["\"/root/.ssh/id_ed25519\"", "/root"], ["\"/root/app/server.log\"", "/root"], ["\"/root/bin:/usr/bin\"", "/root"], ["cannot open /root/secret", "/root"], ["open '/root/secret'", "/root"],
+    ["HOME=/root", "/root"], ["at file:///root/app/main", "/root"], ["/root/secret", "/root"], ["\"/root/lorehub-data\"", "/root/lorehub-data"], ["NodePath(\"/root/lorehub-data/reports\")", "/root/lorehub-data"],
+  ] as const) assert.equal(found(s, POSIX), dir, s);
+});
+
+test("Windows directories are found in any case and with either slash, whole names only", () => {
+  const home = "C:\\Users\\me", temp = "C:\\Users\\me\\AppData\\Local\\Temp";
+  for (const [s, dir] of [
+    ["C:\\Users\\me", home], ["see c:/users/ME/store/x", home], ["file:///C:/Users/me/a.js:1:2", home], ["\\\\?\\C:\\Users\\me\\a", home], ["\"C:\\\\Users\\\\me\\\\a\"", home],
+    ["open 'c:\\users\\me\\appdata\\local\\temp\\lorehub-1\\a'", temp], ["\\\\NAS\\share\\LoreHub\\data", "\\\\nas\\share\\lorehub"],
+  ] as const) assert.equal(found(s, WINDOWS), dir, s);
+  for (const s of ["C:\\Users\\melissa\\a", "D:\\Users\\me\\a", "Content/Users/me/a.uasset", "Assets/nas/share/lorehub/a", "/tmp/a", "Assets/TextMesh Pro/Resources/TMP Settings.asset"]) assert.equal(found(s, WINDOWS), null, s);
+});
+
+test("server addresses are found as text in any case; a one-word host only where it is an address", () => {
+  const strings = list("/tmp");
+  assert.ok(strings.includes("lore.example.test:41337"));
+  for (const s of ["LORE://LORE.example.test:41337/other", "connect to lore.example.test:41337 failed", "https://lore.example.test:41337"]) assert.ok(found(s, strings), s);
+  // lore://lore: "lore" is in every report (source.system), so the bare name can't be searched for.
+  const word = forbiddenStrings({ url: "lore://lore/game", serverUrl: "lore://lore", directories: [] });
+  assert.equal(findForbidden({ system: "lore", client: "@lore-vcs/sdk 0.16.0", path: "Content/Lore/Folklore.uasset" }, word), null);
+  for (const s of ["lore://lore/game", "https://lore/game", "tcp connect to lore:41337"]) assert.ok(found(s, word), s);
+  // A token or another process's string is searched as it is.
+  assert.equal(found("bearer EYJhbGci.payload", ["eyJhbGci.payload"]), "eyJhbGci.payload");
+});
+
+test("the list: links are followed, a drive or root is never in it, both processes share this machine's directories", t => {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-forbidden-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "real"));
+  symlinkSync(join(dir, "real"), join(dir, "link"), "junction");
+  const strings = list(join(dir, "link") + sep, join(dir, "missing"), parse(dir).root);
+  assert.ok(strings.includes(join(dir, "link")) && strings.includes(realpathSync.native(join(dir, "real"))), "the name given and the real path");
+  assert.ok(strings.includes(join(dir, "missing")));
+  assert.ok(strings.every(s => s.length > 3));
+  const machine = machineDirectories();
+  assert.ok(machine.includes(homedir()) && machine.includes(tmpdir()));
+  assert.ok(machine.some(d => fileURLToPath(import.meta.url).startsWith(d)), "this installation");
+});
