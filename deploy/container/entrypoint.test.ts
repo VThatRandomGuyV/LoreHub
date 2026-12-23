@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  childEnvironment, FAULT_ENV, gatherFacts, onServiceExit, readLock, rolePaths, serviceCommand, startCheck,
+  childEnvironment, FAULT_ENV, gatherFacts, onServiceExit, readLock, rolePaths, ROLES, serviceCommand, startCheck,
   type LockInfo, type StartFacts,
 } from "./entrypoint.ts";
 
@@ -53,11 +53,13 @@ test("exit codes: 0 unasked, 2, 3 and 4 hold; 1 holds only on a lock; signals an
   assert.deepEqual(onServiceExit("api", 70, null, false, null), { kind: "exit", code: 70 });
 });
 
-test("the service never gets the test fault switch; the runner runs niced", () => {
+test("the service never gets the test fault switch; the runner and the builder run niced", () => {
   const env = childEnvironment({ [FAULT_ENV]: "P1", KEEP: "1" });
   assert.equal(env[FAULT_ENV], undefined);
   assert.equal(env.KEEP, "1");
   assert.deepEqual(serviceCommand("runner", "node").slice(0, 4), ["nice", "-n", "10", "node"]);
+  assert.deepEqual(serviceCommand("builder", "node").slice(0, 4), ["nice", "-n", "10", "node"]);
+  for (const role of ROLES) assert.ok(existsSync(serviceCommand(role, "node").at(-1)!), role);
   assert.match(serviceCommand("api", "node").at(-1)!, /apps[\\/]api[\\/]src[\\/]main\.ts$/);
 });
 
@@ -73,6 +75,9 @@ test("paths come from the configuration files; locks, flags and staging director
     assert.equal(api.restoreState, join(dir, "state"));
     assert.equal(runner.lock, join(dir, "work", "runner.lock"));
     assert.equal(runner.holdFlag, join(hold, "runner"));
+    const builder = rolePaths("builder", { LOREHUB_BUILDER_CONFIG: join(dir, "runner.json"), LOREHUB_RUNNER_CONFIG: "/other", LOREHUB_HOLD_DIR: hold });
+    assert.deepEqual(builder, { lock: join(dir, "work", "runner.lock"), restoreState: null, holdFlag: join(hold, "builder") }, "its work root has the same lock");
+    assert.throws(() => rolePaths("builder", {}), /set LOREHUB_BUILDER_CONFIG/);
 
     mkdirSync(join(dir, "state", "data"), { recursive: true });
     mkdirSync(hold);

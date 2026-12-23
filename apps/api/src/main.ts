@@ -13,6 +13,10 @@
  * browser, runner and admin listeners, each on its own loopback port with only its own routes.
  * A refused or failed recovery stops the start before anything listens.
  *
+ * With a `builds` section (docs/builds.md), a fourth loopback listener for builders. It closes
+ * first of the four at shutdown and leaves running builds to their builders, which report to the
+ * next start.
+ *
  * Shutdown on SIGINT, SIGTERM or SIGHUP (its terminal closed): stop accepting
  * connections and finish in-flight HTTP requests, then close the LoreBrowser, which
  * waits for every running Lore operation (including timed-out ones whose native calls
@@ -31,6 +35,8 @@ import { DEFAULT_PROVISIONING_LIMITS } from "@lorehub/jobs-sqlite";
 import type { JWTVerifyGetKey } from "jose";
 import { destination } from "pino";
 import { Access } from "./access.ts";
+import { buildBuilderListener } from "./builds/builder-routes.ts";
+import { Builds } from "./builds/service.ts";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
 import { Discovery } from "./processing/discovery.ts";
@@ -61,6 +67,9 @@ export interface RunningApi {
   /** The runner and admin listeners' addresses, when processing is configured. */
   runnerUrl: string | null;
   adminUrl: string | null;
+  /** The builder listener's address and the builds service, when builds are configured. */
+  builderUrl: string | null;
+  builds: Builds | null;
   /** Durable processing, when configured. */
   processing: Processing | null;
   /** The supervised runner (profile A, stage 4b), when configured. */
@@ -154,6 +163,8 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let server: FastifyInstance | undefined;
   let runnerApp: FastifyInstance | undefined;
   let adminApp: FastifyInstance | undefined;
+  let builderApp: FastifyInstance | undefined;
+  let builds: Builds | null = null;
   let processing: Processing | null = null;
   let supervisor: RunnerSupervisor | null = null;
   let discovery: Discovery | null = null;
@@ -168,7 +179,9 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         // it ends its attempt and exits.
         await discovery?.stop();
         await supervisor?.stop();
+        await builderApp?.close();
         await Promise.all([server?.close(), runnerApp?.close(), adminApp?.close()]);
+        await builds?.close();
         // S2: no new creation; every attempt in flight settles (its native call too) before the job store closes.
         await provisioner?.stop();
       } finally {
@@ -276,18 +289,25 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         supervisedToken = supervised.token;
       }
       await processing.start();
+      if (config.builds) {
+        const opened = processing;
+        builds = new Builds({ dir: config.builds.dir, limits: config.builds.limits, jobs: opened.jobs, log: (level, fields, message) => built.log[level](fields, message) });
+        builderApp = buildBuilderListener(builds, { port: config.builds.listen.port, builderOf: token => opened.runnerOf(token, "builds"), logger, timeouts: knobs.timeouts });
+      }
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
       adminApp = buildAdminListener(processing, {
         port: p.admin.port, browser, logger, timeouts: knobs.timeouts, access, provisioner,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
-        discovery,
+        discovery, builds,
       });
     }
 
     const url = await listenLoopback(built, config.listen.host, config.listen.port);
     const runnerUrl = p && runnerApp ? await listenLoopback(runnerApp, p.runner.host, p.runner.port) : null;
     const adminUrl = p && adminApp ? await listenLoopback(adminApp, p.admin.host, p.admin.port) : null;
+    const builderUrl = config.builds && builderApp ? await listenLoopback(builderApp, config.builds.listen.host, config.builds.listen.port) : null;
+    builds?.start();
     if (p?.runner.supervise && supervisedToken !== null && runnerUrl) {
       supervisor = new RunnerSupervisor({
         name: p.runner.supervise.name, config: p.runner.supervise.config, api: runnerUrl, token: supervisedToken, forbidden: processing!.forbiddenStrings,
@@ -300,7 +320,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     discovery?.start();
     // S2: recovery of pending creations runs in the background, after the listeners are up: startup never waits for Lore.
     provisioner?.start();
-    return { url, runnerUrl, adminUrl, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
+    return { url, runnerUrl, adminUrl, builderUrl, builds, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
   } catch (e) {
     await stop();
     throw e;
@@ -365,6 +385,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   console.log(`LoreHub API listening on ${api.url}`);
   if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
+  if (api.builderUrl) console.log(`game builds are on: builder listener on ${api.builderUrl}, ${api.builds!.store.configurations().length} configured, files in ${api.builds!.files.root} (docs/builds.md)`);
   if (api.discovery) {
     const d = api.discovery.status();
     console.log(`discovering new revisions of ${d.capacity.configured} configured and ${d.capacity.enrolled + d.capacity.coveredByConfiguration} enrolled repositories (limit ${d.capacity.limit}) every ${d.intervalMs / 1000} s (docs/discovery.md)`);

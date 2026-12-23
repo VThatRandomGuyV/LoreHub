@@ -318,6 +318,101 @@ CREATE TABLE discovery_enrollments (
 ) STRICT;
 `;
 
+/**
+ * Version 8 (game builds; docs/builds.md): the builds an operator set up, and every build.
+ *
+ * - `runners.kind`: a token registered for builds is refused by the report runner's listener, and
+ *   the other way round. Every record made before this migration is a report runner.
+ * - `build_configurations`: the opt-in. A row is one fixed recipe for one repository, by server
+ *   key and repository id, never the name: a repository made again under the same name has no
+ *   builds. `branch` is the branch the operator trusts. A removed row stays, because its builds
+ *   point at it, and frees its name.
+ * - `builds`: one row per run, with its own copy of the recipe, so a changed configuration never
+ *   rewrites history. A run that ended never changes (except that its package may be removed
+ *   later): a retry is another row, with `retry_of`.
+ * - `builds_active`: at most one queued or running build per identity (server, repository id,
+ *   revision, recipe key).
+ * - `recipe` is the normal form `@lorehub/builds` writes. The engine's name and options are
+ *   checked there, so that adding an engine needs no migration.
+ */
+const V8 = `
+ALTER TABLE runners ADD COLUMN kind TEXT NOT NULL DEFAULT 'reports' CHECK (kind IN ('reports', 'builds'));
+CREATE TRIGGER runners_kind BEFORE UPDATE OF kind ON runners WHEN NEW.kind IS NOT OLD.kind
+  BEGIN SELECT RAISE(ABORT, 'a runner record changes only by revocation'); END;
+
+CREATE TABLE build_configurations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  repository_id TEXT NOT NULL CHECK ${hex("repository_id", 32)},
+  -- As listed when the configuration was last written (display only).
+  repository_name TEXT NOT NULL CHECK (length(repository_name) BETWEEN 1 AND 255),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
+  branch TEXT NOT NULL CHECK (length(branch) BETWEEN 1 AND 255),
+  recipe TEXT NOT NULL CHECK (json_valid(recipe)),
+  timeout_ms INTEGER NOT NULL CHECK (timeout_ms > 0),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  updated_at INTEGER NOT NULL CHECK (updated_at >= created_at),
+  removed_at INTEGER CHECK (removed_at IS NULL OR removed_at >= created_at)
+) STRICT;
+CREATE UNIQUE INDEX build_configurations_name ON build_configurations (server, repository_id, name) WHERE removed_at IS NULL;
+CREATE TRIGGER build_configurations_no_delete BEFORE DELETE ON build_configurations BEGIN SELECT RAISE(ABORT, 'build configurations are kept'); END;
+CREATE TRIGGER build_configurations_identity BEFORE UPDATE ON build_configurations
+  WHEN NEW.id IS NOT OLD.id OR NEW.server IS NOT OLD.server OR NEW.repository_id IS NOT OLD.repository_id OR OLD.removed_at IS NOT NULL
+  BEGIN SELECT RAISE(ABORT, 'a build configuration keeps its repository, and never changes once removed'); END;
+
+CREATE TABLE builds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  configuration_id INTEGER NOT NULL REFERENCES build_configurations (id),
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  repository_id TEXT NOT NULL CHECK ${hex("repository_id", 32)},
+  revision TEXT NOT NULL CHECK ${hex("revision", 64)},
+  recipe TEXT NOT NULL CHECK (json_valid(recipe)),
+  recipe_key TEXT NOT NULL CHECK ${hex("recipe_key", 64)},
+  timeout_ms INTEGER NOT NULL CHECK (timeout_ms > 0),
+  trigger TEXT NOT NULL CHECK (length(trigger) BETWEEN 1 AND 16),
+  retry_of INTEGER REFERENCES builds (id),
+  state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'cancelled', 'skipped')),
+  cancel_requested INTEGER NOT NULL CHECK (${bool("cancel_requested")}),
+  -- The claim: set together, and kept after the end so that a repeated result gets the same answer.
+  builder_id TEXT REFERENCES runners (id),
+  token_hash TEXT CHECK (token_hash IS NULL OR ${hex("token_hash", 64)}),
+  lease_expires_at INTEGER,
+  phase TEXT CHECK (phase IS NULL OR length(phase) BETWEEN 1 AND 32),
+  code TEXT CHECK (code IS NULL OR length(code) BETWEEN 1 AND 64),
+  summary TEXT CHECK (summary IS NULL OR length(summary) BETWEEN 1 AND 4000),
+  engine_build TEXT CHECK (engine_build IS NULL OR length(engine_build) BETWEEN 1 AND 200),
+  warnings INTEGER CHECK (warnings IS NULL OR warnings >= 0),
+  package_name TEXT CHECK (package_name IS NULL OR length(package_name) BETWEEN 1 AND 200),
+  package_bytes INTEGER CHECK (package_bytes IS NULL OR package_bytes > 0),
+  package_sha256 TEXT CHECK (package_sha256 IS NULL OR ${hex("package_sha256", 64)}),
+  package_removed_at INTEGER,
+  queued_at INTEGER NOT NULL CHECK (queued_at >= 0),
+  started_at INTEGER,
+  finished_at INTEGER,
+  CHECK ((started_at IS NULL) = (builder_id IS NULL) AND (started_at IS NULL) = (token_hash IS NULL) AND (started_at IS NULL) = (lease_expires_at IS NULL)),
+  CHECK (state <> 'queued' OR started_at IS NULL),
+  CHECK (state NOT IN ('running', 'succeeded', 'failed') OR started_at IS NOT NULL),
+  CHECK ((finished_at IS NULL) = (state IN ('queued', 'running'))),
+  CHECK ((state = 'failed') = (code IS NOT NULL)),
+  CHECK ((state = 'succeeded') = (package_name IS NOT NULL) AND (package_name IS NULL) = (package_bytes IS NULL)
+     AND (package_name IS NULL) = (package_sha256 IS NULL) AND (package_removed_at IS NULL OR package_name IS NOT NULL))
+) STRICT;
+CREATE UNIQUE INDEX builds_active ON builds (server, repository_id, revision, recipe_key) WHERE state IN ('queued', 'running');
+CREATE INDEX builds_by_configuration ON builds (configuration_id, id);
+CREATE INDEX builds_by_revision ON builds (server, repository_id, revision);
+CREATE TRIGGER builds_no_delete BEFORE DELETE ON builds BEGIN SELECT RAISE(ABORT, 'builds are kept'); END;
+CREATE TRIGGER builds_identity BEFORE UPDATE ON builds
+  WHEN NEW.id IS NOT OLD.id OR NEW.configuration_id IS NOT OLD.configuration_id OR NEW.server IS NOT OLD.server OR NEW.repository_id IS NOT OLD.repository_id
+    OR NEW.revision IS NOT OLD.revision OR NEW.recipe IS NOT OLD.recipe OR NEW.recipe_key IS NOT OLD.recipe_key OR NEW.timeout_ms IS NOT OLD.timeout_ms
+    OR NEW.trigger IS NOT OLD.trigger OR NEW.retry_of IS NOT OLD.retry_of OR NEW.queued_at IS NOT OLD.queued_at
+  BEGIN SELECT RAISE(ABORT, 'what a build runs does not change'); END;
+CREATE TRIGGER builds_ended BEFORE UPDATE ON builds
+  WHEN OLD.finished_at IS NOT NULL AND (OLD.package_removed_at IS NOT NULL OR NEW.package_removed_at IS NULL
+    OR NEW.state IS NOT OLD.state OR NEW.finished_at IS NOT OLD.finished_at OR NEW.code IS NOT OLD.code OR NEW.token_hash IS NOT OLD.token_hash
+    OR NEW.package_sha256 IS NOT OLD.package_sha256 OR NEW.package_bytes IS NOT OLD.package_bytes OR NEW.package_name IS NOT OLD.package_name)
+  BEGIN SELECT RAISE(ABORT, 'a build that has ended never changes; only its package may be removed'); END;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
@@ -327,6 +422,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 5, name: "repository grant roles", sql: V5 }),
   Object.freeze({ version: 6, name: "repository creators and provisioning intents", sql: V6 }),
   Object.freeze({ version: 7, name: "discovery enrollments", sql: V7 }),
+  Object.freeze({ version: 8, name: "game builds", sql: V8 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

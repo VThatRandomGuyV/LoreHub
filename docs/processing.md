@@ -428,8 +428,9 @@ Every admin route needs `Authorization: Bearer <admin.token>`. The admin CLI tal
 | `GET /admin/v1/jobs?state&limit`, `GET /admin/v1/jobs/:id` | Jobs; one job with its attempts and history (never token hashes). |
 | `POST /admin/v1/jobs/:id/cancel`, `/retry`, `/replace` | Lifecycle requests. Replace of an invalid report: 409 `report_invalid` **[4a]**. |
 | `GET /admin/v1/status` | Counts by state; blocked and stuck jobs; locks left; invalid reports; the store scan (locks, staging, temporary and work files with owners); spool files and bytes; capacity and publisher statistics; `supervisedRunner` (below); `loreCalls` (the browser's Lore operations running, queued and timed out, item 4); `otherProcessorVersionJobs` (ES-6: `total`, `counts` by state and up to 50 `jobs` with `id`, `state`, `processorVersion`, `leaseActive`: unfinished jobs of another processor version, which this version's runners never claim). |
-| `POST /admin/v1/runners` `{ name, servers, repositories? }` | Adds a runner. Its token is in the answer, once. |
+| `POST /admin/v1/runners` `{ name, servers, repositories?, kind? }` | Adds a runner. Its token is in the answer, once. `kind` is `reports` (the default) or `builds`, for a builder ([builds.md](builds.md)); a token works only on the listener of its kind. |
 | `GET /admin/v1/runners`, `POST /admin/v1/runners/:name/revoke` | List, revoke. |
+| `/admin/v1/builds…` | Game builds, with a `builds` section only ([builds.md](builds.md)). |
 | `GET /admin/v1/access`, `POST /admin/v1/access/grant`, `/revoke`, `/community` | Item 4: principals and repository grants, community marks ([access-control.md](access-control.md)). |
 
 ```sh

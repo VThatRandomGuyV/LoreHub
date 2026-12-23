@@ -8,6 +8,12 @@
   "bin": {
     "lorehub-runner": "src/main.ts"
   },
+  "exports": {
+    "./client": "./src/client.ts",
+    "./config": "./src/config.ts",
+    "./token": "./src/token.ts",
+    "./work-root": "./src/work-root.ts"
+  },
   "dependencies": {
     "@lorehub/cli": "0.0.0",
     "@lorehub/jobs": "0.0.0",

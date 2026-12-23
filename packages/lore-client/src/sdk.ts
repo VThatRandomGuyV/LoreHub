@@ -284,12 +284,16 @@ export class LoreSession {
   private readonly guard?: () => void;
   private nextId = 1;
 
-  /** `guard` runs before every call except closes, and throws to stop new work. */
-  constructor(instancePath: string, guard?: () => void) {
+  /**
+   * `guard` runs before every call except closes, and throws to stop new work. With `detached`
+   * there is no instance: `instancePath` is only an existing working directory, and just the
+   * storage and revision tree calls work, on a store opened with memoryStoreOpen.
+   */
+  constructor(instancePath: string, guard?: () => void, detached = false) {
     this.instancePath = instancePath;
     this.guard = guard;
     // Relative paths in a call resolve against workingDirectory, not this process's directory.
-    this.baseGlobals = { repositoryPath: instancePath, workingDirectory: instancePath };
+    this.baseGlobals = detached ? { workingDirectory: instancePath } : { repositoryPath: instancePath, workingDirectory: instancePath };
   }
 
   /** The globals of a call: the instance, plus the process's access token if one is set. */
@@ -385,6 +389,39 @@ export class LoreSession {
     })), LoreEventTag.STORAGE_OPENED);
     if (!e) throw new LoreCallError("storage open", -1, "no storage opened event");
     return e.data.handleId;
+  }
+
+  /**
+   * `lore_storage_open` of a new in-memory store with `remoteUrl` as its remote: trees and
+   * content of any repository on that server, by repository id, without a clone or any file of
+   * Lore's on disk (Lore 0.16.0). What it fetches is checked against its content hash. Release
+   * it with storageClose.
+   */
+  async memoryStoreOpen(remoteUrl: string): Promise<number> {
+    const [e] = ofTag(await this.call("storage open", () => lore.storageOpen(this.globals, {
+      inMemory: true, repositoryPath: "", hasRemoteConfig: true, remoteConfig: { remoteUrl },
+    })), LoreEventTag.STORAGE_OPENED);
+    if (!e) throw new LoreCallError("storage open", -1, "no storage opened event");
+    return e.data.handleId;
+  }
+
+  /**
+   * `lore_storage_get_file`: writes each item's whole content, by its address in `partition` (the
+   * repository id), to its `path` on disk. Fails unless every item was written.
+   */
+  async getFiles(store: number, partition: string, items: Array<{ address: Address; path: string }>): Promise<void> {
+    if (items.length === 0) return;
+    const events = await this.call("storage get file", () => lore.storageGetFile(this.globals, {
+      handle: { handleId: store },
+      items: items.map((it, i) => ({ id: i + 1, partition, address: it.address, path: it.path, offset: 0, length: 0, localCache: false })),
+    }));
+    const done = new Set<number>();
+    for (const { data: d } of ofTag(events, LoreEventTag.STORAGE_GET_ITEM_COMPLETE)) {
+      const code = d.error?.errorCode ?? 0;
+      if (code !== 0) throw new LoreCallError("storage get file", code, String(d.error?.message ?? ""));
+      done.add(d.id);
+    }
+    if (done.size !== items.length) throw new LoreCallError("storage get file", -1, `${done.size} of ${items.length} files were written`);
   }
 
   /** `lore_storage_close`. Not guarded: cleanup always runs. */

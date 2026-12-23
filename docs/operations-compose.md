@@ -46,6 +46,10 @@ own memory, CPU and process limits.
 There is no database server, broker, scheduler or orchestrator: SQLite and the report store
 stay in the API's data directory, as with systemd.
 
+Game builds are optional and not part of `compose.yaml`: `compose.builds.yaml` is a second project
+with a `builder` and an `engine` container, both as UID 10007
+([builds.md](builds.md#with-docker-compose)).
+
 ## Host layout
 
 Everything lives under one root, `LOREHUB_ROOT` (default `/srv/lorehub`), on a local filesystem
@@ -87,7 +91,9 @@ $LOREHUB_ROOT/                         root 0755
 ```
 
 `./lorehub setup` creates exactly this, and refuses an existing path whose owner, group, mode or
-type differs (it never "fixes" one).
+type differs (it never "fixes" one). [Game builds](builds.md#with-docker-compose) add
+`config/builder`, `secrets/builder`, `data/builder` and `engines`, made by hand; the configuration
+backup covers the first two.
 
 The UIDs 10001–10006 (and 65532, cloudflared's, with the `cloudflare` profile) are **host** UIDs:
 rootful Docker without `userns-remap` runs containers in the host's user namespace. No host user

@@ -204,3 +204,36 @@ test("lorehub-admin (S2): creators allow/list/deny, provisioning list/retry/aban
   assert.equal((await run("access", "creators", "allow", "local")).code, EXIT.usage);
   assert.equal((await run("provisioning", "retry", "42")).code, EXIT.usage);
 });
+
+test("lorehub-admin build: opting a repository in, a build and its log, a builder's token, and bad usage", async t => {
+  const h = await harness(t, { builds: {} });
+  const flags = ["--url", h.api.adminUrl!, "--token-file", h.api.processing!.adminTokenPath];
+  const run = async (...args: string[]) => {
+    const r = io();
+    const code = await main([...flags, ...args], r.io);
+    return { code, out: r.out.join("\n"), json: () => JSON.parse(r.out.join("\n")), err: r.err.join("\n") };
+  };
+  const configure = ["build", "configure", "local", "game", "--engine", "godot", "--engine-version", "4.8"];
+  const { configuration } = (await run(...configure, "--name", "steam", "--platform", "linux-x86_64", "--project-dir", "client", "--preset", "Steam Deck", "--timeout-minutes", "30")).json();
+  assert.deepEqual([configuration.name, configuration.branch, configuration.timeoutMs, configuration.recipe], [
+    "steam", "main", 1_800_000, { engine: "godot", engineVersion: "4.8", projectDir: "client", platform: "linux-x86_64", options: { preset: "Steam Deck" } },
+  ]);
+  assert.equal((await run("build", "configurations")).json().configurations.length, 1);
+
+  const { build } = (await run("build", "run", configuration.id)).json();
+  assert.deepEqual([build.id, build.revision, build.state], ["1", REV, "queued"]);
+  assert.equal((await run("build", "run", configuration.id, "--revision", "c".repeat(64))).json().build.id, "2");
+  assert.deepEqual((await run("build", "list", "--state", "queued", "--limit", "1")).json().builds.map((b: { id: string }) => b.id), ["2"]);
+  assert.equal((await run("build", "list", "--configuration", "99")).json().builds.length, 0);
+  const early = await run("build", "log", "1");
+  assert.deepEqual([early.code, early.json().code], [EXIT.refused, "log_not_found"], "it has not started");
+  assert.equal((await run("build", "cancel", "1")).json().build.state, "cancelled");
+  assert.equal((await run("build", "retry", "1")).json().build.retryOf, "1");
+  assert.equal((await run("build", "show", "2")).json().packagePath, null);
+  assert.equal((await run("build", "remove", configuration.id)).code, EXIT.ok);
+  assert.deepEqual((await run("build", "list", "--state", "queued")).json().builds, [], "removing the opt-in cancels what waits");
+
+  const builder = await run("runner", "add", "builder", "--servers", "local", "--kind", "builds");
+  assert.deepEqual([builder.json().runner.kind, /shown only once/.test(builder.err)], ["builds", true]);
+  for (const args of [configure.slice(0, 6), [...configure, "--command", "make"], ["build", "run", "main"], ["build", "show"], ["build", "deploy", "1"], [...configure, "--timeout-minutes", "soon"]]) assert.equal((await run(...args)).code, EXIT.usage, args.join(" "));
+});

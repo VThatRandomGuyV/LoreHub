@@ -1,0 +1,10 @@
+{
+  "api": "http://127.0.0.1:4303",
+  "tokenFile": "builder.token",
+  "workRoot": "builder-work",
+  "servers": [
+    { "url": "lore://127.0.0.1:41337" }
+  ],
+  "sandbox": { "kind": "none", "engines": "engines.json" },
+  "limits": { "maxCheckoutMiB": 20480, "maxFiles": 200000, "minFreeMiB": 10240 }
+}

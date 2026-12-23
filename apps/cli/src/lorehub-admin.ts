@@ -13,9 +13,16 @@
  *   job <id>
  *   cancel <id> | retry <id> | replace <id>
  *   status
- *   runner add <name> --servers <id or key,...> [--repositories <id,...>]
+ *   runner add <name> --servers <id or key,...> [--repositories <id,...>] [--kind reports|builds]
  *   runner list
  *   runner revoke <name>
+ *   build configure <server id> <repository> --engine godot --engine-version <version>
+ *       [--name <name>] [--platform windows-x86_64|linux-x86_64] [--project-dir <directory>]
+ *       [--preset <export preset>] [--branch <branch>] [--timeout-minutes <n>]
+ *   build configurations | build remove <configuration id>
+ *   build run <configuration id> [--revision <revision>]
+ *   build list [--configuration <id>] [--state <state>] [--limit <n>]
+ *   build show <id> | build log <id> | build cancel <id> | build retry <id>
  *   access list
  *   access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>) [--role read|owner]
  *   access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>) [--orphan]
@@ -32,6 +39,11 @@
  *   discovery list [--state enrolled|not_enrolled|unenrolled]
  *   discovery enroll|unenroll <server id> --repository-id <id>
  *   discovery unenroll <server key> --repository-id <id>   (a server no longer configured)
+ *
+ * Game builds (docs/builds.md): `build configure` is the opt-in for one repository and one target,
+ * and gives that repository's code permission to run in the builder's engine process. `build run`
+ * takes the head of the configuration's branch unless --revision names one. A builder is a runner
+ * added with `--kind builds`.
  *
  * Discovery enrollments (self-service S3, docs/discovery.md): `discovery enroll` lets automatic
  * discovery follow a repository's default branch, by its id, within the target limit shared with
@@ -76,8 +88,15 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   jobs [--state <state>] [--limit <n>]
   job <id> | cancel <id> | retry <id> | replace <id>
   status
-  runner add <name> --servers <id or key,...> [--repositories <id,...>]
+  runner add <name> --servers <id or key,...> [--repositories <id,...>] [--kind reports|builds]
   runner list | runner revoke <name>
+  build configure <server id> <repository> --engine godot --engine-version <version> [--name <name>]
+      [--platform windows-x86_64|linux-x86_64] [--project-dir <directory>] [--preset <export preset>]
+      [--branch <branch>] [--timeout-minutes <n>]
+  build configurations | build remove <configuration id>
+  build run <configuration id> [--revision <revision>]
+  build list [--configuration <id>] [--state <state>] [--limit <n>]
+  build show <id> | build log <id> | build cancel <id> | build retry <id>
   access list
   access grant <server id> <repository> (--subject <subject> [--issuer <url>] | --email <email>) [--role read|owner]
   access revoke <server id> (<repository> | --repository-id <id>) (--subject <subject> [--issuer <url>] | --email <email>) [--orphan]
@@ -107,6 +126,12 @@ export interface Io {
 const defaultIo: Io = { out: t => console.log(t), err: t => console.error(t), env: process.env, fetch: (...a) => fetch(...a) };
 
 class Usage extends Error {}
+
+/** `build configure`'s flags, and the setting each one gives. */
+const CONFIGURE: Readonly<Record<string, string>> = {
+  "--engine": "engine", "--engine-version": "engineVersion", "--name": "name", "--platform": "platform", "--project-dir": "projectDir",
+  "--branch": "branch", "--timeout-minutes": "timeoutMinutes", "--preset": "preset",
+};
 
 /** Flags that take no value (their value is "true"). */
 const SWITCHES = ["--orphan", "--keep-read"];
@@ -188,8 +213,23 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
       const [sub, name] = args;
       if (sub === "list" && args.length === 1) return { method: "GET", path: "/admin/v1/runners", flags: [] };
       if (sub === "revoke" && args.length === 2) return { method: "POST", path: `/admin/v1/runners/${encodeURIComponent(name!)}/revoke`, flags: [] };
-      if (sub === "add" && args.length === 2) return { method: "POST", path: "/admin/v1/runners", body: { name }, flags: ["--servers", "--repositories"] };
+      if (sub === "add" && args.length === 2) return { method: "POST", path: "/admin/v1/runners", body: { name }, flags: ["--servers", "--repositories", "--kind"] };
       throw new Usage("runner add <name> --servers <...> | runner list | runner revoke <name>");
+    }
+    case "build": {
+      const [sub, id, repository] = args;
+      const root = "/admin/v1/builds";
+      if (sub === "configure" && args.length === 3) return { method: "POST", path: `${root}/configurations`, body: { server: id, repository }, flags: Object.keys(CONFIGURE) };
+      if (sub === "configurations" && args.length === 1) return { method: "GET", path: `${root}/configurations`, flags: [] };
+      if (sub === "list" && args.length === 1) return { method: "GET", path: root, flags: ["--configuration", "--state", "--limit"] };
+      if (args.length === 2 && /^[1-9][0-9]{0,15}$/.test(id!)) {
+        if (sub === "remove") return { method: "POST", path: `${root}/configurations/${id}/remove`, flags: [] };
+        if (sub === "run") return { method: "POST", path: root, body: { configurationId: id }, flags: ["--revision"] };
+        if (sub === "show") return { method: "GET", path: `${root}/${id}`, flags: [] };
+        if (sub === "log") return { method: "GET", path: `${root}/${id}/log`, flags: [] };
+        if (sub === "cancel" || sub === "retry") return { method: "POST", path: `${root}/${id}/${sub}`, flags: [] };
+      }
+      throw new Usage("build configure <server id> <repository> ... | configurations | remove <configuration id> | run <configuration id> | list | show | log | cancel | retry <id> (see usage)");
     }
     case "access": {
       const [sub, server, repository, extra] = args;
@@ -248,7 +288,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
   try {
     const parsed = parse(argv, [
       "--url", "--token-file", "--state", "--limit", "--servers", "--repositories", "--subject", "--issuer", "--email", "--repository-id", "--role",
-      "--to-subject", "--to-email", "--from-subject", "--from-email", "--file",
+      "--to-subject", "--to-email", "--from-subject", "--from-email", "--file", "--kind", "--revision", "--configuration", ...Object.keys(CONFIGURE),
     ]);
     const commandFlags = new Map([...parsed.flags].filter(([k]) => k !== "--url" && k !== "--token-file"));
     req = request(parsed.rest);
@@ -268,8 +308,9 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       if (!/^[1-9][0-9]{0,5}$/.test(limit)) throw new Usage("--limit takes a positive number");
       batch = { revisions: lines, limit: Number(limit) };
     }
-    if ((req.path === "/admin/v1/jobs" || req.path === "/admin/v1/provisioning" || req.path === "/admin/v1/discovery/enrollments") && req.method === "GET") {
+    if ((req.path === "/admin/v1/jobs" || req.path === "/admin/v1/provisioning" || req.path === "/admin/v1/discovery/enrollments" || req.path === "/admin/v1/builds") && req.method === "GET") {
       const q = new URLSearchParams();
+      if (commandFlags.has("--configuration")) q.set("configuration", commandFlags.get("--configuration")!);
       if (commandFlags.has("--state")) q.set("state", commandFlags.get("--state")!);
       if (commandFlags.has("--limit")) q.set("limit", commandFlags.get("--limit")!);
       if ([...q].length) req.path += `?${q}`;
@@ -315,8 +356,16 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       const servers = commandFlags.get("--servers");
       if (!servers) throw new Usage("runner add needs --servers");
       const repositories = commandFlags.get("--repositories");
-      req.body = { ...(req.body as object), servers: servers.split(","), ...(repositories && { repositories: repositories.split(",") }) };
+      const kind = commandFlags.get("--kind");
+      req.body = { ...(req.body as object), servers: servers.split(","), ...(repositories && { repositories: repositories.split(",") }), ...(kind && { kind }) };
     }
+    if (req.path === "/admin/v1/builds/configurations" && req.method === "POST") {
+      const { preset, timeoutMinutes, ...settings } = Object.fromEntries([...commandFlags].map(([flag, value]) => [CONFIGURE[flag]!, value]));
+      if (!settings.engine || !settings.engineVersion) throw new Usage("build configure needs --engine and --engine-version");
+      if (timeoutMinutes !== undefined && !/^[1-9][0-9]{0,5}$/.test(timeoutMinutes)) throw new Usage("--timeout-minutes takes a positive number");
+      req.body = { ...(req.body as object), ...settings, ...(preset !== undefined && { options: { preset } }), ...(timeoutMinutes !== undefined && { timeoutMinutes: Number(timeoutMinutes) }) };
+    }
+    if (req.path === "/admin/v1/builds" && req.method === "POST" && commandFlags.has("--revision")) (req.body as Record<string, unknown>).revision = commandFlags.get("--revision");
   } catch (e) {
     io.err(e instanceof Usage ? `${e.message}\n${USAGE}` : `Error: ${(e as Error).message}`);
     return EXIT.usage;

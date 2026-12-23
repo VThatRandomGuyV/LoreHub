@@ -1,7 +1,7 @@
-# LoreHub image: the API (with the web build), the runner, the issuer, local-access and the CLI
-# tools, one image with several entry points (docs/operations-compose.md; design
-# docs/design/docker-compose-distribution.md §6). AGPL-3.0-only; the image holds the complete
-# source it runs.
+# LoreHub image: the API (with the web build), the runner, the builder and its engine process, the
+# issuer, local-access and the CLI tools, one image with several entry points
+# (docs/operations-compose.md; design docs/design/docker-compose-distribution.md §6). It holds no
+# game engine (docs/builds.md). AGPL-3.0-only; the image holds the complete source it runs.
 #
 # Build it with deploy/container/build.sh, never `docker build .` in a checkout (F141). The script:
 # - builds from a staged copy of the committed tree (`git archive HEAD`), so untracked files,
@@ -29,7 +29,7 @@ COPY . .
 # No dependency needs an install script (design §17). The web workspace's runtime dependencies
 # (React, Primer) are not installed: the API serves its bundle as static files.
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
-      --workspace=@lorehub/api --workspace=@lorehub/runner --workspace=@lorehub/cli \
+      --workspace=@lorehub/api --workspace=@lorehub/runner --workspace=@lorehub/builder --workspace=@lorehub/cli \
  && npm cache clean --force \
  && rm -rf /root/.npm
 COPY --from=build /src/apps/web/dist apps/web/dist
@@ -39,13 +39,14 @@ COPY --from=build /src/apps/web/dist apps/web/dist
 RUN set -eu; \
     for u in 10001:lorehub:/var/lib/lorehub 10002:lorehub-runner:/var/lib/lorehub-runner \
              10003:lorehub-issuer:/nonexistent 10005:lorehub-access:/nonexistent \
-             10006:lorehub-ingress:/nonexistent; do \
+             10006:lorehub-ingress:/nonexistent 10007:lorehub-builder:/var/lib/lorehub-builder; do \
       id=${u%%:*}; rest=${u#*:}; name=${rest%%:*}; home=${rest#*:}; \
       groupadd -g "$id" "$name"; useradd -u "$id" -g "$id" -M -d "$home" -s /usr/sbin/nologin "$name"; \
     done; \
     install -d -m 0700 -o 10001 -g 10001 /var/lib/lorehub; \
     install -d -m 0700 -o 10002 -g 10002 /var/lib/lorehub-runner; \
-    install -d -m 0700 -o 10006 -g 10006 /run/lorehub-ingress
+    install -d -m 0700 -o 10006 -g 10006 /run/lorehub-ingress; \
+    install -d -m 0700 -o 10007 -g 10007 /var/lib/lorehub-builder
 
 # Processor-version identity: the label comes from the code. The build argument must equal the
 # constant the image itself exports, or the build fails.

@@ -1,0 +1,367 @@
+# Game builds
+
+LoreHub can build a game from a Lore revision and keep the finished package. An operator opts one repository in; a build then checks out that exact revision, exports the game with the engine the operator installed, and stores the ZIP with its log and SHA-256.
+
+Builds are **off** until the API's configuration has a `builds` section, and nothing is built until a repository is configured.
+
+| | Now | Later |
+|---|---|---|
+| Engines | Godot 4.3 and later (checked with 4.8 and 4.4.1), standard edition | Unity |
+| Targets | Windows x86-64, Linux x86-64, both from a Linux builder | |
+| Started by | the operator, for a branch's head or a given revision | a push to a trusted branch |
+| Seen in | `lorehub-admin` | the revision and repository pages, with downloads |
+
+LoreHub does not run or test the finished game. A build succeeds when the engine finished and produced the expected files.
+
+**Building a game runs the project's own code** (editor plugins, tool scripts, import scripts). Opting a repository in means: everyone who can push to it may run code in the engine process. [Security](#security) says what that process can and cannot reach.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [With Docker Compose](#with-docker-compose)
+- [For development](#for-development)
+- [Configurations and builds](#configurations-and-builds)
+- [States and failures](#states-and-failures)
+- [Checkout](#checkout)
+- [Engine process](#engine-process)
+- [Engines](#engines)
+- [Godot](#godot)
+- [Builder](#builder)
+- [Builder configuration](#builder-configuration)
+- [Builder protocol](#builder-protocol)
+- [Files](#files)
+- [Logs](#logs)
+- [Disk use](#disk-use)
+- [Security](#security)
+- [Measurements](#measurements)
+- [Limitations](#limitations)
+- [Tests](#tests)
+
+## How it works
+
+```text
+ API  ── queue, records, logs, packages (jobs.db and the builds directory)
+  ▲
+  │  builder listener, 127.0.0.1:4303: claim, heartbeat, log, package, result
+  ▼
+ builder  ── holds the builder token and a read-only Lore token; never runs project code
+  │  1. checks the revision out in a private directory
+  │  2. moves it into the exchange directory, a new one for every build
+  ▼  3. asks for the build over a local socket
+ engine process  ── no credential, no network, gone after every build
+     runs the engine, packs its output, leaves package.zip in the exchange directory
+```
+
+Builds share the job store's file with report processing and nothing else. A failed report does not stop a build, and a build is never part of a report.
+
+A build's identity is the Lore server, the repository **id**, the revision hash and the recipe (engine and exact version, project directory, target, options, and the version of LoreHub's own build commands). At most one build of an identity is queued or running. Each run is a record of its own, so history stays as it was.
+
+The shared parts (queue, protocol, checkout, isolation, logs, packages, retention) know nothing about engines. An engine is one entry in [`recipe.ts`](../packages/builds/src/recipe.ts) (which versions and options a recipe accepts) and one adapter in the builder ([`godot.ts`](../apps/builder/src/godot.ts)) that finds the installed engine and runs its commands.
+
+## With Docker Compose
+
+For an installation made as in [operations-compose.md](operations-compose.md), as root in its checkout. Both containers run as host UID and GID 10007, which nobody else on the host may have (`getent passwd 10007; getent group 10007` prints nothing). [`compose.builds.yaml`](../compose.builds.yaml) is a project of its own (`lorehub-builds`) with two containers, `builder` and `engine`. `compose.yaml` and `./lorehub` don't change.
+
+```sh
+. ./.env; R=$LOREHUB_ROOT
+```
+
+1. **Engines.** Put each Godot version in its own directory under `$R/engines`: the Linux x86-64 editor and the unpacked export templates of the same version, both from godotengine.org (the `.tpz` is a ZIP; its `templates` folder is the one meant). Only `version.txt`, `windows_release_x86_64.exe` and `linux_release.x86_64` are used of the templates. LoreHub ships no engine.
+
+   ```text
+   $R/engines/engines.json
+   $R/engines/godot-4.8/godot
+   $R/engines/godot-4.8/templates/version.txt, windows_release_x86_64.exe, linux_release.x86_64
+   ```
+
+   `engines.json` ([Engines](#engines)), readable by everyone, like the rest of the directory (`chmod -R a+rX "$R/engines"`):
+
+   ```json
+   { "godot": { "4.8": { "editor": "godot-4.8/godot", "templates": "godot-4.8/templates" } } }
+   ```
+
+2. **Directories, configuration and the builder's own Lore token**, which can only read:
+
+   ```sh
+   install -d -m 0750 -o 0 -g 10007 "$R/config/builder"
+   install -d -m 0700 -o 10007 -g 10007 "$R/secrets/builder" "$R/data/builder" "$R/data/builder/work" "$R/data/builder/work/exchange"
+   install -m 0640 -o 0 -g 10007 deploy/container/config/builder.config.json "$R/config/builder/builder.config.json"
+   docker run --rm --network none -u 0 --entrypoint node -v "$R/secrets:/secrets" "$LOREHUB_IMAGE" \
+     --experimental-strip-types --no-warnings scripts/ops/lore-token.ts mint /secrets/issuer/issuer-key.pem \
+     --issuer http://127.0.0.1:41340 --audience lore --days 90 \
+     --subject lorehub-builder --actions read --out /secrets/builder/lore.token --owner 10007:10007
+   ```
+
+3. **Turn builds on in the API.** Add this to `$R/config/api/lorehub.config.json`, then `docker compose restart api`:
+
+   ```json
+   "builds": { "dir": "/var/lib/lorehub/builds" }
+   ```
+
+4. **Register the builder.** Its token is shown once; this stores it without showing it:
+
+   ```sh
+   ./lorehub admin runner add builder-1 --servers main --kind builds |
+     (umask 077; sed -n 's/^ *"token": "\([0-9a-f]*\)".*/\1/p' > "$R/secrets/builder/builder.token")
+   chown 10007:10007 "$R/secrets/builder/builder.token"
+   ```
+
+5. **Start both containers**, then opt a repository in ([Configurations and builds](#configurations-and-builds)):
+
+   ```sh
+   docker compose -f compose.builds.yaml up -d
+   docker compose -f compose.builds.yaml logs builder    # "ready to build with godot 4.8"
+   ```
+
+`LOREHUB_BUILD_MEMORY` (default `4g`) and `LOREHUB_BUILD_CPUS` (default `4`) in `.env` limit the engine container.
+
+- **After an upgrade** of the LoreHub image: `docker compose -f compose.builds.yaml up -d`.
+- **After `net` was recreated** (a Lore image change), or whenever the builder can't reach the API although it runs: `docker compose -f compose.builds.yaml up -d --force-recreate builder`. It joins the network namespace of the `net` container that existed when it was made.
+- **After changing the engines**: `docker compose -f compose.builds.yaml restart engine`.
+- **A builder that needs an operator** (a refused token, for example) stays up, unhealthy and doing nothing, like the API and the runner ([held services](operations-compose.md#the-entry-point-wrapper-and-held-services)). Its log says why. Restart the container once that is fixed.
+
+## For development
+
+One machine, Lore without sign-in, the API from a checkout. The engine then runs **as you, without isolation**: only build projects whose code you would run yourself.
+
+1. Add `"builds": {}` to `lorehub.config.json` (it needs a `processing` section) and restart the API.
+2. Copy [`builder.config.example.json`](../apps/builder/builder.config.example.json) to `builder.config.json` and [`engines.example.json`](../apps/builder/engines.example.json) to `engines.json`, and set the paths.
+3. `npm run admin -- runner add builder-1 --servers local --kind builds`, and put the token in `builder.token` (0600).
+4. `LOREHUB_BUILDER_CONFIG=builder.config.json npm run builder`
+
+## Configurations and builds
+
+All commands go through `lorehub-admin` (`npm run admin --`, or `./lorehub admin` with Compose).
+
+```sh
+lorehub-admin build configure main orbit --engine godot --engine-version 4.8 --project-dir game
+lorehub-admin build configure main orbit --engine godot --engine-version 4.8 --project-dir game --platform linux-x86_64
+lorehub-admin build run 1                       # the head of the trusted branch
+lorehub-admin build run 1 --revision <hash>     # one immutable revision
+lorehub-admin build list
+lorehub-admin build show 3                      # state, times, failure, checksum, packagePath
+lorehub-admin build log 3
+lorehub-admin build cancel 3
+lorehub-admin build retry 3
+lorehub-admin build configurations
+lorehub-admin build remove 1
+```
+
+`build configure` is the opt-in. It fixes one target:
+
+| Flag | Default | |
+|---|---|---|
+| `--engine`, `--engine-version` | required | An exact release as the engine names it (`4.8`, `4.4.1`). It must be installed on the builder. |
+| `--platform` | `windows-x86_64` | or `linux-x86_64` |
+| `--project-dir` | the repository's root | The engine project's directory. |
+| `--preset` | see [Godot](#godot) | A Godot export preset, by name. |
+| `--branch` | the repository's default branch | The branch the operator trusts. `build run` without `--revision` takes its head. |
+| `--name` | the platform | Part of the package's file name. The same name for the same repository changes that configuration. |
+| `--timeout-minutes` | 60 | Up to 720, for the whole build. |
+
+A configuration belongs to the repository's **id**. If the repository is deleted and another one is made under its name, the new one was never opted in. Enrolling a repository in automatic report discovery never turns builds on. There is no way to add a command, a flag or an environment variable: the commands are LoreHub's.
+
+`--revision` takes any revision of the repository, whatever its branch: by naming it you vouch for its code.
+
+`build run` returns the existing build when the same revision and recipe is queued, running, or built with its package still kept. `build retry` builds an ended build's revision again, with its configuration as it is now. `build remove` stops new builds, cancels waiting and running ones, and makes the configuration's packages the first to be removed when room is needed.
+
+`build show` prints the package's path on the API's disk (in Compose, under `$LOREHUB_ROOT/data/lorehub`). Downloads in the browser come with the pages for builds.
+
+## States and failures
+
+`queued` → `running` → `succeeded`, `failed` or `cancelled`. While a build is queued, `waiting` says why: `queued` (its turn will come) or `no_builder` (no connected builder has this engine version and may build this repository). While it runs, `phase` is the step: `checkout`, `import`, `export`, `package`, `upload`.
+
+A failure has a code, one sentence that explains it, and `summary`: the lines that matter from the engine, bounded and as plain text.
+
+| Code | Meaning |
+|---|---|
+| `script_errors` | The game's scripts don't compile. `summary` lists file, line and message. |
+| `project_not_found`, `preset_not_found` | The project directory or the export preset isn't in this revision. `summary` says what is. |
+| `engine_version_mismatch`, `unsupported_project` | A project saved by a newer Godot minor version; a C# or Godot 3 project. |
+| `engine_not_installed` | The version or its export templates are missing on the builder. |
+| `engine_failed`, `output_missing` | The engine stopped with an error (also: killed for using too much memory), or ended without the game. |
+| `revision_not_found`, `checkout_failed`, `checkout_too_large`, `unsupported_content` | The [checkout](#checkout). |
+| `timeout`, `disk_full`, `output_too_large`, `storage_full` | Limits. |
+| `sandbox_failed` | The engine process ended before the build did. |
+| `builder_lost` | The builder stopped responding. LoreHub queues such a build again, once. |
+| `internal_error` | A fault in LoreHub; the builder's log has the details. |
+
+No other failure is retried by itself. A failed build never touches the packages of earlier ones.
+
+## Checkout
+
+The builder asks Lore for the repository by id and the revision by its full hash, never for a name or a branch, so it can't get another repository's files or a newer revision's. There is no clone: the SDK reads through an in-memory store and checks every piece of content against its hash. The checkout holds the revision's files, empty directories and executable bits, and no `.lore` directory or credential.
+
+It is complete or it fails. A link to another repository, a name the builder's system can't store, two names that differ only in case on Windows, or more than the configured size are errors that name the path. Nothing is left out quietly.
+
+It runs in a child process that gets the Lore token over its IPC channel and has ended before the engine starts.
+
+## Engine process
+
+`apps/builder/src/engine-main.ts` is the only part that runs project code. With `sandbox.kind: "socket"` it runs in the `engine` container and listens on a socket in the exchange directory; with `"none"` the builder starts it as a child.
+
+It serves one build, and ends when the builder closes the connection. It is the container's first process, so everything else in the container ends with it, and nothing in there can stop or kill it. Docker then starts the container again, with a new `/tmp`. The builder claims a build only once an engine process is ready for it.
+
+**Every build gets a new exchange directory.** The builder renames the used one before it closes the connection and puts an empty one in its place. A container is bound to the directory that is there when it starts, so only one started after the build can answer in the new directory. Should a project still find a way to keep its container from ending, it sees the old directory only. The builder then claims no build and says so in its log, until `docker compose -f compose.builds.yaml restart engine` ends that container. The old directory is deleted once a new engine process has answered.
+
+The engine gets a home directory and a temporary directory of its own per build, and an environment with `PATH`, `LANG` and `TZ` only.
+
+What comes back over the socket is untrusted: anything but a well-formed message ends the connection and fails the build. The builder opens the package without following links and accepts only a regular file.
+
+## Engines
+
+`engines.json` names what is installed, by engine and exact version, with paths relative to the file:
+
+```json
+{
+  "godot": {
+    "4.8": { "editor": "godot-4.8/godot", "templates": "godot-4.8/templates" },
+    "4.4.1": { "editor": "godot-4.4.1/godot", "templates": "godot-4.4.1/templates" }
+  }
+}
+```
+
+The engine process checks each entry at its start: the editor runs, reports this version, and the templates are for it. An entry that fails is named in its log and left out; the others still build.
+
+## Godot
+
+```text
+godot --headless --path <project> --import
+godot --headless --path <project> --export-release <preset> <output>/<game>.exe
+```
+
+- **Preset.** `--preset` names one of the project's export presets. Without it, the first x86-64 preset for the platform in `export_presets.cfg` is used; if there is none, a plain one that exports every resource. The preset's own export path is not used.
+- **Script errors fail the build.** Godot exports a game whose scripts don't compile, prints the errors and exits with 0. LoreHub fails such a build. It counts only errors of the export step, which reports the scripts the game uses.
+- **Other engine errors** (a missing texture, a broken import) don't fail a build that still produced a game. They are counted (`warnings`) and are in the log.
+- **Versions.** A project last saved by a newer Godot minor version is refused, because Godot opens it without complaint and may lose data. An older project is built and a line in its log says so.
+- **Not supported:** C# projects (Godot's .NET edition), encrypted packs (Godot keeps their key outside the project), code signing, and 32-bit or ARM targets.
+
+## Builder
+
+`apps/builder` claims one build at a time. It asks for work every 5 seconds, sends a heartbeat every 5 seconds while it builds, and holds a build for 60 seconds after its last heartbeat.
+
+- **Cancel and time limit**: the builder ends the connection, and with it the engine process. A cancel takes up to one heartbeat to arrive. A running build that was asked to stop, by `build cancel` or `build remove`, never succeeds: if its package has arrived by then, the API deletes it and the build ends as `cancelled`.
+- **The API restarts**: running builds keep their builder; it repeats its calls until the API answers.
+- **The builder stops** (SIGTERM, SIGINT, or its terminal closes) or dies: its build ends as `builder_lost` once the 60 seconds are over, and is queued again once. A killed builder leaves its lock, as the [report runner](runner.md#the-work-root-and-leftovers) does.
+- **Late answers change nothing**: a build belongs to the claim that holds its lease token.
+
+Exit codes are the report runner's: 0 stopped, 1 failed, 2 configuration, 3 refused (token, protocol version, or the work root is in use), 4 an operator must look.
+
+## Builder configuration
+
+[`builder.config.example.json`](../apps/builder/builder.config.example.json) (development) and [`deploy/container/config/builder.config.json`](../deploy/container/config/builder.config.json) (Compose). Relative paths are relative to the file.
+
+| Setting | Default | |
+|---|---|---|
+| `api` | required | The API's builder listener, a loopback URL. |
+| `tokenFile` | required | The builder token, 0600. |
+| `workRoot` | required | The builder's own directory, 0700. The engine process shares `exchange/` in it, which the builder [replaces](#engine-process) after every build. |
+| `servers` | required | The Lore servers, `[{ "url": "lore://127.0.0.1:41337" }]`. The API sends a server's key, never a URL. |
+| `loreAccessTokenFile` | none | A Lore token that may read the repositories to build. |
+| `sandbox` | required | `{ "kind": "socket" }`: the engine process runs elsewhere and listens in `exchange/` (not on Windows). `{ "kind": "none", "engines": "engines.json" }`: the builder starts it, for development. |
+| `limits.maxCheckoutMiB`, `maxFiles` | 20480, 200000 | One revision. |
+| `limits.minFreeMiB` | 10240 | No build is claimed with less free disk space. A running build ends as `disk_full` below 1 GiB. |
+
+A builder on another machine reaches the API and Lore through SSH forwarding to its own loopback addresses; LoreHub never listens elsewhere.
+
+The API's side, in `lorehub.config.json`:
+
+| Setting | Default | |
+|---|---|---|
+| `builds.dir` | `.lorehub-builds` | Logs and packages; outside the report store. |
+| `builds.listen` | `127.0.0.1:4303` | The builder listener, loopback only. |
+| `builds.limits.concurrent` | 1 | Builds running at once, on all builders together. |
+| `builds.limits.maxPackageMiB` | 2048 | One package. |
+| `builds.limits.keepPackages` | 5 | Packages kept per configuration. |
+| `builds.limits.maxStoredMiB` | 20480 | All packages together. |
+
+## Builder protocol
+
+Version 1, in [`protocol.ts`](../packages/builds/src/protocol.ts). `POST` requests under `/builder/v1/` with the builder's bearer token and `x-lorehub-protocol: 1`:
+
+| Request | |
+|---|---|
+| `claim` | The builder's servers and installed engines; the answer is a build and its lease token, or 204. |
+| `builds/<id>/heartbeat` | Renews the lease, names the phase; the answer says whether to cancel. |
+| `builds/<id>/log`, `/package` | One part of at most 256 KiB or 8 MiB, at an offset. A part sent twice is not added twice: 409 `offset` says where to go on. |
+| `builds/<id>/result` | Size and SHA-256 of the package. The API compares both with the bytes it has before the build succeeds. The answer says how it ended: `succeeded`, or `cancelled` if that was asked for first. |
+| `builds/<id>/failure` | The code and summary. |
+
+A builder is a runner record of kind `builds`. Its token works only on this listener, a report runner's only on theirs. `runner add … --repositories <id,…>` limits a builder to those repositories.
+
+## Files
+
+```text
+<builds.dir>/                       0700, the API's
+  logs/<build id>.log
+  incoming/<build id>.part          a package being received; never offered
+  packages/<build id>.zip           a finished package, moved here whole after its checksum matched
+```
+
+A package holds exactly what the engine put in its output directory, and Linux programs in it are executable. Its download name is `<repository>-<configuration>-<revision>.zip`.
+
+At its start the API removes files without a record. A package whose file is missing or has another size is not offered, and `build run` builds it again. Its record stays, so it is offered again once the file is back (for example, when the disk was not mounted).
+
+**Backups.** Build records and configurations are in the job store and its backups. Logs and packages are not backed up: they can be built again. After a restore, the API removes the logs and packages of builds the restored store doesn't know. A restore also brings back the build configurations and waiting builds of its backup: stop the builder first, and look at `build configurations` and `build list` before you start it again.
+
+## Logs
+
+The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>` and `<output>` instead of the builder's paths. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
+
+## Disk use
+
+- **Packages**: `keepPackages` per configuration and `maxStoredMiB` in total, oldest first. The newest package of a configuration in use is **never** removed, whatever has failed since. If a new package doesn't fit without that, its build fails with `storage_full`. Builds that finish at the same time are stored one after the other, each checked against what is there by then. The package before it stays until the new one is published. The API leaves 1 GiB of its disk free.
+- **The builder** needs room for one checkout, the engine's import cache and the output. Everything is removed before the next build is claimed.
+
+## Security
+
+Game projects are treated as code, although LoreHub's commands are fixed. In the Compose setup, checked from inside a running build with a project that tried:
+
+| | |
+|---|---|
+| Network | Only an own, empty loopback interface: LoreHub, Lore, the host and the internet are unreachable. |
+| Credentials | None in the container: no token, key, configuration file or Docker socket is mounted or in the environment. |
+| Files | Reads the LoreHub image and the engines (both read-only). Writes only to the exchange directory and small temporary file systems. |
+| Rights | An own UID, no capabilities, `no-new-privileges`, Docker's seccomp profile. |
+| Resources | Memory, CPU, process count and time are limited, and LoreHub gets the CPU first. |
+| Afterwards | Nothing it leaves running gets another build or sees its files ([why](#engine-process)). |
+
+What remains with whoever may push to a trusted branch: they decide what is in the package, so it is as trustworthy as they are. They can use up the build's time, memory and disk space. On a host where a process may trace another one of its user (`kernel.yama.ptrace_scope` 0; Ubuntu sets 1), they can also keep the container from ending, and other builds waiting until you restart it. And Docker shares the host's kernel: a container is not a virtual machine.
+
+The builder holds a Lore token that can read, but it never runs project code. Lore's tokens reach every repository of their server; `runner add --repositories` limits what the builder is given to build, not what its token could read.
+
+`sandbox.kind: "none"` has none of this isolation.
+
+## Measurements
+
+One machine (16 threads, WSL 2, Docker 29.1.3, cgroup v1), 2026-12-23. The project is synthetic and small: 32 files, 3.4 MiB, saved with Godot 4.4.
+
+| Build (in the isolated containers) | Time | Engine memory, peak | Work directory, peak | Package |
+|---|---|---|---|---|
+| Godot 4.8, Windows | 11 s | 722 MiB | 142 MiB | 37.5 MiB |
+| Godot 4.8, Linux | 14 s | 715 MiB | 108 MiB | 30.5 MiB |
+
+Almost all of the package is Godot's own program. Both games started without the editor or the project, the Windows one on Windows 11 and the Linux one in a bare container. While another build used up its 4 GiB of memory, LoreHub answered in 2 ms (median) and 59 ms (slowest).
+
+A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory from a local Lore server; 2,359 files (89 MB) took 3 to 5 s.
+
+## Limitations
+
+- Every build starts from nothing: Godot's import cache is not kept between builds.
+- One build at a time per builder.
+- The isolated setup was checked on cgroup v1 (WSL 2). There is no systemd unit for it yet.
+- Bind mounts have no size limit of their own: the free-space checks bound a build's disk use.
+- Real game projects have not been built yet, only synthetic ones.
+
+## Tests
+
+| File | |
+|---|---|
+| `packages/builds/test/builds.test.ts` | Recipes and their key, plain text, retention. |
+| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal. |
+| `packages/lore-client/test/checkout.test.ts` | The checkout with a fake Lore session. |
+| `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; real listeners, no engine. |
+| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, packaging, messages. |
+| `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
+
+No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).
