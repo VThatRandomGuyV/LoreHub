@@ -3,11 +3,14 @@
 import { test } from "node:test";
 import { DEV_ACCESS } from "./access-fixtures.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createReadStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { InjectOptions } from "fastify";
 import { BrowseError, LoreBrowser, LoreCallError, type BrowseErrorCode, type BrowseSession } from "@lorehub/lore-client";
 import { allowedHosts, buildServer, isLoopbackAddress, rfc8187, type RepositoryBrowser } from "../src/server.ts";
@@ -34,12 +37,14 @@ function fakeBrowser() {
     repository: (s, n) => go(`repository ${s} ${n}`, { server: s, name: n, id: ID, description: "", defaultBranch: "main", createdAt: 5 }),
     branches: (s, n) => go(`branches ${s} ${n}`, { repositoryId: ID, branches: [{ name: "main", id: "b", latestRevision: h(3), createdAt: null, isDefault: true }] }),
     resolveBranch: (s, n, b) => go(`resolve ${s} ${n} ${b}`, { repositoryId: ID, branch: b, revision: h(3) }),
+    resolveRevision: (s, n, r) => go(`resolve revision ${s} ${n} ${r}`, { repositoryId: ID, revision: h(3), complete: true }),
     history: (s, n, a, p) => go(`history ${s} ${n} ${a.slice(0, 4)} ${p.cursor?.slice(0, 4) ?? "-"} ${p.limit}`,
-      { repositoryId: ID, anchor: a, revisions: [], nextCursor: null }),
-    fileHistory: (s, n, r, p, o) => go(`file history ${s} ${n} ${r.slice(0, 4)} "${p}" ${o.limit}`, { repositoryId: ID, revision: r, path: p, entries: [], next: null, end: "added" as const }),
+      { repositoryId: ID, anchor: a, revisions: [], nextCursor: null, ...(p.newer && p.cursor && { previousCursor: a }) }),
+    fileHistory: (s, n, r, p, o) => go(`file history ${s} ${n} ${r.slice(0, 4)} "${p}" ${o.limit}`, { repositoryId: ID, revision: r, path: p, pathKind: "file" as const, entries: [], next: null, end: "added" as const }),
     revision: (s, n, r) => go(`revision ${s} ${n}`, { repositoryId: ID, revision: r, number: 3, parents: [], message: "m", timestamp: 1, author: null, base: null, changes: [], warnings: [], incomplete: false }),
     tree: (s, n, r, p) => go(`tree ${s} ${n} "${p}"`, { repositoryId: ID, revision: r, path: p, entries: [] }),
     blob: (s, n, r, p) => go(`blob ${s} ${n} "${p}"`, { repositoryId: ID, size: 5, bytes: new TextEncoder().encode("<b>x") }),
+    download: (s, n, r, p) => go(`download ${s} ${n} "${p}"`, { repositoryId: ID, size: 4, stream: Readable.from([Buffer.from("<b>x")]) }),
   };
   return { browser, calls, setFail: (e: Error | null) => { fail = e; } };
 }
@@ -85,10 +90,12 @@ test("the Host header must name the loopback listen address and port (DNS rebind
   assert.deepEqual(calls, []);
 });
 
+const freePort = () => new Promise<number>(resolve => {
+  const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
+});
+
 test("over a real socket: the server answers 127.0.0.1 and refuses a foreign Host header", async t => {
-  const port = await new Promise<number>(resolve => {
-    const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
-  });
+  const port = await freePort();
   const app = buildServer({ access: DEV_ACCESS, browser: fakeBrowser().browser, servers: SERVERS, port });
   t.after(() => app.close());
   await app.listen({ host: "127.0.0.1", port });
@@ -119,6 +126,7 @@ test("each endpoint calls the browser once with its parameters, and every respon
     ["/api/repos/local/game", "repository local game", "no-store"],
     ["/api/repos/local/game/branches", "branches local game", "no-store"],
     ["/api/repos/local/game/resolve?branch=feature%2Fx", "resolve local game feature/x", "no-store"],
+    ["/api/repos/local/game/resolve?revision=0123456789ab", "resolve revision local game 0123456789ab", "no-store"],
     [`/api/repos/local/game/history/${h(3)}`, "history local game aaaa - 30", "no-store"],
     [`/api/repos/local/game/history/${h(3)}?cursor=${h(1)}&limit=2`, "history local game aaaa aaaa 2", "no-store"],
     [`/api/repos/local/game/file-history/${h(3)}?path=Content%2FA.uasset`, `file history local game aaaa "Content/A.uasset" 30`, "no-store"],
@@ -127,6 +135,7 @@ test("each endpoint calls the browser once with its parameters, and every respon
     [`/api/repos/local/game/tree/${h(3)}`, `tree local game ""`, "no-store"],
     [`/api/repos/local/game/tree/${h(3)}?path=Content%2FAI`, `tree local game "Content/AI"`, "no-store"],
     [`/api/repos/local/game/blob/${h(3)}?path=Docs/notes.txt`, `blob local game "Docs/notes.txt"`, "no-store"],
+    [`/api/repos/local/game/download/${h(3)}?path=Docs/movie.mp4`, `download local game "Docs/movie.mp4"`, "no-store"],
   ];
   for (const [url, call, cache] of cases) {
     calls.length = 0;
@@ -139,6 +148,7 @@ test("each endpoint calls the browser once with its parameters, and every respon
   assert.deepEqual((await get("/api/repos/local/game/branches")).json(),
     { repositoryId: ID, branches: [{ name: "main", id: "b", latestRevision: h(3), createdAt: null, isDefault: true }] });
   assert.equal((await get(`/api/repos/local/game/tree/${h(3)}`)).json().repositoryId, ID);
+  assert.equal((await get(`/api/repos/local/game/history/${h(3)}?cursor=${h(1)}`)).json().previousCursor, h(3), "a later page is asked for the one before it");
 });
 
 test("download file names are encoded per RFC 8187 (attr-char only)", () => {
@@ -153,18 +163,24 @@ test("download file names are encoded per RFC 8187 (attr-char only)", () => {
   }
 });
 
-test("file content is served as untrusted bytes, never interpreted", async t => {
+test("file content is served as untrusted bytes, never interpreted, shown or downloaded", async t => {
   const { get } = setup(t);
-  const r = await get(`/api/repos/local/game/blob/${h(3)}?path=${encodeURIComponent("Docs/it's (a)*.html")}`);
-  assert.equal(r.statusCode, 200);
-  assert.equal(r.headers["content-type"], "application/octet-stream");
-  assert.equal(r.headers["content-length"], "4");
-  assert.equal(r.headers["x-content-type-options"], "nosniff");
-  assert.equal(r.headers["content-security-policy"], "default-src 'none'; sandbox");
-  assert.equal(r.headers["content-disposition"], "attachment; filename*=UTF-8''it%27s%20%28a%29%2A.html");
-  assert.equal(r.headers["cache-control"], "no-store");
-  assert.equal(r.headers["x-lorehub-repository-id"], ID);
-  assert.equal(r.body, "<b>x");
+  for (const route of ["blob", "download"]) {
+    const r = await get(`/api/repos/local/game/${route}/${h(3)}?path=${encodeURIComponent("Docs/it's (a)*.html")}`);
+    assert.equal(r.statusCode, 200, route);
+    assert.equal(r.headers["content-type"], "application/octet-stream", route);
+    assert.equal(r.headers["content-length"], "4", route);
+    assert.equal(r.headers["x-content-type-options"], "nosniff", route);
+    assert.equal(r.headers["content-security-policy"], "default-src 'none'; sandbox", route);
+    assert.equal(r.headers["content-disposition"], "attachment; filename*=UTF-8''it%27s%20%28a%29%2A.html", route);
+    assert.equal(r.headers["cache-control"], "no-store", route);
+    assert.equal(r.headers["x-lorehub-repository-id"], ID, route);
+    assert.equal(r.body, "<b>x", route);
+    // No character of a file name ends the header or its value.
+    const odd = await get(`/api/repos/local/game/${route}/${h(3)}?path=${encodeURIComponent('Docs/a"; b=c\r\nX-Evil: 1 é日.exe')}`);
+    assert.equal(odd.headers["content-disposition"], "attachment; filename*=UTF-8''a%22%3B%20b%3Dc%0D%0AX-Evil%3A%201%20%C3%A9%E6%97%A5.exe", route);
+    assert.equal(odd.headers["x-evil"], undefined, route);
+  }
 });
 
 test("invalid input is 400 bad_request and never reaches the browser", async t => {
@@ -189,7 +205,12 @@ test("invalid input is 400 bad_request and never reaches the browser", async t =
     `/api/repos/local/game/file-history/${h(3)}?path=a&limit=0`,
     "/api/repos/local/game/file-history/main?path=a",
     `/api/repos/local/game/blob/${h(3)}?path=`,
+    `/api/repos/local/game/download/${h(3)}`,
+    `/api/repos/local/game/download/${h(3)}?path=../a`,
+    "/api/repos/local/game/download/main?path=a",
     "/api/repos/local/game/resolve",
+    "/api/repos/local/game/resolve?revision=0123456789ab&revision=0123456789ac",
+    "/api/repos/local/game/resolve?branch=main&revision=0123456789ab",
   ];
   for (const url of urls) {
     const r = await get(url);
@@ -205,7 +226,7 @@ test("browser errors map to the documented status codes, with no-store and clien
   const { get } = setup(t, fake);
   const expected: [BrowseErrorCode, number][] = [
     ["bad_request", 400], ["unknown_server", 404], ["repository_not_found", 404], ["branch_not_found", 404], ["branch_empty", 404],
-    ["revision_not_found", 404], ["path_not_found", 404], ["not_a_directory", 409], ["not_a_file", 409],
+    ["revision_not_found", 404], ["ambiguous_revision", 409], ["path_not_found", 404], ["not_a_directory", 409], ["not_a_file", 409],
     ["too_large", 413], ["busy", 503], ["lore_unavailable", 502], ["lore_error", 502], ["timeout", 504],
   ];
   for (const [code, status] of expected) {
@@ -217,6 +238,100 @@ test("browser errors map to the documented status codes, with no-store and clien
     assert.equal(r.headers["retry-after"], code === "busy" ? "1" : undefined, code);
     assert.ok(!r.body.includes("Users"), code);
   }
+  fake.setFail(new BrowseError("too_large", "This file is 20 MiB.", { reason: "downloadable" }));
+  assert.deepEqual((await get(`/api/repos/local/game/blob/${h(3)}?path=a.bin`)).json(), { error: { code: "too_large", message: "This file is 20 MiB.", reason: "downloadable" } });
+});
+
+// ---------------------------------------------------------------- downloads over a real socket
+
+/** A server on a real socket whose downloads are read from one 32 MiB file, far more than a socket buffers. */
+async function downloadServer(t: { after(fn: () => unknown): void }, options: { idleMs?: number; lore?: () => Promise<void> } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-api-test-"));
+  const bytes = Buffer.alloc(32 * 1024 * 1024, "LoreHub's test file. ");
+  writeFileSync(join(dir, "big.bin"), bytes);
+  const streams: Readable[] = [];
+  const browser: RepositoryBrowser = {
+    ...fakeBrowser().browser,
+    download: async () => {
+      await options.lore?.();
+      const stream = createReadStream(join(dir, "big.bin"));
+      streams.push(stream);
+      await once(stream, "readable"); // opening a new file can take Windows longer than the test's idle limit
+      return { repositoryId: ID, size: bytes.length, stream };
+    },
+  };
+  const port = await freePort();
+  const app = buildServer({ access: DEV_ACCESS, browser, servers: SERVERS, port, downloadIdleMs: options.idleMs });
+  t.after(() => cleanupAll(() => app.close(), () => rmSync(dir, { recursive: true, force: true })));
+  await app.listen({ host: "127.0.0.1", port });
+  const request = (method = "GET") => httpRequest({ host: "127.0.0.1", port, method, path: `/api/repos/local/game/download/${h(3)}?path=big.bin`, headers: { host: `127.0.0.1:${port}` } });
+  /** The response, with nothing read from it yet. */
+  const open = (method?: string) => new Promise<IncomingMessage>((resolve, reject) => { request(method).on("response", resolve).on("error", reject).end(); });
+  return { app, bytes, streams, request, open };
+}
+const until = async (what: string, check: () => boolean) => {
+  for (let i = 0; i < 400 && !check(); i++) await new Promise(r => setTimeout(r, 5));
+  assert.ok(check(), what);
+};
+
+test("a download arrives whole and closes its file; asking for its headers alone reads nothing", async t => {
+  const { bytes, streams, open } = await downloadServer(t);
+  const response = await open();
+  const hash = createHash("sha256");
+  for await (const chunk of response) hash.update(chunk as Buffer);
+  assert.deepEqual([response.statusCode, response.headers["content-length"], response.complete], [200, String(bytes.length), true]);
+  assert.equal(hash.digest("hex"), createHash("sha256").update(bytes).digest("hex"));
+  await until("the file is closed", () => streams[0]!.closed);
+  assert.equal((await open("HEAD")).statusCode, 404);
+  assert.equal(streams.length, 1);
+});
+
+test("a download closes its file when its reader leaves, midway or before the first byte", async t => {
+  let started = false, release!: () => void;
+  const held = new Promise<void>(r => { release = r; });
+  const { streams, open, request } = await downloadServer(t, { lore: async () => { if (streams.length === 1) { started = true; await held; } } });
+  const midway = await open();
+  midway.on("error", () => {}); // it is this side that ends it
+  await new Promise(r => midway.once("data", r));
+  assert.equal(streams[0]!.closed, false);
+  midway.destroy();
+  await until("closed after the reader left", () => streams[0]!.closed);
+
+  const early = request();
+  early.on("error", () => {}).end();
+  await until("Lore is writing the file", () => started);
+  early.destroy();
+  await new Promise(r => setTimeout(r, 50)); // the server sees the connection end
+  release();
+  await until("opened for a reader that is gone, and closed again", () => streams[1]?.closed === true);
+});
+
+test("a download ends when its reader takes nothing for a while, not when it is slow", async t => {
+  const { streams, open } = await downloadServer(t, { idleMs: 300 });
+  const slow = await open();
+  slow.on("error", () => {});
+  const chunks = slow[Symbol.asyncIterator]();
+  for (let i = 0; i < 6; i++) { // 600 ms in all, twice the limit
+    for (let read = 0; read < 1024 * 1024;) read += ((await chunks.next()).value as Buffer).length;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.equal(streams[0]!.closed, false, "a slow reader keeps its download");
+  await until("closed for a reader that stopped", () => streams[0]!.closed); // nothing read any more
+  slow.destroy();
+});
+
+test("shutting down ends the downloads being sent instead of waiting for their readers", async t => {
+  const { app, streams, open } = await downloadServer(t);
+  const response = await open();
+  const ended = new Promise<string>(r => { response.on("error", () => r("cut short")).on("end", () => r("complete")); });
+  await new Promise(r => response.once("data", r));
+  response.pause();
+  const t0 = performance.now();
+  await app.close();
+  assert.ok(performance.now() - t0 < 2000);
+  assert.equal(streams[0]!.closed, true);
+  response.resume();
+  assert.equal(await ended, "cut short", "never taken for the whole file");
 });
 
 test("unexpected errors are 500 internal_error without details; unknown routes and methods are 404 not_found", async t => {

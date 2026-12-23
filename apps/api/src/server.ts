@@ -31,7 +31,8 @@
  *   status for the repository id the page already has: the job store only, no Lore call, so
  *   the page can poll it every few seconds. Nothing on this listener starts or changes a job.
  * - Header and request timeouts (stage 4, PD-16): headers within 10 s, the whole request within
- *   120 s (http-server.ts). Sending a response, such as a large download, is not limited.
+ *   120 s (http-server.ts). Sending a response is not limited in time, but a download
+ *   (`/download/{rev}`) whose reader takes nothing for DOWNLOAD_IDLE_MS ends.
  * - With `web`, every other GET serves the built web app (decision B-5; web.ts): a file of
  *   the build, or index.html for the app's own routes, under a strict CSP. The loopback
  *   checks apply to it too.
@@ -54,10 +55,12 @@
  *   create on stays concealed (unknown_server). `/api/provisioning[/{id}]` shows the person's own
  *   requests only, from the job store.
  */
+import { Socket } from "node:net";
+import type { Readable } from "node:stream";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
   ApiError, AutomaticReports, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MutationHeader, ProcessingLookup,
-  ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail,
+  ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionDetail,
   ServerSummary, TreeListing,
 } from "@lorehub/api-types";
 import { GrantError, type PrincipalLookup, type PrincipalRef, type ProvisioningIntent } from "@lorehub/jobs-sqlite";
@@ -99,11 +102,13 @@ export interface RepositoryBrowser {
   repository(server: string, name: string, guard?: RepositoryGuard): Promise<RepositoryDetail>;
   branches(server: string, name: string, guard?: RepositoryGuard): Promise<BranchList>;
   resolveBranch(server: string, name: string, branch: string, guard?: RepositoryGuard): Promise<ResolvedBranch>;
-  history(server: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number }, guard?: RepositoryGuard): Promise<HistoryPage>;
+  resolveRevision(server: string, name: string, short: string, guard?: RepositoryGuard): Promise<ResolvedRevision>;
+  history(server: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number; newer?: boolean }, guard?: RepositoryGuard): Promise<HistoryPage>;
   fileHistory(server: string, name: string, revision: string, path: string, options: { limit?: number }, guard?: RepositoryGuard): Promise<FileHistoryPage>;
   revision(server: string, name: string, revision: string, guard?: RepositoryGuard): Promise<RevisionDetail>;
   tree(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<TreeListing>;
   blob(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<{ repositoryId: string; size: number; bytes: Uint8Array }>;
+  download(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<{ repositoryId: string; size: number; stream: Readable }>;
 }
 
 export interface ServerOptions {
@@ -125,6 +130,8 @@ export interface ServerOptions {
   web?: WebApp | null;
   /** The HTTP server's timeouts (default BROWSER_TIMEOUTS: headers 10 s, request 120 s; stage 4, PD-16). */
   timeouts?: ListenerTimeouts;
+  /** Ends a download whose reader takes nothing for this long (default DOWNLOAD_IDLE_MS). */
+  downloadIdleMs?: number;
   /** Self-service S2: repository creation, when `provisioning` is configured (cloudflare-access mode only). */
   provisioner?: Provisioner | null;
   /**
@@ -146,6 +153,8 @@ const GENERATION = /^[0-9a-f]{32}$/;
 /** A graph id as stored views have it (the snapshot's GUID text form). */
 const GRAPH_ID = /^[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$/;
 const NO_STORE = "no-store";
+/** A download whose reader takes nothing for this long ends: it holds one of few places, and disk space. */
+export const DOWNLOAD_IDLE_MS = 60_000;
 
 const STATUS: Record<ErrorCode, number> = {
   bad_request: 400,
@@ -157,6 +166,7 @@ const STATUS: Record<ErrorCode, number> = {
   branch_not_found: 404,
   branch_empty: 404,
   revision_not_found: 404,
+  ambiguous_revision: 409,
   path_not_found: 404,
   not_a_directory: 409,
   not_a_file: 409,
@@ -286,6 +296,15 @@ export function rfc8187(name: string): string {
   return "UTF-8''" + encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+/** The headers of a file's bytes. Repository content is untrusted: a browser saves it and never interprets it. */
+function asAttachment(reply: FastifyReply, path: string, repositoryId: string): FastifyReply {
+  return reply
+    .header("content-security-policy", "default-src 'none'; sandbox")
+    .header("content-disposition", `attachment; filename*=${rfc8187(fileName(path))}`)
+    .header(REPOSITORY_ID_HEADER, repositoryId)
+    .type("application/octet-stream");
+}
+
 // ---------------------------------------------------------------- server
 
 /**
@@ -402,7 +421,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       if (error.code === "lore_error" || error.code === "lore_unavailable" || error.code === "timeout") {
         req.log.warn({ code: error.code, loreCode: error.loreCode, detail: error.detail }, error.message);
       }
-      return sendError(reply, error.code, error.message);
+      return sendError(reply, error.code, error.message, error.reason ?? null);
     }
     const status = (error as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) return sendError(reply, "bad_request", "malformed request");
@@ -630,9 +649,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return answered(guard, list.repositoryId, list);
   });
 
-  app.get("/api/repos/:server/:repo/resolve", async (req): Promise<ResolvedBranch> => {
-    const branch = stringParam(query(req).branch, "branch");
+  app.get("/api/repos/:server/:repo/resolve", async (req): Promise<ResolvedBranch | ResolvedRevision> => {
     const { server, repo } = params(req);
+    const short = optionalString(query(req).revision, "revision");
+    if (short !== undefined) {
+      if (query(req).branch !== undefined) throw new HttpError("bad_request", "resolve either a branch or a revision");
+      const guard = authorize(req, server);
+      const found = await browser.resolveRevision(server, repo, short, guard);
+      return answered(guard, found.repositoryId, found);
+    }
+    const branch = stringParam(query(req).branch, "branch");
     const guard = authorize(req, server);
     const resolved = await browser.resolveBranch(server, repo, branch, guard);
     return answered(guard, resolved.repositoryId, resolved);
@@ -645,7 +671,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const limit = limitQuery(query(req).limit);
     const { server, repo } = params(req);
     const guard = authorize(req, server);
-    const page = await browser.history(server, repo, rev, { cursor, limit }, guard);
+    const page = await browser.history(server, repo, rev, { cursor, limit, newer: true }, guard);
     return answered(guard, page.repositoryId, page);
   });
 
@@ -744,11 +770,33 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const guard = authorize(req, server);
     const read = await browser.blob(server, repo, rev, path, guard);
     const blob = answered(guard, read.repositoryId, read);
-    // Repository content is untrusted: never let a browser interpret it.
-    reply.header("content-security-policy", "default-src 'none'; sandbox");
-    reply.header("content-disposition", `attachment; filename*=${rfc8187(fileName(path))}`);
-    reply.header(REPOSITORY_ID_HEADER, blob.repositoryId);
-    return reply.type("application/octet-stream").send(Buffer.from(blob.bytes.buffer, blob.bytes.byteOffset, blob.bytes.byteLength));
+    return asAttachment(reply, path, blob.repositoryId).send(Buffer.from(blob.bytes.buffer, blob.bytes.byteOffset, blob.bytes.byteLength));
+  });
+
+  // Files too large for /blob, sent from disk as they are read (LoreBrowser.download). The stream is
+  // always closed: read to its end, or destroyed when the reader goes away, stalls or is refused.
+  const sending = new Set<Readable>();
+  let closing = false;
+  // Without this, one slow reader would hold up a shutdown until it has the whole file.
+  app.addHook("preClose", async () => { closing = true; for (const stream of sending) stream.destroy(); });
+  app.get("/api/repos/:server/:repo/download/:rev", { exposeHeadRoute: false /* it would write the whole file to say its size */ }, async (req, reply) => {
+    const rev = hashParam(params(req).rev, "revision");
+    const path = pathQuery(query(req).path, false);
+    const { server, repo } = params(req);
+    const guard = authorize(req, server);
+    const { repositoryId, size, stream } = await browser.download(server, repo, rev, path, guard);
+    sending.add(stream);
+    stream.once("close", () => sending.delete(stream));
+    try {
+      answered(guard, repositoryId, null);
+      if (closing) throw new HttpError("busy", "LoreHub is shutting down");
+    } catch (e) {
+      stream.destroy();
+      throw e;
+    }
+    // Nobody listens for the timeout, so Node ends the connection. (Fastify's inject has no real socket.)
+    if (reply.raw.socket instanceof Socket) reply.raw.socket.setTimeout(options.downloadIdleMs ?? DOWNLOAD_IDLE_MS);
+    return asAttachment(reply, path, repositoryId).header("content-length", size).send(stream);
   });
 
   // ---------------------------------------------------------------- read-only MCP (docs/mcp.md)

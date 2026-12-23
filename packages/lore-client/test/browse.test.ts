@@ -2,7 +2,7 @@
 // Lore 0.14.0 (the seeded lorehub-test repository), and LoreBrowser with a fake session.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LoreEventTag } from "@lore-vcs/sdk/types/enums";
@@ -163,10 +163,11 @@ function fakeSession(repo: () => FakeRepo, fake: Fake): (path: string, guard: ()
       },
       async history(revision, length) {
         await step(`history ${revision.slice(0, 4)} ${length}`);
-        const all = repo().history ?? [];
-        const i = all.findIndex(e => e.revision === revision);
-        if (i < 0) throw new LoreCallError("revision history", 79, "Not found");
-        return all.slice(i, i + length);
+        const all = new Map((repo().history ?? []).map(e => [e.revision, e]));
+        if (!all.has(revision)) throw new LoreCallError("revision history", 79, "Not found");
+        const line: RevisionWithMetadata[] = []; // first parents only, as Lore
+        for (let at = all.get(revision); at && line.length < length; at = all.get(at.parents[0])) line.push(at);
+        return line;
       },
       async fileHistory(path, revision, length, depth) {
         assert.equal(depth, 500, "looks further back than Lore's own 10 revisions");
@@ -178,8 +179,14 @@ function fakeSession(repo: () => FakeRepo, fake: Fake): (path: string, guard: ()
       },
       async revisionWithMetadata(revision) {
         await step("revision info");
-        const r = (repo().history ?? []).find(e => e.revision === revision);
+        const all = new Map((repo().history ?? []).map(e => [e.revision, e]));
+        const [hash, back = "0"] = revision.split("~"); // as Lore: `<hash>~<count>` steps back along first parents
+        let r = all.get(hash!);
         if (!r) throw new LoreCallError("revision info", 79, "Not found");
+        for (let i = Number(back); i > 0; i--) {
+          r = all.get(r.parents[0]);
+          if (!r) throw new LoreCallError("revision info", 88, "Not found");
+        }
         return r;
       },
       async delta() { await step("delta"); return [{ path: "a.txt", action: 1, isFile: true, modified: false, size: 1, fromPath: "" }]; },
@@ -362,7 +369,19 @@ const KEEP = 0, ADD = 1, DELETE = 2, MOVE = 3;
 /** Revision `n` changing `path`; its first parent is `n - 1`, none for 1. */
 const change = (n: number, action: number, path: string, fromPath = "", parents: [string, string] = [n > 1 ? h(n - 1) : ZERO, ZERO]): FileRevisionData =>
   ({ revision: h(n), revisionNumber: n, parents, metadata: { message: `r${n}` }, path, fromPath, action });
-const withFiles = (files: Record<string, FileRevisionData[]>) => (): FakeRepo => ({ id: ID_A, name: "game", files });
+/** A repository with these file histories; every path in them exists, as a folder if named so and as a file otherwise. */
+const withFiles = (files: Record<string, FileRevisionData[]>, folders: string[] = []) => (): FakeRepo => {
+  const changes = Object.values(files).flat();
+  const newest = Math.max(...changes.map(c => c.revisionNumber));
+  return {
+    id: ID_A, name: "game", files, history: line(newest),
+    nodes: Object.fromEntries(changes.map(c => [c.path, { kind: folders.includes(c.path) ? 0 : 1, size: 1 }])),
+  };
+};
+/** Revisions `newest` to 1, each the first parent of the one after it. (`h` gives 1 and 0xa1 the same id: longer lines need another `id`.) */
+const line = (newest: number, id = h): RevisionWithMetadata[] => Array.from({ length: newest }, (_, i) => newest - i)
+  .map(n => ({ revision: id(n), revisionNumber: n, parents: [n > 1 ? id(n - 1) : ZERO, ZERO], metadata: { message: `r${n}` } }));
+const longId = (n: number) => n.toString(16).padStart(64, "0");
 
 test("file history events: path, action and origin, each with its own revision's metadata", () => {
   const events = [
@@ -379,8 +398,22 @@ test("a file's history follows moves and says it starts where the file was added
   const page = await browser.fileHistory("local", "game", h(9), "new/a.txt");
   assert.deepEqual(page.entries.map(e => [e.revision.number, e.kind, e.path, e.previousPath]),
     [[8, "modified", "new/a.txt", undefined], [6, "moved", "new/a.txt", "a.txt"], [2, "modified", "a.txt", undefined], [1, "added", "a.txt", undefined]]);
-  assert.deepEqual([page.revision, page.path, page.next, page.end, page.repositoryId], [h(9), "new/a.txt", null, "added", ID_A]);
-  assert.deepEqual(fake.calls, ["file history new/a.txt@9 31"], "the first revision has no parent to look before");
+  assert.deepEqual([page.revision, page.path, page.pathKind, page.next, page.end, page.repositoryId], [h(9), "new/a.txt", "file", null, "added", ID_A]);
+  assert.deepEqual(fake.calls, ["file history new/a.txt@9 31", "storage open", "tree load", "resolve new/a.txt", "node info", "tree close", "storage close"],
+    "the first revision has no parent to look before; one lookup says that it is a file");
+});
+
+test("a folder's history says that it is a folder, also once it is gone", async t => {
+  const { browser } = setup(t, { repo: withFiles({
+    "Art@9": [change(8, KEEP, "Art"), change(1, ADD, "Art")],
+    // Removed in 7. Moved to "New" in 6: asked by its old name, Lore gives the removal without a path.
+    "Gone@9": [change(7, DELETE, "Gone"), change(2, ADD, "Gone")],
+    "Old@9": [change(6, DELETE, ""), change(3, ADD, "Old")],
+  }, ["Art", "Gone", "Old"]) });
+  for (const [path, kinds] of [["Art", ["modified", "added"]], ["Gone", ["removed", "added"]], ["Old", ["removed", "added"]]] as const) {
+    const page = await browser.fileHistory("local", "game", h(9), path);
+    assert.deepEqual([page.pathKind, page.entries.map(e => e.kind), page.entries.map(e => e.path)], ["directory", kinds, [path, path]], path);
+  }
 });
 
 test("a file added again goes on with the earlier file at that path, across pages", async t => {
@@ -440,6 +473,71 @@ test("history is read by hash with limit + 1 entries and pages by cursor", async
   await rejectsWith(browser.history("local", "game", h(7)), "revision_not_found");
 });
 
+test("a later page of history knows the page before it, also past merges that skip numbers and on a cursor of any other page size", async t => {
+  // As Lore numbers a merge: one more than the higher parent, so 20 and 11 leave gaps in the line of first parents.
+  const numbers = [23, 22, 21, 20, 12, 11, 4, 3, 2, 1];
+  const main = numbers.map((n, i) => ({ revision: h(n), revisionNumber: n, parents: [numbers[i + 1] ? h(numbers[i + 1]!) : ZERO, n === 20 ? h(19) : ZERO] as [string, string], metadata: {} }));
+  const merged = { revision: h(19), revisionNumber: 19, parents: [h(12), ZERO] as [string, string], metadata: {} };
+  const { browser, fake } = setup(t, { repo: () => ({ id: ID_A, name: "game", history: [...main, merged] }) });
+  const previous = async (cursor: number, limit: number) => (await browser.history("local", "game", h(23), { cursor: h(cursor), limit, newer: true })).previousCursor;
+  for (const limit of [1, 3, 4, 100]) {
+    for (let i = 1; i < numbers.length; i++) assert.equal(await previous(numbers[i]!, limit), h(numbers[Math.max(0, i - limit)]!), `${limit} before number ${numbers[i]}`);
+  }
+  assert.equal(await previous(19, 3), null, "a merged branch's revision isn't in this line");
+  assert.equal(await previous(23, 3), null, "nothing is newer than the anchor");
+  assert.equal((await browser.history("local", "game", h(4), { cursor: h(23), limit: 3, newer: true })).previousCursor, null, "newer than the anchor");
+  fake.calls.length = 0;
+  assert.ok(!("previousCursor" in await browser.history("local", "game", h(23), { cursor: h(12), limit: 3 })), "only when asked for");
+  assert.ok(!("previousCursor" in await browser.history("local", "game", h(23), { limit: 3, newer: true })), "the first page has none before it");
+  assert.deepEqual(fake.calls, ["history aaaa 4", "history aaaa 4"]);
+});
+
+test("the page before is looked up only so far back, and a failed lookup leaves the page itself alone", async t => {
+  const { browser, fake } = setup(t, { repo: () => ({ id: ID_A, name: "game", history: line(2100, longId) }) });
+  const at = (cursor: number, anchor = longId(2100)) => browser.history("local", "game", anchor, { cursor: longId(cursor), limit: 30, newer: true });
+  assert.equal((await at(100)).previousCursor, longId(130), "2,000 back");
+  fake.calls.length = 0;
+  assert.equal((await at(99)).previousCursor, null, "2,001 back");
+  assert.deepEqual(fake.calls, ["history 0000 31", "revision info"], "one lookup, then no search");
+  const page = await at(99, "f".repeat(64)); // the anchor isn't checked, as before: the cursor alone decides the page
+  assert.deepEqual([page.revisions[0]!.number, page.previousCursor], [99, null]);
+});
+
+test("a shortened revision id gives the full one: on any branch and past merges, never a guess", async t => {
+  const id = (start: string, n: number) => start + n.toString(16).padStart(64 - start.length, "0");
+  const at = (revision: string, n: number, ...parents: string[]): RevisionWithMetadata => ({ revision, revisionNumber: n, parents: [parents[0] ?? ZERO, parents[1] ?? ZERO], metadata: {} });
+  const first = id("0123456789ab", 1), onBranch = id("123456789012", 2), merged = id("aaaaaaaaaaaa1", 3), twin = id("aaaaaaaaaaaa2", 4), head = id("bbbbbbbbbbbb", 5), side = id("cccccccccccc", 6), hidden = id("dddddddddddd", 7);
+  const { browser, fake } = setup(t, { repo: () => ({
+    id: ID_A, name: "game", history: [at(first, 1), at(onBranch, 2, first), at(merged, 3, onBranch), at(twin, 2, first), at(head, 4, twin, merged), at(side, 2, first), at(hidden, 2, first)],
+    branches: [branch("main", head), branch("side", side), branch("old", hidden, { archived: true }), branch("empty", ZERO), branch("main", first, { location: 0 })],
+  }) });
+  const find = async (short: string) => (await browser.resolveRevision("local", "game", short)).revision;
+  assert.deepEqual(await browser.resolveRevision("local", "game", "bbbbbbbbbbbb"), { repositoryId: ID_A, revision: head, complete: true });
+  assert.equal(await find("0123456789ab"), first);
+  assert.equal(await find("cccccccccccc"), side, "a branch that isn't merged");
+  assert.equal(await find("123456789012"), onBranch, "digits only, on a merged branch: an id, not the revision number");
+  await rejectsWith(browser.resolveRevision("local", "game", "aaaaaaaaaaaa"), "ambiguous_revision");
+  assert.equal(await find("aaaaaaaaaaaa2"), twin, "one more character tells them apart");
+  assert.equal(await find(merged.slice(0, 63)), merged);
+  for (const short of ["eeeeeeeeeeee", "dddddddddddd" /* only on an archived branch */]) {
+    await assert.rejects(browser.resolveRevision("local", "game", short), { code: "revision_not_found", message: `no revision on this repository's branches has an id that starts with ${short}` });
+  }
+  assert.ok(!fake.calls.some(c => c.startsWith("revision info")), "read from histories; the short text never reaches Lore");
+  fake.calls.length = 0;
+  for (const bad of ["", "0123456789a", "0123456789AB", "0123456789ag", "main", "@7", head, "0123456789ab~1"]) await rejectsWith(browser.resolveRevision("local", "game", bad), "bad_request");
+  assert.deepEqual(fake.calls, []);
+});
+
+test("the search for a shortened id stops after 5,000 revisions and says so", async t => {
+  // main has 6,000 revisions; a second branch leaves it at number 5,990.
+  const history = [...line(6000, longId), { revision: "b".repeat(64), revisionNumber: 5991, parents: [longId(5990), ZERO] as [string, string], metadata: {} }];
+  const { browser, fake } = setup(t, { repo: () => ({ id: ID_A, name: "game", history, branches: [branch("main", longId(6000)), branch("side", "b".repeat(64))] }) });
+  assert.deepEqual(await browser.resolveRevision("local", "game", "b".repeat(12)), { repositoryId: ID_A, revision: "b".repeat(64), complete: false }, "found, but an older one may start like this too");
+  const read = fake.calls.filter(c => c.startsWith("history")).map(c => Number(c.split(" ")[2])).reduce((a, b) => a + b, 0);
+  assert.equal(read, 5000);
+  await assert.rejects(browser.resolveRevision("local", "game", "c".repeat(12)), { code: "revision_not_found", message: `none of the newest 5000 revisions has an id that starts with ${"c".repeat(12)}; older ones were not searched` });
+});
+
 test("invalid input is refused before any Lore call", async t => {
   const { browser, fake } = setup(t);
   await rejectsWith(browser.history("local", "game", "main@2"), "bad_request");
@@ -493,6 +591,60 @@ test("file content: checked to be a file within the size limit before any read",
   await rejectsWith(browser.blob("local", "game", h(3), "Content"), "not_a_file");
   await rejectsWith(browser.blob("local", "game", h(3), "Nope.txt"), "path_not_found");
   assert.ok(!fake.calls.includes("file write"));
+});
+
+const tempFiles = (dataDir: string) => readdirSync(join(dataDir, "tmp")).filter(f => f.startsWith("blob-"));
+
+test("a file over the size limit says so and is downloaded instead: streamed from a file that leaves nothing behind", async t => {
+  const content = "0123456789".repeat(20_000);
+  const { browser, fake, dataDir } = setup(t, { limits: { maxBlobBytes: 5 * 1024 * 1024, maxDownloadBytes: 20 * 1024 * 1024 }, repo: () => ({
+    id: ID_A, name: "game", history: line(3), content: { "movie.mp4-ctx": content },
+    nodes: { "movie.mp4": { kind: 1, size: 6.5 * 1024 * 1024 }, "world.bin": { kind: 1, size: 21 * 1024 * 1024 }, "Art": { kind: 0, size: 0 } },
+  }) });
+  await assert.rejects(browser.blob("local", "game", h(3), "movie.mp4"), { code: "too_large", reason: "downloadable", message: "This file is 6.5 MiB. LoreHub shows files up to 5 MiB." });
+  const beyond = { code: "too_large", reason: undefined, message: "This file is 21 MiB. LoreHub shows files up to 5 MiB and downloads files up to 20 MiB." };
+  await assert.rejects(browser.blob("local", "game", h(3), "world.bin"), beyond);
+  await assert.rejects(browser.download("local", "game", h(3), "world.bin"), beyond);
+  await rejectsWith(browser.download("local", "game", h(3), "Art"), "not_a_file");
+  await rejectsWith(browser.download("local", "game", h(3), "nope.mp4"), "path_not_found");
+  assert.ok(!fake.calls.includes("file write"));
+  await rejectsWith(browser.download("local", "game", h(3), "../movie.mp4"), "bad_request");
+  await rejectsWith(browser.download("local", "game", "main", "movie.mp4"), "bad_request");
+
+  const file = await browser.download("local", "game", h(3), "movie.mp4");
+  assert.deepEqual([file.size, file.path, file.repositoryId, tempFiles(dataDir)], [content.length, "movie.mp4", ID_A, []], "the size Lore wrote; the name is gone before the first byte is read");
+  let text = "";
+  for await (const chunk of file.stream) text += chunk;
+  assert.equal(text, content);
+});
+
+test("downloads at once are limited, each until its file is closed; a refused or failed one takes no place", async t => {
+  const { browser } = setup(t, { limits: { maxConcurrentDownloads: 2 } });
+  const open = () => browser.download("local", "game", h(3), "README.md");
+  const closed = (d: Awaited<ReturnType<typeof open>>) => new Promise<void>(r => { d.stream.once("close", r).destroy(); });
+  await rejectsWith(browser.download("local", "game", h(3), "Nope.txt"), "path_not_found");
+  const [a, b] = await Promise.all([open(), open()]);
+  await rejectsWith(open(), "busy");
+  assert.equal((await browser.blob("local", "game", h(3), "README.md")).size, 5, "viewing goes on");
+  await closed(a);
+  const c = await open();
+  await rejectsWith(open(), "busy");
+  await Promise.all([closed(b), closed(c)]);
+});
+
+test("a download whose caller timed out opens nothing, removes its file and gives its place back", async t => {
+  let release!: () => void;
+  const fake: Fake = { calls: [], hold: { call: "file write", until: new Promise<void>(r => { release = r; }) } };
+  const { browser, dataDir } = setup(t, { fake, limits: { requestTimeoutMs: 100, maxConcurrentDownloads: 1 } });
+  await browser.repositories("local");
+  await rejectsWith(browser.download("local", "game", h(3), "README.md"), "timeout");
+  await rejectsWith(browser.download("local", "game", h(3), "README.md"), "busy");
+  release();
+  while (browser.stats().running > 0) await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual(tempFiles(dataDir), []);
+  fake.hold = undefined;
+  const file = await browser.download("local", "game", h(3), "README.md");
+  await new Promise(r => file.stream.once("close", r).destroy());
 });
 
 test("a failed close marks the clone suspect: it is recreated before the next operation", async t => {

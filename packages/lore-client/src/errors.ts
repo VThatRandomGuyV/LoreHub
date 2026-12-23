@@ -12,6 +12,7 @@ export type BrowseErrorCode =
   | "branch_not_found"
   | "branch_empty"
   | "revision_not_found"
+  | "ambiguous_revision"
   | "path_not_found"
   | "not_a_directory"
   | "not_a_file"
@@ -27,12 +28,15 @@ export class BrowseError extends Error {
   readonly loreCode?: number;
   /** Diagnostic detail for server logs only; may contain local paths. */
   readonly detail?: string;
-  constructor(code: BrowseErrorCode, message: string, extra: { loreCode?: number; detail?: string } = {}) {
+  /** More about the code, for programs. `downloadable` (with `too_large`): the file can still be downloaded. */
+  readonly reason?: "downloadable";
+  constructor(code: BrowseErrorCode, message: string, extra: { loreCode?: number; detail?: string; reason?: "downloadable" } = {}) {
     super(message);
     this.name = "BrowseError";
     this.code = code;
     if (extra.loreCode !== undefined) this.loreCode = extra.loreCode;
     if (extra.detail !== undefined) this.detail = extra.detail;
+    if (extra.reason !== undefined) this.reason = extra.reason;
   }
 }
 

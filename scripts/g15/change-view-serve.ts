@@ -399,7 +399,7 @@ const browser = {
   fileHistory: async (_s: string, _n: string, rev: string, path: string) => {
     const entries = [...details.values()].flatMap(d => d.changes.filter(c => c.path === path).map(c => ({ revision: d, path: c.path, kind: c.kind })));
     if (entries.length === 0) throw notFound();
-    return { repositoryId: ID, revision: rev, path, entries, next: null, end: "unknown" as const };
+    return { repositoryId: ID, revision: rev, path, pathKind: "file" as const, entries, next: null, end: "unknown" as const };
   },
   revision: async (_s: string, _n: string, rev: string) => { const d = details.get(rev); if (!d) throw notFound(); return d; },
   tree: async (_s: string, _n: string, rev: string, path: string) => fakeTree(rev, path),
