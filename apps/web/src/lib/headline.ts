@@ -125,5 +125,6 @@ export function semanticHeadline(file: ReportFile): string | null {
   if (!counts) return plural(found, "change");
   const parts = counts.parts.map(p => `${p.unity ? unityText(p.unity) : `${p.n.toLocaleString("en-US")} ${p.noun}`} ${p.op}`);
   if (counts.other > 0) parts.push(plural(counts.other, "other change"));
-  return parts.join(", ");
+  // A part that lists three kinds has a comma of its own (", ", unlike the one in a number).
+  return parts.join(parts.some(p => p.includes(", ")) ? "; " : ", ");
 }

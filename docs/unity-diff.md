@@ -119,9 +119,9 @@ document on either side leaves every document with it out on both sides (`partia
 claimed added or removed for it. A class change under one fileID is a removal plus an addition.
 
 **Stripped placeholders** (`--- !u!4 &N stripped`) are references into a prefab instance. They
-are compared by their three references, never as objects with properties. A reference
-repeated in either version is compared in neither (Y-D11; `partial`); the others still are. A
-placeholder becoming a full object, or the reverse, is reported and makes the result `partial`.
+are compared by their type line and their three references, never as objects with properties. A
+reference repeated in either version is compared in neither (Y-D11; `partial`); the others still are.
+A placeholder becoming a full object, or the reverse, is reported and makes the result `partial`.
 
 On a stripped `MonoBehaviour` (class 114), and on no other class, Unity also writes `m_GameObject`,
 `m_Enabled`, `m_EditorHideFlags`, `m_Script`, `m_Name` and `m_EditorClassIdentifier` (#78). These

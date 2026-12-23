@@ -962,26 +962,30 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
  * Readable labels that two different fields of one file would share are replaced by their exact
  * fields (lib/labels.ts): a label never makes two properties read as one. A prefab override is
  * compared with the other overrides of its own prefab instance, whose name is above it: its exact
- * field names an object of the source prefab, so two instances never share one. Repeated changes,
- * which are above every object, are compared with each other.
+ * field names an object of the source prefab, so two instances never share one. A repeated override
+ * is compared with the other repeated ones, and with the overrides of every instance it is on.
  */
 export function distinctLabels(lines: PlanLine[]): PlanLine[] {
   const fields = new Map<string, Set<string>>();
-  const key = (l: PlanLine, label: string) => {
-    const r = l.t === "fold" ? l.fold.rows[0]!.record! : l.t === "row" ? l.row.record : null;
-    return JSON.stringify([r?.kind === "override" ? (l.t === "fold" ? "overrides" : r.section.map(s => s.id)) : null, label]);
+  /** Where a line's label must not be another field's too. */
+  const keys = (l: PlanLine, label: string): string[] => {
+    const rows = l.t === "fold" ? l.fold.rows : l.t === "row" ? [l.row] : [];
+    const instances = () => rows.map(r => r.record!.section.map(s => s.id));
+    const places = rows[0]?.record?.kind !== "override" ? [null] : l.t === "fold" ? ["overrides", ...instances()] : instances();
+    return places.map(p => JSON.stringify([p, label]));
   };
   for (const l of lines) {
     if ((l.t === "row" || l.t === "fold") && l.words && l.words.label !== l.words.field) {
-      const k = key(l, l.words.label);
-      const set = fields.get(k) ?? new Set<string>();
-      set.add(l.words.field);
-      fields.set(k, set);
+      for (const k of keys(l, l.words.label)) {
+        const set = fields.get(k) ?? new Set<string>();
+        set.add(l.words.field);
+        fields.set(k, set);
+      }
     }
   }
   // An exact field that reads like another field's label is a clash too.
-  for (const l of lines) if ((l.t === "row" || l.t === "fold") && l.words) fields.get(key(l, l.words.field))?.add(l.words.field);
-  const clash = (l: PlanLine, w: Worded) => w.label !== w.field && fields.get(key(l, w.label))!.size > 1;
+  for (const l of lines) if ((l.t === "row" || l.t === "fold") && l.words) for (const k of keys(l, l.words.field)) fields.get(k)?.add(l.words.field);
+  const clash = (l: PlanLine, w: Worded) => w.label !== w.field && keys(l, w.label).some(k => fields.get(k)!.size > 1);
   return lines.map(l => ((l.t === "row" || l.t === "fold") && l.words && clash(l, l.words) ? { ...l, words: { ...l.words, label: l.words.field } } : l));
 }
 

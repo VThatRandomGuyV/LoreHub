@@ -68,7 +68,8 @@ export const PROCESSOR_VERSION = "13";
  *   prefab override that sets a reference shows that reference as its value instead of an empty text.
  *   `servableAsCurrent` leaves out only the reports with such a file (`prefabPartsReworded`). It also
  *   adds the optional record field `parent`; a version-11 report without it says the same changes
- *   (the page lists its new objects apart instead of as one tree).
+ *   (the page lists its new objects apart instead of as one tree). A stripped object's changed type
+ *   line is a row now; Unity never changes one, so no report is left out for it.
  */
 export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
 

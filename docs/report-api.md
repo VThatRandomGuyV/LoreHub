@@ -180,7 +180,9 @@ identity part, which is never cut:
   handler matched on when there is one), field path and before/after values (absent: not saved
   on that side; `exact`: complete and canonical). `shown` = `items.length`. A whole Unity object
   added or removed can carry `parent` (processor version 13): the `id` of the object that directly
-  holds it. Absent, it is at the top of the scene, or the file or an older report does not say.
+  holds it. A component never does, because its section already names its GameObject. On any other
+  whole object, no `parent` means that it is at the top of the scene, that nothing can hold it (a
+  material), or that the file or an older report does not say.
 
 How they are stored and sent:
 

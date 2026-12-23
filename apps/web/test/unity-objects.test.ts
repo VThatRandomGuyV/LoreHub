@@ -167,7 +167,7 @@ test("what a row is comes from its typed record: prefab instances and lone compo
   assert.deepEqual(rows.map(([, r]) => thing(r)), ["gameObject", "component", "component", "object", "placeholder", "component", "object"]);
   const lines = plan(file(rows));
   assert.equal(nestText("added", nests(lines)[0]!.members), "1 object, 2 components and 1 placeholder added inside it");
-  assert.equal(semanticHeadline(file(rows)), "1 GameObject (2 components), 2 objects and 1 component added, 1 other change");
+  assert.equal(semanticHeadline(file(rows)), "1 GameObject (2 components), 2 objects and 1 component added; 1 other change");
   // Headings name what is below them.
   const only = (r: Row) => headings(plan(file([r])));
   assert.deepEqual([only(rows[5]!), only(rows[3]!)], [["Components added or removed · 1"], ["Objects added or removed · 1"]]);
@@ -191,6 +191,9 @@ test("the header names GameObjects and their components, with the same numbers i
   assert.equal(semanticHeadline(file([...gameObject("added", "1", "A", undefined, "Transform"), ["B…", { op: "added", kind: "object", section: [seg("2", "B…", true)] }]])), "1 GameObject (1 component) added, 1 other change");
   const node = (id: string): Row => [id, { op: "added", kind: "node", section: [seg(`node:${id}`, id)] }];
   assert.equal(semanticHeadline(file([node("A"), node("A/B")], {}, "godot-diff")), "2 nodes added");
+  // Semicolons only when a part is a list with commas itself: the comma in a number is not one.
+  const gone: Row = ["B", { op: "removed", kind: "node", section: [seg("node:B", "B")] }];
+  assert.equal(semanticHeadline(file([...Array.from({ length: 1001 }, (_, i) => node(`N${i}`)), gone], {}, "godot-diff")), "1,001 nodes added, 1 node removed");
 });
 
 test("lists in words", () => {
@@ -257,6 +260,19 @@ test("equal override names clash only within one prefab instance, where the exac
   // An override and a property of the same name are drawn under different objects.
   const prop: Row = ["Player: m_Name", { op: "changed", kind: "property", section: [seg("1", "Player")], field: ["m_Name"], before: exact("string", "A"), after: exact("string", "B") }];
   assert.deepEqual(labels([row("5", "{fileID: 1}"), prop]).sort(), ["Name", "Name"]);
+});
+
+test("a folded override and another one of the same name on an instance it holds are told apart by their exact paths", () => {
+  const set = (op: "added" | "changed", id: string, child: number, to: string): Row => [`${id} ${child}`, override(op, "m_IsActive",
+    { ...(op === "changed" && { before: exact("int", to === "0" ? "1" : "0") }), after: exact("int", to) }, { id, target: `{fileID: ${child}}`, ...(op === "changed" && { of: "value" as const }) })];
+  const labels = (rows: Row[]) => plan(file(rows)).flatMap(l => ((l.t === "row" || l.t === "fold") && l.words ? [`${l.t} ${l.words.label}`] : []));
+  for (const op of ["changed", "added"] as const) {
+    const houses = Array.from({ length: FOLD_MIN }, (_, i) => set(op, String(i + 1), 7, "0"));
+    assert.deepEqual(labels(houses), ["fold Is Active"], op);
+    // House 1 also sets child 8 to the opposite. House 9 is not in the fold, so its label stays readable.
+    assert.deepEqual(labels([...houses, set(op, "1", 8, "1"), set(op, "9", 8, "1")]),
+      ["row m_IsActive (override on {fileID: 8})", "row Is Active", "fold m_IsActive (override on {fileID: 7})"], op);
+  }
 });
 
 test("the same override on several instances still folds only when exact, and names each instance", () => {

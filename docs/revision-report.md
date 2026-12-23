@@ -190,7 +190,9 @@ never "58 objects added". What a row is comes from its typed ids, not its text
 (`unityThings` in `src/lib/changeview.ts`): a component's section names its
 GameObject, and an object is a GameObject when a component was added or removed
 with it, since every GameObject has at least its Transform. The rest, such as a
-prefab instance or a material, are "objects".
+prefab instance or a material, are "objects". When a part names three kinds, the
+parts are separated by semicolons: "15 GameObjects (43 components) added; 1
+GameObject (4 components), 8 objects and 1 component removed".
 
 ## Finding files: search, type filters and the tree (PR #64)
 
@@ -454,7 +456,8 @@ Labels (`src/lib/labels.ts`) are each engine's own mechanical display rule, no
 dictionary, applied only to segments that are plain identifiers; anything else is
 shown as stored. A label that two different fields of one file would share is not
 used (`distinctLabels`; a prefab override's is compared within its own prefab
-instance). The exact field path is the label's tooltip and is in Raw.
+instance, together with the repeated changes that instance is part of). The exact
+field path is the label's tooltip and is in Raw.
 A row keeps its original text when:
 - it is not drawn in its section (Other changes, editor-only), so only its text
   names its object (package data, which names no object, is the exception);

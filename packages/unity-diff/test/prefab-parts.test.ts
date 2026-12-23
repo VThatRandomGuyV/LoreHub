@@ -103,6 +103,20 @@ test("#78: a field the type line hides on one side is still compared; a repeated
   assert.deepEqual([d.status, d.changes, d.limitations], ["partial", [], [{ code: "duplicate_identity", count: 1 }]], "which of the two counts is unknown: neither is shown as the value");
 });
 
+test("#78: a stripped entry whose type line changes says so, on any class, beside the fields it gained or lost", async () => {
+  const script = stripped(114, "MonoBehaviour", "9", "5", scriptFields()), bare = stripped(114, "Foo", "9", "5");
+  const row = (from: string, to: string) => `${LABEL}: type ${from} → ${to}`;
+  const lost = await run(scene(script), scene(bare)), gained = await run(scene(bare), scene(script));
+  assert.deepEqual([lost.status, lost.summary[0], lost.summary.length], ["ok", row("MonoBehaviour", "Foo"), 7], "the type, then the six fields");
+  assert.deepEqual([gained.status, gained.summary[0], gained.summary.length], ["ok", row("Foo", "MonoBehaviour"), 7]);
+  assert.deepEqual(lost.records[0], {
+    op: "changed", kind: "placeholder", section: [{ label: LABEL, id: "9" }], field: ["(type line)"],
+    before: { type: "string", text: "MonoBehaviour", exact: true }, after: { type: "string", text: "Foo", exact: true },
+  });
+  const other = await run(scene(stripped(4, "Transform", "9", "5")), scene(stripped(4, "RectTransform", "9", "5")));
+  assert.deepEqual([other.status, other.summary], ["ok", [row("Transform", "RectTransform")]]);
+});
+
 // ---- #81: what an added or removed override sets ---------------------------------------------------
 
 const canvas = [go("20", "Canvas", ["21"]), tr("21", "20", "0"), go("30", "HealthBar", ["31"]), tr("31", "30", "21")];

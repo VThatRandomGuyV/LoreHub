@@ -571,7 +571,8 @@ export interface RecordValue {
  * segment was shortened. `textCut`: the handler cut the row's text. `rowCut`: this response cut
  * the row's text. `editorOnly`: editor-only data (none yet). `parent`: on a whole object added or
  * removed, the section id of the object that directly holds it; absent at the top, when the file
- * does not prove it, and in reports from before processor version 13.
+ * does not prove it, and in reports from before processor version 13. A component never has it: its
+ * section already names its GameObject.
  */
 export interface ProjectedRecord {
   op: string;

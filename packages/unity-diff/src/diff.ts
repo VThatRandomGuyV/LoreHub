@@ -559,13 +559,13 @@ class Comparer {
       this.partial.add("transition", target);
       return;
     }
+    // The type line is not a property: its field segment is a name Unity does not write as a key.
+    if (a.type !== b.type) this.field(b.stripped ? "placeholder" : "property", target, "type", () => a.type, () => b.type, { segs: ["(type line)"], before: () => scalarValue(a.type), after: () => scalarValue(b.type) });
     if (b.stripped) {
       this.placeholder(a, b, target);
       return;
     }
     const expected = MODELLED_TYPES.get(b.classId);
-    // The type line is not a property: its field segment is a name Unity does not write as a key.
-    if (a.type !== b.type) this.field("property", target, "type", () => a.type, () => b.type, { segs: ["(type line)"], before: () => scalarValue(a.type), after: () => scalarValue(b.type) });
     if (expected !== undefined && (a.type !== expected || b.type !== expected)) {
       this.props(a.body, b.body, target, "", {}); // counted by validate (typeLine)
       return;
@@ -1232,8 +1232,8 @@ class Comparer {
 
   /**
    * Stripped documents: their three placeholder references (9.5.1), and on a MonoBehaviour the six
-   * fields Unity also writes there (#78). Every field `validate` accepts is compared here, so one
-   * that differs is a row and never a silent difference in a complete result.
+   * fields Unity also writes there (#78). Every field `validate` accepts is compared here (the type
+   * line by `pair`), so one that differs is a row and never a silent difference in a complete result.
    */
   private placeholder(a: Doc, b: Doc, target: Target): void {
     // Extra, missing and repeated fields are counted by validate; an incomplete placeholder is not
