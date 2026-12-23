@@ -367,6 +367,10 @@ test("generic: with more edits than the limit, every edited object keeps its fir
   assert.deepEqual(texts(r).slice(600, 603), ["Object Map.O0: A 1 → 2", "Object Map.O0: B 1 → 2", "Object Map.O1: A 1 → 2"]);
   assert.deepEqual(r.omittedByKind, [{ op: "changed", kind: "property", count: 1100 }]);
 
+  // A class name is cut to the length the report store accepts.
+  const many = (n: number) => pkg([{ path: "Map", className: "World" }, ...Array.from({ length: n }, (_, i) => ({ path: `Map.N${i}`, className: "L".repeat(300) }))]);
+  assert.deepEqual(compare(many(0), many(1200)).omittedByKind, [{ op: "added", kind: "object", class: `${"L".repeat(199)}…`, count: 200 }]);
+
   const small = compare(pkg([{ path: MI }, { path: `${MI}.Old` }, { path: `${MI}.Kept`, props: { A: 1 } }]), pkg([{ path: MI }, { path: `${MI}.New` }, { path: `${MI}.Kept`, props: { A: 2 } }]));
   assert.deepEqual(texts(small).slice(0, 3), ["Object removed: MI_Rock.Old (MaterialInstanceConstant)", "Object added: MI_Rock.New (MaterialInstanceConstant)", "Object MI_Rock.Kept: A 1 → 2"]);
   assert.equal("omittedByKind" in small, false);

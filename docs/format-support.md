@@ -269,7 +269,8 @@ edits.
 
 `omittedByKind` says what was left out: `op`, `kind`, for whole objects their `class`, and `count`,
 the most first. At most 40 kinds are listed on their own (`MAX_OMITTED_KINDS`); the rarer ones are
-added up per `op` and `kind`, without a class. The counts always add up to `omittedChanges`.
+added up per `op` and `kind`, without a class. A class name is cut at 200 characters. The counts
+always add up to `omittedChanges`.
 
 ### Evidence (UE 5.8, LoreHubTest editor, through the Unreal MCP)
 

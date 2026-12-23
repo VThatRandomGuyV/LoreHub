@@ -322,12 +322,13 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
     && (e.compiled === undefined || e.compiled === true));
 }
 
-/** The most kinds of omitted changes a result may list (uasset-diff lists at most 40, and one more for each op and kind). */
-const OMITTED_KINDS = 50;
+/** The most kinds of omitted changes a result may list (uasset-diff lists at most 40, and one more for each op and kind), and their longest class name. */
+const OMITTED_KINDS = 50, OMITTED_CLASS = 200;
 
 /** What `omittedChanges` counts, by kind: a bounded list whose counts add up to it. */
 const isOmittedByKind = (v: unknown, omitted: unknown): boolean => Array.isArray(v) && v.length <= OMITTED_KINDS
-  && v.every(k => isObj(k) && typeof k.op === "string" && typeof k.kind === "string" && isOptional(k.class, "string") && isCount(k.count) && (k.count as number) > 0)
+  && v.every(k => isObj(k) && typeof k.op === "string" && typeof k.kind === "string" && isCount(k.count) && (k.count as number) > 0
+    && (k.class === undefined || (typeof k.class === "string" && k.class.length <= OMITTED_CLASS)))
   && v.reduce((n: number, k) => n + (k as { count: number }).count, 0) === omitted;
 
 /** The most sources uasset-diff names for one input pin (its MAX_PIN_SOURCES). */

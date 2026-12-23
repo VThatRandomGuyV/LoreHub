@@ -108,7 +108,7 @@ test("what was left out by kind (version 14) is bounded and adds up to the omitt
   const added = { op: "added", kind: "object", class: "Light", count: 3 }, edits = { op: "changed", kind: "property", count: 2 };
   assert.deepEqual(validateCommitReport(kinds([added, edits]), KEY), { ok: true, malformed: [] });
   const bad: Array<[unknown, object?]> = [
-    [[added]], [[added, { ...edits, count: 0 }], { omittedChanges: 3 }], [[added, { ...edits, count: "2" }]], [[{ ...added, class: 7 }, edits]], ["x"],
+    [[added]], [[added, { ...edits, count: 0 }], { omittedChanges: 3 }], [[added, { ...edits, count: "2" }]], [[{ ...added, class: 7 }, edits]], [[{ ...added, class: "L".repeat(201) }, edits]], ["x"],
     [[added, edits], {}], [Array(51).fill({ ...edits, count: 1 }), { omittedChanges: 51 }],
   ];
   for (const [value, omitted] of bad) assert.deepEqual(validateCommitReport(kinds(value, omitted), KEY), { ok: true, malformed: ["b.uasset"] }, JSON.stringify([value, omitted]).slice(0, 80));

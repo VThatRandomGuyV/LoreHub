@@ -55,6 +55,9 @@ export interface OmittedKind { op: Op; kind: Kind; class?: string; count: number
 /** The most kinds listed one by one; the smallest ones after them are added up without their class. */
 export const MAX_OMITTED_KINDS = 40;
 
+/** The longest class name an OmittedKind keeps. Real ones are far shorter. */
+const OMITTED_CLASS = 200;
+
 /**
  * Arrays matched by a declared stable key instead of by index, per object class and property.
  * Each is listed in docs/format-support.md with its reason. A list that can't be keyed (a key
@@ -320,7 +323,11 @@ function byKind(events: ChangeEvent[]): OmittedKind[] {
     }
     return [...groups.values()].sort((x, y) => y.count - x.count);
   };
-  const kinds = count(events.map(e => ({ op: e.op, kind: e.kind, ...(isWholeObject(e) && "class" in e && { class: e.class }), count: 1 })));
+  const named = (e: ChangeEvent) => {
+    const name = isWholeObject(e) && "class" in e ? e.class : undefined;
+    return name !== undefined && { class: name.length > OMITTED_CLASS ? `${name.slice(0, OMITTED_CLASS - 1)}…` : name };
+  };
+  const kinds = count(events.map(e => ({ op: e.op, kind: e.kind, ...named(e), count: 1 })));
   return [...kinds.slice(0, MAX_OMITTED_KINDS), ...count(kinds.slice(MAX_OMITTED_KINDS).map(({ op, kind, count }) => ({ op, kind, count })))];
 }
 
