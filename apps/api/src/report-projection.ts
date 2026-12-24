@@ -257,6 +257,8 @@ function projectRecord(filler: Filler, r: ChangeRecord, rowCut: boolean): Projec
     op: filler.cut(r.op),
     kind: filler.cut(r.kind),
     section: r.section.map(s => projectSegment(filler, s)),
+    // An id, like a segment's: never cut, and left out when it would be.
+    ...(r.parent !== undefined && filler.cut(r.parent) === r.parent && { parent: r.parent }),
     ...(field && { field: field.map(f => f.text) }),
     ...((r.fieldCut || field?.some(f => f.cut)) && { fieldCut: true as const }),
     ...(r.before && { before: projectValue(filler, r.before) }),

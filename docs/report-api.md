@@ -178,7 +178,11 @@ identity part, which is never cut:
   `items` are `ProjectedRecord`s: record i annotates change row i (summary line i, or event i
   for `uasset-diff`), with its section (segments outermost first, each with the exact `id` the
   handler matched on when there is one), field path and before/after values (absent: not saved
-  on that side; `exact`: complete and canonical). `shown` = `items.length`.
+  on that side; `exact`: complete and canonical). `shown` = `items.length`. A whole Unity object
+  added or removed can carry `parent` (processor version 13): the `id` of the object that directly
+  holds it. A component never does, because its section already names its GameObject. On any other
+  whole object, no `parent` means that it is at the top of the scene, that nothing can hold it (a
+  material), or that the file or an older report does not say.
 
 How they are stored and sent:
 
@@ -191,8 +195,8 @@ How they are stored and sent:
   marks this in the report; the generator logs it.
 - **Validated on read** (`validateRecords`, `packages/report-store/src/records.ts`): one record
   per change, `op` and `kind` equal to the change's, each row's text the change's (summary line
-  i equals `changes[i].text` for `godot-diff` and `unity-diff`), each handler's `id` grammar
-  (`unity-diff`: a decimal fileID; `godot-diff`: `file`, `resource`, `node:`, `sub:`,
+  i equals `changes[i].text` for `godot-diff` and `unity-diff`), each handler's `id` grammar, also for
+  `parent` (`unity-diff`: a decimal fileID; `godot-diff`: `file`, `resource`, `node:`, `sub:`,
   `ext:uid:`, `ext:path:`, `conn:`, and for `project.godot` (version 8) `section:` (possibly
   empty after the colon) and `setting:`; `unreal-config-diff` (version 9): `section:` with the
   section name, ASCII letters in lower case, possibly empty after the colon; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
@@ -203,8 +207,8 @@ How they are stored and sent:
 - **Sent last.** Records are added after all display text, and only if it all fitted: record i
   only when row i was sent, in file order; the first that doesn't fit ends records for that file
   and every later one and sets `limited`. Text is cut to `maxDisplayChars` (`cut` set, `exact`
-  removed); an id that would be cut is left out (its segment marked `cut`); `rowCut` marks a
-  record whose row this response cut. Rows are counted only by the existing fields:
+  removed); an id that would be cut is left out (its segment marked `cut`), and so is a `parent`;
+  `rowCut` marks a record whose row this response cut. Rows are counted only by the existing fields:
   `eventCount − eventsShown` rows were not sent, and `eventsShown − shown` rows were sent
   without a record (state `stored`).
 - **Older servers and clients.** The two fields are optional in `packages/api-types`; a client

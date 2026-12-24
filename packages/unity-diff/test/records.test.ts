@@ -122,7 +122,7 @@ test("F170: a component's GameObject is an id only when it is one valid GameObje
   }
 });
 
-test("F171: an added or removed override keeps its objectReference in its record, never exact", async () => {
+test("F171, #81: an added or removed override shows the reference it sets as its value; one with a value and a reference shows both, never exact", async () => {
   const G = "0123456789abcdef0123456789abcdef", M = "fedcba9876543210fedcba9876543210";
   const entry = (path: string, value: string, ref: string) => `    - target: {fileID: 7, guid: ${G}, type: 3}\n      propertyPath: ${path}\n      value: ${value}\n      objectReference: ${ref}\n`;
   const name = entry("m_Name", "Crate", "{fileID: 0}");
@@ -134,19 +134,19 @@ test("F171: an added or removed override keeps its objectReference in its record
   const added = await run(inst(name), inst(name, material, plain), "S.unity");
   assert.equal(added.records.length, added.summary.length, "one record per row");
   assert.equal(added.summary.length, 2, added.summary.join("\n"));
-  assert.match(added.summary[0]!, new RegExp(`override added: m_Materials\\.Array\\.data\\[0\\] on .* = "" \\(objectReference \\{fileID: 2100000, guid: ${M}, type: 2\\}\\)$`));
-  assert.deepEqual(added.records[0]!.after, { type: "other", text: `"" (objectReference ${ref})` }, "value and reference, as the row shows them; not exact");
+  assert.match(added.summary[0]!, new RegExp(`override added: m_Materials\\.Array\\.data\\[0\\] on .* = \\{fileID: 2100000, guid: ${M}, type: 2\\} \\(objectReference\\)$`));
+  assert.deepEqual(added.records[0]!.after, { type: "ref", text: ref, exact: true }, "the reference it sets, as the row shows it");
   assert.deepEqual(added.records[1]!.after, { type: "int", text: "5", exact: true }, "without a reference: unchanged");
 
   const removed = await run(inst(name, material, plain), inst(name), "S.unity");
   assert.equal(removed.records.length, removed.summary.length);
-  assert.match(removed.summary[0]!, new RegExp(`override removed: m_Materials\\.Array\\.data\\[0\\] on .* \\(was "" \\(objectReference \\{fileID: 2100000, guid: ${M}, type: 2\\}\\)\\)$`));
-  assert.deepEqual(removed.records[0]!.before, { type: "other", text: `"" (objectReference ${ref})` });
+  assert.match(removed.summary[0]!, new RegExp(`override removed: m_Materials\\.Array\\.data\\[0\\] on .* \\(was \\{fileID: 2100000, guid: ${M}, type: 2\\} \\(objectReference\\)\\)$`));
+  assert.deepEqual(removed.records[0]!.before, { type: "ref", text: ref, exact: true });
   assert.deepEqual(removed.records[1]!.before, { type: "int", text: "5", exact: true });
 
   // Two additions with one value and different references: distinct record texts, neither exact (never folded).
-  const other = entry("m_Materials.Array.data[0]", "", `{fileID: 2100000, guid: ${G}, type: 2}`);
-  const [a1, a2] = [await run(inst(name), inst(name, material), "S.unity"), await run(inst(name), inst(name, other), "S.unity")];
+  const [a1, a2] = [await run(inst(name), inst(name, entry("m_Slot", "3", ref)), "S.unity"), await run(inst(name), inst(name, entry("m_Slot", "3", `{fileID: 2100000, guid: ${G}, type: 2}`)), "S.unity")];
+  assert.deepEqual(a1.records[0]!.after, { type: "other", text: `3 (objectReference ${ref})` }, "value and reference, as the row shows them; not exact");
   assert.notEqual(a1.records[0]!.after!.text, a2.records[0]!.after!.text);
   assert.ok(!a1.records[0]!.after!.exact && !a2.records[0]!.after!.exact);
 

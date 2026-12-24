@@ -14,8 +14,8 @@
  *   header), so rows don't repeat it and nothing is indented.
  */
 import type { ProjectedRecord, RecordValue } from "@lorehub/api-types";
-import { fieldTitle, type PlanLine, type Worded } from "./changeview.ts";
-import { opMarker } from "./report.ts";
+import { fieldTitle, type NestMember, type PlanLine, type UnityThing, type Worded } from "./changeview.ts";
+import { listOf, opMarker, plural } from "./report.ts";
 import type { ShownValue } from "./valueformat.ts";
 
 /** A run of a value's text; `changed`: the part that differs from the other side. */
@@ -118,6 +118,25 @@ export function undecodedText(w: Worded): string {
 export function foldText(r: ProjectedRecord): string {
   const op = opMarker(r.op).word;
   return r.field && r.field.length > 0 && !r.fieldCut ? `${fieldTitle(r.field)} ${op}` : `${r.kind.replace(/_/g, " ")} ${op}`;
+}
+
+/** What the parts of a Unity nest are called, in the order they are counted. */
+const THINGS: ReadonlyArray<readonly [UnityThing, string, string]> = [
+  ["gameObject", "GameObject", "GameObjects"], ["object", "object", "objects"], ["component", "component", "components"], ["placeholder", "placeholder", "placeholders"],
+];
+
+/**
+ * What was added or removed with a nest's object: for Unity by what it is (#81), "14 GameObjects and
+ * 43 components added inside it", or "3 components added with it" when it has nothing else; for
+ * any other engine the number, "3 more removed inside it".
+ */
+export function nestText(op: string, members: readonly NestMember[]): string {
+  if (members.some(m => m.thing === undefined)) return `${members.length.toLocaleString("en-US")} more ${op} inside it`;
+  const parts = THINGS.flatMap(([thing, one, many]) => {
+    const n = members.filter(m => m.thing === thing).length;
+    return n > 0 ? [plural(n, one, many)] : [];
+  });
+  return `${listOf(parts)} ${op} ${members.every(m => m.thing === "component") ? "with it" : "inside it"}`;
 }
 
 // ---------------------------------------------------------------- context lines
@@ -242,13 +261,11 @@ function walk(lines: PlanLine[], ambiguous: ReadonlySet<string> = new Set(), pat
       last = null;
     }
     if (l.t === "nest") {
-      // Each nested object by its whole path: the nest's own, then its path below the nest.
-      const root = path.slice(0, l.depth).map(p => p.label);
-      if (l.label !== undefined) root.push(l.label);
+      // Each nested object by the whole path its own section names, as its context line would.
       const members = l.members.map((m, i) => {
         const segs = m.row.record!.section;
         const chain = chainKey(segs);
-        const parts = [...root, ...m.where].map((label, j, all): Entry => ({ label, cut: false, key: j === all.length - 1 ? (chain === undefined ? `${l.key}:${i}` : `g:${chain}`) : "", id: undefined }));
+        const parts = segs.map(({ label }, j): Entry => ({ label, cut: false, key: j === segs.length - 1 ? (chain === undefined ? `${l.key}:${i}` : `g:${chain}`) : "", id: undefined }));
         note(parts);
         return { text: entryText(parts), id: segs[segs.length - 1]?.id };
       });
@@ -303,12 +320,13 @@ const valueText = (side: string, v: RecordValue | undefined) =>
   v === undefined ? `${side}: not provided` : `${side}: ${v.type} ${JSON.stringify(v.text)}${v.exact ? "" : " (not exact)"}${v.cut ? " (cut)" : ""}`;
 
 /**
- * A record as stored, field by field, for the Raw view: op, kind, the exact field path, its typed
- * values with their flags (none for a record without values, such as a whole object added), and
- * the cut and editor-only flags.
+ * A record as stored, field by field, for the Raw view: op, kind, the id of the object that holds a
+ * whole object added or removed, the exact field path, its typed values with their flags (none for
+ * a record without values, such as a whole object added), and the cut and editor-only flags.
  */
 export function recordFacts(r: ProjectedRecord): string[] {
   const out = [`op: ${r.op}`, `kind: ${r.kind}`];
+  if (r.parent !== undefined) out.push(`parent: id ${r.parent}`);
   if (r.field !== undefined) out.push(`field: ${JSON.stringify(r.field)}${r.fieldCut ? " (cut)" : ""}`);
   if (r.before !== undefined || r.after !== undefined) out.push(valueText("before", r.before), valueText("after", r.after));
   if (r.textCut) out.push("text cut by the reader");
