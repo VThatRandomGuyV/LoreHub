@@ -98,6 +98,7 @@ the journal, fix the cause, then start the unit again.
 | Lore calls fail with code 28 over `lores://` | TLS: the CA in `SSL_CERT_FILE` does not sign the server's certificate, or the certificate lacks the host/IP you connect to. |
 | Disk short | The runner claims nothing below `minFreeMiB` (2 GiB). Free space; the browser's clones in `/var/lib/lorehub/data` can be deleted with the API stopped (rebuilt on demand). |
 | A job stuck or failing | `lorehub-admin status`, `jobs`, `cancel <id>`, `replace <id>` (docs/processing.md). |
+| Reports refused with `forbidden_content` before the fix for #72 | The check also refused ordinary paths such as `TMP Settings.asset`. On the fixed version: `lorehub-admin jobs --state failed`, then `lorehub-admin retry <id>` for each. For the same reason, a report stored before the fix can lack a Blueprint graph ("withheld: they contain text the server does not publish") or a file's details: `lorehub-admin replace <id>` makes it again. |
 
 ## Deploying a new version
 
@@ -223,6 +224,27 @@ Nothing regenerates them automatically.
   plus the same one. Such a report stays on disk, is not served, and the page shows that a report of
   another version exists. Regenerate only the revisions you choose; the job and runner steps below
   apply: stop every version-10 runner and drain or cancel version-10 jobs first.
+- **Version 12 (folders renamed only in letter case, issue #80).** When only the letter case of a
+  folder's name changed (`props` to `Props`), the report now lists every file in it as moved
+  ([lore-sdk-browsing.md](lore-sdk-browsing.md#folder-case)). Before, it listed only the files whose
+  content changed too, and those without their previous path. Nothing else changes. Every version-11
+  report is served as current unless its warnings hold the entry of such a folder
+  (`…: directory moved from …`); versions 10 to 2 keep the rules above, plus the same one. Such a
+  report stays on disk, is not served, and the page shows that a report of another version exists.
+  Regenerate only the revisions you choose; the job and runner steps below apply: stop every
+  version-11 runner and drain or cancel version-11 jobs first.
+- **Version 13 (Unity prefab parts, #78 and #81).** `unity-diff`
+  ([unity-diff.md](unity-diff.md#identity-and-matching)) compares the fields Unity writes on a stripped
+  `MonoBehaviour` instead of calling the file incomplete, and an added or removed prefab override that
+  sets a reference shows that reference instead of an empty text. The record of an added or removed
+  object also names the object that holds it. Nothing else changes for files that Unity wrote. Every
+  version-11 report is served as current unless it has a Unity file that is partial because of a
+  placeholder's fields, or a prefab override added or removed with an empty value; versions 10 to 2 keep
+  the rules above, plus the same one (before version 7, any partial Unity file, because its reasons were
+  not stored as types). A version-11 report that is served lists its new objects one by one instead of
+  as a tree. A report that is not served stays on disk, and the page shows that a report of another
+  version exists. Regenerate only the revisions you choose; the job and runner steps below apply: stop
+  every version-11 runner and drain or cancel version-11 jobs first.
 - **Version 14 (Unreal correctness: pins, widgets, large levels).** `uasset-diff`
   ([format-support.md](format-support.md)) tells three things differently: an input pin that gained or
   lost its connection is one change between its default and what is linked to it; the widgets and

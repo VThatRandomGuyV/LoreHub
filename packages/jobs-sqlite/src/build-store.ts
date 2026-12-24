@@ -1,7 +1,7 @@
 /**
- * Game builds in the job store's file (migration 8; docs/builds.md): the operator's build
- * configurations and every build. It shares the job store's connection, so the API stays the one
- * writer, and one backup covers both.
+ * Game builds in the job store's file (migrations 8 and 9; docs/builds.md): the operator's build
+ * configurations, every build, and the branch heads discovery saw. It shares the job store's
+ * connection, so the API stays the one writer, and one backup covers both.
  *
  * Every method is one transaction. A build is held by the lease token of its claim: a caller
  * whose token no longer holds the build gets `null` and changes nothing, so an old builder can
@@ -36,10 +36,18 @@ export interface ConfigurationInput {
 
 export interface BuildConfiguration extends ConfigurationInput {
   id: string;
+  /** Whether discovery follows the branch and queues its new heads. */
+  automatic: boolean;
   createdAt: number;
   updatedAt: number;
   removedAt: number | null;
 }
+
+/** The revision discovery saw last on a configuration's branch, and the build that answers for it. */
+export interface BuildHead { branch: string; revision: string; observedAt: number; buildId: string }
+
+/** What an observation changed. `created` is false when a build that was there already answers for the head. */
+export interface Observation { build: Build; created: boolean; skipped: Build[] }
 
 export interface FinishedPackage { name: string; bytes: number; sha256: string }
 export interface BuildPackage extends FinishedPackage {
@@ -60,6 +68,8 @@ export interface Build {
   recipeKey: string;
   timeoutMs: number;
   trigger: Trigger;
+  /** Only discovery asked for it: a newer head skips it while it waits. */
+  skippable: boolean;
   retryOf: string | null;
   state: BuildState;
   cancelRequested: boolean;
@@ -95,6 +105,13 @@ export interface EndedBuild { build: Build; requeued: Build | null }
 
 const SELECT = `SELECT b.*, c.name AS configuration_name, c.repository_name, r.name AS builder_name
   FROM builds b JOIN build_configurations c ON c.id = b.configuration_id LEFT JOIN runners r ON r.id = b.builder_id`;
+
+/**
+ * SQL: whether build `b` is one of configuration `c`: its own, or another configuration's build of
+ * a revision that was a head of `c` too, with the recipe `c` has or had for that head.
+ */
+const COUNTS_FOR = `(b.configuration_id = c.id OR (b.server = c.server AND b.repository_id = c.repository_id AND EXISTS (
+  SELECT 1 FROM build_heads h JOIN builds l ON l.id = h.build_id WHERE h.configuration_id = c.id AND h.revision = b.revision AND (l.recipe_key = b.recipe_key OR c.recipe = b.recipe))))`;
 
 export class SqliteBuildStore {
   readonly clock: Clock;
@@ -139,15 +156,35 @@ export class SqliteBuildStore {
     return this.#read(() => this.#configuration(id));
   }
 
-  /** Ends the opt-in: no new builds, queued ones are cancelled, and running ones are asked to stop. Null: no such configuration in use. */
-  removeConfiguration(id: string): { configuration: BuildConfiguration; cancelled: Build[] } | null {
+  /**
+   * Ends the opt-in: no new builds, its queued ones are cancelled, and its running ones are asked
+   * to stop. Builds of other configurations that waited only for its head are skipped. Null: no
+   * such configuration in use.
+   */
+  removeConfiguration(id: string): { configuration: BuildConfiguration; cancelled: Build[]; skipped: Build[] } | null {
     return this.#write(now => {
       const current = this.#configuration(id);
       if (!current || current.removedAt !== null) return null;
       this.#sql("UPDATE build_configurations SET removed_at = ? WHERE id = ?").run(now, Number(id));
       const active = this.#sql("SELECT id FROM builds WHERE configuration_id = ? AND state IN ('queued', 'running')").all(Number(id)) as Array<{ id: number }>;
-      return { configuration: this.#configuration(id)!, cancelled: active.map(b => this.#cancel(String(b.id), now)!) };
+      this.#sql("UPDATE builds SET withdrawn = 1 WHERE configuration_id = ? AND state IN ('queued', 'running') AND cancel_requested = 0").run(Number(id));
+      const cancelled = active.map(b => this.#cancel(String(b.id), now)!);
+      return { configuration: this.#configuration(id)!, cancelled, skipped: this.#skipSuperseded(id, now) };
     });
+  }
+
+  /** Turns automatic builds on or off. Builds that wait or run stay. Null: no such configuration in use. */
+  setAutomatic(id: string, on: boolean): BuildConfiguration | null {
+    return this.#write(now => {
+      this.#sql("UPDATE build_configurations SET automatic = ?, updated_at = ? WHERE id = ? AND removed_at IS NULL AND automatic <> ?").run(on ? 1 : 0, now, rowId(id) ?? 0, on ? 1 : 0);
+      const c = this.#configuration(id);
+      return c?.removedAt === null ? c : null;
+    });
+  }
+
+  /** The head discovery saw last, or null before the first one. */
+  head(configurationId: string): BuildHead | null {
+    return this.#read(() => this.#head(configurationId));
   }
 
   // ----- queueing -----
@@ -155,19 +192,55 @@ export class SqliteBuildStore {
   /**
    * Queues a build of `revision` with the configuration's recipe as it is now. When the same
    * build (same repository, revision and recipe) is queued or running, that one is returned
-   * instead; `reuse` also returns one that succeeded and still has its package.
+   * instead; `reuse` also returns one that succeeded and still has its package. Somebody asked
+   * for the build either way, so a newer head no longer skips it.
    */
-  enqueue(input: { configurationId: string; revision: string; trigger: Trigger; retryOf?: string; reuse?: boolean }): { build: Build; created: boolean } | null {
+  enqueue(input: { configurationId: string; revision: string; trigger: "manual" | "retry"; retryOf?: string; reuse?: boolean }): { build: Build; created: boolean } | null {
     if (!REVISION.test(input.revision)) throw new TypeError("a build needs a full revision hash");
     return this.#write(now => {
       const c = this.#configuration(input.configurationId);
       if (!c || c.removedAt !== null) return null;
-      const key = recipeKey(c.recipe);
-      const same = this.#sql(`SELECT id FROM builds WHERE server = ?1 AND repository_id = ?2 AND revision = ?3 AND recipe_key = ?4
-        AND (state IN ('queued', 'running') OR (?5 AND state = 'succeeded' AND package_removed_at IS NULL)) ORDER BY id DESC LIMIT 1`)
-        .get(c.server, c.repositoryId, input.revision, key, input.reuse ? 1 : 0) as { id: number } | undefined;
-      if (same) return { build: this.#get(String(same.id))!, created: false };
-      return { build: this.#insert(now, c, { revision: input.revision, recipe: c.recipe, recipeKey: key, timeoutMs: c.timeoutMs, trigger: input.trigger, retryOf: input.retryOf ?? null }), created: true };
+      const same = this.#same(c, input.revision, input.reuse ?? false);
+      if (same) {
+        this.#sql("UPDATE builds SET skippable = 0 WHERE id = ? AND skippable = 1 AND finished_at IS NULL").run(Number(same.id));
+        return { build: this.#get(same.id)!, created: false };
+      }
+      return { build: this.#queue(now, c, input.revision, { trigger: input.trigger, retryOf: input.retryOf ?? null, skippable: false }), created: true };
+    });
+  }
+
+  /**
+   * Records that discovery saw `branch` of an automatic configuration at `revision`, and decides in
+   * the same transaction what that means. The revision it was at already changes nothing, however
+   * its build ended. Another one is a new head, even if the branch was there before:
+   *
+   * - The same build that is queued, running, or succeeded with an `available` package answers for
+   *   it; otherwise one is queued.
+   * - Builds that wait only for this configuration's earlier heads are skipped. One that somebody
+   *   asked for stays, and so does one that is still the newest head of another configuration.
+   *
+   * Null: nothing recorded, because the configuration is no longer automatic or no longer follows
+   * this branch, or because nothing is new.
+   */
+  observe(input: { configurationId: string; branch: string; revision: string }, available: (build: Build) => boolean): Observation | null {
+    if (!REVISION.test(input.revision)) throw new TypeError("a branch head is a full revision hash");
+    return this.#write(now => {
+      const c = this.#configuration(input.configurationId);
+      if (!c || c.removedAt !== null || !c.automatic || c.branch !== input.branch) return null;
+      const last = this.#head(c.id), same = last?.revision === input.revision;
+      if (same && !this.#withdrawn(last!.buildId)) return null;
+
+      const found = this.#same(c, input.revision, true);
+      const reused = found && (isActive(found.state) || available(found)) ? found : null;
+      const build = reused ?? this.#queue(now, c, input.revision, { trigger: "automatic", retryOf: null, skippable: true });
+      if (same) this.#sql("UPDATE build_heads SET build_id = ?1 WHERE configuration_id = ?2 AND id = (SELECT max(id) FROM build_heads WHERE configuration_id = ?2)").run(Number(build.id), Number(c.id));
+      else this.#sql("INSERT INTO build_heads (configuration_id, branch, revision, observed_at, build_id) VALUES (?, ?, ?, ?, ?)").run(Number(c.id), input.branch, input.revision, now, Number(build.id));
+
+      // The branch may be back at a revision whose package is still there, also one of an earlier recipe.
+      const kept = this.#sql(`SELECT b.id FROM builds b JOIN build_configurations c ON c.id = ?2 WHERE b.revision = ?3 AND b.state = 'succeeded' AND b.package_removed_at IS NULL AND ${COUNTS_FOR}
+        ORDER BY b.id = ?1 DESC, b.finished_at DESC, b.id DESC`).all(Number(build.id), Number(c.id), input.revision).map(r => this.#get(String(r.id))!).find(available);
+      if (kept) this.#succeeded(Number(c.id), kept);
+      return { build, created: reused === null, skipped: this.#skipSuperseded(c.id, now) };
     });
   }
 
@@ -188,7 +261,10 @@ export class SqliteBuildStore {
 
   /** Cancels a queued build, or asks a running one to stop. An ended build stays as it is. Null: no such build. */
   cancel(id: string): Build | null {
-    return this.#write(now => this.#cancel(id, now));
+    return this.#write(now => {
+      this.#sql("UPDATE builds SET withdrawn = 0 WHERE id = ? AND withdrawn = 1 AND finished_at IS NULL").run(rowId(id) ?? 0); // from now on it is stopped on purpose
+      return this.#cancel(id, now);
+    });
   }
 
   // ----- a builder's calls -----
@@ -240,7 +316,10 @@ export class SqliteBuildStore {
       const p = result.package;
       this.#sql(`UPDATE builds SET state = 'succeeded', phase = NULL, finished_at = ?, engine_build = ?, warnings = ?, package_name = ?, package_bytes = ?, package_sha256 = ? WHERE id = ?`)
         .run(now, result.engineBuild, result.warnings, p.name, p.bytes, p.sha256, Number(id));
-      return this.#get(id);
+      const build = this.#get(id)!;
+      const concerned = this.#sql(`SELECT c.id FROM build_configurations c JOIN builds b ON b.id = ? WHERE c.removed_at IS NULL AND ${COUNTS_FOR}`).all(Number(id)) as Array<{ id: number }>;
+      for (const c of concerned) this.#succeeded(c.id, build);
+      return build;
     });
   }
 
@@ -260,7 +339,7 @@ export class SqliteBuildStore {
   /**
    * Ends the running builds whose lease ran out (`builder_lost`) or that ran over their time
    * limit by more than `graceMs` (`timeout`). A lost build that was no requeue itself is queued
-   * once more.
+   * once more, unless only discovery asked for it and the branch has moved on since.
    */
   sweep(graceMs: number): EndedBuild[] {
     return this.#write(now => {
@@ -269,8 +348,11 @@ export class SqliteBuildStore {
       return due.map(({ id, late }) => {
         const build = this.#end(String(id), now, { code: late ? "timeout" : "builder_lost", summary: null, engineBuild: null });
         const c = this.#configuration(build.configurationId)!;
-        const again = build.code === "builder_lost" && build.trigger !== "requeue" && c.removedAt === null;
-        return { build, requeued: again ? this.#insert(now, c, { ...build, trigger: "requeue", retryOf: build.id }) : null };
+        const again = build.code === "builder_lost" && build.trigger !== "requeue" && c.removedAt === null && (!build.skippable || this.#wanted(id));
+        if (!again) return { build, requeued: null };
+        const requeued = this.#insert(now, c, { ...build, trigger: "requeue", retryOf: build.id });
+        this.#sql("UPDATE build_heads SET build_id = ? WHERE build_id = ?").run(Number(requeued.id), id);
+        return { build, requeued };
       });
     });
   }
@@ -284,6 +366,27 @@ export class SqliteBuildStore {
   packages(): Array<{ build: Build; inUse: boolean }> {
     return this.#read(() => this.#sql(`${SELECT.replace("SELECT b.*", "SELECT b.*, c.removed_at IS NULL AS in_use")} WHERE b.state = 'succeeded' AND b.package_removed_at IS NULL ORDER BY b.id`)
       .all().map(row => ({ build: decodeBuild(row), inUse: row.in_use === 1 })));
+  }
+
+  /**
+   * For each configuration in use, the builds that can be its last successful one, best first: the
+   * one recorded as that, then (should its file be missing) the others by head and by their end.
+   * For an automatic configuration, only builds of its heads are among the others.
+   */
+  lastSuccessful(): Map<string, Build[]> {
+    return this.#read(() => {
+      const found = new Map<string, Build[]>();
+      const rows = this.#sql(`SELECT c.id AS configuration, b.id AS build, (SELECT max(h.id) FROM build_heads h WHERE h.configuration_id = c.id AND h.revision = b.revision) AS head
+        FROM builds b CROSS JOIN build_configurations c ON c.server = b.server AND c.repository_id = b.repository_id
+        WHERE b.state = 'succeeded' AND b.package_removed_at IS NULL AND c.removed_at IS NULL
+          AND (b.id = c.last_successful_id OR ((c.automatic = 0 OR head IS NOT NULL) AND ${COUNTS_FOR}))
+        ORDER BY c.id, b.id = c.last_successful_id DESC, coalesce(head, 0) DESC, b.finished_at DESC, b.id DESC`).all() as Array<{ configuration: number; build: number }>;
+      for (const { configuration, build } of rows) {
+        const id = String(configuration);
+        found.set(id, [...found.get(id) ?? [], this.#get(String(build))!]);
+      }
+      return found;
+    });
   }
 
   /** Records that a build's package file is gone (or about to go). */
@@ -305,11 +408,69 @@ export class SqliteBuildStore {
     return row ? decodeBuild(row) : null;
   }
 
-  #insert(now: number, c: BuildConfiguration, run: Pick<Build, "revision" | "recipe" | "recipeKey" | "timeoutMs" | "trigger" | "retryOf">): Build {
-    const { lastInsertRowid } = this.#sql(`INSERT INTO builds (configuration_id, server, repository_id, revision, recipe, recipe_key, timeout_ms, trigger, retry_of, state, cancel_requested, queued_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)`)
-      .run(Number(c.id), c.server, c.repositoryId, run.revision, JSON.stringify(run.recipe), run.recipeKey, run.timeoutMs, run.trigger, run.retryOf === null ? null : Number(run.retryOf), now);
+  /** The build of this revision with the configuration's recipe that is queued or running; with `reuse` also one that succeeded and has its package. */
+  #same(c: BuildConfiguration, revision: string, reuse: boolean): Build | null {
+    const row = this.#sql(`SELECT id FROM builds WHERE server = ?1 AND repository_id = ?2 AND revision = ?3 AND recipe_key = ?4
+      AND (state IN ('queued', 'running') OR (?5 AND state = 'succeeded' AND package_removed_at IS NULL)) ORDER BY id DESC LIMIT 1`)
+      .get(c.server, c.repositoryId, revision, recipeKey(c.recipe), reuse ? 1 : 0) as { id: number } | undefined;
+    return row ? this.#get(String(row.id)) : null;
+  }
+
+  /** Queues `revision` with the configuration's settings as they are now. */
+  #queue(now: number, c: BuildConfiguration, revision: string, why: Pick<Build, "trigger" | "retryOf" | "skippable">): Build {
+    return this.#insert(now, c, { revision, recipe: c.recipe, recipeKey: recipeKey(c.recipe), timeoutMs: c.timeoutMs, ...why });
+  }
+
+  #insert(now: number, c: BuildConfiguration, run: Pick<Build, "revision" | "recipe" | "recipeKey" | "timeoutMs" | "trigger" | "retryOf" | "skippable">): Build {
+    const { lastInsertRowid } = this.#sql(`INSERT INTO builds (configuration_id, server, repository_id, revision, recipe, recipe_key, timeout_ms, trigger, retry_of, skippable, state, cancel_requested, queued_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)`)
+      .run(Number(c.id), c.server, c.repositoryId, run.revision, JSON.stringify(run.recipe), run.recipeKey, run.timeoutMs, run.trigger, run.retryOf === null ? null : Number(run.retryOf), run.skippable ? 1 : 0, now);
     return this.#get(String(lastInsertRowid))!;
+  }
+
+  #head(configurationId: string): BuildHead | null {
+    const row = this.#sql("SELECT * FROM build_heads WHERE configuration_id = ? ORDER BY id DESC LIMIT 1").get(rowId(configurationId) ?? 0);
+    return row ? deepFreeze({ branch: row.branch as string, revision: row.revision as string, observedAt: row.observed_at as number, buildId: String(row.build_id) }) : null;
+  }
+
+  /** Whether the build answers for the newest head of any configuration in use. */
+  #wanted(id: number): boolean {
+    return this.#sql(`SELECT 1 FROM build_heads h JOIN build_configurations c ON c.id = h.configuration_id
+      WHERE h.build_id = ? AND c.removed_at IS NULL AND h.id = (SELECT max(id) FROM build_heads WHERE configuration_id = c.id)`).get(id) !== undefined;
+  }
+
+  /** Whether the build ended only because the configuration it belonged to was removed. */
+  #withdrawn(id: string): boolean {
+    return this.#sql("SELECT 1 FROM builds WHERE id = ? AND state = 'cancelled' AND withdrawn = 1").get(Number(id)) !== undefined;
+  }
+
+  /**
+   * Skips the builds that waited for a head of this configuration, that only discovery asked for,
+   * and that no configuration's newest head needs any more.
+   */
+  #skipSuperseded(configurationId: string, now: number): Build[] {
+    const waiting = this.#sql("SELECT id FROM builds b WHERE state = 'queued' AND skippable = 1 AND EXISTS (SELECT 1 FROM build_heads h WHERE h.build_id = b.id AND h.configuration_id = ?) ORDER BY id")
+      .all(Number(configurationId)) as Array<{ id: number }>;
+    return waiting.filter(b => !this.#wanted(b.id)).map(({ id }) => {
+      // Discovery queued it for a head of its own configuration, which has a newer one by now.
+      const newer = this.#head(this.#get(String(id))!.configurationId)!.revision;
+      this.#sql("UPDATE builds SET state = 'skipped', summary = ?, finished_at = ? WHERE id = ?").run(`Superseded by revision ${newer}.`, now, id);
+      return this.#get(String(id))!;
+    });
+  }
+
+  /**
+   * Makes a success the configuration's last successful build if it should be: not one of an
+   * earlier head than the present one's, and for an automatic configuration not one of a revision
+   * that was never seen as a head. Two successes of one head: the later one.
+   */
+  #succeeded(configurationId: number, build: Build): void {
+    const c = this.#sql("SELECT c.automatic, c.last_successful_head AS head, b.revision FROM build_configurations c LEFT JOIN builds b ON b.id = c.last_successful_id WHERE c.id = ?")
+      .get(configurationId) as { automatic: number; head: number; revision: string | null };
+    const { own, newest } = this.#sql("SELECT max(CASE WHEN revision = ?2 THEN id END) AS own, coalesce(max(id), 0) AS newest FROM build_heads WHERE configuration_id = ?1")
+      .get(configurationId, build.revision) as { own: number | null; newest: number };
+    if (own === null ? c.automatic === 1 : own < c.head || (own === c.head && c.revision !== build.revision)) return;
+    this.#sql("UPDATE build_configurations SET last_successful_id = ?, last_successful_head = ? WHERE id = ?").run(Number(build.id), own ?? newest, configurationId);
   }
 
   #tokenIs(id: string, token: string): boolean {
@@ -380,7 +541,7 @@ function decodeConfiguration(row: Record<string, unknown>): BuildConfiguration {
   return deepFreeze({
     id: String(row.id), server: row.server as string, repositoryId: row.repository_id as string, repositoryName: row.repository_name as string,
     name: row.name as string, branch: row.branch as string, recipe: parseRecipe(JSON.parse(row.recipe as string)), timeoutMs: row.timeout_ms as number,
-    createdAt: row.created_at as number, updatedAt: row.updated_at as number, removedAt: row.removed_at as number | null,
+    automatic: row.automatic === 1, createdAt: row.created_at as number, updatedAt: row.updated_at as number, removedAt: row.removed_at as number | null,
   });
 }
 
@@ -390,7 +551,7 @@ function decodeBuild(row: Record<string, unknown>): Build {
     id: String(row.id), configurationId: String(row.configuration_id), configurationName: row.configuration_name as string, repositoryName: row.repository_name as string,
     server: row.server as string, repositoryId: row.repository_id as string, revision: row.revision as string,
     recipe: parseRecipe(JSON.parse(row.recipe as string)), recipeKey: row.recipe_key as string, timeoutMs: row.timeout_ms as number,
-    trigger: row.trigger as Trigger, retryOf: row.retry_of === null ? null : String(row.retry_of),
+    trigger: row.trigger as Trigger, skippable: row.skippable === 1, retryOf: row.retry_of === null ? null : String(row.retry_of),
     state, cancelRequested: row.cancel_requested === 1, builder: row.builder_name as string | null, phase: row.phase as string | null,
     code: row.code as BuildFailure | null, summary: row.summary as string | null, engineBuild: row.engine_build as string | null, warnings: row.warnings as number | null,
     package: row.package_name === null ? null : {

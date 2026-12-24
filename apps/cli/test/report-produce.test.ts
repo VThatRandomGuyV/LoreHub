@@ -350,6 +350,24 @@ test("the producer refuses what the generator refused: a report with a private d
   }
 });
 
+test("#72: a project with folders named like the server's gets its report; the server's own paths are still refused", async t => {
+  // The directories of a LoreHub on Linux that runs as root in a container, whatever this platform is.
+  const produce = (env: Record<string, string>) => produceEnvelope({ ...request(t), privateDirectories: ["/tmp", "/root", "/config"] },
+    options("valid", { workerEnv: { LOREHUB_FAKE_WORKER: "valid", ...env } }));
+  for (const [path, text] of [
+    ["Assets/TextMesh Pro/Resources/TMP Settings.asset", "Assets/tmp: directory added"],
+    ["Game/Config/DefaultEngine.ini", `target: NodePath("/root/Global")`],
+  ] as const) {
+    const made = await produce({ LOREHUB_FAKE_PATH: path, LOREHUB_FAKE_TEXT: text });
+    assert.ok(made.ok, path);
+    assert.ok(made.ok && made.envelope.report.files.some(f => f.path === path) && made.envelope.report.warnings.includes(text), "stored as it is");
+  }
+  for (const text of ["cannot read /tmp/lorehub-lore-a1/content-3", "open '/root/lorehub/jobs.db'", `cannot read "/root/private/backup"`, "at file:///config/runner.config.json"]) {
+    const refused = await produce({ LOREHUB_FAKE_TEXT: text });
+    assert.equal(!refused.ok && refused.code, "forbidden_content", text);
+  }
+});
+
 test("aborting the producer kills the worker and waits for its exit", async t => {
   const controller = new AbortController();
   const opts = options("hang", { signal: controller.signal, onWorkerStart: () => { setTimeout(() => controller.abort("SIGTERM"), 300); } });

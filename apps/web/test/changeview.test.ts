@@ -391,7 +391,7 @@ test("owner walkthrough: overrides, animation keys, Godot header attributes, Blu
   const override = wording("unity-diff", rec("changed", "override", [go("1", "Enemy")], {
     field: ["m_Modification", "m_Modifications", "{fileID: 7, guid: abc, type: 3}", "m_LocalPosition.y", "value"], before: exact("float", "-1.5"), after: exact("float", "1.8"),
   }))!;
-  assert.deepEqual([override.label, override.note, override.title], ["m_LocalPosition.y", "prefab override", "m_LocalPosition.y (override on {fileID: 7, guid: abc, type: 3})"]);
+  assert.deepEqual([override.label, override.note, override.title], ["Local Position.y", "prefab override", "m_LocalPosition.y (override on {fileID: 7, guid: abc, type: 3})"]);
   const key = (path: string) => rec("changed", "key", [seg("74", "AnimationClip run")], {
     field: ["m_PPtrCurves", path, "m_Sprite", "212", "none", "curve", "0", "value"], before: exact("ref", "{fileID: 1}"), after: exact("ref", "{fileID: 2}"),
   });
@@ -740,7 +740,7 @@ test("Readable nests only what complete ids prove: same op, highest ancestor, ne
   ]);
   const { v, lines } = grouped(f);
   assert.deepEqual([...v.nested].map(([i, n]) => [i, n.rows.map(r => r.index)]), [[0, [1, 2]]]);
-  assert.deepEqual(outline(lines), ["9", "# Objects added or removed · 9", "0 [1,2]", "3", "4", "7", "5", "6", "8"]);
+  assert.deepEqual(outline(lines), ["9", "# Objects and components added or removed · 9", "0 [1,2]", "3", "4", "7", "5", "6", "8"]);
   // The nest is one line in the preview and counts its three rows.
   assert.deepEqual([previewOf(lines, 2).total, previewOf(lines, 2).hidden], [10, 6], "row 9, then the nest of three");
 });
@@ -767,7 +767,7 @@ test("Readable nests an object's parts even when there are many of them, without
   const parts = Array.from({ length: ENTITY_FOLD_MIN + 2 }, (_, i) => [`Root/Part${i}: added`, rec("added", "object", [go("10", "Root"), seg(String(100 + i), `Part${i}`)])] as [string, ProjectedRecord]);
   const f = engineFile("unity-diff", [["Root: added", rec("added", "object", [go("10", "Root")])], ...parts]);
   const { lines } = grouped(f);
-  assert.deepEqual(outline(lines), ["# Objects added or removed · 13", `0 [${parts.map((_, i) => i + 1).join(",")}]`]);
+  assert.deepEqual(outline(lines), ["# Objects and components added or removed · 13", `0 [${parts.map((_, i) => i + 1).join(",")}]`]);
   assert.ok(lines.every(l => l.t !== "fold"), "a nested part is never in a fold too");
 });
 
@@ -785,7 +785,7 @@ test("Readable keeps same-named nested objects and their parts apart by id, in t
     ["Lamp/Bulb: added", rec("added", "object", [go("40", "Lamp"), go("42", "Bulb")])],
   ]);
   const { lines } = grouped(f);
-  assert.deepEqual(outline(lines), ["# Objects added or removed · 9", "0 [1]", "2 [3]", "4 [5]", "6 [7,8]"]);
+  assert.deepEqual(outline(lines), ["# Objects and components added or removed · 9", "0 [1]", "2 [3]", "4 [5]", "6 [7,8]"]);
   const contexts = (items: ReturnType<typeof readableItems>) => items.filter(i => i.t === "context").map(i => (i.t === "context" ? [i.path.map(p => p.label).join(" › "), i.id ?? null] : null));
   const memberIds = (items: ReturnType<typeof readableItems>) => items.flatMap(i => (i.t === "line" && i.line.t === "nest" ? [i.memberIds ?? null] : []));
   const items = readableItems(lines);
@@ -796,7 +796,7 @@ test("Readable keeps same-named nested objects and their parts apart by id, in t
   assert.deepEqual(memberIds(items), [null, ["11"], ["21"], ["41", "42"]]);
   // The preview's first part keeps the ids the whole plan needs.
   const first = previewOf(lines, 2);
-  assert.deepEqual(outline(first.lines), ["# Objects added or removed · 9", "0 [1]", "2 [3]"]);
+  assert.deepEqual(outline(first.lines), ["# Objects and components added or removed · 9", "0 [1]", "2 [3]"]);
   const firstItems = readableItems(first.lines, lines);
   assert.deepEqual([contexts(firstItems), memberIds(firstItems)], [[["Box", "10"]], [null, ["11"]]]);
 });

@@ -29,7 +29,7 @@
  */
 import type { ProjectedRecord, RecordValue, ReportFile, SemanticDiff, SemanticEvent } from "@lorehub/api-types";
 import { groupEventList, plural } from "./report.ts";
-import { readableField, unityName } from "./labels.ts";
+import { readableField, unityName, unityPath } from "./labels.ts";
 import { showValue, type ShownValue } from "./valueformat.ts";
 
 export type EngineHandler = "unity-diff" | "godot-diff" | "uasset-diff" | "unreal-config-diff";
@@ -111,6 +111,13 @@ export type RecordsState = "legacy" | "stored" | "invalid" | "unavailable" | "ab
  */
 export interface Collapsed { key: string; rows: Row[]; where: string[][] }
 
+/**
+ * The rows nested below a whole object that was added or removed with them, as a tree in reading
+ * order: each row follows the one it is directly inside (`inside`), `depth` steps below the group's
+ * own object. `where` is the whole section of a row whose section does not hold that object.
+ */
+export interface Nest extends Collapsed { depth: number[]; inside: Row[] }
+
 export interface FileView {
   handler: EngineHandler;
   /**
@@ -133,9 +140,9 @@ export interface FileView {
   objects: Category[];
   /**
    * `grouped` only: by the index of an object's row, the rows of objects inside it added or removed
-   * with it, which complete section ids place below it (none when two rows share an id chain).
+   * with it, which complete ids place below it (none when two rows share an id chain).
    */
-  nested: Map<number, Collapsed>;
+  nested: Map<number, Nest>;
   /** `grouped` only: undecoded engine data (`$native`) of an Unreal level, every such row of the file. */
   undecoded: Collapsed | null;
   /** uasset-diff rows for the existing Blueprint grouping, in order. */
@@ -272,6 +279,24 @@ export const entityFoldable = (r: ProjectedRecord): boolean =>
 export const wholeObject = (r: ProjectedRecord): boolean =>
   (r.op === "added" || r.op === "removed") && r.field === undefined && !r.before && !r.after;
 
+/** What a whole-object row of a Unity file is about. */
+export type UnityThing = "gameObject" | "object" | "component" | "placeholder";
+
+/**
+ * What each whole-object row of a Unity file is, from its typed record alone, never from its text or
+ * a label (#81). A component's section is GameObject → component. An object is a GameObject when a
+ * component was added or removed with it, under its id: every GameObject has at least its Transform.
+ * Everything else (a prefab instance, a material) stays an object.
+ */
+export function unityThings(records: Iterable<ProjectedRecord | null>): (r: ProjectedRecord) => UnityThing {
+  const owners = new Set<string>();
+  for (const r of records) {
+    const chain = r && wholeObject(r) ? chainOf("unity-diff", r) : null;
+    if (chain && chain.length > 1) owners.add(`${r!.op} ${chain[0]}`);
+  }
+  return r => (r.kind === "placeholder" ? "placeholder" : r.section.length > 1 ? "component" : owners.has(`${r.op} ${r.section[0]?.id}`) ? "gameObject" : "object");
+}
+
 /**
  * Undecoded engine data of an Unreal level (`$native` of an export of a World asset), as Readable
  * collapses it: a change whose note `wording` gives, so each row keeps its sizes when listed.
@@ -348,12 +373,13 @@ export function buildFileView(file: ReportFile, options: ViewOptions = {}): File
   }
   folds.sort((a, b) => a.rows[0]!.index - b.rows[0]!.index);
 
-  // Nesting (Readable): a whole object added or removed goes below the highest object of its id
-  // chain that has its own row with the same op. Only complete ids prove that; a chain two
-  // whole-object rows share proves nothing, so those rows stay apart (and never take others in).
-  // Uniqueness counts every whole-object row on a chain before eligibility: cut and editor-only
-  // ones too (PR #66 F2).
-  const nested = new Map<number, Collapsed>();
+  // Nesting (Readable): a whole object added or removed goes below the highest object that holds it
+  // and has its own row with the same op. Only complete ids prove that: a row is directly inside the
+  // nearest such object of its own id chain or, for a Unity object, the one its record names as its
+  // `parent` (#81); an object without such a row ends the climb. A chain two whole-object rows share
+  // proves nothing, so those rows stay apart (and never take others in). Uniqueness counts every
+  // whole-object row on a chain before eligibility: cut and editor-only ones too (PR #66 F2).
+  const nested = new Map<number, Nest>();
   const nestedRows = new Set<Row>();
   if (grouped) {
     const competing = new Map<string, number>();
@@ -368,25 +394,40 @@ export function buildFileView(file: ReportFile, options: ViewOptions = {}): File
       const p = byChain.get(k);
       return p && competing.get(k) === 1 && !folded.has(p.row) && entityFoldable(p.row.record!) ? p : undefined;
     };
-    const members = new Map<Placed, Placed[]>();
+    const inside = new Map<Placed, Placed>();
+    const holds = new Map<Placed, Placed[]>();
     for (const k of byChain.keys()) {
       const p = sole(k);
       if (!p) continue;
-      for (let d = 1; d < p.chain.length; d++) {
-        const top = sole(JSON.stringify(p.chain.slice(0, d)));
-        if (top && top.row.record!.op === p.row.record!.op) {
-          members.set(top, [...(members.get(top) ?? []), p]);
-          break;
-        }
-      }
+      const r = p.row.record!;
+      const above = p.chain.length > 1 ? p.chain.map((_, i) => p.chain.slice(0, i)).slice(1).reverse() : r.parent !== undefined ? [[r.parent]] : [];
+      const holder = above.map(c => sole(JSON.stringify(c))).find(q => q !== undefined && q !== p && q.row.record!.op === r.op);
+      if (!holder) continue;
+      inside.set(p, holder);
+      const list = holds.get(holder);
+      if (list) list.push(p);
+      else holds.set(holder, [p]);
     }
-    for (const [top, below] of members) {
-      below.sort((a, b) => a.row.index - b.row.index);
-      for (const m of below) nestedRows.add(m.row);
-      nested.set(top.row.index, {
-        key: `nest:${top.row.index}`, rows: below.map(m => m.row),
-        where: below.map(m => m.row.record!.section.slice(top.chain.length).map(seg => seg.label)),
-      });
+    // The parts an object's own section holds (components) first, then the objects inside it, in row order.
+    const part = (p: Placed) => (p.chain.length > 1 ? 0 : 1);
+    for (const list of holds.values()) list.sort((a, b) => part(a) - part(b) || a.row.index - b.row.index);
+    // Down from every object that is inside none. Rows whose parents go round in a loop are below no
+    // such object, so they are never reached and stay apart.
+    for (const top of holds.keys()) {
+      if (inside.has(top)) continue;
+      const nest: Nest = { key: `nest:${top.row.index}`, rows: [], where: [], depth: [], inside: [] };
+      const next = (q: Placed, depth: number) => (holds.get(q) ?? []).map(p => ({ p, q, depth })).reverse();
+      const todo = next(top, 1);
+      while (todo.length > 0) {
+        const { p, q, depth } = todo.pop()!;
+        nestedRows.add(p.row);
+        nest.rows.push(p.row);
+        nest.where.push(p.row.record!.section.slice(p.chain[0] === top.chain[0] ? top.chain.length : 0).map(seg => seg.label));
+        nest.depth.push(depth);
+        nest.inside.push(q.row);
+        todo.push(...next(p, depth + 1));
+      }
+      nested.set(top.row.index, nest);
     }
   }
   /** Rows a section holds for a placed row: the row and the rows nested below it. */
@@ -485,19 +526,22 @@ export function buildFileView(file: ReportFile, options: ViewOptions = {}): File
   };
 }
 
-/** Every row's index placed by the view, once each (accounting, 7.2 step 4). */
-export function placedIndexes(v: FileView): number[] {
-  const out: number[] = [];
-  const folds = (fs: Fold[]) => { for (const f of fs) for (const r of f.rows) out.push(r.index); };
+/** Every row of a category: its folds' rows, its sections' rows and the rows nested below those. */
+function categoryRows(v: FileView, c: Category): Row[] {
+  const out: Row[] = c.folds.flatMap(f => f.rows);
   const walk = (g: Group) => {
-    for (const r of g.rows) { out.push(r.index); for (const n of v.nested.get(r.index)?.rows ?? []) out.push(n.index); }
-    folds(g.folds);
+    for (const r of g.rows) out.push(r, ...(v.nested.get(r.index)?.rows ?? []));
+    out.push(...g.folds.flatMap(f => f.rows));
     g.children.forEach(walk);
   };
-  folds(v.folds);
-  for (const c of [...v.categories, ...v.objects]) { folds(c.folds); c.groups.forEach(walk); }
-  for (const list of [v.blueprint, v.editorOnly, v.other, v.undecoded?.rows ?? []]) for (const r of list) out.push(r.index);
+  c.groups.forEach(walk);
   return out;
+}
+
+/** Every row's index placed by the view, once each (accounting, 7.2 step 4). */
+export function placedIndexes(v: FileView): number[] {
+  const sections = [...v.categories, ...v.objects].flatMap(c => categoryRows(v, c));
+  return [v.folds.flatMap(f => f.rows), sections, v.blueprint, v.editorOnly, v.other, v.undecoded?.rows ?? []].flat().map(r => r.index);
 }
 
 /** True when the view places exactly the rows sent, each once. */
@@ -595,8 +639,9 @@ function byteSize(v: RecordValue | undefined): string | null {
  * The kinds each handler may word, and nothing else (F174). Each is a property of the section the
  * row is drawn in, so a previous and a new line under that section say what the original says:
  * - unity-diff `property`: a key path of the GameObject or component (not list or set membership,
- *   placeholders or whole objects); `override`: a changed value of one property override of a
- *   prefab instance (`m_Modification.m_Modifications.<target>.<property>.value`); `key`: a changed
+ *   placeholders or whole objects); `override`: one property override of a prefab instance, added or
+ *   removed (`m_Modification.m_Modifications.<target>.<property>`), or its changed value or
+ *   reference (the same, then `value` or `objectReference`); `key`: a changed
  *   value of one animation key (`<curves>.<path>.<attribute>.<class>.<script>.curve.<time>.value`,
  *   the path empty for the root object, the time in seconds as Unity saved it);
  * - godot-diff `node`, `sub_resource`, `resource`: a property of that node or resource (not
@@ -649,7 +694,8 @@ const WIDGET_FIELDS: ReadonlyMap<string, string> = new Map([["parent", "Parent"]
  *
  * A change is a previous and a new line (owner walkthrough, December 20): exact values as such;
  * display-only values as sent (`display`); a side the file does not save as its own line
- * (`unsaved`); undecoded data as a note (`undecoded`). Additions and removals need exact values.
+ * (`unsaved`); undecoded data as a note (`undecoded`). Additions and removals need exact values,
+ * except a prefab override's: what it sets is often a reference, shown by its object's name (#81).
  */
 export function wording(handler: EngineHandler, r: ProjectedRecord | null): Worded | null {
   if (!r || r.rowCut || r.textCut || r.fieldCut || !r.field || r.field.length === 0) return null;
@@ -675,13 +721,15 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     if (attribute !== undefined && r.op === "changed") label = attribute;
     else if (r.kind === "ext_resource" || r.kind === "file" || (r.field.some(f => f.startsWith("@")) && !rename)) return null;
   }
-  if (handler === "unity-diff" && r.kind === "override") {
-    // One override's value: the property path is its label; the target object stays in the title.
+  const override = handler === "unity-diff" && r.kind === "override";
+  if (override) {
+    // One override: the property path is its label; the target object stays in the title.
     const f = r.field;
-    if (r.op !== "changed" || f.length !== 5 || f[0] !== "m_Modification" || f[1] !== "m_Modifications" || f[4] !== "value") return null;
-    label = f[3]!;
+    if (f[0] !== "m_Modification" || f[1] !== "m_Modifications") return null;
+    if (r.op === "changed" ? f.length !== 5 || (f[4] !== "value" && f[4] !== "objectReference") : f.length !== 4) return null;
+    label = unityPath(f[3]!) ?? f[3]!;
     note = "prefab override";
-    title = `${f[3]} (override on ${f[2]})`;
+    title = `${f[3]}${f[4] === "objectReference" ? " reference" : ""} (override on ${f[2]})`;
   }
   if (animationKey) {
     const f = r.field;
@@ -714,6 +762,13 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
   const setting = handler === "godot-diff" && r.kind === "setting";
   // A config file is one layer: a line it no longer has leaves the value to other files or the code.
   const layer = handler === "unreal-config-diff";
+  /** The one side of an addition or removal: exact, or for an override as the reader shows it. */
+  const single = (v: RecordValue | undefined): v is RecordValue => (override ? displayable(v) : templatable(v));
+  const sideOf = (v: RecordValue): ShownValue => {
+    // Unity stores an empty text and a reference set to None alike: neither a value nor a reference.
+    if (override && v.type === "string" && !v.exact && v.text === '""') return { ...showValue(v), text: "none or empty" };
+    return asLine(v);
+  };
   switch (r.op) {
     case "changed":
     case "renamed": {
@@ -742,12 +797,12 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
       return { title, label, field: title, ...noted, ...(r.before ? { before: value, unsaved: "after" as const } : { after: value, unsaved: "before" as const }), ...(display && { display: true as const }) };
     }
     case "added":
-      if (r.before || !templatable(r.after)) return null;
+      if (r.before || !single(r.after)) return null;
       // A project setting that is not written has its default: "set" and "unset", as the original says.
-      return { title: `${title} ${setting || layer ? "set" : "added"}`, label, field: title, ...(setting && { note: "set" }), ...(layer && { note: "set in this file" }), after: showValue(r.after) };
+      return { title: `${title} ${setting || layer ? "set" : "added"}`, label, field: title, ...noted, ...(setting && { note: "set" }), ...(layer && { note: "set in this file" }), after: sideOf(r.after), ...(notExact(r.after) && { display: true as const }) };
     case "removed":
-      if (r.after || !templatable(r.before)) return null;
-      return { title: `${title} ${layer ? "no longer set in this file" : setting ? "unset" : "removed"}`, label, field: title, ...(setting && { note: "unset" }), ...(layer && { note: "no longer set in this file" }), before: showValue(r.before) };
+      if (r.after || !single(r.before)) return null;
+      return { title: `${title} ${layer ? "no longer set in this file" : setting ? "unset" : "removed"}`, label, field: title, ...noted, ...(setting && { note: "unset" }), ...(layer && { note: "no longer set in this file" }), before: sideOf(r.before), ...(notExact(r.before) && { display: true as const }) };
     default:
       return null;
   }
@@ -775,14 +830,38 @@ export type PlanLine =
   | { t: "event"; key: string; row: Row; cut: boolean; words: Worded | null; path: string[] }
   /**
    * Readable only: a whole object added or removed, in its original wording, with the objects inside
-   * it added or removed with it (`FileView.nested`), listed on request with their paths below it.
+   * it added or removed with it (`FileView.nested`), listed on request as a tree.
    */
-  | { t: "nest"; key: string; row: Row; depth: number; label?: string; labelCut?: boolean; cut: boolean; members: Array<{ row: Row; where: string[]; cut: boolean }> }
+  | { t: "nest"; key: string; row: Row; depth: number; label?: string; labelCut?: boolean; cut: boolean; members: NestMember[] }
   /** Readable only: a level's undecoded engine data, one note; it opens to every row with its sizes. */
   | { t: "undecoded"; key: string; members: Array<{ row: Row; where: string[]; cut: boolean; words: Worded }> };
 
 /** Owners whose name alone doesn't say what they are. */
 const NAMED_OWNER: ReadonlyMap<string, string> = new Map([["component", "Component"], ["widget", "Widget"], ["animation", "Animation"]]);
+
+/**
+ * One row of a nest's tree. `shown`: the part of its original text (from, to) that its place in the
+ * tree does not already say; the whole text when that is not certain. `thing`: Unity only.
+ */
+export interface NestMember { row: Row; where: string[]; cut: boolean; depth: number; shown: [number, number]; thing?: UnityThing }
+
+/** Steps of a nest's tree that are drawn indented; a row further down keeps its whole text. */
+export const NEST_LEVELS = 8;
+
+/**
+ * The part of a nested Unity row's text to show under the row it is directly inside: a component's
+ * type, or an object's text after the path of the object above it. Only where the text starts with
+ * exactly those section labels, none of them shortened.
+ */
+function shownPart(handler: EngineHandler, row: Row, inside: Row, depth: number): [number, number] {
+  const all: [number, number] = [0, row.text.length];
+  const own = row.record!.section, above = inside.record!.section.at(-1)!;
+  if (handler !== "unity-diff" || depth > NEST_LEVELS || above.cut || own.some(s => s.cut)) return all;
+  const from = above.label.length + 1;
+  if (own.length === 1) return row.text.startsWith(`${above.label}/`) ? [from, row.text.length] : all;
+  const type = own.at(-1)!.label;
+  return row.text.startsWith(`${above.label}/${type}: `) ? [from, from + type.length] : all;
+}
 
 /**
  * What a Blueprint event's record says it belongs to, below its graph (the group heading names the
@@ -833,6 +912,7 @@ function foldLine(handler: EngineHandler, fold: Fold, depth: number): PlanLine {
 export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
   const h = view.handler;
   const out: PlanLine[] = [];
+  const thing = h === "unity-diff" ? unityThings(view.rows.map(r => r.record)) : null;
   const repeated = () => {
     if (view.folds.length === 0) return;
     out.push({ t: "heading", key: "folds", text: "Repeated changes", count: view.folds.reduce((n, f) => n + f.rows.length, 0), depth: 0, strong: true });
@@ -844,7 +924,9 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
     if (!nest) return rowLine(row, depth, wording(h, row.record), label, labelCut);
     return {
       t: "nest", key: `r:${row.index}`, row, depth, cut: textCut(row), ...(label !== undefined && { label }), ...(labelCut && { labelCut }),
-      members: nest.rows.map((r, i) => ({ row: r, where: nest.where[i]!, cut: textCut(r) })),
+      members: nest.rows.map((r, i) => ({
+        row: r, where: nest.where[i]!, cut: textCut(r), depth: nest.depth[i]!, shown: shownPart(h, r, nest.inside[i]!, nest.depth[i]!), ...(thing && { thing: thing(r.record!) }),
+      })),
     };
   };
   const walk = (g: Group) => {
@@ -866,7 +948,10 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
   if (view.grouped) {
     repeated();
     for (const c of view.objects) {
-      out.push({ t: "heading", key: `o:${c.key}`, text: `${c.title ?? "Objects"} added or removed`, count: c.total, depth: 0, strong: true });
+      // The count is of rows, components included, so a Unity heading names them (#81).
+      const things = thing ? new Set(categoryRows(view, c).map(r => (thing(r.record!) === "component" ? "components" : "objects"))) : null;
+      const what = things?.has("components") ? (things.has("objects") ? "Objects and components" : "Components") : c.title ?? "Objects";
+      out.push({ t: "heading", key: `o:${c.key}`, text: `${what} added or removed`, count: c.total, depth: 0, strong: true });
       for (const f of c.folds) out.push(foldLine(h, f, 0));
       c.groups.forEach(walk);
     }
@@ -899,21 +984,33 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
 
 /**
  * Readable labels that two different fields of one file would share are replaced by their exact
- * fields (lib/labels.ts): a label never makes two properties read as one.
+ * fields (lib/labels.ts): a label never makes two properties read as one. A prefab override is
+ * compared with the other overrides of its own prefab instance, whose name is above it: its exact
+ * field names an object of the source prefab, so two instances never share one. A repeated override
+ * is compared with the other repeated ones, and with the overrides of every instance it is on.
  */
 export function distinctLabels(lines: PlanLine[]): PlanLine[] {
   const fields = new Map<string, Set<string>>();
+  /** Where a line's label must not be another field's too. */
+  const keys = (l: PlanLine, label: string): string[] => {
+    const rows = l.t === "fold" ? l.fold.rows : l.t === "row" ? [l.row] : [];
+    const instances = () => rows.map(r => r.record!.section.map(s => s.id));
+    const places = rows[0]?.record?.kind !== "override" ? [null] : l.t === "fold" ? ["overrides", ...instances()] : instances();
+    return places.map(p => JSON.stringify([p, label]));
+  };
   for (const l of lines) {
     if ((l.t === "row" || l.t === "fold") && l.words && l.words.label !== l.words.field) {
-      const set = fields.get(l.words.label) ?? new Set<string>();
-      set.add(l.words.field);
-      fields.set(l.words.label, set);
+      for (const k of keys(l, l.words.label)) {
+        const set = fields.get(k) ?? new Set<string>();
+        set.add(l.words.field);
+        fields.set(k, set);
+      }
     }
   }
   // An exact field that reads like another field's label is a clash too.
-  for (const l of lines) if ((l.t === "row" || l.t === "fold") && l.words && fields.has(l.words.field)) fields.get(l.words.field)!.add(l.words.field);
-  const clash = (w: Worded) => w.label !== w.field && fields.get(w.label)!.size > 1;
-  return lines.map(l => ((l.t === "row" || l.t === "fold") && l.words && clash(l.words) ? { ...l, words: { ...l.words, label: l.words.field } } : l));
+  for (const l of lines) if ((l.t === "row" || l.t === "fold") && l.words) for (const k of keys(l, l.words.field)) fields.get(k)?.add(l.words.field);
+  const clash = (l: PlanLine, w: Worded) => w.label !== w.field && keys(l, w.label).some(k => fields.get(k)!.size > 1);
+  return lines.map(l => ((l.t === "row" || l.t === "fold") && l.words && clash(l, l.words) ? { ...l, words: { ...l.words, label: l.words.field } } : l));
 }
 
 /** Editor-only rows, collapsed apart: original text only, since they are drawn outside their sections. */

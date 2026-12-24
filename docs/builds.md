@@ -1,6 +1,6 @@
 # Game builds
 
-LoreHub can build a game from a Lore revision and keep the finished package. An operator opts one repository in; a build then checks out that exact revision, exports the game with the engine the operator installed, and stores the ZIP with its log and SHA-256.
+LoreHub can build a game from a Lore revision and keep the finished package. An operator opts one repository in; a build then checks out that exact revision, exports the game with the engine the operator installed, and stores the ZIP with its log and SHA-256. The operator starts builds by hand, or lets LoreHub build every new head of a trusted branch it sees ([Automatic builds](#automatic-builds)).
 
 Builds are **off** until the API's configuration has a `builds` section, and nothing is built until a repository is configured.
 
@@ -8,7 +8,7 @@ Builds are **off** until the API's configuration has a `builds` section, and not
 |---|---|---|
 | Engines | Godot 4.3 and later (checked with 4.8 and 4.4.1), standard edition | Unity |
 | Targets | Windows x86-64, Linux x86-64, both from a Linux builder | |
-| Started by | the operator, for a branch's head or a given revision | a push to a trusted branch |
+| Started by | the operator, for a branch's head or a given revision; a new head of a trusted branch, once the operator turns that on | |
 | Seen in | `lorehub-admin` | the revision and repository pages, with downloads |
 
 LoreHub does not run or test the finished game. A build succeeds when the engine finished and produced the expected files.
@@ -21,6 +21,8 @@ LoreHub does not run or test the finished game. A build succeeds when the engine
 - [With Docker Compose](#with-docker-compose)
 - [For development](#for-development)
 - [Configurations and builds](#configurations-and-builds)
+- [Automatic builds](#automatic-builds)
+- [Last successful build](#last-successful-build)
 - [States and failures](#states-and-failures)
 - [Checkout](#checkout)
 - [Engine process](#engine-process)
@@ -136,6 +138,7 @@ All commands go through `lorehub-admin` (`npm run admin --`, or `./lorehub admin
 ```sh
 lorehub-admin build configure main orbit --engine godot --engine-version 4.8 --project-dir game
 lorehub-admin build configure main orbit --engine godot --engine-version 4.8 --project-dir game --platform linux-x86_64
+lorehub-admin build automatic 1 on              # build new heads of the trusted branch; off by default
 lorehub-admin build run 1                       # the head of the trusted branch
 lorehub-admin build run 1 --revision <hash>     # one immutable revision
 lorehub-admin build list
@@ -156,20 +159,69 @@ lorehub-admin build remove 1
 | `--project-dir` | the repository's root | The engine project's directory. |
 | `--preset` | see [Godot](#godot) | A Godot export preset, by name. |
 | `--branch` | the repository's default branch | The branch the operator trusts. `build run` without `--revision` takes its head. |
-| `--name` | the platform | Part of the package's file name. The same name for the same repository changes that configuration. |
+| `--name` | the platform | Part of the package's file name. The same name for the same repository changes that configuration, but not whether it builds automatically. |
 | `--timeout-minutes` | 60 | Up to 720, for the whole build. |
 
 A configuration belongs to the repository's **id**. If the repository is deleted and another one is made under its name, the new one was never opted in. Enrolling a repository in automatic report discovery never turns builds on. There is no way to add a command, a flag or an environment variable: the commands are LoreHub's.
 
 `--revision` takes any revision of the repository, whatever its branch: by naming it you vouch for its code.
 
-`build run` returns the existing build when the same revision and recipe is queued, running, or built with its package still kept. `build retry` builds an ended build's revision again, with its configuration as it is now. `build remove` stops new builds, cancels waiting and running ones, and makes the configuration's packages the first to be removed when room is needed.
+`build run` returns the existing build when the same revision and recipe is queued, running, or built with its package still kept. If that build was waiting because of an [automatic](#automatic-builds) request, it is now yours: a newer head no longer skips it. `build retry` builds an ended build's revision again, with its configuration as it is now. `build remove` stops new builds, cancels waiting and running ones, and makes the configuration's packages the first to be removed when room is needed.
 
 `build show` prints the package's path on the API's disk (in Compose, under `$LOREHUB_ROOT/data/lorehub`). Downloads in the browser come with the pages for builds.
 
+## Automatic builds
+
+```sh
+lorehub-admin build automatic 1 on
+lorehub-admin build configurations     # automatic, head, lastCheck, lastSuccessfulBuildId
+lorehub-admin build automatic 1 off
+```
+
+The switch belongs to one configuration and is **off** until the operator turns it on, for new configurations and for those that existed before LoreHub had it. With it on, everyone who can push to the trusted branch starts builds, and so runs code in the [engine process](#engine-process), without asking anybody.
+
+**Finding new heads.** About once a minute, the API asks the Lore server where the trusted branch is. Turning the switch on asks at once and builds the present head, never older revisions. Reports have nothing to do with it: their [discovery](discovery.md) may be off, not follow the repository, or fail.
+
+The question is about the repository's id. A renamed repository is still followed. If the id is gone, another repository has its name, the branch is missing or Lore doesn't answer, nothing is recorded or queued. `lastCheck.code` in `build configurations` says why, `lorehub-admin status` prints it, and the next check tries again.
+
+**One build per head.** A branch that is at another revision than at the last check has a new head. LoreHub records it and, in the same transaction, decides on its build: one with the same revision and recipe that is queued, running, or built with its package still kept is reused, otherwise one is queued. After that, the head is settled. More checks, a restart, a failed or cancelled build, another recipe, or turning the switch off and on don't queue it again. Use `build run` or `build retry` for that.
+
+- **A branch moved back** to an older revision has a new head too. If that revision's package is still there, nothing needs to be built.
+- **Another trusted branch** (`build configure` with another `--branch`): its head is new if it is at another revision.
+- **Pushes between two checks** are not all seen. If three revisions arrive within a minute, only the last one is built, and the others have no record. To build one of them, name it: `build run 1 --revision <hash>`.
+
+**A newer head goes first.** When a new head is found, the configuration's automatic builds that still wait end as `skipped`, and `summary` names the revision that replaced them. These stay:
+
+- a running build, which finishes;
+- a build the operator asked for, with `build run` or `build retry`, also if it was queued automatically before that;
+- a build that another configuration's newest head waits for ([Configurations that share builds](#configurations-that-share-builds)).
+
+A build that [lost its builder](#builder) is queued again once, as always. An automatic one is not if its branch has moved on by then.
+
+**Turning it off** ends the checks. A build that waits already stays in the queue; `build cancel` removes it.
+
+**Existing installations.** The first start with this version changes the job store (migration 9), and older versions can't open it afterwards: [back it up](operations.md#backup-and-restore) first. Every configuration stays manual, and keeps the package it had protected.
+
+### Configurations that share builds
+
+Two configurations of a repository with the same recipe, for `main` and `release` for example, share the build of a revision both have. A success counts for both, whichever of them it was started for, and each keeps its own [last successful build](#last-successful-build). When one of them is removed:
+
+- A build that was stopped by that, and that the other one's newest head needs, is queued again for the other one at the next check. One that somebody had cancelled is not.
+- A build that waited only for the removed one's head is skipped.
+
+## Last successful build
+
+Each configuration has one build whose package is never removed, `lastSuccessfulBuildId` in `build configurations`:
+
+- **With automatic builds**, it is the success of the newest head that has one. The order is the one in which the heads were seen, not the one in which builds finished: an older revision that finishes later, or is retried, doesn't take its place. Nor does a build of a revision that was never seen as a head; it is in the list like any other. After a branch was moved back, the revision it moved back to counts as the newest.
+- **Without**, it is the one that finished last. If automatic builds were on before, an older head still doesn't replace a newer one.
+- **When the switch is turned**, it stays what it is until the next one qualifies. The first automatic build that fails therefore costs nothing.
+
+A failed, cancelled or skipped build never changes it, and a new one takes over only after its package has been stored. If its file is missing on the disk, the next best package that is there is protected meanwhile.
+
 ## States and failures
 
-`queued` → `running` → `succeeded`, `failed` or `cancelled`. While a build is queued, `waiting` says why: `queued` (its turn will come) or `no_builder` (no connected builder has this engine version and may build this repository). While it runs, `phase` is the step: `checkout`, `import`, `export`, `package`, `upload`.
+`queued` → `running` → `succeeded`, `failed` or `cancelled`. An automatic build can also go from `queued` to `skipped` ([why](#automatic-builds)). While a build is queued, `waiting` says why: `queued` (its turn will come) or `no_builder` (no connected builder has this engine version and may build this repository). While it runs, `phase` is the step: `checkout`, `import`, `export`, `package`, `upload`.
 
 A failure has a code, one sentence that explains it, and `summary`: the lines that matter from the engine, bounded and as plain text.
 
@@ -302,7 +354,7 @@ A package holds exactly what the engine put in its output directory, and Linux p
 
 At its start the API removes files without a record. A package whose file is missing or has another size is not offered, and `build run` builds it again. Its record stays, so it is offered again once the file is back (for example, when the disk was not mounted).
 
-**Backups.** Build records and configurations are in the job store and its backups. Logs and packages are not backed up: they can be built again. After a restore, the API removes the logs and packages of builds the restored store doesn't know. A restore also brings back the build configurations and waiting builds of its backup: stop the builder first, and look at `build configurations` and `build list` before you start it again.
+**Backups.** Build records and configurations are in the job store and its backups. Logs and packages are not backed up: they can be built again. After a restore, the API removes the logs and packages of builds the restored store doesn't know. A restore also brings back the build configurations and waiting builds of its backup, and automatic builds go on from the heads it knew: stop the builder first, and look at `build configurations` and `build list` before you start it again.
 
 ## Logs
 
@@ -310,7 +362,7 @@ The log of a build has LoreHub's steps with their times and the engine's own out
 
 ## Disk use
 
-- **Packages**: `keepPackages` per configuration and `maxStoredMiB` in total, oldest first. The newest package of a configuration in use is **never** removed, whatever has failed since. If a new package doesn't fit without that, its build fails with `storage_full`. Builds that finish at the same time are stored one after the other, each checked against what is there by then. The package before it stays until the new one is published. The API leaves 1 GiB of its disk free.
+- **Packages**: `keepPackages` per configuration and `maxStoredMiB` in total, oldest first. The [last successful](#last-successful-build) package of a configuration in use is **never** removed, whatever has failed since. It counts as one of `keepPackages`: with `1`, a package that isn't the last successful one is removed as soon as it is stored. If a new package doesn't fit without that, its build fails with `storage_full`. Builds that finish at the same time are stored one after the other, each checked against what is there by then. The package before it stays until the new one is published. The API leaves 1 GiB of its disk free.
 - **The builder** needs room for one checkout, the engine's import cache and the output. Everything is removed before the next build is claimed.
 
 ## Security
@@ -349,6 +401,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 
 - Every build starts from nothing: Godot's import cache is not kept between builds.
 - One build at a time per builder.
+- New heads are found by asking once a minute, not by a message from Lore.
 - The isolated setup was checked on cgroup v1 (WSL 2). There is no systemd unit for it yet.
 - Bind mounts have no size limit of their own: the free-space checks bound a build's disk use.
 - Real game projects have not been built yet, only synthetic ones.
@@ -358,9 +411,9 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | File | |
 |---|---|
 | `packages/builds/test/builds.test.ts` | Recipes and their key, plain text, retention. |
-| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal. |
+| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, shared builds, the last successful build; migrations. |
 | `packages/lore-client/test/checkout.test.ts` | The checkout with a fake Lore session. |
-| `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; real listeners, no engine. |
+| `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; automatic builds without report discovery, a replaced repository, which package stays; real listeners, no engine. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, packaging, messages. |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
 

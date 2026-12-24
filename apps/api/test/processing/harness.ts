@@ -1,6 +1,7 @@
 // Test harness for stage 4a: an API with processing on free loopback ports, a fake browser for
 // the Lore calls (the real LoreBrowser still holds the data directory lock), an admin client and a
 // scripted fake runner. Everything is synthetic; no Lore server is needed.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { request, type IncomingHttpHeaders } from "node:http";
@@ -12,6 +13,7 @@ import { BrowseError, serverKey, type LoreBrowser } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION, type StoredReport } from "@lorehub/report-store";
 import { parseConfig, type ApiConfig, type DiscoveryConfig } from "../../src/config.ts";
 import { startApi, type RunningApi, type StartOptions } from "../../src/main.ts";
+import { parseProcStat } from "../../src/processing/supervisor.ts";
 import type { RepositoryBrowser } from "../../src/server.ts";
 import { cleanupStack } from "../cleanup.ts";
 import { BASE, ID, POSIX, REV, SERVERS, envelope } from "../report-fixtures.ts";
@@ -29,8 +31,8 @@ export async function freePorts(n: number): Promise<number[]> {
   return [...ports];
 }
 
-/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, and REV on its branch `main`. */
-export interface FakeLore { repositoryId: string; base: string | null; calls: number }
+/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, `head` (default REV) on its branch `main` and `release`, if set, on the branch of that name; no listing while it is `down`. */
+export interface FakeLore { repositoryId: string; base: string | null; calls: number; head?: string; release?: string; down?: boolean }
 
 export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrowser {
   const unavailable = async () => { throw new BrowseError("lore_unavailable", "no Lore server in this test"); };
@@ -38,6 +40,7 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
     stats: () => opened.stats(),
     repositories: async (server: string) => {
       lore.calls++;
+      if (lore.down) await unavailable();
       return [{ server, name: "game", id: lore.repositoryId }];
     },
     revision: async (_server: string, name: string, revision: string): Promise<RevisionDetail> => {
@@ -54,10 +57,11 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
     },
     resolveBranch: async (_server: string, _name: string, branch: string, guard?: (id: string) => void) => {
       guard?.(lore.repositoryId);
-      if (branch !== "main") throw new BrowseError("branch_not_found", "branch not found");
-      return { branch, revision: REV, repositoryId: lore.repositoryId };
+      const revision = branch === "main" ? lore.head ?? REV : branch === "release" ? lore.release : undefined;
+      if (!revision) throw new BrowseError("branch_not_found", "branch not found");
+      return { branch, revision, repositoryId: lore.repositoryId };
     },
-    branches: unavailable, history: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
+    branches: unavailable, history: unavailable, merges: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable,
   } as RepositoryBrowser;
 }
 
@@ -132,6 +136,31 @@ export async function harness(t: { after(fn: () => unknown): void }, options: Ha
     spoolFiles: () => readdirSync(join(config.dataDir, "spool")),
   };
   return h;
+}
+
+// ---------------------------------------------------------------- a terminal
+
+/** Why a test that needs a real terminal is skipped here; false where util-linux's `script` can make one. */
+export const NO_TERMINAL = !(process.platform === "linux" && /util-linux/.test(spawnSync("script", ["--version"], { encoding: "utf8" }).stdout ?? ""))
+  && "needs a real terminal: Linux and util-linux's script";
+
+/**
+ * Runs a TypeScript program in a terminal of its own, until the test ends. Killing the returned
+ * process closes the terminal; its stdin is the keyboard, its stdout what the terminal shows.
+ */
+export function inTerminal(t: { after(fn: () => unknown): void }, program: string, env: Record<string, string>): ChildProcess {
+  const terminal = spawn("script", ["-qfec", `exec "${process.execPath}" --experimental-strip-types --no-warnings "${program}"`, "/dev/null"], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "ignore"] });
+  t.after(() => terminal.kill("SIGKILL"));
+  return terminal;
+}
+
+/** Linux: whether a process has ended. One whose end nobody collects (a container without an init) stays as a zombie. */
+export function hasEnded(pid: number): boolean {
+  try {
+    return ["Z", "X"].includes(parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"))!.state);
+  } catch {
+    return true;
+  }
 }
 
 // ---------------------------------------------------------------- HTTP

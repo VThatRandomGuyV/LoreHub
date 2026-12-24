@@ -15,6 +15,9 @@ import { formatSize } from "./format.ts";
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
+/** "a", "a and b", "a, b and c". */
+export const listOf = (parts: readonly string[]): string => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "");
+
 // ---------------------------------------------------------------- reconciliation
 
 type EntryId = Pick<ChangedPath, "kind" | "path" | "previousPath">;
@@ -376,8 +379,26 @@ export function incompleteReasons(r: Extract<Reconciled, { state: "available" }>
  */
 export const isFolderNote = (warning: string): boolean => /: directory (?:added|removed)$/.test(warning);
 
-/** Warnings without folder notes (`isFolderNote`). */
-export const withoutFolderNotes = (warnings: readonly string[]): string[] => warnings.filter(w => !isFolderNote(w));
+/** A folder of which only the letter case of the name changed (issue #80): its files are listed as moved. */
+const MOVED_FOLDER = /^(.+): directory moved from ./s;
+
+/**
+ * Warnings without the folder notes that the listed files account for: `isFolderNote`, and a moved
+ * folder with a listed file in it. An empty folder that moved keeps its note: nothing else says it.
+ */
+export function withoutFolderNotes(warnings: readonly string[], changes: ReadonlyArray<Pick<ChangedPath, "path">>): string[] {
+  const rest = warnings.filter(w => !isFolderNote(w));
+  if (!rest.some(w => MOVED_FOLDER.test(w))) return rest;
+  const folders = new Set<string>();
+  for (const { path } of changes) for (let i = path.indexOf("/"); i > 0; i = path.indexOf("/", i + 1)) folders.add(path.slice(0, i));
+  return rest.filter(w => { const moved = MOVED_FOLDER.exec(w); return !moved || !folders.has(moved[1]!); });
+}
+
+/** The report's warnings that the revision's own don't say already: the page shows those above it. */
+export function reportWarnings(report: Pick<RevisionReport, "warnings">, detail: Pick<RevisionDetail, "warnings" | "changes">): string[] {
+  const shown = new Set(detail.warnings);
+  return withoutFolderNotes(report.warnings.filter(w => !shown.has(w)), detail.changes);
+}
 
 /** Some changed file was not, or not completely, compared: a short list of changes proves nothing. */
 export const coverageIncomplete = (r: RevisionReport): boolean =>

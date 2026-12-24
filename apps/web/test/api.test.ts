@@ -120,6 +120,29 @@ test("a file's history must answer the request and either go on or say why it st
   }
 });
 
+test("what merges brought in must answer the request; a list longer than its count is refused", async () => {
+  const revision = { revision: h(1), number: 1, parents: [], message: "m", timestamp: 1, author: "Ben Example", committer: null, gitDates: null, git: null };
+  const merge = { revision: h(5), commits: 2, complete: true, authors: [{ name: "Ben Example", commits: 1 }, { name: null, commits: 1 }], listed: [revision] };
+  const page = { repositoryId: ID, revision: h(9), merges: [merge] };
+  const url = apiPaths.merges("local", "g", h(9), 30, 3);
+  assert.equal(url, `/api/repos/local/g/merges/${h(9)}?limit=30&commits=3`);
+  const ask = (body: object) => fakeApi({ [url]: { body } }).api.merges("local", "g", h(9), 30, 3);
+  assert.deepEqual(await ask(page), page);
+  for (const wrong of [{ revision: h(8) }, { merges: null }, ...[{ commits: 0 }, { commits: -1 }, { complete: "yes" }, { revision: "main" }, { listed: [{}] }, { authors: [{ name: 5, commits: 1 }] }].map(m => ({ merges: [{ ...merge, ...m }] }))]) {
+    await assert.rejects(ask({ ...page, ...wrong }), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", JSON.stringify(wrong));
+  }
+  // Another repository under the name: its merges are never shown with this one's history.
+  const { api } = fakeApi({ [apiPaths.branches("local", "g")]: branches(OTHER), [url]: { body: page } });
+  await api.branches("local", "g");
+  await assert.rejects(api.merges("local", "g", h(9), 30, 3), IdentityMismatchError);
+});
+
+test("a merge's files are the first parent's only when the API says exactly that", async () => {
+  const detail = { repositoryId: ID, revision: h(3), number: 3, parents: [h(2), h(1)], message: "", timestamp: 1, author: null, base: h(2), changes: [], warnings: [], incomplete: false };
+  const ask = async (body: object) => (await fakeApi({ [apiPaths.revision("local", "g", h(3))]: { body: { ...detail, ...body } } }).api.revision("local", "g", h(3))).sameAsBase;
+  assert.deepEqual([await ask({ sameAsBase: true }), await ask({}), await ask({ sameAsBase: false }), await ask({ sameAsBase: "true" })], [true, undefined, undefined, undefined]);
+});
+
 test("F051: /resolve is checked: its branch must be the one asked for (regardless of case), its head a revision hash, its id the repository's", async () => {
   assert.equal(apiPaths.resolve("local", "my game", "feature/a b"), "/api/repos/local/my%20game/resolve?branch=feature%2Fa+b");
   let id = ID;

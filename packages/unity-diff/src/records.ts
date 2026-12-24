@@ -6,6 +6,8 @@
  * - Section: the matched document, by its fileID (the identity it was matched on, 9.3): a
  *   component is GameObject → component, anything else one segment. A GameObject segment has an
  *   id only when both sides name the same GameObject by a fileID used once in the file.
+ * - Parent: for a GameObject, prefab instance or placeholder added or removed, the fileID of the
+ *   GameObject or prefab instance that holds it (processor version 13).
  * - Field: the property path as exact keys, `[i]` for a sequence position.
  * - Values: a scalar is exact when its display is its text as written; a reference when it is
  *   shown in its canonical form (`none`, `{fileID: N}`, `{fileID: N, guid: G, type: T}`); a
@@ -57,6 +59,16 @@ export function docSection(a: { m: SideModel; d: Doc } | undefined, b: { m: Side
   const same = (!a || !b || goA === goB) && (!a || parentOk(a)) && (!b || parentOk(b));
   const goLabel = main.m.objectLabel(go) ?? `{fileID: ${go}}`;
   return [segment(same ? go : undefined, goLabel), segment(main.d.fileId, main.m.typeName(main.d))];
+}
+
+/**
+ * The id of the object that holds a whole object added or removed, when the file proves it
+ * (SideModel.parentOf): the fileID the parent's own record section has, so a reader can nest one
+ * row in the other without reading a label. A component needs none: its section names its GameObject.
+ */
+export function parentOf(m: SideModel, d: Doc): string | undefined {
+  const id = m.parentOf(d)?.fileId;
+  return id !== undefined && FILE_ID.test(id) ? id : undefined;
 }
 
 /** A record's field from exact path segments, bounded; `fieldCut` when anything was shortened. */

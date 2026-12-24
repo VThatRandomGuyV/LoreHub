@@ -4,7 +4,7 @@
  */
 export { ENGINES, PLATFORMS, RECIPE_VERSION, RecipeError, parseRecipe, recipeKey } from "./recipe.ts";
 export type { Engine, Platform, Recipe } from "./recipe.ts";
-export { BUILD_FAILURES, BUILD_STATES, PHASE, TRIGGERS, isActive, isBuildFailure } from "./states.ts";
+export { BUILD_FAILURES, BUILD_STATES, PHASE, SKIPPED, TRIGGERS, isActive, isBuildFailure } from "./states.ts";
 export type { BuildFailure, BuildState, Trigger } from "./states.ts";
 export { MAX_SUMMARY_CHARS, plainText, summaryText } from "./text.ts";
 export { planRetention } from "./retention.ts";

@@ -10,6 +10,8 @@
 // 2. Omitted LFS (F159, F160): an object missing when its commit is imported, fetched before
 //    the next run; verify while incomplete, when complete, after the object is removed again, and
 //    with a mapping record removed.
+// 3. Changes in letter case (issue #80; needs Lore 0.16): names of files and folders, alone and
+//    with other changes, in two runs; verify byte for byte; Lore follows a file through them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -17,9 +19,10 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createRepository } from "../../lore-client/src/sdk.ts";
+import { createRepository, LoreSession } from "../../lore-client/src/sdk.ts";
 import { ImportRefused, runImport } from "../src/importer.ts";
 import { verifyImport } from "../src/verify.ts";
+import { CASE_HISTORY, commitCaseHistory } from "./case-history.ts";
 import { GitFixture } from "./git-fixture.ts";
 
 const SERVER = process.env.LOREHUB_LORE_IMPORT_SERVER;
@@ -77,6 +80,27 @@ test("live: import, crash, resume, rerun, verify byte for byte, and refuse a sec
     runImport({ repoPath, branch: "main", targetUrl, stateDir: join(root, "state2"), policy: strict }),
     (e: unknown) => e instanceof ImportRefused && /already has revisions/.test(e.message),
   );
+});
+
+test("live: names whose case changed match Git, over two runs, and a file's history follows them", { skip }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "lorehub-git-import-live-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const g = new GitFixture(root);
+  commitCaseHistory(g);
+  const targetUrl = await newTarget(root);
+  const stateDir = join(root, "state");
+  const run = (limit?: number) => runImport({ repoPath: g.dir, branch: "main", targetUrl, stateDir, policy: strict, limit });
+  assert.equal((await run(4)).imported, 4);
+  const rest = await run();
+  assert.deepEqual([rest.imported, rest.done], [CASE_HISTORY.length - 4, true]);
+  const verified = await verifyImport({ stateDir, repoPath: g.dir, content: true });
+  assert.deepEqual([verified.problems, verified.checked, verified.complete], [[], CASE_HISTORY.length, true]);
+
+  const dir = join(root, "clone");
+  mkdirSync(dir);
+  const session = await LoreSession.clone(targetUrl, dir, true, { ownStore: true });
+  const history = await session.fileHistory("tiles/tile7.tres", rest.last!.lore, 10, 10);
+  assert.deepEqual(history.map(h => [h.revisionNumber, h.path, h.fromPath]), [[8, "tiles/tile7.tres", "Tiles/tile7.tres"], [4, "Tiles/tile7.tres", "tiles/tile7.tres"], [1, "tiles/tile7.tres", ""]]);
 });
 
 test("live: an LFS object omitted when missing stays omitted after it is fetched; verify follows the record; a removed record fails verify", { skip }, async t => {

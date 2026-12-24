@@ -225,6 +225,7 @@ function fakeSession(repo: () => FakeRepo, fake: Fake): (path: string, guard: ()
           return { nodeId: 100 + i, name, kind: n.kind, size: n.size, address: { hash: child, context: "ctx" } };
         });
       },
+      async treeEntries() { assert.fail("only a merge without listed changes is compared folder by folder"); },
       async treeClose() { fake.calls.push("tree close"); if (fake.failClose) throw new LoreCallError("revision tree close", 3, ""); },
       async storageClose() { fake.calls.push("storage close"); },
     };
@@ -466,6 +467,110 @@ test("revision details list changed paths sorted, with moves, against the first 
   assert.deepEqual(d.warnings, ["dir: directory added"]);
   const first = await browser.revision("local", "game", h(1));
   assert.deepEqual([first.base, first.changes], [null, [{ path: "a.txt", kind: "added", contentChanged: true }]]);
+});
+
+// ---------------------------------------------------------------- merges (issue #79)
+
+const revisionOf = (n: number, number: number, parents: number[], by: string, message: string): RevisionWithMetadata =>
+  ({ revision: h(n), revisionNumber: number, parents: [parents[0] ? h(parents[0]) : ZERO, parents[1] ? h(parents[1]) : ZERO], metadata: { "created-by": by, message, timestamp: n } });
+
+test("the merges of a page: what each brought in, counted by recorded name, with the newest commits listed", async t => {
+  // 1 ← 2 ← 7 (merges 5) ← 8: Ben's 3 and 4 and Cy's 5 reach main only through Ann's merge.
+  const all = new Map([
+    revisionOf(1, 1, [], "Ann", "base"), revisionOf(2, 2, [1], "Ann", "door"), revisionOf(3, 2, [1], "Ben", "lamp"), revisionOf(4, 3, [3], "Ben", "brighter lamp"),
+    revisionOf(5, 4, [4], "cy@example.com", "moth"), revisionOf(7, 5, [2, 5], "Ann", ""), revisionOf(8, 6, [7], "Ann", "after"),
+  ].map(r => [r.revision, r]));
+  const fake: Fake = { calls: [] };
+  const base = fakeSession(() => assert.fail("only the history is read"), fake);
+  const { browser } = setup(t, {
+    session: (path, guard) => ({
+      ...base(path, guard),
+      async history(from, length) {
+        fake.calls.push(`history ${parseInt(from.replace(/^a+/, ""), 16)} ${length}`);
+        const line: RevisionWithMetadata[] = [];
+        for (let r = all.get(from); r && line.length < length; r = all.get(r.parents[0])) line.push(r);
+        return line;
+      },
+    }),
+  });
+  const page = await browser.merges("local", "game", h(8), { limit: 5, commits: 2 });
+  assert.deepEqual([page.repositoryId, page.revision, page.merges.length], [ID_A, h(8), 1]);
+  const [merge] = page.merges;
+  assert.deepEqual([merge!.revision, merge!.commits, merge!.complete, merge!.authors], [h(7), 3, true, [{ name: "Ben", commits: 2 }, { name: null, commits: 1 }]], "an email address is never shown as a name");
+  assert.deepEqual(merge!.listed.map(r => [r.revision, r.message, r.author]), [[h(5), "moth", null], [h(4), "brighter lamp", "Ben"]]);
+  assert.deepEqual(fake.calls, ["history 8 6", "history 5 4"], "the page's line, then the merged side");
+  assert.deepEqual((await browser.merges("local", "game", h(2), {})).merges, [], "no merge on this line");
+  assert.deepEqual((await browser.merges("local", "game", h(7), { limit: 1, commits: 0 })).merges.map(m => [m.commits, m.listed]), [[3, []]], "counted without a list");
+  fake.calls.length = 0;
+  for (const bad of [{ limit: 0 }, { limit: 101 }, { commits: -1 }, { commits: 1.5 }, { limit: 100, commits: 4 }]) await rejectsWith(browser.merges("local", "game", h(8), bad), "bad_request");
+  await rejectsWith(browser.merges("local", "game", "main", {}), "bad_request");
+  assert.deepEqual(fake.calls, []);
+});
+
+test("two merge lookups run at once: the others wait without taking a place from anyone else", async t => {
+  let release!: () => void;
+  const fake: Fake = { calls: [], hold: { call: "history aaaa 2", until: new Promise<void>(r => { release = r; }) } };
+  const { browser } = setup(t, { fake, limits: { maxConcurrentLoreCalls: 3, maxQueuedLoreCalls: 3 } });
+  await browser.repositories("local");
+  const lookups = Array.from({ length: 5 }, () => browser.merges("local", "game", h(3), { limit: 1 }));
+  await rejectsWith(browser.merges("local", "game", h(3), { limit: 1 }), "busy");
+  assert.deepEqual([browser.stats().running, browser.stats().queued], [2, 3]);
+  assert.equal((await browser.history("local", "game", h(3), { limit: 5 })).revisions.length, 3, "a page of history doesn't wait for them");
+  assert.equal(fake.calls.filter(c => c === "history aaaa 2").length, 2);
+  release();
+  assert.equal((await Promise.all(lookups)).length, 5);
+  assert.deepEqual([browser.stats().running, browser.stats().queued], [0, 0]);
+});
+
+test("a merge lookup's time limit counts its wait, and shutdown refuses the ones that wait", async t => {
+  let release!: () => void;
+  const hold = () => ({ call: "history aaaa 2", until: new Promise<void>(r => { release = r; }) });
+  const fake: Fake = { calls: [], hold: hold() };
+  const { browser } = setup(t, { fake, limits: { requestTimeoutMs: 60 } });
+  const look = () => browser.merges("local", "game", h(3), { limit: 1 });
+  const started = performance.now();
+  await Promise.all([look(), look(), look()].map(p => rejectsWith(p, "timeout")));
+  assert.ok(performance.now() - started < 1000);
+  release();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual([browser.stats().running, browser.stats().queued], [0, 0]);
+  fake.hold = hold();
+  const waiting = [look(), look(), look()].map(p => p.then(() => "answered", (e: BrowseError) => e.code));
+  const closing = browser.close();
+  release();
+  await closing;
+  assert.equal((await Promise.all(waiting))[2], "busy");
+});
+
+test("a merge without listed changes is said to have left the files as they were only when both trees prove it", async t => {
+  const line = [revisionOf(3, 3, [2, 9], "Ann", ""), revisionOf(2, 2, [1], "Ann", "nothing either"), revisionOf(1, 1, [], "Ann", "base")];
+  const file = (hash: string) => [{ nodeId: 5, name: "a.gd", kind: 1, size: 1, mode: 0, address: { hash, context: "id" } }];
+  let now = file("h1"), failing = false, listed: unknown[] = [];
+  const repo = (): FakeRepo => ({ id: ID_A, name: "game", history: line });
+  const fake: Fake = { calls: [] };
+  const { browser, logs } = setup(t, {
+    repo,
+    session: (path, guard) => ({
+      ...fakeSession(repo, fake)(path, guard),
+      async diff() { return listed as Awaited<ReturnType<BrowseSession["diff"]>>; },
+      async treeLoad(_store, _repository, revision) { fake.calls.push("tree load"); if (failing) throw new LoreCallError("revision tree load", 12, "broken"); return revision === h(3) ? 3 : 2; },
+      async treeResolve() { return 1; },
+      async treeEntries(tree) { return tree === 3 ? now : file("h1"); },
+    }),
+  });
+  const merge = async () => { const d = await browser.revision("local", "game", h(3)); return [d.changes.length, d.sameAsBase]; };
+  assert.deepEqual(await merge(), [0, true]);
+  assert.equal(fake.calls.filter(c => c === "tree close").length, 2, "both trees are released");
+  now = file("h2");
+  assert.deepEqual(await merge(), [0, undefined], "Lore's empty list alone is not enough");
+  now = file("h1"); failing = true;
+  assert.deepEqual(await merge(), [0, undefined], "the page doesn't fail with the comparison");
+  assert.match(logs.at(-1)!, /could not be compared/);
+  failing = false; fake.calls.length = 0;
+  assert.equal((await browser.revision("local", "game", h(2))).sameAsBase, undefined, "not a merge");
+  listed = [{ path: "empty", action: 1, oldIsFile: false, newIsFile: false, oldAddress: { hash: ZERO, context: "" }, newAddress: { hash: "f1", context: "" }, fromPath: "" }];
+  assert.deepEqual(await merge(), [0, undefined], "a folder was added");
+  assert.ok(!fake.calls.includes("tree load"), "nothing is compared when it can't be the same");
 });
 
 test("folder listings resolve the path, check it is a directory, and always release the tree and storage", async t => {

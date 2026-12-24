@@ -79,7 +79,8 @@ export class DataDirLock {
   }
 
   static acquire(dataDir: string, env: LockEnvironment = defaultLockEnvironment): DataDirLock {
-    mkdirSync(dataDir, { recursive: true });
+    // Closed to other users, as report processing requires of it (0700; on Windows the ACL decides).
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const path = join(dataDir, LOCK_FILE);
     const content: LockContent = { pid: env.pid, hostname: env.hostname, startedAt: new Date().toISOString(), token: randomBytes(16).toString("hex") };
     let fd: number;

@@ -19,6 +19,7 @@
  *   build configure <server id> <repository> --engine godot --engine-version <version>
  *       [--name <name>] [--platform windows-x86_64|linux-x86_64] [--project-dir <directory>]
  *       [--preset <export preset>] [--branch <branch>] [--timeout-minutes <n>]
+ *   build automatic <configuration id> on|off
  *   build configurations | build remove <configuration id>
  *   build run <configuration id> [--revision <revision>]
  *   build list [--configuration <id>] [--state <state>] [--limit <n>]
@@ -42,7 +43,8 @@
  *
  * Game builds (docs/builds.md): `build configure` is the opt-in for one repository and one target,
  * and gives that repository's code permission to run in the builder's engine process. `build run`
- * takes the head of the configuration's branch unless --revision names one. A builder is a runner
+ * takes the head of the configuration's branch unless --revision names one. `build automatic` lets
+ * LoreHub build every new head of that branch it sees; it is off until then. A builder is a runner
  * added with `--kind builds`.
  *
  * Discovery enrollments (self-service S3, docs/discovery.md): `discovery enroll` lets automatic
@@ -93,6 +95,7 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   build configure <server id> <repository> --engine godot --engine-version <version> [--name <name>]
       [--platform windows-x86_64|linux-x86_64] [--project-dir <directory>] [--preset <export preset>]
       [--branch <branch>] [--timeout-minutes <n>]
+  build automatic <configuration id> on|off
   build configurations | build remove <configuration id>
   build run <configuration id> [--revision <revision>]
   build list [--configuration <id>] [--state <state>] [--limit <n>]
@@ -217,9 +220,12 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
       throw new Usage("runner add <name> --servers <...> | runner list | runner revoke <name>");
     }
     case "build": {
-      const [sub, id, repository] = args;
+      const [sub, id, repository] = args; // or: automatic, the configuration's id, on or off
       const root = "/admin/v1/builds";
       if (sub === "configure" && args.length === 3) return { method: "POST", path: `${root}/configurations`, body: { server: id, repository }, flags: Object.keys(CONFIGURE) };
+      if (sub === "automatic" && args.length === 3 && /^[1-9][0-9]{0,15}$/.test(id!) && (repository === "on" || repository === "off")) {
+        return { method: "POST", path: `${root}/configurations/${id}/automatic`, body: { enabled: repository === "on" }, flags: [] };
+      }
       if (sub === "configurations" && args.length === 1) return { method: "GET", path: `${root}/configurations`, flags: [] };
       if (sub === "list" && args.length === 1) return { method: "GET", path: root, flags: ["--configuration", "--state", "--limit"] };
       if (args.length === 2 && /^[1-9][0-9]{0,15}$/.test(id!)) {
@@ -229,7 +235,7 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
         if (sub === "log") return { method: "GET", path: `${root}/${id}/log`, flags: [] };
         if (sub === "cancel" || sub === "retry") return { method: "POST", path: `${root}/${id}/${sub}`, flags: [] };
       }
-      throw new Usage("build configure <server id> <repository> ... | configurations | remove <configuration id> | run <configuration id> | list | show | log | cancel | retry <id> (see usage)");
+      throw new Usage("build configure <server id> <repository> ... | automatic <configuration id> on|off | configurations | remove <configuration id> | run <configuration id> | list | show | log | cancel | retry <id> (see usage)");
     }
     case "access": {
       const [sub, server, repository, extra] = args;
@@ -417,6 +423,11 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
           io.err(`The enrolled repository ${which} is on a server no longer configured (server key ${String(t.server)}); it still takes a discovery slot: lorehub-admin discovery unenroll ${String(t.server)} --repository-id ${String(t.repositoryId)}.`);
         } else if (b.state === "failed") io.err(`Discovery could not check ${which}/${String(b.branch)} in its last pass (${String(b.code)}); it tries again next pass.`);
       }
+    }
+    type Automatic = { configurations?: Array<{ id?: unknown; repository?: unknown; branch?: unknown; lastCheck?: { code?: unknown } | null }> };
+    const automatic = (() => { try { return (JSON.parse(text) as { builds?: { automatic?: Automatic } | null }).builds?.automatic ?? null; } catch { return null; } })();
+    for (const c of automatic?.configurations ?? []) {
+      if (c.lastCheck?.code) io.err(`Automatic builds could not check ${String(c.repository)}/${String(c.branch)} for build configuration ${String(c.id)} (${String(c.lastCheck.code)}); nothing is queued for it until they can. See docs/builds.md.`);
     }
     const notEnrolled = discovery?.capacity?.notEnrolled;
     if (typeof notEnrolled === "number" && notEnrolled > 0) {

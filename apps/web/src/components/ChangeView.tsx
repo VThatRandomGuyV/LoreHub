@@ -14,11 +14,11 @@
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 import type { ReportFile } from "@lorehub/api-types";
 import {
-  buildFileView, editorOnlyLines, FLAT_WORDING, planOf, PREVIEW_LINES, previewOf, textCut, withoutRecordNotice, type PlanLine, type Row,
+  buildFileView, editorOnlyLines, FLAT_WORDING, NEST_LEVELS, planOf, PREVIEW_LINES, previewOf, textCut, withoutRecordNotice, type PlanLine, type Row,
 } from "../lib/changeview.ts";
 import { eventCountsNotice, graphsNotSent, notStoredLines, plural } from "../lib/report.ts";
 import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
-import { foldText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedSizes, undecodedText, valueLines } from "../lib/unified.ts";
+import { foldText, nestText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedSizes, undecodedText, valueLines } from "../lib/unified.ts";
 import type { Worded } from "../lib/changeview.ts";
 import { Notes } from "./SemanticDetails.tsx";
 import { CategoryRow, ContextRow, DiffRegion, GapRow, NoteRow, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
@@ -117,18 +117,21 @@ function ReadableLine({ line, memberIds }: { line: Exclude<PlanLine, { t: "headi
   }
 }
 
+/** Indentation per step of a nest's tree (fixed classes: Tailwind sees them whole). */
+const TREE = ["pl-2", "pl-6", "pl-10", "pl-14", "pl-18", "pl-22", "pl-26", "pl-30", "pl-34"];
+
 /**
- * A whole object added or removed, in its original wording, with how many objects inside it were
- * added or removed with it; on request, each of those in its original wording, with its id when
- * another object of the file reads the same (`ids`, from readableItems).
+ * A whole object added or removed, in its original wording, with what was added or removed inside
+ * it; on request, each of those as a tree, by the part of its original wording that the tree does
+ * not already say, with its id when another object of the file reads the same (`ids`, from
+ * readableItems).
  */
 function ReadableNest({ line, ids }: { line: Extract<PlanLine, { t: "nest" }>; ids?: Array<string | null> }) {
   const [open, setOpen] = useState(false);
   const op = line.row.record!.op;
-  const n = line.members.length;
   const trailing = (
     <span className="ml-2 font-sans text-xs text-muted">
-      · {n.toLocaleString("en-US")} more {op} inside it{" "}
+      · {nestText(op, line.members)}{" "}
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={linkButton}>
         {open ? "Hide them" : "Show them"}
       </button>
@@ -140,7 +143,7 @@ function ReadableNest({ line, ids }: { line: Extract<PlanLine, { t: "nest" }>; i
       {open && line.members.map((m, i) => {
         const id = ids?.[i] ?? null;
         const trailing = id === null ? undefined : <span className="ml-2 font-sans text-[11px] text-muted" title="Another object in this file has the same name">id {visibleName(id)}</span>;
-        return <TextRow key={m.row.index} op={m.row.record!.op} text={m.row.text} cut={m.cut} {...(trailing && { trailing })} />;
+        return <TextRow key={m.row.index} op={m.row.record!.op} text={m.row.text} cut={m.cut} shown={m.shown} indent={TREE[Math.min(m.depth, NEST_LEVELS)]!} {...(trailing && { trailing })} />;
       })}
     </>
   );

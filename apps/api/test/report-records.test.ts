@@ -103,6 +103,19 @@ test("records only for rows that were sent; rowCut when the row was cut; cut val
   assert.equal(r.limited, true);
 });
 
+test("a whole object's parent is sent whole or, like an id too long to show, not at all (version 13)", () => {
+  const changes = [{ op: "added", kind: "object", target: "A/B", text: "A/B: added (GameObject)" }];
+  const row = { op: "added", kind: "object", section: [{ id: "40", label: "A/B" }], parent: "-8679921383154817045" };
+  const file: FileReport = {
+    path: "Assets/Main.unity", kind: "modified", contentChanged: true, before: { path: "Assets/Main.unity" }, after: { path: "Assets/Main.unity" },
+    processing: { status: "diffed", handler: "unity-diff", output: { status: "ok", summary: [changes[0]!.text], warnings: [], result: { changes, identical: false } } },
+  };
+  Object.assign(file, { records: [row] });
+  assert.deepEqual(project(v("13", [file])).files[0]!.semantic!.records!.items, [row]);
+  const short = project(v("13", [file]), { ...LIMITS, maxDisplayChars: 12 });
+  assert.deepEqual(short.files[0]!.semantic!.records!.items.map(r => ["parent" in r, r.section[0]!.id]), [[false, "40"]], "never a shortened id");
+});
+
 test("saturation: the same precedence; records come last, and identity fields are never cut", () => {
   const files = [uasset("Content/a.uasset", 40, true, "partial", { limitations: [{ code: "failed_objects", count: 3 }] }), uasset("Content/b.uasset", 40)];
   const full = projectReport(v("7", files), [], LIMITS)!.length;

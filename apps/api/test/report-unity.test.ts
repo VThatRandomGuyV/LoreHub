@@ -152,7 +152,7 @@ describe("unity-diff in commit reports", () => {
 describe("processor versions 6, 7 and 8: older reports", () => {
   test("versions 5, 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
     assert.equal(PROCESSOR_VERSION, "14");
-    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["11", "10", "9", "8", "7", "6", "5", "4", "3", "2"]);
+    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["13", "12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2"]);
     const sorted = (files: ReturnType<typeof outcome>[]) => files.sort((a, b) => (a.path < b.path ? -1 : 1)); // stored reports list files in path order
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
 
@@ -198,10 +198,13 @@ describe("processor versions 6, 7 and 8: older reports", () => {
     // version 6 gives (packages/unity-diff/test/g15-parser.test.ts, "F167"), so it stays servable;
     // a file with the compact form failed in version 5 and is excluded above as handler_error.
     const unityNestedWhole = { path: "a.asset", processing: { handler: "unity-diff", output: out("ok", [{ op: "changed", kind: "property", field: "v", text: "x" }]) } };
-    for (const f of [unityPartial, unityOk, unityNestedWhole, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }, "5"), true, f.path);
+    for (const f of [unityOk, unityNestedWhole, godotOk, uasset]) assert.equal(servableAsCurrent({ files: [f] }, "5"), true, f.path);
     // Version 7 only adds limitations and records: a version-6 report with those same files is
     // what version 7 says (its records state is legacy), so it is served.
-    for (const f of [unityPartialNone, tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "6"), true, f.path);
+    for (const f of [tiles, godotOmitted]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, "6"), true, f.path);
+    // A partial Unity file without version 7's typed limitations does not say whether a stripped
+    // MonoBehaviour made it partial, which version 13 compares (#78): not served.
+    for (const version of ["5", "6"]) for (const f of [unityPartial, unityPartialNone]) assert.equal(servableAsCurrent({ files: [godotOk, f] }, version), false, `${f.path} ${version}`);
     // A failed unity-diff file stores no result, so nothing excludes an animation object that
     // version 10 compares differently (R60-1): not served, at any older version.
     assert.equal(servableAsCurrent({ files: [godotOk, unityError] }, "6"), false);

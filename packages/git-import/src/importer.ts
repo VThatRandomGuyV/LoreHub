@@ -2,8 +2,8 @@
  * Imports the pinned first-parent chain of one Git branch into a fresh Lore repository, one Lore
  * revision per Git commit, oldest first, through Lore 0.15's revision-tree API (docs/git-import.md).
  *
- * Each commit: plan its tree → upload new contents → edit the loaded tree (delete, modify, add)
- * → set the metadata (message, author time, author and committer names, Git provenance) →
+ * Each commit: plan its tree → upload new contents → edit the loaded tree (rename, delete, modify,
+ * add) → set the metadata (message, author time, author and committer names, Git provenance) →
  * commit → read the committed tree back and check it against Git → publish the branch
  * (fast-forward only) → append the mapping line. The importer never
  * forces a push and never writes to a repository that has revisions it did not make.
@@ -20,8 +20,8 @@ import { LoreCallError, LoreErrorCodes, LoreSession, parseRepositoryUrl, type Me
 import { firstParentChain, GitError, GitObjects, openRepository, resolveBranch, type GitRepository } from "./git.ts";
 import { gitBlobId, readCommit, sha256File, TreeReader, type Commit } from "./history.ts";
 import { inventoryAt, type Inventory } from "./inventory.ts";
-import { compareTree, walkTree, ZERO_CONTEXT, ZERO_HASH, type FileNode } from "./lore-tree.ts";
-import { ContentResolver, planCommit, type Content, type OmitPolicy, type PlannedCommit } from "./plan.ts";
+import { compareTree, foldersOf, loreName, walkTree, ZERO_CONTEXT, ZERO_HASH, type FileNode } from "./lore-tree.ts";
+import { caseClashText, ContentResolver, planCommit, type Content, type OmitPolicy, type PlannedCommit } from "./plan.ts";
 import { overlapProblems } from "./paths.ts";
 import { ImportState, STATE_VERSION, type ContentRecord, type Manifest, type MappingRecord, type OmittedRecord } from "./state.ts";
 import { MERGED_KEY, mergedMetadata, mergeRecord } from "./provenance.ts";
@@ -149,7 +149,12 @@ export async function runImport(o: ImportOptions): Promise<ImportResult> {
     const trees = new TreeReader(git, repo.objectFormat);
     const resolver = new ContentResolver(repo, git);
     /** A commit to import now: LFS availability decides, under the policy. */
-    const plan = async (index: number): Promise<PlannedCommit> => planCommit(await readCommit(git, chain[index]!), trees, resolver, o.policy);
+    const plan = async (index: number): Promise<PlannedCommit> => {
+      const planned = await planCommit(await readCommit(git, chain[index]!), trees, resolver, o.policy);
+      // Refused before a new import starts (inventory.ts); an import from before that check stops here.
+      if (planned.caseClashes.length) throw new ImportRefused(planned.caseClashes.slice(0, 5).map(paths => `Git commit ${planned.commit.oid} has ${caseClashText(paths)}`));
+      return planned;
+    };
     /** A commit already imported: planned with the omissions recorded when it was. */
     const replan = async (index: number, omitted: OmittedRecord[]): Promise<PlannedCommit> => {
       const planned = await planCommit(await readCommit(git, chain[index]!), trees, resolver, o.policy, omitted);
@@ -423,23 +428,54 @@ export function metadata(c: Commit, manifest: Manifest, index: number, planned: 
 }
 
 /**
- * Edits the loaded tree from the files it holds (`maps`, `keys`) to the planned commit's:
- * deletes files and directories left empty, rewrites changed files, adds new directories and
- * files. Uploads every content the edits need first. Updates `maps` and `keys`.
+ * Renames, in place, every file and directory whose path the commit spells with other letter case,
+ * and gives them their new paths in `maps` and `keys`. Lore compares names without their case: a
+ * node deleted and added again under the other spelling in one revision comes back under the first
+ * one. In place, a file also keeps its file id, and a large folder needs no upload.
  */
-async function applyCommit(
+async function renameCase(
+  session: LoreSession, tree: number, next: ReadonlyMap<string, unknown>, needed: ReadonlySet<string>,
+  maps: { dirs: Map<string, number>; files: Map<string, FileNode> }, keys: Map<string, string>,
+): Promise<void> {
+  type Respelled = Array<[was: string, now: string]>;
+  /** The paths of the tree that the commit has under another spelling (one: a commit with two is refused, plan.ts). */
+  const respelled = (tree: ReadonlyMap<string, unknown>, commit: ReadonlyMap<string, unknown> | ReadonlySet<string>): Respelled => {
+    const spelling = new Map([...commit.keys()].filter(p => !tree.has(p)).map(p => [loreName(p), p]));
+    return [...tree.keys()].filter(p => !commit.has(p) && spelling.has(loreName(p))).map(p => [p, spelling.get(loreName(p))!]);
+  };
+  const dirs = respelled(maps.dirs, needed), files = respelled(maps.files, next);
+  // Where only a folder's name differs, that folder's node is the one to rename.
+  const renames = (paths: Respelled, node: (path: string) => number) => paths.filter(([was, now]) => baseOf(was) !== baseOf(now))
+    .map(([was, now]) => ({ nodeId: node(was), parent: maps.dirs.get(parentOf(was))!, name: baseOf(now) }));
+  const entries = [...renames(dirs, d => maps.dirs.get(d)!), ...renames(files, p => maps.files.get(p)!.nodeId)];
+  for (let k = 0; k < entries.length; k += MAX_BATCH_ITEMS) await session.treeMove(tree, entries.slice(k, k + MAX_BATCH_ITEMS));
+  const rekey = <T>(map: Map<string, T>, paths: Respelled) => {
+    for (const [was, now] of paths) { map.set(now, map.get(was)!); map.delete(was); }
+  };
+  rekey(maps.dirs, dirs);
+  rekey(maps.files, files);
+  rekey(keys, files);
+}
+
+/**
+ * Edits the loaded tree from the files it holds (`maps`, `keys`) to the planned commit's:
+ * renames what changed only in letter case, deletes files and directories left empty, rewrites
+ * changed files, adds new directories and files. Uploads every content the edits need first.
+ * Updates `maps` and `keys`. Exported for tests.
+ */
+export async function applyCommit(
   session: LoreSession, store: number, tree: number, repositoryId: string, repo: GitRepository, objects: GitObjects,
   planned: PlannedCommit, maps: { dirs: Map<string, number>; files: Map<string, FileNode> }, keys: Map<string, string>,
   contents: Map<string, ContentRecord>, state: ImportState,
 ): Promise<void> {
   const next = planned.files;
+  const needed = foldersOf(next.keys());
+
+  // 0. Rename what the commit only spells differently.
+  await renameCase(session, tree, next, needed, maps, keys);
   const deletedFiles = [...maps.files.keys()].filter(p => !next.has(p));
   const changed = [...next].filter(([p, f]) => maps.files.has(p) && (keys.get(p) !== f.content.key || Boolean(maps.files.get(p)!.mode & 1) !== Boolean(f.mode & 1)));
   const added = [...next].filter(([p]) => !maps.files.has(p));
-
-  // Directories: exactly the ancestors of the next commit's files.
-  const needed = new Set<string>([""]);
-  for (const p of next.keys()) for (let i = p.indexOf("/"); i >= 0; i = p.indexOf("/", i + 1)) needed.add(p.slice(0, i));
   const deletedDirs = new Set([...maps.dirs.keys()].filter(d => !needed.has(d)));
   const underDeleted = (p: string) => { for (let d = parentOf(p); d; d = parentOf(d)) if (deletedDirs.has(d)) return true; return false; };
 

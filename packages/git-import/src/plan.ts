@@ -12,6 +12,7 @@
 import type { GitObjects, GitRepository } from "./git.ts";
 import { GitError } from "./git.ts";
 import { EMPTY_SHA256, lfsObjectPath, lfsObjectPresent, MAX_POINTER_BYTES, parseLfsPointer, type Commit, type TreeReader } from "./history.ts";
+import { foldersOf, loreName } from "./lore-tree.ts";
 import type { OmittedRecord } from "./state.ts";
 
 /** Where a file's bytes come from. `key` identifies the content across the history. */
@@ -33,8 +34,28 @@ export interface PlannedCommit {
   omitted: Unsupported[];
   /** Every unsupported entry found, omitted or not. */
   unsupported: Unsupported[];
+  /** Files or folders of one directory whose names differ only in letter case: Lore can't hold both. */
+  caseClashes: CaseClash[];
   /** Planned from recorded omissions only: where Git and the record disagree. */
   problems: string[];
+}
+
+/** Two paths to import that Lore takes for the same, though Git holds both. */
+export type CaseClash = [string, string];
+
+export const caseClashText = ([a, b]: CaseClash): string => `${a} and ${b}, which differ only in letter case: Lore can hold only one of them`;
+
+/** The clashes among `files` and their folders. Below two clashing folders, only the folders are named. */
+export function caseClashes(files: Iterable<string>): CaseClash[] {
+  const paths = [...files];
+  const first = new Map<string, string>();
+  const clashes: CaseClash[] = [];
+  for (const path of new Set([...foldersOf(paths), ...paths])) {
+    const other = first.get(loreName(path));
+    if (other === undefined) first.set(loreName(path), path);
+    else if (path.slice(0, path.lastIndexOf("/") + 1) === other.slice(0, other.lastIndexOf("/") + 1)) clashes.push([other, path]);
+  }
+  return clashes;
 }
 
 export interface OmitPolicy {
@@ -123,7 +144,7 @@ export async function planCommit(commit: Commit, trees: TreeReader, resolver: Co
   if (!recorded) {
     const blocking = unsupported.filter(u => (u.reason === "lfs_missing" ? !policy.missingLfs : !policy.unsupported));
     if (blocking.length) throw new UnsupportedContentError(commit.oid, blocking);
-    return { commit, files, omitted: unsupported, unsupported, problems: [] };
+    return { commit, files, omitted: unsupported, unsupported, caseClashes: snapshot.sameNames ? caseClashes(files.keys()) : [], problems: [] };
   }
   const problems: string[] = [];
   const omitted: Unsupported[] = [];
@@ -147,5 +168,5 @@ export async function planCommit(commit: Commit, trees: TreeReader, resolver: Co
     omitted.push(u);
   }
   for (const u of unsupported) if (!seen.has(u.path)) problems.push(`${u.path}: ${u.reason} in Git, not recorded as omitted`);
-  return { commit, files, omitted, unsupported, problems };
+  return { commit, files, omitted, unsupported, caseClashes: [], problems };
 }

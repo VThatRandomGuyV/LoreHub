@@ -2,8 +2,9 @@
 
 /**
  * `queued` → `running` → `succeeded`, `failed` or `cancelled`. A queued build can also be
- * `cancelled`, or `skipped` when a newer push replaces it (automatic builds). The last four never
- * change: another run of the same revision is another build.
+ * `cancelled`, or `skipped` when discovery saw a newer head of the branch before it started
+ * (automatic builds only). The last four never change: another run of the same revision is another
+ * build.
  */
 export const BUILD_STATES = ["queued", "running", "succeeded", "failed", "cancelled", "skipped"] as const;
 export type BuildState = (typeof BUILD_STATES)[number];
@@ -11,12 +12,18 @@ export type BuildState = (typeof BUILD_STATES)[number];
 /** Queued or running: at most one such build exists per identity. */
 export const isActive = (state: BuildState): boolean => state === "queued" || state === "running";
 
-/** `requeue`: LoreHub started it again once, because the builder of the one before stopped responding. */
-export const TRIGGERS = ["manual", "retry", "requeue"] as const;
+/**
+ * `automatic`: discovery saw this head of a trusted branch. `requeue`: LoreHub started it again
+ * once, because the builder of the one before stopped responding.
+ */
+export const TRIGGERS = ["manual", "retry", "requeue", "automatic"] as const;
 export type Trigger = (typeof TRIGGERS)[number];
 
 /** A step of a running build, as the builder names it (`checkout`, `import`, `export`, ...). */
 export const PHASE = /^[a-z][a-z-]{0,31}$/;
+
+/** What `skipped` means to the person who pushed. */
+export const SKIPPED = "The trusted branch moved on before this build started, so the newer revision is built instead.";
 
 /** Every failure code, with what it means to the person who pushed. */
 export const BUILD_FAILURES = {

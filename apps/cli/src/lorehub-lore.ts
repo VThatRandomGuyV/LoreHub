@@ -138,6 +138,8 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
   if (command.mode === "store") {
+    // Every write to a closed terminal fails; unhandled, that ends the process before the report's lock is released.
+    for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
     const { generateReport } = await import("./report/generate.ts");
     return generateReport(command);
   }

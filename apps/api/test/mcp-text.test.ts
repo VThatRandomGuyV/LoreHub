@@ -196,6 +196,28 @@ test("F2: a file split by the match limit is counted once, by the page that fini
   assert.deepEqual([p2.coverage.filesSelected, p2.coverage.filesSearched, p2.outcome, p2.search], [2, 2, "matches", { matches: 3, gaps: 0, complete: true }]);
 });
 
+test("#82: moreHistory says whether older revisions exist beyond the ones searched, also at exact page and history ends", async () => {
+  const { searchText } = await import("../src/mcp/textsearch.ts");
+  const src = textHistory([5, 4, 3, 2, 1].map(number => ({ number, files: { "a.cs": "class A {}\n" } })));
+  const run = async (from: number, remaining: number, end: { hash: string | null; number: number | null; countIsLimit: boolean } = NO_END, limits = LIMITS) => {
+    const pages: [boolean, boolean, string | null][] = [];
+    for (let position: ReturnType<typeof FIRST> | null = FIRST(from, remaining); position !== null && pages.length < 10;) {
+      const page: Awaited<ReturnType<typeof searchText>> = await searchText(src, textFilters("absent"), position, end, limits);
+      pages.push([page.moreHistory, page.next !== null, page.rangeEnded]);
+      position = page.next;
+    }
+    return pages;
+  };
+  assert.deepEqual(await run(5, 4), [[true, false, "revision_count"]], "one older revision is left");
+  assert.deepEqual(await run(5, 5), [[false, false, "first_revision"]], "the count ends exactly at the first revision");
+  assert.deepEqual(await run(5, 9), [[false, false, "first_revision"]]);
+  assert.deepEqual(await run(5, 9, { hash: hashOf(3), number: 3, countIsLimit: true }), [[true, false, "from_revision"]]);
+  assert.deepEqual(await run(5, 9, { hash: hashOf(1), number: 1, countIsLimit: true }), [[false, false, "from_revision"]]);
+  assert.deepEqual(await run(5, 9, { hash: "ff".repeat(32), number: 3, countIsLimit: true }), [[true, false, "from_revision_not_reached"]]);
+  assert.deepEqual(await run(5, 4, NO_END, { ...LIMITS, maxRevisions: 2 }), [[true, true, null], [true, false, "revision_count"]]);
+  assert.deepEqual(await run(4, 4, NO_END, { ...LIMITS, maxRevisions: 2 }), [[true, true, null], [false, false, "first_revision"]]);
+});
+
 test("F3: the time budget also stops between revisions whose files are all filtered out, and resumes exactly", async () => {
   const { searchText } = await import("../src/mcp/textsearch.ts");
   let clock = 0, reads = 0;

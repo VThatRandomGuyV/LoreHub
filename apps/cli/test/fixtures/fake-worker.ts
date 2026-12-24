@@ -7,6 +7,7 @@
  *                the real pipeline puts it (Lore error messages in reasons, a server URL in
  *                source and repository, decoder text in a handler error)
  *   leak:<what>  valid, plus a repository warning containing url | host | workdir | home | temp
+ *                (temp: what LoreHub puts in the temp directory; /tmp itself is no secret, issue #72)
  *   wrong-repo | wrong-revision | wrong-base   valid but disagreeing with the key
  *   malformed    valid but with malformed handler output
  *   hang         never finishes
@@ -32,6 +33,9 @@
  *                through the real worker's view bounds (worker-views.ts). LOREHUB_FAKE_VIEW_VALUE
  *                is a pin default shown only in the views; "workdir" means the job's work directory
  *   views-leak   views, plus the job's work directory in a semantic event's text
+ *
+ * LOREHUB_FAKE_PATH and LOREHUB_FAKE_TEXT add an added file of that path and a repository
+ * warning of that text to a "valid" report.
  *
  *   noisy        writes 4 MiB to stderr and 1 MiB to stdout (waiting for each pipe to drain),
  *                then valid
@@ -112,6 +116,7 @@ export async function fakeReport(job: WorkerJob, plain = false): Promise<CommitR
       { path: "c.fake", kind: "modified", contentChanged: true, before: version("c.fake", "x"), after: version("c.fake", "y") },
       { path: "d.fake", kind: "modified", contentChanged: true, before: version("d.fake", "x"), after: version("d.fake", "bad") },
       { path: "e.txt", kind: "modified", contentChanged: true, before: version("e.txt", "x"), after: version("e.txt", "y") },
+      ...(process.env.LOREHUB_FAKE_PATH ? [{ path: process.env.LOREHUB_FAKE_PATH, kind: "added", contentChanged: true, after: version(process.env.LOREHUB_FAKE_PATH, "x") }] : []),
     ].filter(c => !plain || !["b.fake", "d.fake"].includes(c.path)) as FileChange[],
   }, [handler], { maxHandledFiles: job.maxHandledFiles, maxFileBytes: job.maxFileBytes });
 }
@@ -267,13 +272,14 @@ async function run(job: WorkerJob): Promise<void> {
     }
   }
   const report = await fakeReport(job, mode === "plain");
+  if (process.env.LOREHUB_FAKE_TEXT) report.warnings.push(process.env.LOREHUB_FAKE_TEXT);
   if (mode === "wrong-repo") report.repository.id = "d".repeat(32);
   if (mode === "wrong-revision") report.revision.id = "e".repeat(64);
   if (mode === "wrong-base") report.revision.base = null;
   if (mode === "malformed") (report.files[2].processing.output as { summary: unknown }).summary = "not a list";
   if (mode.startsWith("leak:")) {
     const what = mode.slice(5);
-    const leaked = { url: job.url, host: job.url.replace(/^lore:\/\//, "").replace(/\/.*$/, ""), workdir: job.workDir, home: homedir(), temp: tmpdir() }[what];
+    const leaked = { url: job.url, host: job.url.replace(/^lore:\/\//, "").replace(/\/.*$/, ""), workdir: job.workDir, home: homedir(), temp: join(tmpdir(), "lorehub-lore-a1") }[what];
     report.warnings.push(`Content/${what}: see ${leaked}`);
   }
   write(report);

@@ -10,7 +10,7 @@ import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "..
 import { createQueryClient, forgetRepository, queries } from "../src/lib/query-core.ts";
 import {
   coverageIncomplete, coverageParts, entryKey, eventCountsNotice, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, notStoredLines, opMarker, outcome, reconcile,
-  textDiffSides, usedChanges, withoutFolderNotes, type Reconciled,
+  reportWarnings, textDiffSides, usedChanges, withoutFolderNotes, type Reconciled,
 } from "../src/lib/report.ts";
 import { available, changeOf, coded, diffed, event, gen, report, semantic } from "./report-data.ts";
 
@@ -459,5 +459,19 @@ test("Lore's folder entries are not warnings: only the folder lines leave the li
     "Content/Old: directory removed",
     "Saved/x.log: could not read: directory added later",
     "the history before this revision was not checked",
-  ]), ["Saved/x.log: could not read: directory added later", "the history before this revision was not checked"]);
+  ], []), ["Saved/x.log: could not read: directory added later", "the history before this revision was not checked"]);
+});
+
+test("a folder renamed only in letter case is a warning only while no file in it is listed", () => {
+  const changes = [{ path: "game/Props/deep/crate.tscn" }, { path: "game/Propsy.txt" }];
+  const warnings = ["game/Props: directory moved from game/props", "game/Props/deep: directory moved from game/props/Deep", "game/Empty: directory moved from game/empty"];
+  assert.deepEqual(withoutFolderNotes(warnings, changes), ["game/Empty: directory moved from game/empty"]);
+  assert.deepEqual(withoutFolderNotes(warnings, []), warnings);
+  assert.deepEqual(withoutFolderNotes(["Propsy.txt: directory moved from x"], changes), ["Propsy.txt: directory moved from x"]);
+});
+
+test("the report repeats no warning that the revision's details give", () => {
+  const merge = "merge revision: changes are listed against the first parent";
+  const detail = { warnings: [merge, "Empty: directory moved from empty"], changes: [] };
+  assert.deepEqual(reportWarnings({ warnings: [merge, "Empty: directory moved from empty", "only the report says this", "a: directory added"] }, detail), ["only the report says this"]);
 });

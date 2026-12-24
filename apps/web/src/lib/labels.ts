@@ -49,6 +49,17 @@ export function unityName(seg: string): string | null {
   return upperFirst(splitWords(bare));
 }
 
+/**
+ * A property path as a prefab override names it (`saleItems.Array.data[0].m_Price`), by the same rule
+ * and in the same form as the path of a property (`readableField`): `Sale Items[0] › Price`. An
+ * element of a Unity list reads as its index, the list's length as `Size`. null when a part is not a
+ * plain identifier: then the path is shown as stored.
+ */
+export function unityPath(path: string): string | null {
+  const field = path.replace(/\.Array\.data(?=\[\d+\](?:\.|$))/g, "").replace(/\.Array\.size$/, ".size").split(/\.|(?=\[\d+\](?:\.|$))/);
+  return readableField("unity-diff", "property", field);
+}
+
 const GODOT_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 
 export function godotName(seg: string): string | null {
