@@ -6,9 +6,9 @@ LoreHub is an unofficial, open-source, self-hosted project for game developers a
 
 ## Current milestone
 
-December 23, 2026. B0–B3 merged through [#92 at 5bb3812](reviews.md#current-baseline). Deployment remains unverified.
+December 23, 2026. B0–B3.1 merged through [#93 at 981ed6e](reviews.md#current-baseline). Deployment remains unverified.
 
-**Proposed next assignment for owner approval.** Add Godot Web export as a downloadable ZIP through the existing build pipeline. Verify the exported game loads from a temporary local HTTP server and a failed export preserves the last good package. Follow with browser configuration of operator-approved targets by repository owners. Consider Unity WebGL alongside desktop in B4. Keep hosted browser playtesting separate pending an isolation design. These proposals grant no implementation, merge or deployment authority.
+**Proposed next assignment for owner approval (B3.2).** Let managed owners configure one Godot target per allowed platform on the Builds page. See the [proposed delegation rules](architecture.md#proposed-build-target-delegation). Verify owner setup through download, preservation of a working package after a failed build, automatic and manual behavior, denied and stale writes, upgrade defaults and the form at desktop and 390 px. Consider Unity WebGL alongside desktop in B4. Hosted browser playtesting awaits an isolation design. This proposal grants no implementation, merge or deployment authority.
 
 The Unity investigation led to #68–70. The owner deferred W2/W3 unless the issue recurs or obstructs ordinary use. Browser and MCP acceptance on real game jams remains open.
 

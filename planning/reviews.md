@@ -4,11 +4,11 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 23, 2026 · [main at 5bb3812](https://github.com/VThatRandomGuyV/LoreHub/commit/5bb3812c72d7b1587f0a68047b82d02093ab912d). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
+December 23, 2026 · [main at 981ed6e](https://github.com/VThatRandomGuyV/LoreHub/commit/981ed6e8c5c939a17bb9e71143108320f5240b2a). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
 
 ### PR 93 — Godot Web export
 
-**December 23, 2026 · Re-review · Recommend merge** on [#93](https://github.com/VThatRandomGuyV/LoreHub/pull/93) at [a15ad24](https://github.com/VThatRandomGuyV/LoreHub/commit/a15ad24039f12e4f55ad36e30109fcc30fda7d3a) against 5bb3812. Open and mergeable. [Earlier finding](https://github.com/VThatRandomGuyV/LoreHub/blob/6dbe8560634feae971c6abd5818fa320e360958f/planning/reviews.md#pr-93--godot-web-export).
+**December 23, 2026 · Re-review · Recommend merge** on [#93](https://github.com/VThatRandomGuyV/LoreHub/pull/93) at [a15ad24](https://github.com/VThatRandomGuyV/LoreHub/commit/a15ad24039f12e4f55ad36e30109fcc30fda7d3a) against 5bb3812. Merged at [981ed6e](https://github.com/VThatRandomGuyV/LoreHub/commit/981ed6e8c5c939a17bb9e71143108320f5240b2a). [Earlier finding](https://github.com/VThatRandomGuyV/LoreHub/blob/6dbe8560634feae971c6abd5818fa320e360958f/planning/reviews.md#pr-93--godot-web-export).
 
 - **F1 resolved.** Independently ran the isolated page validator on Node 24.24.0 with parse5 8.1.1. All five accepted and ten rejected fixtures matched expectations. Both original reproductions failed as required. Static checks can still miss runtime failures or reject unconventional shells, as documented.
 - **Evidence.** The [author](https://github.com/VThatRandomGuyV/LoreHub/pull/93#issuecomment-8019417516) reports Godot 4.8 preserved the last success for both failures and the minimal shell played in Chrome after download and checksum verification. Focused tests and typecheck reported passing with a Linux-only skip on Windows. No GitHub statuses or workflow runs returned. No independent engine, browser, retention or deployment run.
