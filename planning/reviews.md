@@ -4,16 +4,16 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 23, 2026 · [main at 6d2dd31](https://github.com/VThatRandomGuyV/LoreHub/commit/6d2dd312ae37083153ede350f857d44135294dca). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
+December 23, 2026 · [main at 5bb3812](https://github.com/VThatRandomGuyV/LoreHub/commit/5bb3812c72d7b1587f0a68047b82d02093ab912d). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
 
 ### PR 92 — Build pages and private delivery
 
-**December 23, 2026 · Re-review · Recommend merge** on [#92](https://github.com/VThatRandomGuyV/LoreHub/pull/92) at [514abab](https://github.com/VThatRandomGuyV/LoreHub/commit/514abab44d5beaf4492dfbdb9d71e8fdc442e8f1). Open and mergeable against 6d2dd31. [Earlier findings](https://github.com/VThatRandomGuyV/LoreHub/blob/e0c09812640b1250e210d50709b7d7b867742357/planning/reviews.md#pr-92--build-pages-and-private-delivery).
+**December 23, 2026 · Re-review · Recommend merge** on [#92](https://github.com/VThatRandomGuyV/LoreHub/pull/92) at [514abab](https://github.com/VThatRandomGuyV/LoreHub/commit/514abab44d5beaf4492dfbdb9d71e8fdc442e8f1). Reviewed against 6d2dd31 and merged at 5bb3812. [Earlier findings](https://github.com/VThatRandomGuyV/LoreHub/blob/e0c09812640b1250e210d50709b7d7b867742357/planning/reviews.md#pr-92--build-pages-and-private-delivery).
 
 - **F1 resolved.** SQLite selected Linux, Windows after rebuilding, and the original Linux build after switching back. The page model marked the old package as built with earlier settings. Presentation helpers identified Linux, offered Build with current settings and produced distinct download names.
 - **F2 resolved.** With downloads off, the browser log and list summary masked stored absolute paths while preserving the operator record and a Godot resource reference. Form-based filtering can miss fragmented paths and hide useful text after a match.
 - **F3 resolved.** Position 1,000 was found and 1,001 returned unknown, both with ten 100-entry reads.
-- **Evidence.** Independent review of the correction and isolated Node 24.24.0 checks using the changed SQL, helpers and BuildPages with stand-in dependencies. The author reports real Godot downloads on both platforms, desktop and 390 px checks, an older builder, owner request boundaries, focused suites, typecheck and web build. No independent browser, full suite or deployment. Merge and deployment remain owner decisions.
+- **Evidence.** Independent review of the correction and isolated Node 24.24.0 checks using the changed SQL, helpers and BuildPages with stand-in dependencies. The author reports real Godot downloads on both platforms, desktop and 390 px checks, an older builder, owner request boundaries, focused suites, typecheck and web build. No independent browser, full suite or deployment. Deployment remains unverified.
 
 ### PR 85 — Godot builds and shared build infrastructure
 
