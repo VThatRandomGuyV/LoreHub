@@ -8,10 +8,10 @@ December 23, 2026 · [main at 5bb3812](https://github.com/VThatRandomGuyV/LoreHu
 
 ### PR 93 — Godot Web export
 
-**December 23, 2026 · Request changes** on [#93](https://github.com/VThatRandomGuyV/LoreHub/pull/93) at [e7c5461](https://github.com/VThatRandomGuyV/LoreHub/commit/e7c54615fe43b61c4888d61cc5b17535468ad9b4) against 5bb3812. Open and mergeable.
+**December 23, 2026 · Re-review · Recommend merge** on [#93](https://github.com/VThatRandomGuyV/LoreHub/pull/93) at [a15ad24](https://github.com/VThatRandomGuyV/LoreHub/commit/a15ad24039f12e4f55ad36e30109fcc30fda7d3a) against 5bb3812. Open and mergeable. [Earlier finding](https://github.com/VThatRandomGuyV/LoreHub/blob/6dbe8560634feae971c6abd5818fa320e360958f/planning/reviews.md#pr-93--godot-web-export).
 
-- **F1 · Broken custom shells can replace the last successful package.** The [page check](https://github.com/VThatRandomGuyV/LoreHub/blob/e7c54615fe43b61c4888d61cc5b17535468ad9b4/apps/builder/src/godot.ts#L74) accepts a commented-out script tag or a configuration object alone. Neither loads the engine. With one retained package, a false success can evict the working ZIP. Define the supported shell contract, reject these cases with `output_missing`, keep a working export passing and describe the limits of static checks.
-- **Evidence.** Isolated Node 24.24.0 run of the head validator and PR fixture accepted both cases and the supplied positive fixture, and rejected a plain paragraph. The author reports real Godot exports, Chrome play checks, failed build retention, desktop checks, focused tests and typecheck. No GitHub statuses or workflow runs returned for the head. No independent engine, browser, retention or deployment run.
+- **F1 resolved.** Independently ran the isolated page validator on Node 24.24.0 with parse5 8.1.1. All five accepted and ten rejected fixtures matched expectations. Both original reproductions failed as required. Static checks can still miss runtime failures or reject unconventional shells, as documented.
+- **Evidence.** The [author](https://github.com/VThatRandomGuyV/LoreHub/pull/93#issuecomment-8019417516) reports Godot 4.8 preserved the last success for both failures and the minimal shell played in Chrome after download and checksum verification. Focused tests and typecheck reported passing with a Linux-only skip on Windows. No GitHub statuses or workflow runs returned. No independent engine, browser, retention or deployment run.
 
 ### PR 92 — Build pages and private delivery
 
