@@ -49,7 +49,10 @@ list of changes is never presented as a complete one.
 **Folder entries are not warnings.** Lore lists each added or removed folder
 as `<path>: directory added` (or `removed`) among the details' and the report's
 warnings. One real Unreal revision listed dozens. The page leaves those lines
-out (`withoutFolderNotes`); every other warning stays.
+out (`withoutFolderNotes`); every other warning stays. A folder renamed only in
+letter case (`Props: directory moved from props`) is left out when a file in it
+is listed; an empty one keeps its line. The report's box repeats no warning that
+the details give above it (`reportWarnings`).
 
 **Generated and local files** are counted in the files' header; the count is a
 button that opens their group. `src/lib/summary.ts` still classes every changed
@@ -578,6 +581,13 @@ older, by others), or why that is not known. For a merge from an older import
 that did not record its merged commits, the panel says who wrote the merged changes is not known
 here. The history list notes "merge of N commits by …" or "merge · merged commits not recorded".
 Names follow the same rules as the byline. See docs/git-import.md, "Merges".
+
+**Merges made in Lore** (issue #79). The same panel says how many commits the merge brought in and
+who wrote them, and lists them with links (the newest 100; open when there are at most 10). Which of
+them a changed file came from is not worked out. The panel replaces the revision's note "merge
+revision: changes are listed against the first parent …" on the page; the API and the report still
+have it. For either kind of merge the panel says "This merge left the files as they were" only when
+the API has proven it ([browser-api.md](browser-api.md#merges)).
 
 ![Byline, panel signals and the first files](images/change-view-revision.png)
 

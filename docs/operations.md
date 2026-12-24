@@ -224,6 +224,15 @@ Nothing regenerates them automatically.
   plus the same one. Such a report stays on disk, is not served, and the page shows that a report of
   another version exists. Regenerate only the revisions you choose; the job and runner steps below
   apply: stop every version-10 runner and drain or cancel version-10 jobs first.
+- **Version 12 (folders renamed only in letter case, issue #80).** When only the letter case of a
+  folder's name changed (`props` to `Props`), the report now lists every file in it as moved
+  ([lore-sdk-browsing.md](lore-sdk-browsing.md#folder-case)). Before, it listed only the files whose
+  content changed too, and those without their previous path. Nothing else changes. Every version-11
+  report is served as current unless its warnings hold the entry of such a folder
+  (`…: directory moved from …`); versions 10 to 2 keep the rules above, plus the same one. Such a
+  report stays on disk, is not served, and the page shows that a report of another version exists.
+  Regenerate only the revisions you choose; the job and runner steps below apply: stop every
+  version-11 runner and drain or cancel version-11 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

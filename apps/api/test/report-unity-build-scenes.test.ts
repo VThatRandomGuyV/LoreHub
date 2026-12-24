@@ -46,7 +46,7 @@ describe("Unity build scene list (processor version 11, W5)", () => {
       const info = { class: cls, documents: 1 };
       return { path, processing: { handler: "unity-diff", output: { status: "ok", summary: [], warnings: [], result: { identical: false, changes: [], before: info, after: info } } } };
     };
-    for (const version of COMPATIBLE_PROCESSOR_VERSIONS) {
+    for (const version of COMPATIBLE_PROCESSOR_VERSIONS.filter(v => Number(v) < 11)) {
       assert.equal(servableAsCurrent({ files: [unity("Assets/Data.asset", "MonoBehaviour Data")] }, version), true, version);
       assert.equal(servableAsCurrent({ files: [unity("Assets/Data.asset", "MonoBehaviour Data"), unity(PATH, "EditorBuildSettings")] }, version), false, version);
       assert.equal(servableAsCurrent({ files: [unity("Backup/Copy.asset", "EditorBuildSettings")] }, version), false, version);
@@ -55,5 +55,6 @@ describe("Unity build scene list (processor version 11, W5)", () => {
     }
     // What version 10 compared as version 11 does stays servable, animation included.
     assert.equal(servableAsCurrent({ files: [unity("Assets/Walk.anim", "AnimationClip"), unity("Assets/Main.unity", "Scene")] }, "10"), true);
+    assert.equal(servableAsCurrent({ files: [unity(PATH, "EditorBuildSettings")] }, "11"), true, "version 11 compared it scene by scene");
   });
 });

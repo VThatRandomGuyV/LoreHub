@@ -6,13 +6,15 @@ import type { Icon } from "@primer/octicons-react";
 import type { RevisionSummary } from "@lorehub/api-types";
 import { timesOf } from "../lib/authors.ts";
 import { shortHash } from "../lib/format.ts";
-import { mergeNote } from "../lib/merge.ts";
-import { firstLine, visibleMessage } from "../lib/text.ts";
+import { mergeNote, type Merged } from "../lib/merge.ts";
 import { Byline } from "./Byline.tsx";
 import { CommitIcon } from "./Icons.tsx";
+import { RevisionTitle } from "./RevisionTitle.tsx";
 
 export interface RevisionRow {
   revision: RevisionSummary;
+  /** What a merge brought in, for its title when it has no message. */
+  merged?: Merged;
   /** Where the message and the hash lead. */
   to: string;
   /** What the row's icon button opens; none when there is nothing to open. */
@@ -49,11 +51,11 @@ export function RevisionList({ rows, title }: { rows: RevisionRow[]; title: stri
         {title} on {g.day}
       </h2>
       <ol className="divide-y divide-line rounded-md border border-line">
-        {g.rows.flatMap(({ revision: r, to, open, detail, after }) => [
+        {g.rows.flatMap(({ revision: r, merged, to, open, detail, after }) => [
           <li key={r.revision} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 hover:bg-subtle">
             <div className="min-w-0 grow basis-60">
               <Link to={to} className="text-base font-semibold break-words text-fg hover:text-link hover:underline">
-                {r.message === null ? <span className="font-normal text-muted italic">No message</span> : visibleMessage(firstLine(r.message)) || <span className="font-normal text-muted italic">Empty message</span>}
+                <RevisionTitle revision={r} merged={merged} />
               </Link>
               <p className="mt-1 text-xs text-muted">
                 <Byline revision={r} /> · #{r.number}{mergeNote(r) !== null && <> · {mergeNote(r)}</>}

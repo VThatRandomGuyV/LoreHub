@@ -126,7 +126,7 @@ Per branch and pass: one repository listing per target, one branch lookup, and, 
 
 ## Limitations
 
-- **Merges.** History is read from the branch head as Lore returns it. Which parents Lore follows through a merge has not been verified (docs/lore-sdk-browsing.md). Revisions that reach a branch only through a merge may not be enqueued unless their own branch is monitored. Each job's baseline is its first parent (D006, T014).
+- **Merges.** Lore's history follows first parents ([lore-sdk-browsing.md](lore-sdk-browsing.md#merges)), so a revision that reaches a monitored branch only through a merge gets no job (tested on Lore 0.16.0, 2026-12-23: a person's own commits merged by `lore sync`, and the commits of a feature branch). What it changed is in the merge's own report, which compares the merge with its first parent (D006, T014). For a report of its own, monitor the branch it was pushed to, or enqueue it by hand (`lorehub-admin enqueue`); commits merged by `lore sync` were never a branch's head, so for them only the second way works. The checkpoint is not affected: a merge made by `lore sync` or `lore branch merge` has the branch's previous head as its first parent.
 - **Latency** is up to `intervalSeconds` plus the runner's work.
 - **Order.** Revisions are enqueued oldest first, and runners claim jobs in that order. A large backlog delays the newest revision.
 - **Enrollment follows the default branch only.** Other branches of a repository created through LoreHub need a configured target.

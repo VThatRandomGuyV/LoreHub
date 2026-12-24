@@ -58,10 +58,10 @@ There is no authentication, so both servers serve this machine only:
 | `/{server}/{repo}?branch=&path=` | Files of a branch (default branch when none) | `/repos/…`, `/branches`, `/tree/{hash}`, the README's `/blob/{hash}` at the root |
 | `/{server}/{repo}/tree/{rev}?path=&branch=` | Files pinned to a revision | `/branches` (for the selector), `/tree/{rev}`, the root README; with `branch`, `/resolve` (ref state) and `/history/{rev}` (revision number) |
 | `/{server}/{repo}/blob/{rev}?path=&branch=` | One file | `/blob/{rev}`, `/branches`; with `branch`, as above |
-| `/{server}/{repo}/history?branch=` | Commits of a branch (default branch when none), from its current head | `/repos/…`, `/resolve`, `/branches`, `/history/{hash}` |
+| `/{server}/{repo}/history?branch=` | Commits of a branch (default branch when none), from its current head | `/repos/…`, `/resolve`, `/branches`, `/history/{hash}`; `/merges/{hash}` when a merge made in Lore is listed |
 | `/{server}/{repo}/file-history/{rev}?path=&from=&at=&branch=` | The revisions up to `rev` that changed one file (W6) | `/file-history/{rev}?path=`, `/branches`; with `branch`, `/resolve` and `/history/{rev}` |
-| `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve` |
-| `/{server}/{repo}/revision/{rev}?branch=&file=` | A revision, its changed paths and its semantic report; `file` opens that changed path (W6) | `/revisions/{rev}`, `/revisions/{rev}/report`; `/blob` twice per opened text diff |
+| `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve`; `/merges/{hash}` as above |
+| `/{server}/{repo}/revision/{rev}?branch=&file=` | A revision, its changed paths and its semantic report; `file` opens that changed path (W6) | `/revisions/{rev}`, `/revisions/{rev}/report`; `/merges/{rev}` for a merge made in Lore; `/blob` twice per opened text diff |
 | `/{server}/{repo}/revision/{rev}/graph?entry=&path=&graph=&branch=` | Stage 3: the stored Blueprint graph views of one report entry, drawn read-only before and after (see "Graph views") | `/revisions/{rev}/report`, then `/report/graphs?generation=&entry=` and `/report/graphs/{graphId}?generation=&entry=` |
 | `/{server}/{repo}/collaborators` | An owner's repository: its collaborators (S1) and, since S3, a warning when its reports are not automatic | `/servers/{s}/repositories/{id}/collaborators` |
 
@@ -134,6 +134,13 @@ What this means for navigation:
   stable address. On the branch Commits route the first page is read at the
   head resolved on that visit, and Newer/Older link to the pinned
   `/history/{head}?cursor=` route, so a push can't shift the pages being read.
+- **Merges (issue #79).** The Commits list follows first parents. Under each merge made in Lore it
+  says how many commits the merge brought in and whose, with links to three of them, and a note
+  under the list says that these are not entries of their own. This is a second request
+  ([browser-api.md](browser-api.md#merges)), made only when such a merge is listed: the list never
+  waits for it, and if it fails the page says so and offers to try again. A count that stopped at a
+  limit reads "at least N". A merge without a message gets a title from LoreHub ("Merge of 1
+  commit") in the style of "No message", because nobody wrote it; a message is never replaced.
 - **File history (W6).** `/file-history/{hash}?path=` lists the revisions up to that hash that
   changed one file. It opens from **History** on a file's page and on each file of a revision. An
   entry opens its revision with `?file=`: that file is opened, scrolled to and kept in place while
@@ -295,6 +302,7 @@ configured `webDir`.
 | `src/lib/routes.ts` | The app's URLs and the API's path rules. |
 | `src/lib/refstate.ts` | Branch-following versus pinned ref state, the historical banner text, the Commits tab and history page links (item 3a). |
 | `src/lib/filehistory.ts` | W6: what the file history page says about gaps and the end of its list; which changed file a `?file=` link opens. |
+| `src/lib/merge.ts` | What the pages say about merges, made in Lore or imported from Git: titles, counts, authors. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
 | `src/lib/filetree.ts` | The changed-files tree of the revision page. |
 | `src/lib/changeview.ts`, `src/lib/valueformat.ts`, `src/lib/sidecars.ts`, `src/lib/authors.ts` | G1.5: the change view's sections, folds, wording and values; sidecars and text diff headlines; recorded names and times ([revision-report.md](revision-report.md)). |
@@ -435,6 +443,8 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   - the API client refuses a graph view with a bad target, a wire mark naming no stored pin,
     another graph, generation or path, or inconsistent counts, and a graph index for another
     path.
+- **`merge.test.ts`:** the wording for both kinds of merge: a message is never replaced, a count
+  that stopped at a limit, authors against the merger, and when "left the files as they were" is said.
 - **`filetree.test.ts`:** the revision page's changed-files tree: folders and
   files from paths, single-folder chains as one step, folders first.
 - **`changeview.test.ts`, `signals.test.ts`** (G1.5): the change view's grouping, folding,

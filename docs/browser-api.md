@@ -131,6 +131,7 @@ parameter may be given once.
 | `GET /repos/{server}/{repo}/branches` | `BranchList`: `{ repositoryId, branches }`, default branch first. Enumeration: heads may be about a second old (below) |
 | `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch`: the branch's head now (authoritative); name compared regardless of case, answered in the branch's own spelling |
 | `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) |
+| `GET /repos/{server}/{repo}/merges/{rev}?limit=&commits=` | `MergesPage`: what the merges on that page of history brought in ([Merges](#merges)) |
 | `GET /repos/{server}/{repo}/file-history/{rev}?path=&limit=` | `FileHistoryPage`: the revisions up to `{rev}` that changed one file (W6, below; limit 1 to 100, default 30) |
 | `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` |
 | `GET /repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup`: the stored semantic report, if any, and with processing on its job's state ([report-api.md](report-api.md)) |
@@ -196,10 +197,39 @@ in the 500 revisions before it is 404 `path_not_found`.
 
 **Repository identity:** every response about one repository carries its Lore
 repository id: `id` in `RepositorySummary` and `RepositoryDetail`;
-`repositoryId` in `BranchList`, `ResolvedBranch`, `HistoryPage`,
+`repositoryId` in `BranchList`, `ResolvedBranch`, `HistoryPage`, `MergesPage`,
 `RevisionDetail`, `TreeListing` and `ReportLookup`; and the `X-LoreHub-Repository-Id` header on
 blobs. A client can check that consecutive responses came from the same
 repository.
+
+### Merges
+
+History follows first parents, so `HistoryPage` leaves out the revisions a merge brought in: those
+in its second parent's history and not in its first parent's (issue #79). `/merges/{rev}` looks at
+the `limit` revisions from `{rev}` on, the same ones as `/history/{rev}`, and answers a
+`MergedRevisions` for each merge made in Lore among them:
+
+| Field | |
+|---|---|
+| `revision` | The merge. |
+| `commits`, `complete` | How many revisions it brought in. With `complete: false` LoreHub stopped at a limit, so there are **at least** `commits`; 0 then means that nothing is known. |
+| `authors` | Whose they are: recorded names, with the number of revisions, among the counted ones. |
+| `listed` | The ones with the highest numbers, as `RevisionSummary`: at most the query's `commits` (default 3; `limit` times `commits` is at most 300). |
+
+An imported Git merge has a single Lore parent and a record of its own (`git.merge`,
+[git-import.md](git-import.md#merges)), so it is not in the answer.
+
+It is a request of its own so that a list never waits for it, and nothing is stored. One merge may
+ask Lore for 1,000 revisions and one request for 2,000, and no call starts more than 5 s after the
+first (`MERGE_LIMITS` in `packages/lore-client/src/merges.ts`). The newest merges come first, and a
+very long one leaves enough for everyday ones after it. Two such requests run at a time; more of
+them wait (at most `maxQueuedLoreCalls`, then `busy`), without a place among the
+`maxConcurrentLoreCalls`.
+
+`RevisionDetail.sameAsBase` is `true` on a merge of either kind whose files are proven to be its
+first parent's: Lore lists no difference, and a comparison of both trees finds none in any folder
+(names, kinds, modes, sizes, content hashes; at most 1,000 folders and 2 s). Otherwise it is absent
+and nothing is claimed.
 
 ## Errors
 

@@ -6,8 +6,8 @@
  *   node --experimental-strip-types --no-warnings scripts/g15/change-view-serve.ts [--port 4318]
  *
  * Runs the real LoreHub API (buildServer, development access, loopback only) serving the built web
- * app under its real Content-Security-Policy, over a temporary report store holding processor
- * version 11 reports built by the real handlers and the report generator's own steps
+ * app under its real Content-Security-Policy, over a temporary report store holding reports of the
+ * current processor version built by the real handlers and the report generator's own steps
  * (storedCommitReport, attachRecords). Its inputs are only committed test fixtures and synthetic
  * edits of them, plus a synthetic Unreal level package (as in packages/uasset-diff/test/generic.test.ts).
  *
