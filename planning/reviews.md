@@ -8,11 +8,11 @@ December 23, 2026 · [main at 981ed6e](https://github.com/VThatRandomGuyV/LoreHu
 
 ### PR 94 — Owner setup of Godot build targets
 
-**December 23, 2026 · Request changes** on [#94](https://github.com/VThatRandomGuyV/LoreHub/pull/94) at [3eab3ff](https://github.com/VThatRandomGuyV/LoreHub/commit/3eab3ff970e7f431f4c027aa69e7b1373db728c7) against 981ed6e.
+**December 24, 2026 · Re-review · Recommend merge** on [#94](https://github.com/VThatRandomGuyV/LoreHub/pull/94) at [202878f](https://github.com/VThatRandomGuyV/LoreHub/commit/202878fc810e8e2de592b78c862f9b4888a44a4b) against 981ed6e. [Original review](https://github.com/VThatRandomGuyV/LoreHub/blob/2f9d6c6964b8305379c2201491c31805dce2ee11/planning/reviews.md#pr-94--owner-setup-of-godot-build-targets).
 
-- **F1 · Medium · Open.** [engineVersions](https://github.com/VThatRandomGuyV/LoreHub/blob/3eab3ff970e7f431f4c027aa69e7b1373db728c7/apps/api/src/builds/service.ts#L239-L249) counts a revoked builder for 30 seconds after its last poll or while marked busy. I registered one eligible builder, advertised Godot 4.8, revoked it, and immediately saved a Web target through BuildPages.configure. It returned `created: true`. The revoked runner cannot claim new work. Check live registration on display and save, including after restart. Test that revocation of the only eligible builder hides the version and refuses a pending save without a write, while a second eligible builder keeps it available.
-- **Nonblocking UI observation.** The first target form has no periodic refresh on an idle repository. Offer a version refresh so someone starting a builder can keep their draft. Preserve the initial version selection across refreshes.
-- **Independent checks.** Node 24.24.0 passed 65 tests across SQLite builds, schema and web build helpers. F1 used real SQLite and build services with a stub Lore listing and owner check. CLI tests could not load the Lore SDK. Full HTTP, browser and engine runs remain author evidence.
+- **F1 resolved.** The connected builder list now checks current registration. With real SQLite and the build services, a stub Lore listing and an owner callback, I confirmed a revoked builder immediately loses eligibility. Adds and edits returned `engine_unavailable` without changing configurations. A second eligible builder allowed a save. A revoked busy builder stayed ineligible after reopening the store with its build still running.
+- **UI observation addressed.** Reviewed the refresh button and draft preservation test. The original setup version stays pinned for stale saves.
+- **Verification.** All 65 focused SQLite build, schema and web helper tests passed independently on Node 24.24.0. HTTP and component tests remain author evidence. The author reports five existing identity test failures on main. No new blockers found.
 
 ### PR 93 — Godot Web export
 
