@@ -59,7 +59,7 @@ The client selects the model and handles interpretation. Document what leaves th
 
 ## Game build isolation
 
-[Track B](roadmap.md#track-b-for-game-builds-and-playtesting) is planned for v1. The reviewed #85 head provides manual builds. Automatic polling and web delivery remain planned.
+[Track B](roadmap.md#track-b-for-game-builds-and-playtesting) is planned for v1. Manual and automatic builds, private downloads and Godot target setup have merged through #94.
 
 **Reuse the existing discovery and review flow.** Lore already supplies repository and revision identity. The API has checkpointed discovery, job lifecycle code and a place to show status. The [current claim and result contract](https://github.com/VThatRandomGuyV/LoreHub/blob/main/docs/processing.md#runner-protocol-version-1) is specific to processor versions and stored semantic reports. Reuse suitable primitives after checking their assumptions. Do not pass executables through the report endpoint or couple a build to successful semantic analysis.
 
@@ -72,9 +72,9 @@ The client selects the model and handles interpretation. Document what leaves th
 | Outcome | Require export and package publication. No launch or gameplay check is required. Present a small status record and a bounded, sanitized failure summary. A report may succeed while the game fails. Preserve the last successful result. |
 | Delivery | Publish only the completed package with an artifact checksum to a private operator-owned directory outside the JSON report store. Keep the earlier passing package until the replacement is safely published. Enforce storage limits and current repository access for every enabled download. |
 
-### Proposed build target delegation
+### Build target delegation
 
-Pending owner approval. Keep the fixed recipe policy until delegation is implemented. Default to no delegation after upgrade. An operator may opt in an immutable repository ID and trusted branch, set the time limit, allow specific Godot platforms and opt new targets into automatic builds. Revocation ends owner edits and leaves existing targets and schedules intact.
+Implemented for Godot in [#94](reviews.md#current-baseline). Default to no delegation after upgrade. An operator may opt in an immutable repository ID and trusted branch, set the time limit, allow specific Godot platforms and opt new targets into automatic builds. Revocation ends owner edits and leaves existing targets and schedules intact.
 
 Managed owners may choose an installed Godot version reported by a connected eligible builder, a repository-relative project directory and an optional preset. Recheck ownership and eligibility on save and reject stale changes. Preserve operator settings and package history. Only edit an existing target if it unambiguously matches the authorized repository, branch, engine, platform and time limit. Require explicit permission for an automatic target. Leave ambiguous targets and name collisions to the operator. Removal stays operator-only.
 
