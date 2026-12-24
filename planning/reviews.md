@@ -6,6 +6,13 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 December 23, 2026 · [main at 5bb3812](https://github.com/VThatRandomGuyV/LoreHub/commit/5bb3812c72d7b1587f0a68047b82d02093ab912d). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
 
+### PR 93 — Godot Web export
+
+**December 23, 2026 · Request changes** on [#93](https://github.com/VThatRandomGuyV/LoreHub/pull/93) at [e7c5461](https://github.com/VThatRandomGuyV/LoreHub/commit/e7c54615fe43b61c4888d61cc5b17535468ad9b4) against 5bb3812. Open and mergeable.
+
+- **F1 · Broken custom shells can replace the last successful package.** The [page check](https://github.com/VThatRandomGuyV/LoreHub/blob/e7c54615fe43b61c4888d61cc5b17535468ad9b4/apps/builder/src/godot.ts#L74) accepts a commented-out script tag or a configuration object alone. Neither loads the engine. With one retained package, a false success can evict the working ZIP. Define the supported shell contract, reject these cases with `output_missing`, keep a working export passing and describe the limits of static checks.
+- **Evidence.** Isolated Node 24.24.0 run of the head validator and PR fixture accepted both cases and the supplied positive fixture, and rejected a plain paragraph. The author reports real Godot exports, Chrome play checks, failed build retention, desktop checks, focused tests and typecheck. No GitHub statuses or workflow runs returned for the head. No independent engine, browser, retention or deployment run.
+
 ### PR 92 — Build pages and private delivery
 
 **December 23, 2026 · Re-review · Recommend merge** on [#92](https://github.com/VThatRandomGuyV/LoreHub/pull/92) at [514abab](https://github.com/VThatRandomGuyV/LoreHub/commit/514abab44d5beaf4492dfbdb9d71e8fdc442e8f1). Reviewed against 6d2dd31 and merged at 5bb3812. [Earlier findings](https://github.com/VThatRandomGuyV/LoreHub/blob/e0c09812640b1250e210d50709b7d7b867742357/planning/reviews.md#pr-92--build-pages-and-private-delivery).
