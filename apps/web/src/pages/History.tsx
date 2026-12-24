@@ -14,6 +14,7 @@
  */
 import { Link, useParams, useSearchParams } from "react-router";
 import { branchHeadProblem, useBranchHead } from "../components/BranchHead.tsx";
+import { useBroughtIn } from "../components/BroughtIn.tsx";
 import { CodeIcon } from "../components/Icons.tsx";
 import { Button, ButtonGroup } from "@primer/react";
 import { PinNotice, RepoHeader } from "../components/Layout.tsx";
@@ -59,6 +60,7 @@ function HistoryView({ server, repo, rev, cursor, branch, following = false }: {
   server: string; repo: string; rev: string; cursor: string | null; branch: string | null; following?: boolean;
 }) {
   const history = useHistory(server, repo, rev, cursor);
+  const broughtIn = useBroughtIn(server, repo, history.data?.revisions ?? [], branch);
   const pages = historyPager(server, repo, rev, cursor, history.data, branch);
 
   let body;
@@ -70,6 +72,7 @@ function HistoryView({ server, repo, rev, cursor, branch, following = false }: {
       <RevisionList title="Commits" rows={history.data.revisions.map(r => ({
         revision: r, to: routes.revision(server, repo, r.revision, branch),
         open: { to: routes.tree(server, repo, r.revision, "", branch), icon: CodeIcon, label: "Browse files at this revision" },
+        ...broughtIn.row(r),
       }))} />
     );
   }
@@ -83,6 +86,7 @@ function HistoryView({ server, repo, rev, cursor, branch, following = false }: {
       </RefBar>
       {cursor && <p className="mb-3 text-sm text-muted">Older revisions, from <span className="font-mono" title={cursor}>{shortHash(cursor)}</span>.</p>}
       {body}
+      {broughtIn.note}
       <nav className="mt-2 flex justify-center" aria-label="History pages">
         <ButtonGroup>
           {pages.newer && !history.isPending && <Button as={Link} to={pages.newer.to}>{pages.newer.label}</Button>}

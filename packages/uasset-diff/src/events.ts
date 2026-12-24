@@ -14,7 +14,7 @@ import type { Value } from "./uasset/props.ts";
 
 export type Op = "added" | "removed" | "renamed" | "changed" | "rewired";
 export type Kind =
-  | "asset" | "blackboard" | "key" | "blueprint" | "interface" | "variable" | "component"
+  | "asset" | "blackboard" | "key" | "blueprint" | "interface" | "variable" | "component" | "widget" | "animation" | "compiled"
   | "graph" | "node" | "pin" | "link" | "default" | "property" | "object" | "package";
 
 /** Data compared only as bytes: its size and a hash (generic comparison, generic.ts). */
@@ -33,26 +33,38 @@ interface Base {
   name: string;
   /** The graph a node, pin or link is in. */
   graph?: GraphRef;
+  /**
+   * Widget Blueprints: a change in the compiled copy of the widgets and animations, which the
+   * generated class holds. Only what that copy does not share with the Blueprint's own changes is
+   * listed; CompiledCopyEvent counts the rest.
+   */
+  compiled?: true;
 }
 
 /** An entity that exists on one side only. */
 export interface EntityEvent extends Base {
   op: "added" | "removed";
-  kind: "key" | "variable" | "component" | "graph" | "node" | "interface" | "object";
+  kind: "key" | "variable" | "component" | "widget" | "animation" | "graph" | "node" | "interface" | "object";
   /** Key or variable type label; for graphs, the graph kind. */
   type?: string;
-  /** Component, node or object class. */
+  /** Component, widget, animation, node or object class. */
   class?: string;
+  /** Widgets: the panel the widget is (or was) in. */
+  parent?: string;
+  /** Widgets: the one before it in that panel, null for the first of several. */
+  previous?: string | null;
   /** Nodes: links on the node (they are not listed one by one). */
   links?: number;
   /** Graphs: node count. */
   nodes?: number;
+  /** With `compiled`: the Blueprint has the same line for it, but what is in the copy's is not the same. */
+  differs?: true;
 }
 
 /** Same id on both sides, different name. */
 export interface RenameEvent extends Base {
   op: "renamed";
-  kind: "key" | "variable" | "component" | "graph";
+  kind: "key" | "variable" | "component" | "widget" | "animation" | "graph";
   before: string;
   after: string;
   type?: string;
@@ -62,13 +74,29 @@ export interface RenameEvent extends Base {
 /** A named field of a matched entity changed. */
 export interface FieldEvent extends Base {
   op: "changed";
-  kind: "asset" | "blackboard" | "key" | "blueprint" | "variable" | "component" | "node" | "object";
-  /** e.g. "type", "class", "parent class", "default", "title", "enabled", "comment". */
+  kind: "asset" | "blackboard" | "key" | "blueprint" | "variable" | "component" | "widget" | "animation" | "node" | "object";
+  /**
+   * e.g. "type", "class", "parent class", "default", "title", "enabled", "comment". An "order of ..."
+   * lists names both sides have, from the first to the last one that is in another place.
+   */
   field: string;
   before: unknown;
   after: unknown;
   type?: string;
   class?: string;
+  /** Field "parent" of a widget: the one before it in the panel it is in now, null for the first of several. */
+  previous?: string | null;
+}
+
+/**
+ * Widget Blueprints: `same` of the `of` changes listed for the widgets and animations are in the
+ * compiled copy too, with the very same content. They are not listed a second time.
+ */
+export interface CompiledCopyEvent extends Base {
+  op: "changed";
+  kind: "compiled";
+  same: number;
+  of: number;
 }
 
 /**
@@ -125,10 +153,44 @@ export interface PinEvent extends Base {
   graph: GraphRef;
   /** Added/removed pins: the pin type label. */
   type?: string;
-  field?: "type" | "default";
+  /**
+   * - "type": the pin type.
+   * - "default": the value typed into the pin (its saved default).
+   * - "value": an input pin gained or lost its connection, so what it uses changed between that
+   *   default (a string) and what is linked to it (PinSources). One event for both: there is no
+   *   "default" event, and no link event, for the same change.
+   */
+  field?: "type" | "default" | "value";
   before?: unknown;
   after?: unknown;
+  /** Field "default" of an input pin: neither side uses it (the pin is linked, or split into its members). */
+  unused?: true;
 }
+
+/** The most sources PinSources names. Only an object input, such as a call's target, takes several links. */
+export const MAX_PIN_SOURCES = 4;
+
+/** What is linked to an input pin. While it is linked, the pin's default is not used. */
+export interface PinSources {
+  /** Links into the pin. */
+  links: number;
+  /** The outputs they come from, at most MAX_PIN_SOURCES. One the data does not identify is only counted in `links`. */
+  from: PinSource[];
+  /** The default the pin still holds. The editor resets it to the type's own when the pin is linked. */
+  default: string;
+}
+
+/** An output pin a value comes from. */
+export interface PinSource extends Endpoint {
+  /** The node has no other output with a value, so its name is enough. */
+  only?: true;
+  /** Reroute nodes in between: they lay out the wire and pass the value on. */
+  reroutes?: number;
+}
+
+/** What is linked to a pin, as opposed to a value typed into it (PinEvent field "value"). */
+export const isPinSources = (v: unknown): v is PinSources =>
+  !!v && typeof v === "object" && typeof (v as PinSources).links === "number" && Array.isArray((v as PinSources).from);
 
 export interface LinkEvent extends Base {
   op: "added" | "removed" | "rewired";
@@ -140,9 +202,12 @@ export interface LinkEvent extends Base {
   /** Rewired: the end that moved, and where it was. */
   end?: "from" | "to";
   before?: Endpoint;
+  /** `from` (and for a rewired "from" end, `before`) is a reroute node: the output behind it, where the value comes from. */
+  source?: PinSource;
+  sourceBefore?: PinSource;
 }
 
-export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | PropertyEvent | PinEvent | LinkEvent | PackageDataEvent;
+export type ChangeEvent = EntityEvent | RenameEvent | FieldEvent | CompiledCopyEvent | PropertyEvent | PinEvent | LinkEvent | PackageDataEvent;
 
 /** An event with its text rendering, as the CLI's JSON output carries it. */
 export type Change = ChangeEvent & { text: string };

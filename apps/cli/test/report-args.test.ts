@@ -76,15 +76,15 @@ test("criterion 1: the CLI exits 2 and writes nothing for refused --store argume
   assert.equal(existsSync(store), false, "the store was not created");
 });
 
-test("forbidden strings are found in keys and values, case- and slash-insensitively", () => {
+test("forbidden strings are found in keys and values, directories as paths (the rules are in report-store's forbidden.test.ts)", () => {
   const forbidden = forbiddenStrings({ url: "lore://Host:1/repo", serverUrl: "lore://host:1", directories: ["C:\\Users\\me\\Store\\", "/home/me"] });
   assert.ok(forbidden.includes("host:1"));
   assert.equal(findForbidden({ a: ["fine", { b: "see c:/users/ME/store/x" }] }, forbidden), "C:\\Users\\me\\Store");
   assert.equal(findForbidden({ "/home/me/x": 1 }, forbidden), "/home/me");
   assert.equal(findForbidden({ a: "LORE://HOST:1/repo" }, forbidden), "lore://Host:1/repo");
   assert.equal(findForbidden({ a: "Content/homes/me.uasset" }, forbidden), null);
-  // A substring match fails closed, even for a repository path that merely looks like a home directory.
-  assert.equal(findForbidden({ a: "Content/home/me.uasset" }, forbidden), "/home/me");
+  // Issue #72: a repository path that merely looks like a home directory is not one. It was refused before.
+  assert.equal(findForbidden({ a: "Content/home/me.uasset" }, forbidden), null);
 });
 
 test("F031: the stored handler_error summary is a fixed string whatever the handler is called", () => {

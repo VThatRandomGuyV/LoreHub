@@ -193,6 +193,29 @@ export interface HistoryPage {
   previousCursor?: string | null;
 }
 
+/**
+ * `GET /api/repos/{server}/{repo}/merges/{rev}?limit=&commits=`: what the merges made in Lore
+ * brought in, among `revision` and the ones before it: `limit` revisions in all, the line that
+ * `HistoryPage` lists. That line follows first parents, so the merged commits aren't on it. One entry
+ * for each revision with a second parent, newest first; none when there is no such merge. A merge
+ * imported from Git has one parent in Lore and no entry here (`GitOrigin.merge` has its commits).
+ */
+export interface MergesPage { repositoryId: string; revision: string; merges: MergedRevisions[] }
+
+/** The revisions that belong to a merge's history and not to its first parent's. */
+export interface MergedRevisions {
+  /** The merge. */
+  revision: string;
+  /** How many there are. 0 when `complete`: the second parent was part of the first one's history already. */
+  commits: number;
+  /** false: LoreHub reached a limit and stopped looking, so there are at least `commits` (0: nothing is known). */
+  complete: boolean;
+  /** Who recorded the counted commits, most first; names by the same rules as a revision's author. */
+  authors: MergeAuthor[];
+  /** The newest ones, at most the request's `commits` (3 unless given). */
+  listed: RevisionSummary[];
+}
+
 export type ChangeKind = "added" | "removed" | "modified" | "moved" | "copied";
 
 /** One revision that changed a file, against its first parent. `path` is the file's path as of that revision (a removed file's last path). */
@@ -242,6 +265,12 @@ export interface RevisionDetail extends RevisionSummary {
   incomplete: boolean;
   /** A merge's full record when `git.merge.state` is `recorded`; null otherwise. Optional for older API servers. */
   mergeDetail?: MergeDetail | null;
+  /**
+   * Only on a merge: its files are the ones of its first parent, so it kept nothing of the merged
+   * commits that wasn't there already. Proven by comparing the folders of both revisions. Absent:
+   * not so, or not established (an empty `changes` alone doesn't say it).
+   */
+  sameAsBase?: true;
 }
 
 export type EntryKind = "directory" | "file" | "link";
@@ -536,6 +565,12 @@ export interface SemanticDiff {
    * in this response = eventsShown.
    */
   eventsNotStored: number;
+  /**
+   * What eventsNotStored counts, by kind, the most first; the counts add up to it (processor
+   * version 14, the generic Unreal comparison, which then stores edits to existing objects first).
+   * Display text, may be cut. Absent when the report does not say, or when it did not fit.
+   */
+  notStoredByKind?: NotStoredKind[];
   /** The distinct ids of every graph the stored events name, shown or not, in order of first use. Never cut. */
   graphIds: string[];
   /** Whether both sides are byte-identical, when the handler said so. */
@@ -571,6 +606,9 @@ export interface SemanticDiff {
   records?: { state: "legacy" | "stored" | "invalid" | "unavailable"; shown: number; items: ProjectedRecord[] };
 }
 
+/** Changes of one op and kind, as in a SemanticEvent. `class`: of whole objects added or removed; absent for the rarest ones, added up. */
+export interface NotStoredKind { op: string; kind: string; class?: string; count: number }
+
 /** The closed list of limitation codes (docs/design/replay-findings-bulk-plan.md, section 6). */
 export type LimitationCode =
   | "unverified_class" | "undecoded_properties" | "failed_objects" | "changes_truncated" | "field_not_compared"
@@ -600,12 +638,16 @@ export interface RecordValue {
 /**
  * A change record as sent. `before` / `after` absent: not saved on that side. `fieldCut`: a field
  * segment was shortened. `textCut`: the handler cut the row's text. `rowCut`: this response cut
- * the row's text. `editorOnly`: editor-only data (none yet).
+ * the row's text. `editorOnly`: editor-only data (none yet). `parent`: on a whole object added or
+ * removed, the section id of the object that directly holds it; absent at the top, when the file
+ * does not prove it, and in reports from before processor version 13. A component never has it: its
+ * section already names its GameObject.
  */
 export interface ProjectedRecord {
   op: string;
   kind: string;
   section: RecordSegment[];
+  parent?: string;
   field?: string[];
   fieldCut?: true;
   before?: RecordValue;

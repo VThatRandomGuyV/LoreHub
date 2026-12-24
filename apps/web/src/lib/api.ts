@@ -16,7 +16,7 @@ import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
-  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeDetail, MergeSummary, UnreadableCode,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeAuthor, MergeDetail, MergeSummary, MergesPage, UnreadableCode,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
 import { entryKey, UNREADABLE_WORDING, validLimitations } from "./report.ts";
@@ -80,6 +80,8 @@ export const apiPaths = {
   resolveRevision: (server: string, repo: string, short: string) => withQuery(`${apiPaths.repository(server, repo)}/resolve`, { revision: short }),
   history: (server: string, repo: string, rev: string, cursor: string | null, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
+  merges: (server: string, repo: string, rev: string, limit: number, commits: number) =>
+    withQuery(`${apiPaths.repository(server, repo)}/merges/${seg(rev)}`, { limit, commits }),
   fileHistory: (server: string, repo: string, rev: string, path: string, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/file-history/${seg(rev)}`, { path, limit }),
   revision: (server: string, repo: string, rev: string) => `${apiPaths.repository(server, repo)}/revisions/${seg(rev)}`,
@@ -222,8 +224,13 @@ function mergeSummary(v: unknown): MergeSummary | null {
   if (o.state !== "recorded") return fail("merge state");
   return {
     state: "recorded", commits: count(o.commits, "merged commits"), commitsListed: count(o.commitsListed, "merged commits listed"),
-    authors: arr(o.authors, "merge authors").map(a => { const x = obj(a, "merge author"); return { name: nullableStr(x.name, "author name"), commits: count(x.commits, "author commits") }; }),
+    authors: arr(o.authors, "merge authors").map(mergeAuthor),
   };
+}
+
+function mergeAuthor(v: unknown): MergeAuthor {
+  const o = obj(v, "merge author");
+  return { name: nullableStr(o.name, "author name"), commits: count(o.commits, "author commits") };
 }
 
 function gitOrigin(v: unknown): GitOrigin | null {
@@ -348,6 +355,14 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
       : g.state === "stored" ? { state: "stored", semantic: counted(g.semantic, "graph views"), layout: counted(g.layout, "graph views"), omitted: counted(g.omitted, "graph views") }
       : fail("graph views state is not stored or invalid");
   }
+  // Version 14. Optional: a list that doesn't add up says nothing, and the count stands alone.
+  if (o.notStoredByKind !== undefined) {
+    const kinds = lenient(() => arr(o.notStoredByKind, "kinds not stored").map(v => {
+      const k = obj(v, "kind not stored");
+      return { op: str(k.op, "op"), kind: str(k.kind, "kind"), ...(k.class !== undefined && { class: str(k.class, "class") }), count: counted(k.count, "count") };
+    }));
+    if (kinds && kinds.reduce((n, k) => n + k.count, 0) === s.eventsNotStored) s.notStoredByKind = kinds;
+  }
   // Limitations and records (processor version 7). Optional; a list that breaks any of the
   // server's rules reads as none, whole (F177: a partial file then reads as incomplete), and
   // records of the wrong shape as `invalid`.
@@ -388,6 +403,7 @@ function segment(v: unknown): RecordSegment {
 function record(v: unknown): ProjectedRecord {
   const o = obj(v, "record");
   const r: ProjectedRecord = { op: str(o.op, "record op"), kind: str(o.kind, "record kind"), section: arr(o.section, "record section").map(segment) };
+  if (o.parent !== undefined) r.parent = str(o.parent, "record parent");
   if (o.field !== undefined) r.field = strings(o.field, "record field");
   const before = recordValue(o.before), after = recordValue(o.after);
   if (before) r.before = before;
@@ -877,6 +893,26 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       return page;
     },
 
+    /** What the merges made in Lore brought in, among `rev` and the ones before it (`limit` in all). */
+    merges: async (server: string, repo: string, rev: string, limit: number, commits: number, signal?: AbortSignal): Promise<MergesPage> => {
+      const ticket = identities.ticket(server);
+      const page = await json(apiPaths.merges(server, repo, rev, limit, commits), signal, v => {
+        const o = obj(v, "merges");
+        return {
+          repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision"),
+          merges: arr(o.merges, "merges").map(m => {
+            const x = obj(m, "merge");
+            const listed = arr(x.listed, "merged commits").map(revisionSummary), commits = count(x.commits, "merged commits");
+            if (listed.length > commits) fail("more merged commits listed than counted");
+            return { revision: hash(x.revision, "merge"), commits, complete: bool(x.complete, "complete"), authors: arr(x.authors, "merge authors").map(mergeAuthor), listed };
+          }),
+        };
+      });
+      if (page.revision !== rev) throw mismatch("revision");
+      identities.check(server, repo, page.repositoryId, ticket);
+      return page;
+    },
+
     fileHistory: async (server: string, repo: string, rev: string, path: string, limit: number, signal?: AbortSignal): Promise<FileHistoryPage> => {
       const ticket = identities.ticket(server);
       const page = await json(apiPaths.fileHistory(server, repo, rev, path, limit), signal, v => {
@@ -915,6 +951,7 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
           warnings: arr(o.warnings, "warnings").map(w => str(w, "warning")),
           incomplete: bool(o.incomplete, "incomplete"),
           mergeDetail: lenient(() => mergeDetail(o.mergeDetail)),
+          ...(o.sameAsBase === true && { sameAsBase: true as const }),
         };
       });
       if (d.revision !== rev) throw mismatch("revision");

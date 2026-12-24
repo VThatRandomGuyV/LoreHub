@@ -250,6 +250,11 @@ function fillSemantic(semantic: SemanticDiff, file: FileReport, filler: Filler):
     if (filler.charge(Math.max(0, jsonBytes(shown) - jsonBytes(null)))) semantic.assetClass = shown;
   }
   const lines = displayLines(file, output);
+  if (result?.omittedByKind) {
+    const notStoredByKind = result.omittedByKind.map(k => ({ op: filler.cut(k.op), kind: filler.cut(k.kind), ...(k.class !== undefined && { class: filler.cut(k.class) }), count: k.count }));
+    // Whole or not at all: the counts add up. The braces pay for the comma before the member.
+    if (filler.charge(jsonBytes({ notStoredByKind }))) semantic.notStoredByKind = notStoredByKind;
+  }
   filler.fill(semantic.summary, lines.summary, s => filler.cut(s));
   filler.fill(semantic.warnings, lines.warnings, s => filler.cut(s));
   filler.fill(semantic.events, uasset?.changes ?? [], (e): SemanticEvent => ({
@@ -289,6 +294,8 @@ function projectRecord(filler: Filler, r: ChangeRecord, rowCut: boolean): Projec
     op: filler.cut(r.op),
     kind: filler.cut(r.kind),
     section: r.section.map(s => projectSegment(filler, s)),
+    // An id, like a segment's: never cut, and left out when it would be.
+    ...(r.parent !== undefined && filler.cut(r.parent) === r.parent && { parent: r.parent }),
     ...(field && { field: field.map(f => f.text) }),
     ...((r.fieldCut || field?.some(f => f.cut)) && { fieldCut: true as const }),
     ...(r.before && { before: projectValue(filler, r.before) }),

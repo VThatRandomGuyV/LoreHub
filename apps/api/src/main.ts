@@ -15,14 +15,15 @@
  *
  * With a `builds` section (docs/builds.md), a fourth loopback listener for builders. It closes
  * first of the four at shutdown and leaves running builds to their builders, which report to the
- * next start.
+ * next start. Automatic builds have a discovery of their own, whether or not reports have one.
  *
- * Shutdown on SIGINT or SIGTERM: stop accepting connections and finish
- * in-flight HTTP requests, then close the LoreBrowser, which waits for every
- * running Lore operation (including timed-out ones whose native calls still run)
- * before it releases the data directory lock. A second signal only reports what
- * is still running. Killing the process outright leaves the lock file, which
- * must then be removed by hand (docs/lore-browser-client.md, Lock).
+ * Shutdown on SIGINT, SIGTERM or SIGHUP (its terminal closed): stop accepting
+ * connections and finish in-flight HTTP requests, then close the LoreBrowser, which
+ * waits for every running Lore operation (including timed-out ones whose native calls
+ * still run) before it releases the data directory lock. A signal during startup is
+ * acted on once startup has finished; a second one only reports what is still running.
+ * Killing the process outright leaves the lock file, which must then be removed by
+ * hand (docs/lore-browser-client.md, Lock).
  */
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -32,8 +33,10 @@ import { PROCESSOR_VERSION, type ReportKey } from "@lorehub/report-store";
 import type { Clock, HostIdentity } from "@lorehub/jobs";
 import { DEFAULT_PROVISIONING_LIMITS } from "@lorehub/jobs-sqlite";
 import type { JWTVerifyGetKey } from "jose";
+import { destination } from "pino";
 import { Access } from "./access.ts";
 import { buildBuilderListener } from "./builds/builder-routes.ts";
+import { BuildDiscovery } from "./builds/discovery.ts";
 import { Builds } from "./builds/service.ts";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
@@ -68,6 +71,8 @@ export interface RunningApi {
   /** The builder listener's address and the builds service, when builds are configured. */
   builderUrl: string | null;
   builds: Builds | null;
+  /** Finds new heads for automatic builds, when builds are configured. */
+  buildDiscovery: BuildDiscovery | null;
   /** Durable processing, when configured. */
   processing: Processing | null;
   /** The supervised runner (profile A, stage 4b), when configured. */
@@ -154,7 +159,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let logFields = (fields: Record<string, unknown>, message: string) => { if (logLevel !== "silent") console.warn(redact(`${message} ${JSON.stringify(fields)}`)); };
   // Every log line of the three listeners, as written, is without the Lore access tokens (F073):
   // Lore and SDK diagnostics can reach a log through error fields as well as messages.
-  const logger = { level: logLevel, hooks: { streamWrite: redact } };
+  const logger = { level: logLevel, hooks: { streamWrite: redact }, ...(process.stdout.isTTY && { stream: terminalLog() }) };
   const loreBrowser = LoreBrowser.open({ dataDir: config.dataDir, servers: config.servers, limits: config.limits, log: message => log(message) });
   const browser: RepositoryBrowser = startOptions.browser ? startOptions.browser(loreBrowser) : loreBrowser;
 
@@ -163,6 +168,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let adminApp: FastifyInstance | undefined;
   let builderApp: FastifyInstance | undefined;
   let builds: Builds | null = null;
+  let buildDiscovery: BuildDiscovery | null = null;
   let processing: Processing | null = null;
   let supervisor: RunnerSupervisor | null = null;
   let discovery: Discovery | null = null;
@@ -173,9 +179,9 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   const stop = () => {
     stopping ??= (async () => {
       try {
-        // Discovery first (no new jobs), then the supervised runner, while its API still answers:
+        // Discovery first (no new jobs or builds), then the supervised runner, while its API still answers:
         // it ends its attempt and exits.
-        await discovery?.stop();
+        await Promise.all([discovery?.stop(), buildDiscovery?.stop()]);
         await supervisor?.stop();
         await builderApp?.close();
         await Promise.all([server?.close(), runnerApp?.close(), adminApp?.close()]);
@@ -290,6 +296,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       if (config.builds) {
         const opened = processing;
         builds = new Builds({ dir: config.builds.dir, limits: config.builds.limits, jobs: opened.jobs, log: (level, fields, message) => built.log[level](fields, message) });
+        buildDiscovery = new BuildDiscovery({ builds, browser, serverIdOf: key => opened.serverIdOf(key), log: (level, fields, message) => built.log[level](fields, message) });
         builderApp = buildBuilderListener(builds, { port: config.builds.listen.port, builderOf: token => opened.runnerOf(token, "builds"), logger, timeouts: knobs.timeouts });
       }
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });
@@ -297,7 +304,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
         port: p.admin.port, browser, logger, timeouts: knobs.timeouts, access, provisioner,
         // Stage 5: the supervised runner's health in `status` (the admin listener only, behind its token).
         ...(p.runner.supervise && { supervisedRunner: () => supervisor?.stats() ?? null, supervisedRunnerName: p.runner.supervise.name }),
-        discovery, builds,
+        discovery, builds: builds && buildDiscovery && { service: builds, discovery: buildDiscovery },
       });
     }
 
@@ -306,6 +313,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     const adminUrl = p && adminApp ? await listenLoopback(adminApp, p.admin.host, p.admin.port) : null;
     const builderUrl = config.builds && builderApp ? await listenLoopback(builderApp, config.builds.listen.host, config.builds.listen.port) : null;
     builds?.start();
+    buildDiscovery?.start();
     if (p?.runner.supervise && supervisedToken !== null && runnerUrl) {
       supervisor = new RunnerSupervisor({
         name: p.runner.supervise.name, config: p.runner.supervise.config, api: runnerUrl, token: supervisedToken, forbidden: processing!.forbiddenStrings,
@@ -318,11 +326,26 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
     discovery?.start();
     // S2: recovery of pending creations runs in the background, after the listeners are up: startup never waits for Lore.
     provisioner?.start();
-    return { url, runnerUrl, adminUrl, builderUrl, builds, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
+    return { url, runnerUrl, adminUrl, builderUrl, builds, buildDiscovery, processing, supervisor, discovery, provisioner, servesWebApp: web !== null, browser: loreBrowser, stop };
   } catch (e) {
     await stop();
     throw e;
   }
+}
+
+/**
+ * The log's writer in a terminal: pino's own, which never makes the server wait for a paused terminal
+ * (Ctrl+S, or text selected in a Windows console). Once the terminal is closed, every write fails;
+ * pino would throw that into whatever code runs, which could end the shutdown early (#84), so the
+ * first error ends the log instead, as pino itself does for a closed pipe.
+ */
+function terminalLog() {
+  const stream = destination({ dest: 1, sync: false });
+  stream.on("error", () => {
+    stream.write = () => true;
+    stream.end = stream.flushSync = stream.destroy = () => {};
+  });
+  return stream;
 }
 
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -351,6 +374,14 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   if (env[FAULT_ENV]) console.error(`WARNING: ${FAULT_ENV} is set: test fault injection is armed. Never set it on an operational installation (docs/operations.md).`);
 
+  // From before the data directory is locked: a signal that ended the process now would leave the lock.
+  let early: string | null = null;
+  let onSignal = (signal: string) => {
+    early ??= signal;
+    console.log(`${signal}: shutting down once the start has finished`);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => onSignal(signal));
+
   let api: RunningApi;
   try {
     api = await startApi(config, env.LOREHUB_LOG_LEVEL ?? "info", { processing: { fault: parseFault(env[FAULT_ENV]) } });
@@ -360,7 +391,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   console.log(`LoreHub API listening on ${api.url}`);
   if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
-  if (api.builderUrl) console.log(`game builds are on: builder listener on ${api.builderUrl}, ${api.builds!.store.configurations().length} configured, files in ${api.builds!.files.root} (docs/builds.md)`);
+  if (api.builderUrl) console.log(`game builds are on: builder listener on ${api.builderUrl}, ${api.builds!.store.configurations().length} configured (${api.buildDiscovery!.status().configurations.length} automatic), files in ${api.builds!.files.root} (docs/builds.md)`);
   if (api.discovery) {
     const d = api.discovery.status();
     console.log(`discovering new revisions of ${d.capacity.configured} configured and ${d.capacity.enrolled + d.capacity.coveredByConfiguration} enrolled repositories (limit ${d.capacity.limit}) every ${d.intervalMs / 1000} s (docs/discovery.md)`);
@@ -370,21 +401,25 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
 
   return new Promise<number>(resolve => {
     let signalled = false;
-    const onSignal = (signal: string) => {
+    onSignal = signal => {
+      // Nobody reads a closed terminal. A Windows console closed while text is selected would not even
+      // refuse the line: writing it would never return, and the locks would stay.
+      const unread = signal === "SIGHUP" && process.stdout.isTTY;
       if (signalled) {
         const s = api.browser.stats();
-        console.warn(`still shutting down: ${s.running} Lore operations running (${s.timedOutStillRunning} timed out); waiting for them before releasing the data directory`);
+        if (!unread) console.warn(`still shutting down: ${s.running} Lore operations running (${s.timedOutStillRunning} timed out); waiting for them before releasing the data directory`);
         return;
       }
       signalled = true;
-      console.log(`${signal}: shutting down`);
+      if (!unread) console.log(`${signal}: shutting down`);
       api.stop().then(() => resolve(0), e => { console.error(redactLoreToken(`shutdown failed: ${(e as Error).message}`)); resolve(1); });
     };
-    process.on("SIGINT", () => onSignal("SIGINT"));
-    process.on("SIGTERM", () => onSignal("SIGTERM"));
+    if (early !== null) onSignal(early);
   });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  // Every write to a closed terminal fails; unhandled, that ends the process before the lock is released.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   main().then(code => { process.exitCode = code; });
 }

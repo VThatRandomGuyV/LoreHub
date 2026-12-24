@@ -63,6 +63,23 @@ export const PROCESSOR_VERSION = "15";
  *   where version 10 gave one row with the whole list, cut at 200 characters. Everything else is
  *   unchanged, so `servableAsCurrent` leaves out only the reports with such a file
  *   (`buildScenesCompared`).
+ * - Version 12 (issue #80) lists every file of a folder whose name changed only in letter case as
+ *   moved, with its path before. Before, the files that had not changed otherwise were missing, and
+ *   the rest had no previous path. Everything else is unchanged, so `servableAsCurrent` leaves out
+ *   only the reports of revisions with such a folder (`folderMoved`).
+ * - Version 13 (#78, #81) changes two outcomes of unity-diff: the six fields Unity writes on a
+ *   stripped MonoBehaviour are compared instead of making the file partial, and an added or removed
+ *   prefab override that sets a reference shows that reference as its value instead of an empty text.
+ *   `servableAsCurrent` leaves out only the reports with such a file (`prefabPartsReworded`). It also
+ *   adds the optional record field `parent`; a version-11 report without it says the same changes
+ *   (the page lists its new objects apart instead of as one tree). A stripped object's changed type
+ *   line is a row now; Unity never changes one, so no report is left out for it.
+ * - Version 14 has uasset-diff tell three things differently (docs/format-support.md): an input pin
+ *   that gained or lost its connection is one change between its default and what is linked to it;
+ *   a Widget Blueprint's widgets and animations are matched by name, and its compiled copy lists only
+ *   what it has differently; a generic result over its change limit keeps edits to existing objects
+ *   first and says what kinds it left out. Everything else is unchanged, so `servableAsCurrent`
+ *   leaves out only the reports with a file one of these may concern (`unrealToldDifferently`).
  * - Version 15 (#73, #77) cuts the two sides of a changed value that is too long to show whole
  *   around their first difference, and the two rows of an edited Unreal config entry likewise;
  *   version 11 cut each from its start, where two different values can read the same. It compares Unity's quality levels and Godot 3's script classes entry by
@@ -71,7 +88,7 @@ export const PROCESSOR_VERSION = "15";
  *   Everything else is unchanged, so `servableAsCurrent` leaves out only the reports with such a
  *   value or list (`longValuesCompared`).
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["14", "13", "12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -152,6 +169,65 @@ function buildScenesCompared(f: CompatibleFile): boolean {
   return [result?.before, result?.after].some(side => isRecord(side) && side.class === "EditorBuildSettings");
 }
 
+/**
+ * A report of a revision in which Lore lists a folder as moved: only the case of its name changed
+ * (packages/lore-client/src/classify.ts), and an older report misses files in it. The folder's own
+ * entry in the report's `warnings` is the one trace that the older versions kept. LoreHub writes
+ * it (never a handler or Lore), all versions in these words, and stored reports never cut it. A
+ * path that happens to contain the words only costs a new report.
+ */
+const folderMoved = (warnings: readonly string[] | undefined): boolean => warnings?.some(w => w.includes(": directory moved from ")) ?? false;
+
+/**
+ * A unity-diff file that version 13 reports differently, by its stored fields alone:
+ * - partial because of a placeholder's fields (a stripped MonoBehaviour's are compared now), or
+ *   partial without the typed limitations that would tell (before version 7); or
+ * - with a prefab override added or removed whose value is empty: if it sets a reference, that is its
+ *   value now. One that sets neither says the same, but these fields cannot tell the two apart.
+ */
+function prefabPartsReworded(f: CompatibleFile): boolean {
+  const output = f.processing.handler === "unity-diff" && isRecord(f.processing.output) ? f.processing.output : undefined;
+  if (output?.status === "partial" && !(Array.isArray(output.limitations) && output.limitations.every(l => isRecord(l) && l.code !== "placeholder_unrecognized"))) return true;
+  const result = output && isRecord(output.result) ? output.result : undefined;
+  const changes = Array.isArray(result?.changes) ? (result.changes as unknown[]) : [];
+  return changes.some(c => isRecord(c) && c.kind === "override" && (c.op === "added" ? c.after : c.op === "removed" ? c.before : undefined) === '""');
+}
+
+/** Changes of a Widget Blueprint's own widgets, animations and their variables' ids, by property name. */
+const WIDGET_PROPERTY = /^(?:WidgetTree|Animations|WidgetVariableNameToGuidMap)(?:[.[]|$)/;
+
+/** The compiled copy of the widgets and animations ("<name>_INST", "WidgetAnimation_<n>"): objects of the generated class, by path. */
+const COMPILED_WIDGET_OBJECT = /(?:_C\.WidgetTree|_C\.WidgetAnimation_\d+|_INST)(?:\.|$)/;
+
+/**
+ * A uasset-diff file that version 14 may tell differently, by its stored events:
+ * - it did not keep every change it found (`omittedChanges`): version 14 keeps other ones;
+ * - a Blueprint with a changed link or pin default, or with a node that came or went with links: an
+ *   input of another node may have changed what it uses, which older versions told as a default,
+ *   as a removed link or not at all;
+ * - a Widget Blueprint with a change in its widgets or animations, or in their compiled copy;
+ * - a Blueprint that was not read in full: nothing says which links it could not compare.
+ * Besides the first, nothing changes for a generic result (only these have `coverage`), nor for one
+ * whose sides are of different classes: their contents were not compared.
+ */
+function unrealToldDifferently(f: CompatibleFile): boolean {
+  if (f.processing.handler !== "uasset-diff") return false;
+  const output = isRecord(f.processing.output) ? f.processing.output : undefined;
+  const result = output && isRecord(output.result) ? output.result : undefined;
+  if (!result) return false;
+  if (typeof result.omittedChanges === "number" && result.omittedChanges > 0) return true;
+  if (result.coverage !== undefined) return false;
+  const changes = (Array.isArray(result.changes) ? result.changes : []).filter(isRecord);
+  if (output!.status === "partial" && !changes.some(e => e.kind === "asset")) return true;
+  return changes.some(e => {
+    if (e.kind === "link" || (e.kind === "pin" && e.field === "default")) return true;
+    if (e.kind === "node" && e.op !== "changed" && e.links !== 0) return true;
+    const owner = isRecord(e.owner) ? e.owner : undefined;
+    if (owner?.kind === "blueprint" && WIDGET_PROPERTY.test(String(e.name))) return true;
+    return COMPILED_WIDGET_OBJECT.test(String(e.kind === "object" ? e.id : owner?.kind === "object" ? owner.id : ""));
+  });
+}
+
 /** The lists version 15 compares entry by entry, by the field of the one change each was before. */
 const LISTS_BY_ENTRY: Readonly<Record<string, string>> = { "unity-diff": "m_QualitySettings", "godot-diff": "_global_script_classes" };
 
@@ -210,8 +286,13 @@ export interface CompatibleFile {
 /**
  * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. None
  * does with a long value or list that version 15 shows otherwise (`longValuesCompared`); besides
- * that, a version-11 report does. No older one
- * does with a compared build scene list (version 11); besides that, a version-10 report does. No
+ * that, a version-14 report does. No older one
+ * does with an Unreal file that version 14 may tell differently (`unrealToldDifferently`); besides
+ * that, a version-13 report does. No older one does with a file whose placeholders or overrides
+ * version 13 reports differently (`prefabPartsReworded`); besides that, a version-12 report does. No
+ * older one does with a folder that moved (version 12, `folderMoved`); besides that, a version-11
+ * report does. No older one does with a compared build scene list (version 11); besides that, a
+ * version-10 report does. No
  * report of version 9 or older does when it left a changed `.anim` / `.controller` file
  * `no_handler`, or has a unity-diff file that its stored fields cannot show to be free of
  * animation objects (`unityAnimationExcluded`; version 10). Besides that, a
@@ -225,7 +306,8 @@ export interface CompatibleFile {
  * - unity-diff compared as partial with no change: version 6 words that line differently;
  * - godot-diff reported a change to `tile_map_data`, or did not keep every change it found
  *   (`omittedChanges`), so one may be among those not kept: version 6 decodes it into cells.
- * These are read from stored fields (handler, code, status, change fields), never from text.
+ * These are read from stored fields (handler, code, status, change fields), never from text; the
+ * moved folder is the exception that `folderMoved` explains.
  * A unity-diff result that version 5 did produce is otherwise what version 6 produces: version 6
  * compares by position only nested sequences in the compact form, which failed whole files in
  * version 5 (`handler_error` above); flow and indented nested sequences are compared whole, as
@@ -234,8 +316,14 @@ export interface CompatibleFile {
  * that a report of another version exists (regeneration needed, ES-6); nothing is regenerated
  * automatically.
  */
-export function servableAsCurrent(report: { files: CompatibleFile[] }, version: string): boolean {
+export function servableAsCurrent(report: { files: CompatibleFile[]; warnings?: readonly string[] }, version: string): boolean {
   if (report.files.some(longValuesCompared)) return false;
+  if (version === "14") return true;
+  if (report.files.some(unrealToldDifferently)) return false;
+  if (version === "13") return true;
+  if (report.files.some(prefabPartsReworded)) return false;
+  if (version === "12") return true;
+  if (folderMoved(report.warnings)) return false;
   if (version === "11") return true;
   if (report.files.some(buildScenesCompared)) return false;
   if (version === "10") return true;

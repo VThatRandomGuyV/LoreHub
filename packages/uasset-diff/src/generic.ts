@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 import type { Package, UObject } from "./uasset/package.ts";
 import { packageLayout, REGION_LABEL, type RegionKind } from "./uasset/layout.ts";
 import type { Props, Value } from "./uasset/props.ts";
-import type { ChangeEvent, Opaque } from "./events.ts";
+import type { ChangeEvent, Kind, Op, Opaque } from "./events.ts";
 import type { Limitation } from "@lorehub/core";
 
 /**
@@ -42,12 +42,21 @@ export const LARGE_ARRAY = 128;
 
 /**
  * The most change events (and warning lines) one generic result keeps: the API shows no more than
- * this per file (docs/report-api.md, "Events per file"). A result over it lists its first events,
- * keeps every package-data event, says how many it left out and is partial. Without it one
+ * this per file (docs/report-api.md, "Events per file"). A result over it lists the most telling
+ * ones (`mostTelling`), says how many of which kind it left out and is partial. Without it one
  * package (a Niagara system resaved by a newer engine: 11,669 events, 6.5 MiB) could take most of
  * the 16 MiB stored-report limit and fail the whole report.
  */
 export const MAX_GENERIC_EVENTS = 1000;
+
+/** What a result over the limit left out: changes of one op and kind, for whole objects also of one class. */
+export interface OmittedKind { op: Op; kind: Kind; class?: string; count: number }
+
+/** The most kinds listed one by one; the smallest ones after them are added up without their class. */
+export const MAX_OMITTED_KINDS = 40;
+
+/** The longest class name an OmittedKind keeps. Real ones are far shorter. */
+const OMITTED_CLASS = 200;
 
 /**
  * Arrays matched by a declared stable key instead of by index, per object class and property.
@@ -274,6 +283,52 @@ export interface GenericComparison {
   warnings: string[];
   /** How many events were found; more than `events.length` when MAX_GENERIC_EVENTS cut them. */
   found: number;
+  /** The events MAX_GENERIC_EVENTS cut, by kind, the most first; their counts add up to `found` minus `events.length`. */
+  omitted: OmittedKind[];
+}
+
+/** A whole object added or removed, not an edit of an object both sides have. */
+const isWholeObject = (e: ChangeEvent) => e.kind === "object" && e.op !== "changed";
+
+/**
+ * The events a result over MAX_GENERIC_EVENTS keeps (issue #74: a level's edits were found after its
+ * added and removed objects, and none was left). Edits of objects both sides have come first: decoded
+ * ones before undecoded data, and the first edits of every object before the later ones of any, so
+ * that one object with many can't hide the others. Then whole objects, the outermost first: an actor
+ * says more than its components. Package data is always kept, last as usual.
+ */
+function mostTelling(events: ChangeEvent[]): ChangeEvent[] {
+  const packageData = events.filter(e => e.kind === "package"), whole = events.filter(isWholeObject);
+  const edits = events.filter(e => e.kind !== "package" && !isWholeObject(e));
+  const seen = new Map<string, number>();
+  /** How many edits of its object come before this one. */
+  const nth = (e: ChangeEvent) => {
+    if (e.name === "$native" || e.name === "$object" || (e.kind === "property" && (isUnparsed(e.before) || isUnparsed(e.after)))) return Number.MAX_SAFE_INTEGER;
+    const object = e.kind === "property" && e.owner ? e.owner.name : e.name, n = seen.get(object) ?? 0;
+    seen.set(object, n + 1);
+    return n;
+  };
+  const sorted = (list: ChangeEvent[], rank: (e: ChangeEvent) => number) => list.map(e => ({ e, r: rank(e) })).sort((x, y) => x.r - y.r).map(x => x.e);
+  const keep = new Set([...sorted(edits, nth), ...sorted(whole, e => e.name.split(".").length)].slice(0, MAX_GENERIC_EVENTS - packageData.length));
+  return [...[...edits, ...whole].filter(e => keep.has(e)), ...packageData];
+}
+
+/** `events` counted by kind, the most first: at most MAX_OMITTED_KINDS, and one more for each op and kind. */
+function byKind(events: ChangeEvent[]): OmittedKind[] {
+  const count = (kinds: OmittedKind[]) => {
+    const groups = new Map<string, OmittedKind>();
+    for (const k of kinds) {
+      const key = JSON.stringify([k.op, k.kind, k.class]), g = groups.get(key);
+      if (g) g.count += k.count; else groups.set(key, { ...k });
+    }
+    return [...groups.values()].sort((x, y) => y.count - x.count);
+  };
+  const named = (e: ChangeEvent) => {
+    const name = isWholeObject(e) && "class" in e ? e.class : undefined;
+    return name !== undefined && { class: name.length > OMITTED_CLASS ? `${name.slice(0, OMITTED_CLASS - 1)}…` : name };
+  };
+  const kinds = count(events.map(e => ({ op: e.op, kind: e.kind, ...named(e), count: 1 })));
+  return [...kinds.slice(0, MAX_OMITTED_KINDS), ...count(kinds.slice(MAX_OMITTED_KINDS).map(({ op, kind, count }) => ({ op, kind, count })))];
 }
 
 /**
@@ -360,13 +415,15 @@ export function compareGeneric(
     for (const [side, s] of [["before", a], ["after", b]] as const) if (s.regions.gap) warnings.push(`${side}: ${s.coverage.gaps} bytes between exports belong to no export`);
   }
   let kept = events;
+  let omitted: OmittedKind[] = [];
   if (events.length > MAX_GENERIC_EVENTS) {
-    const packageData = events.filter(e => e.kind === "package");
-    const rest = events.filter(e => e.kind !== "package").slice(0, MAX_GENERIC_EVENTS - packageData.length);
-    const keep = new Set<ChangeEvent>([...packageData, ...rest]);
-    kept = events.filter(e => keep.has(e));
-    partial.push(`${events.length} changes found, only the first ${kept.length} listed`);
-    limit("changes_truncated", events.length - kept.length);
+    kept = mostTelling(events);
+    const listed = new Set(kept);
+    const left = events.filter(e => !listed.has(e)), whole = left.filter(isWholeObject), added = whole.filter(e => e.op === "added").length;
+    omitted = byKind(left);
+    const counts = [[left.length - whole.length, "edit"], [added, "added object"], [whole.length - added, "removed object"]] as const;
+    partial.push(`${events.length} changes found, ${kept.length} listed, edits to existing objects first; not listed: ${counts.filter(([n]) => n > 0).map(([n, what]) => plural(n, what)).join(", ")}`);
+    limit("changes_truncated", left.length);
   }
   const cls = b.classPath || a.classPath;
   if (!verified.has(a.classPath) || !verified.has(b.classPath)) {
@@ -379,7 +436,7 @@ export function compareGeneric(
     warnings.splice(MAX_GENERIC_EVENTS - 1, Infinity, `${more} more warnings not listed`);
   }
   limitations.sort((x, y) => (x.code < y.code ? -1 : x.code > y.code ? 1 : 0));
-  return { events: kept, partial, limitations, warnings, found: events.length };
+  return { events: kept, partial, limitations, warnings, found: events.length, omitted };
 }
 
 const plural = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);

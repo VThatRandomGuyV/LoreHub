@@ -274,12 +274,15 @@ export const isSemanticHandler = (handler: string | undefined): boolean => handl
  *   `identical: true` means `changes` is empty (F107).
  * - `before.class` / `after.class`: the asset label of each side, when known.
  * - `omittedChanges`: changes found beyond the handler's own limit and not kept (a count).
+ * - `omittedByKind`: what that count is made of, when the handler says (uasset-diff, version 14).
  */
 export interface SemanticResult {
   changes: unknown[];
   identical?: boolean;
   /** Changes the handler found beyond its own per-file limit, not kept: a count, when said. */
   omittedChanges?: number;
+  /** `omittedChanges` by op, kind and (whole objects) class; the counts add up to it. */
+  omittedByKind?: Array<{ op: string; kind: string; class?: string; count: number }>;
   before?: { class?: string } | null;
   after?: { class?: string } | null;
 }
@@ -302,6 +305,7 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (!isSide(result.before) || !isSide(result.after)) return false;
   // Changes the handler found but did not keep (its own per-file limit): a count, when said.
   if (result.omittedChanges !== undefined && !(Number.isSafeInteger(result.omittedChanges) && (result.omittedChanges as number) >= 0)) return false;
+  if (result.omittedByKind !== undefined && !isOmittedByKind(result.omittedByKind, result.omittedChanges)) return false;
   if (handler !== "uasset-diff") {
     const compared = output.status === "ok" || output.status === "partial";
     if (!result.changes.every(isObj)) return false;
@@ -312,5 +316,38 @@ function isWellFormedOutput(output: unknown, handler: string): boolean {
   if (result.status !== output.status) return false;
   return result.changes.every(e => isObj(e)
     && typeof e.op === "string" && typeof e.kind === "string" && typeof e.name === "string" && typeof e.text === "string"
-    && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string")));
+    && (e.graph === undefined || (isObj(e.graph) && typeof e.graph.id === "string" && e.graph.id.length <= MAX_GRAPH_ID && typeof e.graph.name === "string"))
+    && (e.kind !== "pin" || isPinChange(e))
+    && (e.kind !== "link" || [e.source, e.sourceBefore].every(s => s === undefined || isPinSource(s)))
+    && (e.kind !== "widget" || e.previous === undefined || e.previous === null || typeof e.previous === "string")
+    && (e.kind !== "compiled" || (isCount(e.same) && isCount(e.of) && (e.same as number) >= 1 && (e.same as number) <= (e.of as number)))
+    && [e.compiled, e.differs].every(mark => mark === undefined || mark === true));
+}
+
+/** The most kinds of omitted changes a result may list (uasset-diff lists at most 40, and one more for each op and kind), and their longest class name. */
+const OMITTED_KINDS = 50, OMITTED_CLASS = 200;
+
+/** What `omittedChanges` counts, by kind: a bounded list whose counts add up to it. */
+const isOmittedByKind = (v: unknown, omitted: unknown): boolean => Array.isArray(v) && v.length <= OMITTED_KINDS
+  && v.every(k => isObj(k) && typeof k.op === "string" && typeof k.kind === "string" && isCount(k.count) && (k.count as number) > 0
+    && (k.class === undefined || (typeof k.class === "string" && k.class.length <= OMITTED_CLASS)))
+  && v.reduce((n: number, k) => n + (k as { count: number }).count, 0) === omitted;
+
+/** The most sources uasset-diff names for one input pin (its MAX_PIN_SOURCES). */
+const PIN_SOURCES = 4;
+
+/** An output pin a value comes from (uasset-diff's PinSource). */
+const isPinSource = (f: unknown): boolean => isObj(f)
+  && typeof f.node === "string" && typeof f.nodeName === "string" && typeof f.pin === "string"
+  && (f.only === undefined || f.only === true) && (f.reroutes === undefined || isCount(f.reroutes));
+
+/** What is linked to an input pin on one side (uasset-diff's PinSources). */
+const isPinSources = (v: unknown): boolean => isObj(v) && isCount(v.links) && typeof v.default === "string"
+  && Array.isArray(v.from) && v.from.length <= PIN_SOURCES && v.from.every(isPinSource);
+
+/** The pin event fields of processor version 14: `value` is a default on one side and its links on the other; `unused` is a flag. */
+function isPinChange(e: Record<string, unknown>): boolean {
+  if (e.unused !== undefined && e.unused !== true) return false;
+  if (e.field !== "value") return true;
+  return (typeof e.before === "string" && isPinSources(e.after)) || (isPinSources(e.before) && typeof e.after === "string");
 }

@@ -47,6 +47,7 @@ import { BrowseError } from "@lorehub/lore-client";
 import { PROCESSOR_VERSION } from "@lorehub/report-store";
 import type { Access } from "../access.ts";
 import { registerBuildAdmin, registerBuildsOff } from "../builds/admin-routes.ts";
+import type { BuildDiscovery } from "../builds/discovery.ts";
 import { BuildRefused, type Builds } from "../builds/service.ts";
 import { ProvisioningRefused, type Provisioner } from "../provisioning.ts";
 import type { RepositoryBrowser } from "../server.ts";
@@ -80,8 +81,8 @@ export interface AdminListenerOptions {
   access?: Pick<Access, "mode" | "issuer" | "community"> | null;
   /** Self-service S2: repository creation (its intents, retry and abandon). */
   provisioner?: Provisioner | null;
-  /** Game builds, when the configuration turns them on. */
-  builds?: Builds | null;
+  /** Game builds, when the configuration turns them on, and the discovery of automatic ones. */
+  builds?: { service: Builds; discovery: BuildDiscovery } | null;
 }
 
 /**
@@ -271,7 +272,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
       supervisedRunner: options.supervisedRunner ? supervisedRunnerHealth(options.supervisedRunnerName ?? "supervised", options.supervisedRunner()) : null,
       discovery: options.discovery ? options.discovery.status() : null,
       provisioning: options.provisioner ? options.provisioner.status() : null,
-      builds: options.builds ? options.builds.status() : null,
+      builds: options.builds ? { ...options.builds.service.status(), automatic: options.builds.discovery.status() } : null,
       // The browser's Lore activity (item 4, F079: no longer on the browser listener's health with sign-in).
       loreCalls: (({ running, queued, timedOutStillRunning }) => ({ running, queued, timedOutStillRunning }))(options.browser.stats()),
       ...processing.stats(),
@@ -599,7 +600,7 @@ export function buildAdminListener(processing: Processing, options: AdminListene
 
   if (options.builds) {
     registerBuildAdmin(app, {
-      builds: options.builds, browser: options.browser,
+      builds: options.builds.service, discovery: options.builds.discovery, browser: options.browser,
       serverKeyOf: server => processing.serverKeyOf(server), serverIdOf: key => processing.serverIdOf(key),
     });
   } else {

@@ -161,6 +161,27 @@ test("events of other graphs are ignored; graph-level events list as graph_level
   assert.deepEqual(h.marks.after.nodes, []);
 });
 
+test("an input that gained or lost its connection marks the wires into it, on the side that has them", () => {
+  // Before: 1 → 2. After: 1 → 3. As an input's own event (issue #76), 3 gained and 2 lost its connection.
+  const value = (n: number, before: unknown, after: unknown) =>
+    ({ op: "changed", kind: "pin", name: "execute", field: "value", owner: { kind: "node", id: G(n), name: `N${n}` }, graph: graphRef, before, after, text: "x" });
+  const sources = { links: 1, from: [{ node: G(1), nodeName: "N1", pin: "then", only: true }], default: "0" };
+  const lost = graphHighlights([value(2, sources, "10")], view());
+  assert.deepEqual(lost.events, [{ index: 0, located: "located", target: { before: G(2), after: G(2) } }]);
+  assert.deepEqual(lost.marks.before, { nodes: [[G(1), "rewired"], [G(2), "modified"]], wires: [[0, 1, 1, 0, "removed"]] });
+  assert.deepEqual(lost.marks.after, { nodes: [[G(2), "modified"]], wires: [] });
+  const gained = graphHighlights([ADDED, value(3, "10", sources)], view());
+  assert.deepEqual(gained.marks.after, { nodes: [[G(3), "added"], [G(1), "rewired"]], wires: [[1, 1, 0, 0, "added"]] });
+  // A wire the view does not store is said to be missing, and a name two pins share marks none.
+  const w = view();
+  w.before!.nodes[1]!.pins[0]!.links = [];
+  w.before!.nodes[1]!.pins[0]!.outside = 1;
+  assert.equal(graphHighlights([value(2, sources, "10")], w).events[0]!.located, "partial");
+  const twice = view();
+  twice.before!.nodes[1]!.pins.push(pin(2, "execute", "in"));
+  assert.deepEqual([graphHighlights([value(2, sources, "10")], twice).events[0]!.located, graphHighlights([value(2, sources, "10")], twice).marks.before.wires], ["ambiguous", []]);
+});
+
 test("a duplicate pin name is ambiguous: the node is marked, the wire is not", () => {
   const v = view();
   v.after!.nodes[1]!.pins.push({ ...pin(1, "other", "out"), name: "then" });

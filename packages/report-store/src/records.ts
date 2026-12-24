@@ -77,8 +77,8 @@ const ID_GRAMMAR: Record<string, RegExp> = {
   // path, a connection's identity; project.godot (version 8): a section by name ("" before the
   // first section) and a setting by its full name.
   "godot-diff": /^(?:file|resource|section:[\s\S]*|(?:node|sub|ext:uid|ext:path|conn|setting):[\s\S]+)$/,
-  // The one of each kind in a file, an export path, or a matched entity's id.
-  "uasset-diff": /^(?:asset|blueprint|blackboard|defaults|package|(?:object|graph|node|variable|component|key|interface):[\s\S]+)$/,
+  // The one of each kind in a file, an export path, or a matched entity's id (widgets and animations, version 14: by name).
+  "uasset-diff": /^(?:asset|blueprint|blackboard|defaults|package|compiled|(?:object|graph|node|variable|component|widget|animation|key|interface):[\s\S]+)$/,
   // An Unreal config section by its name, ASCII letters folded to lower case (version 9).
   "unreal-config-diff": /^section:[\s\S]*$/,
 };
@@ -89,11 +89,14 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const onlyKeys = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).every(k => keys.includes(k));
 const isTrue = (v: unknown) => v === undefined || v === true;
 
+/** An id, or none: within its bound, without control characters, in the handler's grammar. */
+const isId = (id: unknown, grammar: RegExp): boolean =>
+  id === undefined || (typeof id === "string" && id.length <= RECORD_LIMITS.id && !CONTROL.test(id) && grammar.test(id));
+
 function isSegment(s: unknown, grammar: RegExp): boolean {
   if (!isObj(s) || !onlyKeys(s, ["id", "label", "cut"]) || !isTrue(s.cut)) return false;
   if (typeof s.label !== "string" || s.label.length > RECORD_LIMITS.label) return false;
-  if (s.id === undefined) return true;
-  return typeof s.id === "string" && s.id.length <= RECORD_LIMITS.id && !CONTROL.test(s.id) && grammar.test(s.id);
+  return isId(s.id, grammar);
 }
 
 function isValue(v: unknown): boolean {
@@ -103,12 +106,13 @@ function isValue(v: unknown): boolean {
   return typeof v.type === "string" && TYPES.has(v.type) && typeof v.text === "string" && v.text.length <= RECORD_LIMITS.valueText;
 }
 
-const RECORD_KEYS = ["op", "kind", "section", "field", "fieldCut", "before", "after", "textCut", "editorOnly"] as const;
+const RECORD_KEYS = ["op", "kind", "section", "parent", "field", "fieldCut", "before", "after", "textCut", "editorOnly"] as const;
 
 function isRecordFor(r: unknown, change: Record<string, unknown>, grammar: RegExp): boolean {
   if (!isObj(r) || !onlyKeys(r, RECORD_KEYS)) return false;
   if (r.op !== change.op || r.kind !== change.kind || typeof r.op !== "string" || typeof r.kind !== "string") return false;
   if (!Array.isArray(r.section) || r.section.length === 0 || r.section.length > RECORD_LIMITS.segments || !r.section.every(s => isSegment(s, grammar))) return false;
+  if (!isId(r.parent, grammar)) return false;
   if (r.field !== undefined) {
     if (!Array.isArray(r.field) || r.field.length > RECORD_LIMITS.fieldSegments) return false;
     if (!r.field.every(f => typeof f === "string" && f.length <= RECORD_LIMITS.fieldSegment)) return false;
@@ -174,6 +178,7 @@ export function rebuildRecords(records: unknown): unknown {
     return {
       op: r.op, kind: r.kind,
       section: Array.isArray(r.section) ? r.section.map(rebuildSegment) : r.section,
+      ...(r.parent !== undefined && { parent: r.parent }),
       ...(r.field !== undefined && { field: Array.isArray(r.field) ? [...r.field] : r.field }),
       ...pickTrue(r, "fieldCut"),
       ...(r.before !== undefined && { before: rebuildValue(r.before) }),

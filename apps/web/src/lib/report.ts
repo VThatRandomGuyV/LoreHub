@@ -15,6 +15,9 @@ import { formatSize } from "./format.ts";
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
+/** "a", "a and b", "a, b and c". */
+export const listOf = (parts: readonly string[]): string => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "");
+
 // ---------------------------------------------------------------- reconciliation
 
 type EntryId = Pick<ChangedPath, "kind" | "path" | "previousPath">;
@@ -114,15 +117,44 @@ const count = (s: SemanticDiff) => plural(changesFound(s), "change");
 /**
  * What a file's change list leaves out, or null when it is complete. Says the three counts
  * apart: changes found by the reader, kept in the stored report, and received by this page.
+ * Followed by `notStoredLines` when the report says what it left out.
  */
 export function eventCountsNotice(s: SemanticDiff): string | null {
   const found = changesFound(s);
   if (s.eventsNotStored > 0) {
-    const received = s.eventsShown < s.eventCount ? `; this page received ${s.eventsShown.toLocaleString("en-US")} of them` : "";
-    return `The reader found ${plural(found, "change")} and the stored report keeps only the first ${s.eventCount.toLocaleString("en-US")}${received}. The rest are not listed anywhere.`;
+    const kept = s.eventCount.toLocaleString("en-US");
+    const received = s.eventsShown < s.eventCount ? `; this page received ${s.eventsShown.toLocaleString("en-US")}` : "";
+    // Not "the first": from version 14 a large Unreal file keeps edits first, also when this response has no kinds.
+    return s.notStoredByKind === undefined
+      ? `The reader found ${plural(found, "change")} and the stored report keeps only ${kept} of them${received}. The rest are not listed anywhere.`
+      : `The reader found ${plural(found, "change")} and the stored report keeps ${kept} of them, edits to existing objects first${received}. Not listed anywhere:`;
   }
   if (s.eventsShown < s.eventCount) return `The page received ${s.eventsShown} of ${s.eventCount} events; the stored report has ${s.eventCount}.`;
   return null;
+}
+
+/** Types of objects named in a line of `notStoredLines`; the rest are added up. */
+const NOT_STORED_TYPES = 5;
+
+/**
+ * What the stored report does not keep, one line per kind of change, objects by their type:
+ * "348 objects removed: 111 StaticMeshComponent, 66 Light, and 171 of other types". Empty when the
+ * report doesn't say. Type names come from the repository: show the lines through visibleName.
+ */
+export function notStoredLines(s: SemanticDiff): string[] {
+  const kinds = s.notStoredByKind ?? [];
+  const sum = (list: typeof kinds) => list.reduce((n, k) => n + k.count, 0);
+  const number = (n: number) => n.toLocaleString("en-US");
+  const whole = (op: string) => {
+    const objects = kinds.filter(k => k.kind === "object" && k.op === op);
+    if (objects.length === 0) return [];
+    const named = objects.filter(k => k.class !== undefined).slice(0, NOT_STORED_TYPES);
+    const rest = sum(objects) - sum(named);
+    const types = [...named.map(k => `${number(k.count)} ${k.class}`), ...(rest > 0 ? [`${number(rest)} of other types`] : [])];
+    return [`${plural(sum(objects), "object")} ${op}${named.length > 0 ? `: ${new Intl.ListFormat("en").format(types)}` : ""}`];
+  };
+  const edits = sum(kinds.filter(k => !(k.kind === "object" && (k.op === "added" || k.op === "removed"))));
+  return [...(edits > 0 ? [`${plural(edits, "more edit")} to existing objects`] : []), ...whole("added"), ...whole("removed")];
 }
 
 /**
@@ -389,8 +421,26 @@ export function incompleteReasons(r: Extract<Reconciled, { state: "available" }>
  */
 export const isFolderNote = (warning: string): boolean => /: directory (?:added|removed)$/.test(warning);
 
-/** Warnings without folder notes (`isFolderNote`). */
-export const withoutFolderNotes = (warnings: readonly string[]): string[] => warnings.filter(w => !isFolderNote(w));
+/** A folder of which only the letter case of the name changed (issue #80): its files are listed as moved. */
+const MOVED_FOLDER = /^(.+): directory moved from ./s;
+
+/**
+ * Warnings without the folder notes that the listed files account for: `isFolderNote`, and a moved
+ * folder with a listed file in it. An empty folder that moved keeps its note: nothing else says it.
+ */
+export function withoutFolderNotes(warnings: readonly string[], changes: ReadonlyArray<Pick<ChangedPath, "path">>): string[] {
+  const rest = warnings.filter(w => !isFolderNote(w));
+  if (!rest.some(w => MOVED_FOLDER.test(w))) return rest;
+  const folders = new Set<string>();
+  for (const { path } of changes) for (let i = path.indexOf("/"); i > 0; i = path.indexOf("/", i + 1)) folders.add(path.slice(0, i));
+  return rest.filter(w => { const moved = MOVED_FOLDER.exec(w); return !moved || !folders.has(moved[1]!); });
+}
+
+/** The report's warnings that the revision's own don't say already: the page shows those above it. */
+export function reportWarnings(report: Pick<RevisionReport, "warnings">, detail: Pick<RevisionDetail, "warnings" | "changes">): string[] {
+  const shown = new Set(detail.warnings);
+  return withoutFolderNotes(report.warnings.filter(w => !shown.has(w)), detail.changes);
+}
 
 /** Some changed file was not, or not completely, compared: a short list of changes proves nothing. */
 export const coverageIncomplete = (r: RevisionReport): boolean =>
@@ -443,14 +493,20 @@ function isBlackboard(semantic: SemanticDiff): boolean {
   return semantic.events.some(e => e.kind === "key" || e.kind === "blackboard");
 }
 
-/** The fixed groups, in the order they are shown; graph groups come between "graphs" and "other". */
-const FIXED_GROUPS = ["keys", "properties", "class", "variables", "components", "graphs"] as const;
-type FixedGroup = typeof FIXED_GROUPS[number] | "other";
+/** The fixed groups, in the order they are shown; graph groups come after them, then "compiled" and "other". */
+const FIXED_GROUPS = ["keys", "properties", "class", "variables", "components", "widgets", "animations", "graphs"] as const;
+type FixedGroup = typeof FIXED_GROUPS[number] | "compiled" | "other";
 const TITLES: Record<FixedGroup, string> = {
-  keys: "Keys", properties: "Properties", class: "Class and defaults", variables: "Variables", components: "Components", graphs: "Graphs", other: "Other changes",
+  keys: "Keys", properties: "Properties", class: "Class and defaults", variables: "Variables", components: "Components",
+  widgets: "Widgets", animations: "Animations", graphs: "Graphs", compiled: "Compiled copy", other: "Other changes",
 };
 
-function fixedGroup(kind: string, blackboard: boolean): FixedGroup {
+/** `section`: the first section id of the event's record, when it is known. */
+function fixedGroup(kind: string, blackboard: boolean, section = ""): FixedGroup {
+  // Widget Blueprints: what the compiled copy has differently, and the properties of a widget or an animation.
+  if (section === "compiled") return "compiled";
+  if (section.startsWith("widget:")) return "widgets";
+  if (section.startsWith("animation:")) return "animations";
   switch (kind) {
     case "key": return "keys";
     case "blackboard": return "properties";
@@ -458,6 +514,9 @@ function fixedGroup(kind: string, blackboard: boolean): FixedGroup {
     case "blueprint": case "interface": return "class";
     case "variable": return "variables";
     case "component": return "components";
+    case "widget": return "widgets";
+    case "animation": return "animations";
+    case "compiled": return "compiled";
     // A graph itself added, removed or renamed: such an event names no graph it is in.
     case "graph": return "graphs";
     default: return "other";
@@ -475,8 +534,11 @@ export function groupEvents(semantic: SemanticDiff, shown: number): EventGroup[]
   return groupEventList(semantic, semantic.events.slice(0, shown));
 }
 
-/** groupEvents over a chosen list of the file's events, in their order (the change view's Blueprint rows). */
-export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[]): EventGroup[] {
+/**
+ * groupEvents over a chosen list of the file's events, in their order (the change view's Blueprint
+ * rows). `section`: the first section id of an event's record, when it is known.
+ */
+export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[], section?: (e: SemanticEvent) => string | undefined): EventGroup[] {
   const blackboard = isBlackboard(semantic);
   const fixed = new Map<FixedGroup, SemanticEvent[]>();
   const graphs = new Map<string, SemanticEvent[]>();
@@ -490,7 +552,7 @@ export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[]): E
   for (const e of semantic.events) if (e.graph && !names.has(e.graph.id)) names.set(e.graph.id, e.graph.name);
   for (const e of list) {
     if (e.graph) push(graphs, e.graph.id, e);
-    else push(fixed, fixedGroup(e.kind, blackboard), e);
+    else push(fixed, fixedGroup(e.kind, blackboard, section?.(e)), e);
   }
 
   const sameName = new Map<string, number>();
@@ -515,6 +577,7 @@ export function groupEventList(semantic: SemanticDiff, list: SemanticEvent[]): E
   };
   for (const key of FIXED_GROUPS) addFixed(key);
   for (const [id, events] of graphs) groups.push({ key: `graph:${id}`, title: graphTitle(id), graphId: id, events });
+  addFixed("compiled");
   addFixed("other");
   return groups;
 }

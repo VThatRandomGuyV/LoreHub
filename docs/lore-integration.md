@@ -73,6 +73,7 @@ diff event carries no content flag. LoreHub classifies each entry as follows
 | `ADD`, new side a file | `added` | true |
 | `DELETE`, old side a file | `removed` | true |
 | `MOVE` / `COPY` with a source path, file on both sides | `moved` / `copied` (`previousPath` = Lore's `from_path`) | old hash ≠ new hash |
+| A file in a folder listed as `MOVE` (only the letter case of its name changed): `KEEP`, or not listed at all when its content is the same | `moved` (`previousPath` under the folder's `from_path`); the files that are not listed are read from the revision's tree ([lore-sdk-browsing.md](lore-sdk-browsing.md#folder-case)) | old hash ≠ new hash; false when not listed |
 | Neither side a file (a directory, or a linked repository whose "addresses" are revisions of another repository) | not a file change: a line in `warnings` | |
 | A file replaced by a directory, or the reverse | the file side: `removed` or `added` | true |
 | Unknown action, or a move or copy without a source path | not processed: a line in `warnings`, report status `partial` | |

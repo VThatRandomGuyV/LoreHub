@@ -13,15 +13,17 @@
  * - In a collection the snapshot marks `incomplete`, nothing is reported as
  *   added or removed, since a missing entity may only have failed to decode.
  * - A node that failed to decode is not compared, and links are reported only
- *   between nodes matched and decoded on both sides.
+ *   between nodes matched and decoded on both sides. The links into an input that
+ *   exists on both sides are the exception: that input's change is reported whatever
+ *   node its value comes from.
  *
  * After the named fields, every matched entity's remaining saved properties
  * (`props`) are compared too, so a change nobody wrote a rule for is still
  * reported, as a "property" change, instead of being missed.
  */
 import type { PinType, Props, Value } from "./uasset/props.ts";
-import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type Snapshot, type Variable } from "./snapshot.ts";
-import type { Change, ChangeEvent, Endpoint, FieldEvent, GraphRef, Owner, PropertyEvent } from "./events.ts";
+import { TITLE_FROM_GRAPH, TITLE_FROM_LINKS, TITLE_PROPS, duplicateIds, typeLabel, type BlackboardKey, type Graph, type GraphNode, type GraphPin, type NamedPart, type Snapshot, type Variable, type WidgetParts } from "./snapshot.ts";
+import { MAX_PIN_SOURCES, type Change, type ChangeEvent, type Endpoint, type FieldEvent, type GraphRef, type Owner, type PinSource, type PinSources, type PropertyEvent } from "./events.ts";
 import { describe } from "./format.ts";
 
 export type { Change, ChangeEvent, Endpoint, GraphRef, Kind, Op, Owner } from "./events.ts";
@@ -74,7 +76,7 @@ const isUnparsed = (v: unknown) => isObj(v) && "$unparsed" in v;
 /** An object the decoder failed on: left out of the diff (the result's status says it is partial). */
 const failed = (v: unknown) => isObj(v) && "$error" in v;
 
-function same(a: Value | undefined, b: Value | undefined): boolean {
+function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
   if (isObj(a) && isObj(b)) {
@@ -287,6 +289,92 @@ function links(g: Graph): Set<string> {
 
 const countLinks = (n: GraphNode) => n.pins.reduce((sum, p) => sum + p.links.length, 0);
 
+/** Exec pins pass control and transition pins join states: neither has a value. */
+const hasValue = (p: GraphPin) => !/^(exec|transition)$/i.test(p.type);
+
+/** The pin's default, as far as it says something: a pose pin's saved text is only an internal link number. */
+const ownDefault = (p: GraphPin) => (/PoseLink$/.test(p.type) ? "" : p.defaultValue);
+
+/** One side's nodes that a link can name: decoded, with an id no other node of the graph has. */
+function nameable(g: Graph): Map<string, GraphNode> {
+  const dup = duplicateIds(g.nodes.map(n => n.id));
+  return new Map(g.nodes.filter(n => !dup.has(n.id) && !failed(n.props)).map(n => [n.id, n]));
+}
+
+/** The node and the output pin (by name) a saved link ("<node id>/<pin name>") names, or undefined when the node could not be read. */
+function outputOf(nodes: Map<string, GraphNode>, link: string): { node: GraphNode; pin: string } | undefined {
+  const i = link.indexOf("/");
+  const node = nodes.get(link.slice(0, i));
+  return node && { node, pin: link.slice(i + 1) };
+}
+
+/** How many reroute nodes in a row are followed back to where a value comes from. */
+const MAX_REROUTES = 32;
+
+/** Where the value of a linked output comes from: the output itself, or for a reroute the one behind it. */
+function behind(nodes: Map<string, GraphNode>, link: string): { node: GraphNode; pin: string; reroutes: number } | undefined {
+  let at = outputOf(nodes, link);
+  let reroutes = 0;
+  while (at?.node.class === "K2Node_Knot" && reroutes < MAX_REROUTES) {
+    const back = at.node.pins.find(q => q.direction === "in")?.links ?? [];
+    const next = back.length === 1 ? outputOf(nodes, back[0]!) : undefined;
+    if (!next) break; // the reroute itself is linked to nothing, or to something unreadable
+    at = next;
+    reroutes++;
+  }
+  return at && { ...at, reroutes };
+}
+
+/**
+ * Whether a removed node's output gives what an added node's does, as far as the data shows: the added
+ * node is an exact copy. That is the same class, title, saved properties (they name the function, the
+ * variable or the class it uses) and output, and the same on every input that takes a value: a default,
+ * or an output of a node that both versions have, or of one that was replaced by a copy itself. (For a
+ * reroute, that is what is behind it.) What can't be compared is not the same.
+ */
+function copies(nodesA: Map<string, GraphNode>, nodesB: Map<string, GraphNode>, gone: Set<GraphNode>, came: Set<GraphNode>): (a: string, b: string) => boolean {
+  const known = new Map<string, boolean>();
+  const value = (n: GraphNode) => n.pins.filter(p => p.direction === "in" && hasValue(p));
+  const samePin = (x: GraphPin | undefined, y: GraphPin | undefined) => !!x && !!y && x.name === y.name && !typeChange(x.type, y.type, x.pinType, y.pinType);
+  const isCopy = (x: GraphNode, y: GraphNode, depth: number): boolean => {
+    if (!gone.has(x) || !came.has(y) || x.title !== y.title || x.enabled !== y.enabled || !same(x.props ?? {}, y.props ?? {})) return false;
+    const [a, b] = refs(x.class, y.class, x.classPath, y.classPath), inputs = value(y);
+    return a === b && value(x).length === inputs.length && value(x).every((p, i) => {
+      const q = inputs[i]!;
+      if (!samePin(p, q) || p.links.length !== q.links.length || p.split !== q.split) return false;
+      return p.links.length ? p.links.every((link, j) => sameOutput(link, q.links[j]!, depth + 1)) : !!p.split || p.defaultValue === q.defaultValue;
+    });
+  };
+  const sameOutput = (a: string, b: string, depth: number): boolean => {
+    const x = outputOf(nodesA, a), y = outputOf(nodesB, b);
+    if (!x || !y || x.pin !== y.pin || depth > MAX_COPY_DEPTH) return false;
+    if (x.node.id === y.node.id) return true; // its own changes have their own lines
+    const pin = (n: GraphNode) => n.pins.find(p => p.direction === "out" && p.name === x.pin);
+    const pair = `${x.node.id} ${y.node.id}`;
+    if (!known.has(pair)) {
+      known.set(pair, false); // for a loop
+      known.set(pair, isCopy(x.node, y.node, depth));
+    }
+    return known.get(pair)! && samePin(pin(x.node), pin(y.node));
+  };
+  return (a, b) => sameOutput(a, b, 0);
+}
+
+/** How many copied nodes in a row are followed back from an input. */
+const MAX_COPY_DEPTH = 100;
+
+/** `behind` as an event names it. */
+function sourceOf(nodes: Map<string, GraphNode>, label: (n: GraphNode) => string, link: string): PinSource | undefined {
+  const at = behind(nodes, link);
+  if (!at) return undefined;
+  const outputs = at.node.pins.filter(q => q.direction === "out" && hasValue(q) && !q.split);
+  return { node: at.node.id, nodeName: label(at.node), pin: at.pin, ...(outputs.length === 1 && { only: true as const }), ...(at.reroutes && { reroutes: at.reroutes }) };
+}
+
+/** What is linked to an input pin on one side (events.ts PinSources). */
+const sourcesOf = (p: GraphPin, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string): PinSources =>
+  ({ links: p.links.length, from: p.links.slice(0, MAX_PIN_SOURCES).flatMap(link => sourceOf(nodes, label, link) ?? []), default: p.defaultValue });
+
 /** The graph a node owns ("graph:<id>" in its BoundGraph / EditorStateMachineGraph), if any. */
 function boundGraphId(n: GraphNode): string | null {
   const ref = n.props?.BoundGraph ?? n.props?.EditorStateMachineGraph;
@@ -307,10 +395,10 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   const broken = new Set([...ga.nodes, ...gb.nodes].filter(n => failed(n.props)).map(n => n.id));
 
   // Links, only between nodes matched and decoded on both sides. Links on an
-  // added or removed node are counted on that node's line.
+  // added or removed node are counted on that node's line, except those into an
+  // input that exists on both sides (`told`, `inputLinks`, filled below).
   const known = new Set(m.pairs.filter(([x, y]) => !broken.has(x.id) && !broken.has(y.id)).map(([, y]) => y.id));
-  const nodeA = new Map(ga.nodes.map(n => [n.id, n]));
-  const nodeB = new Map(gb.nodes.map(n => [n.id, n]));
+  const nodeA = nameable(ga), nodeB = nameable(gb);
   const endpoints = (key: string) => {
     const [from, to] = key.split(" -> ");
     const split = (end: string) => { const i = end.indexOf("/"); return [end.slice(0, i), end.slice(i + 1)]; };
@@ -319,13 +407,23 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
   const endpoint = (nodes: Map<string, GraphNode>, label: (n: GraphNode) => string, [n, p]: string[]): Endpoint =>
     ({ node: n, nodeName: nodes.get(n) ? label(nodes.get(n)!) : n, pin: p });
   const pinText = (e: Endpoint) => `${e.nodeName}.${e.pin}`;
+  /** The output behind the reroute a link comes from, for a link into an input that takes a value. */
+  const source = (key: string, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string): PinSource | undefined => {
+    const at = inputLinks.has(key) ? sourceOf(nodes, label, output(key)) : undefined;
+    return at?.reroutes ? at : undefined;
+  };
   const link = (key: string, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string) => {
     const [from, to] = endpoints(key);
-    const f = endpoint(nodes, label, from), t = endpoint(nodes, label, to);
-    return { from: f, to: t, name: `${pinText(f)} → ${pinText(t)}` };
+    const f = endpoint(nodes, label, from), t = endpoint(nodes, label, to), s = source(key, nodes, label);
+    return { from: f, to: t, name: `${pinText(f)} → ${pinText(t)}`, ...(s && { source: s }) };
   };
+  const output = (k: string) => k.slice(0, k.indexOf(" -> ")), target = (k: string) => k.slice(k.indexOf(" -> ") + 4);
   const la = links(ga), lb = links(gb);
   const between = (k: string) => endpoints(k).every(([n]) => known.has(n));
+  /** Links told by the event of the input they go into (PinEvent field "value"). */
+  const told = new Set<string>();
+  /** The other links into a value input that exists on both sides, when both sides' could all be read. */
+  const inputLinks = new Set<string>();
   /**
    * A derived title (GraphNode.derivedTitle) changes with data reported elsewhere, so its
    * change is left out, but only when that report exists, checked by where the title comes
@@ -370,8 +468,21 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     for (const [pa, pb] of pins.pairs) {
       const t = typeChange(pa.type, pb.type, pa.pinType, pb.pinType);
       if (t) out.push({ op: "changed", ...pinEntity(pb.name), field: "type", before: t[0], after: t[1] });
+      const input = pb.direction === "in" && hasValue(pa) && hasValue(pb);
+      const linkKeys = [...pa.links, ...pb.links].map(l => `${l} -> ${y.id}/${pb.name}`);
+      // An input that gained or lost its connection: the default is what it uses on the side
+      // without one. The other side's default is a leftover the editor resets, not a new value.
+      const [free, linked] = pa.links.length ? [pb, pa] : [pa, pb];
+      if (input && linked.links.length && !free.links.length && !free.split && (ownDefault(pa) || ownDefault(pb))) {
+        const uses = (p: GraphPin, nodes: Map<string, GraphNode>, label: (n: GraphNode) => string) => (p.links.length ? sourcesOf(p, nodes, label) : p.defaultValue);
+        out.push({ op: "changed", ...pinEntity(pb.name), field: "value", before: uses(pa, nodeA, labelA), after: uses(pb, nodeB, labelB) });
+        for (const k of linkKeys) told.add(k);
+        continue;
+      }
+      if (input && pa.links.every(l => outputOf(nodeA, l)) && pb.links.every(l => outputOf(nodeB, l))) for (const k of linkKeys) inputLinks.add(k);
       if (pa.defaultValue !== pb.defaultValue) {
-        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue });
+        const unused = input && [pa, pb].every(p => p.links.length > 0 || p.split);
+        out.push({ op: "changed", ...pinEntity(pb.name), field: "default", before: pa.defaultValue, after: pb.defaultValue, ...(unused && { unused: true as const }) });
       }
     }
 
@@ -381,30 +492,37 @@ function diffGraph(ga: Graph, gb: Graph, out: ChangeEvent[], incompleteNodes: bo
     diffProps(out, { kind: "property", owner, graph }, drop(x.props), drop(y.props));
   }
 
-  const removedLinks = [...la].filter(k => !lb.has(k) && between(k));
-  let addedLinks = [...lb].filter(k => !la.has(k) && between(k));
+  const listed = (k: string) => !told.has(k) && (between(k) || inputLinks.has(k));
+  const removedLinks = [...la].filter(k => !lb.has(k) && listed(k));
+  const addedLinks = [...lb].filter(k => !la.has(k) && listed(k));
 
-  // A removed and an added link that share one end are a rewire, not two changes.
+  // A removed and an added link that share one end are a rewire, not two changes. An input takes
+  // its value from one place, so its old and new source are paired before links that share an output.
+  const rewired = new Map<string, string>();
+  const taken = new Set<string>();
+  const pairUp = (keys: string[], shareEnd: (r: string, a: string) => boolean) => {
+    for (const r of keys) {
+      const a = rewired.has(r) ? undefined : addedLinks.find(k => !taken.has(k) && shareEnd(r, k));
+      if (a) { rewired.set(r, a); taken.add(a); }
+    }
+  };
+  pairUp(removedLinks.filter(k => inputLinks.has(k)), (r, a) => target(r) === target(a));
+  pairUp(removedLinks, (r, a) => output(r) === output(a) || target(r) === target(a));
+  const copied = copies(nodeA, nodeB, new Set(m.removed), new Set(m.added));
   for (const r of removedLinks) {
-    const [rFrom, rTo] = endpoints(r);
-    const sameEnd = (k: string) => {
-      const [from, to] = endpoints(k);
-      return from.join("/") === rFrom.join("/") || to.join("/") === rTo.join("/");
-    };
-    const a = addedLinks.find(sameEnd);
+    const a = rewired.get(r);
     if (!a) {
       out.push({ op: "removed", kind: "link", ...link(r, nodeA, labelA), graph });
       continue;
     }
-    addedLinks = addedLinks.filter(k => k !== a);
-    const l = link(a, nodeB, labelB);
-    const [, aTo] = endpoints(a);
     // The input stayed and its source moved ("from"), or the output stayed and its target moved ("to").
-    const end = aTo.join("/") === rTo.join("/") ? "from" : "to";
-    const before = end === "from" ? endpoint(nodeA, labelA, rFrom) : endpoint(nodeA, labelA, rTo);
-    out.push({ op: "rewired", kind: "link", ...l, graph, end, before });
+    const end = target(a) === target(r) ? "from" : "to";
+    // The source was deleted and an exact copy put in its place: the lines of the two nodes say it all.
+    if (end === "from" && copied(output(r), output(a))) continue;
+    const [rFrom, rTo] = endpoints(r), before = end === "from" ? source(r, nodeA, labelA) : undefined;
+    out.push({ op: "rewired", kind: "link", ...link(a, nodeB, labelB), graph, end, before: endpoint(nodeA, labelA, end === "from" ? rFrom : rTo), ...(before && { sourceBefore: before }) });
   }
-  for (const k of addedLinks) out.push({ op: "added", kind: "link", ...link(k, nodeB, labelB), graph });
+  for (const k of addedLinks) if (!taken.has(k)) out.push({ op: "added", kind: "link", ...link(k, nodeB, labelB), graph });
 }
 
 const NUMERIC = new Set(["float", "float (single precision)", "int", "int64", "byte"]);
@@ -461,6 +579,179 @@ function renameVariables(g: Graph, renamed: Map<string, { from: string; to: stri
   };
 }
 
+// ── Widget Blueprints ──────────────────────────────────────────────────────
+
+/** The parts of both sides that both give by name, or null: a part only one side gives is compared as it is saved. */
+function byName(a: WidgetParts | undefined, b: WidgetParts | undefined): [WidgetParts, WidgetParts] | null {
+  const tree = a?.tree && b?.tree, animations = a?.animations && b?.animations;
+  const only = (p: WidgetParts): WidgetParts => ({ ...(tree && { tree: p.tree }), ...(animations && { animations: p.animations }) });
+  return a && b && (tree || animations) ? [only(a), only(b)] : null;
+}
+
+/** The names both lists have, when their order differs: from the first to the last one that is in another place. */
+function moved(a: string[], b: string[]): [string[], string[]] | null {
+  const inA = new Set(a), inB = new Set(b);
+  const x = a.filter(n => inB.has(n)), y = b.filter(n => inA.has(n));
+  const first = x.findIndex((n, i) => n !== y[i]);
+  if (first < 0) return null;
+  let end = x.length;
+  while (x[end - 1] === y[end - 1]) end--;
+  return [x.slice(first, end), y.slice(first, end)];
+}
+
+/**
+ * Old name → new name of the widgets and animations the Blueprint proves to be renamed: it keeps an
+ * id for the variable of each, which follows a rename (UWidgetBlueprint::OnVariableRenamed). Older
+ * assets have no such ids; there a renamed widget is one removed and one added.
+ */
+function renamedParts(a: Props | undefined, b: Props | undefined): Map<string, string> {
+  const ids = (p: Props | undefined) => {
+    const table = Object.entries(isObj(p?.WidgetVariableNameToGuidMap) ? p.WidgetVariableNameToGuidMap : {});
+    const repeated = duplicateIds(table.map(([, id]) => String(id)));
+    return new Map(table.filter(([, id]) => typeof id === "string" && /[1-9A-F]/i.test(id) && !repeated.has(id)).map(([name, id]) => [String(id), name.slice(1, -1)]));
+  };
+  const before = ids(a), after = ids(b);
+  return new Map([...before].flatMap(([id, name]) => { const now = after.get(id); return now !== undefined && now !== name ? [[name, now] as const] : []; }));
+}
+
+/** Both sides with the list `name` keyed by `key` ("[key]"), or as they are when an entry of either has no key or shares it. */
+function keyedBy(a: Props, b: Props, name: string, key: (entry: Props) => Value | undefined): [Props, Props] {
+  const keyed = (v: Value | undefined): Props | null => {
+    if (!Array.isArray(v)) return null;
+    const keys = v.map(e => (isObj(e) ? key(e) : undefined));
+    return keys.every(k => typeof k === "string") && new Set(keys).size === keys.length ? Object.fromEntries(v.map((e, i) => [`[${String(keys[i])}]`, e])) : null;
+  };
+  const x = keyed(a[name]), y = keyed(b[name]);
+  return x && y ? [{ ...a, [name]: x }, { ...b, [name]: y }] : [a, b];
+}
+
+/**
+ * An animation's bindings by the widget each one animates, and their tracks by the property. The
+ * engine keeps the bindings sorted by a random id, so animating one more widget moves the others.
+ * A binding goes by its id where the saved bindings don't tie it to one widget, the same on both sides.
+ */
+function animationByWidget(a: Props, b: Props): [Props, Props] {
+  /** Each binding's id and its widget, or that widget's place in its panel. */
+  const widgets = (p: Props) => (Array.isArray(p.AnimationBindings) ? p.AnimationBindings : []).flatMap(e => (isObj(e) && typeof e.AnimationGuid === "string" && typeof e.WidgetName === "string"
+    ? [[e.AnimationGuid, `${e.WidgetName}${(e.SlotWidgetName ?? "None") === "None" ? "" : ".Slot"}`] as const] : []));
+  const before = widgets(a), after = widgets(b), was = new Map(before), now = new Map(after);
+  const shared = new Set([before, after].flatMap(l => [...duplicateIds(l.map(([id]) => id)), ...duplicateIds(l.map(([, name]) => name))]));
+  const label = (id: Value | undefined) => {
+    if (typeof id !== "string") return undefined;
+    const old = was.get(id), name = now.get(id) ?? old;
+    return name === undefined || shared.has(id) || shared.has(name) || (old !== undefined && old !== name) ? id : name;
+  };
+  const [x, y] = keyedBy(a, b, "AnimationBindings", e => label(e.AnimationGuid));
+  if (!isObj(x.MovieScene) || !isObj(y.MovieScene)) return [x, y];
+  const [s, t] = keyedBy(...keyedBy(x.MovieScene, y.MovieScene, "Possessables", e => label(e.Guid)), "ObjectBindings", e => label(e.ObjectGuid));
+  if (isObj(s.ObjectBindings) && isObj(t.ObjectBindings)) {
+    const from = { ...s.ObjectBindings }, to = { ...t.ObjectBindings };
+    for (const [k, p] of Object.entries(from)) {
+      const q = to[k];
+      if (isObj(p) && isObj(q)) [from[k], to[k]] = keyedBy(p, q, "Tracks", e => (isObj(e.PropertyBinding) ? e.PropertyBinding.PropertyPath : undefined));
+    }
+    return [{ ...x, MovieScene: { ...s, ObjectBindings: from } }, { ...y, MovieScene: { ...t, ObjectBindings: to } }];
+  }
+  return [{ ...x, MovieScene: s }, { ...y, MovieScene: t }];
+}
+
+/** An event, and all it stands for: an added or removed widget has properties its event does not list. */
+interface PartEvent { event: ChangeEvent; says: string }
+
+/** A Widget Blueprint's widgets and animations, matched by name (`renamed`: renamedParts). */
+function diffWidgetParts([a, b]: [WidgetParts, WidgetParts], renamed: Map<string, string>): PartEvent[] {
+  const out: PartEvent[] = [];
+  const add = (event: ChangeEvent, whole?: NamedPart) => out.push({ event, says: JSON.stringify([event, whole && { ...whole, path: null }]) });
+  const order = (who: Who, name: string, x: string[] = [], y: string[] = []) => {
+    const m = moved(x, y);
+    if (m) add({ op: "changed", ...who, field: name, before: m[0], after: m[1] });
+  };
+  const compare = (kind: "widget" | "animation", saved: NamedPart[], after: NamedPart[]) => {
+    const namesA = new Set(saved.map(p => p.name)), namesB = new Set(after.map(p => p.name));
+    const renames = new Map([...renamed].filter(([was, now]) => namesA.has(was) && namesB.has(now)));
+    // One that had the name a renamed one has now is another one, and gone: "\n" (in no object's name) keeps the two apart.
+    const taken = new Set([...renames.values()].filter(name => !renames.has(name)));
+    const now = (name: string) => renames.get(name) ?? (taken.has(name) ? `${name}\n` : name);
+    const shown = (name: string) => name.replace(/\n$/, "");
+    const before = renames.size === 0 ? saved : saved.map(p => ({ ...p, name: now(p.name), ...(p.parent && { parent: now(p.parent) }), ...(p.children && { children: p.children.map(now) }) }));
+    const was = new Map([...renames].map(([from, to]) => [to, from]));
+    const entity = (p: NamedPart) => ({ kind, id: shown(p.name), name: shown(p.name), class: p.class });
+    const panels = [before, after].map(parts => new Map(parts.map(p => [p.name, p.children ?? []])));
+    /** The one before it in its panel (events.ts `previous`): nothing for one alone in it. */
+    const place = (p: NamedPart, side: 0 | 1) => {
+      const children = (p.parent ? panels[side]!.get(p.parent) : undefined) ?? [], i = children.indexOf(p.name);
+      return children.length > 1 && { previous: i > 0 ? shown(children[i - 1]!) : null };
+    };
+    const m = match(before, after, p => p.name);
+    for (const p of m.removed) add({ op: "removed", ...entity(p), ...(p.parent && { parent: shown(p.parent) }), ...place(p, 0) }, p);
+    for (const p of m.added) add({ op: "added", ...entity(p), ...(p.parent && { parent: p.parent }), ...place(p, 1) }, p);
+    for (const [x, y] of m.pairs) {
+      const who = entity(y), rows: ChangeEvent[] = [];
+      const old = was.get(y.name);
+      if (old !== undefined) rows.push({ op: "renamed", ...who, before: old, after: y.name });
+      field(rows, who, "class", x.classPath, y.classPath);
+      if (x.parent !== y.parent) rows.push({ op: "changed", ...who, field: "parent", before: x.parent && shown(x.parent), after: y.parent, ...place(y, 1) });
+      diffProps(rows, { kind: "property", owner: { kind, id: y.name, name: y.name } }, ...(kind === "animation" ? animationByWidget(x.props, y.props) : [x.props, y.props] as const));
+      for (const e of rows) add(e);
+      order(who, "order of children", x.children, y.children);
+    }
+    if (kind === "animation") order({ kind: "blueprint", name: "Blueprint" }, "order of animations", before.map(p => p.name), after.map(p => p.name));
+  };
+  if (a.tree && b.tree) {
+    compare("widget", a.tree.widgets, b.tree.widgets);
+    const rows: ChangeEvent[] = [];
+    diffProps(rows, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } }, { WidgetTree: a.tree.props }, { WidgetTree: b.tree.props });
+    for (const e of rows) add(e);
+  }
+  if (a.animations && b.animations) compare("animation", a.animations, b.animations);
+  return out;
+}
+
+/**
+ * The compiled copy of the widgets and animations, compared the same way. A change the Blueprint's
+ * own comparison (`own`) lists with the very same content is only counted; any other is listed as
+ * the copy's.
+ */
+function diffCompiledCopy(own: PartEvent[], [a, b]: [WidgetParts, WidgetParts], renamed: Map<string, string>, out: ChangeEvent[]): void {
+  if (same(a, b)) return; // not compiled again, whatever the Blueprint's ids say was renamed since
+  // Saved without its widgets on one side: one line, not one for each widget it no longer has.
+  if (a.tree && b.tree && a.tree.unsaved !== b.tree.unsaved) {
+    field(out, { kind: "blueprint", name: "Blueprint", compiled: true }, "saved widgets", a.tree.widgets.length, b.tree.widgets.length);
+    a = { ...a, tree: { ...a.tree, widgets: [] } };
+    b = { ...b, tree: { ...b.tree, widgets: [] } };
+  }
+  const said = new Set(own.map(e => e.says)), lines = new Set(own.map(e => JSON.stringify(e.event)));
+  const copy = diffWidgetParts([a, b], renamed);
+  const rest = copy.filter(e => !said.has(e.says));
+  if (rest.length < copy.length) out.push({ op: "changed", kind: "compiled", name: "Compiled copy", same: copy.length - rest.length, of: own.length });
+  // Added or removed in both, but not the same: its line alone would read as the Blueprint's, listed twice.
+  for (const { event } of rest) out.push({ ...event, compiled: true, ...(lines.has(JSON.stringify(event)) && { differs: true }) });
+}
+
+/**
+ * The Blueprint's own properties without the parts compared by name. A widget or animation that
+ * came, went or was renamed took the id of its variable along: that entry is not a change of its own.
+ */
+function restOfBlueprint(p: Props | undefined, named: WidgetParts | undefined, own: PartEvent[]): Props {
+  const out = { ...p };
+  if (named?.tree) delete out.WidgetTree;
+  if (named?.animations) delete out.Animations;
+  const ids = out.WidgetVariableNameToGuidMap;
+  if (isObj(ids)) {
+    const listed = new Set(own.flatMap(({ event: e }) =>
+      (e.kind === "widget" || e.kind === "animation") && e.op !== "changed" ? [`[${e.name}]`, ...(e.op === "renamed" ? [`[${e.before}]`] : [])] : []));
+    const kept = Object.entries(ids).filter(([k]) => !listed.has(k));
+    if (kept.length) out.WidgetVariableNameToGuidMap = Object.fromEntries(kept); else delete out.WidgetVariableNameToGuidMap;
+  }
+  return out;
+}
+
+/** The other objects without those of a compiled copy that is compared by name. */
+function withoutCopy(objects: Snapshot["otherObjects"], copy: WidgetParts | undefined): Snapshot["otherObjects"] {
+  const paths = new Set([copy?.tree?.path, ...(copy?.animations ?? []).map(p => p.path)]);
+  return Object.fromEntries(Object.entries(objects ?? {}).filter(([path]) => !paths.has(path)));
+}
+
 function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Snapshot["blueprint"]>, out: ChangeEvent[], incomplete: (scope: string) => boolean): void {
   field(out, { kind: "blueprint", name: "Blueprint" }, "parent class", ...refs(a.parentClass, b.parentClass, a.parentClassPath, b.parentClassPath));
   if (!incomplete("interfaces")) {
@@ -496,6 +787,10 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
     diffProps(out, { kind: "property", owner: { kind: "component", id: y.id, name: y.name } }, x.props, y.props);
   }
 
+  const widgets = byName(a.widgets, b.widgets), renamedNames = renamedParts(a.props, b.props);
+  const ownParts = widgets ? diffWidgetParts(widgets, renamedNames) : [];
+  for (const p of ownParts) out.push(p.event);
+
   const graphs = unlessIncomplete(match(a.graphs, b.graphs, g => g.id), incomplete("graphs"));
   const graphEntity = (g: Graph) => ({ kind: "graph" as const, id: g.id, name: g.name, type: g.kind });
   // A nested graph (a state's, a transition's) whose owning node exists on one side only
@@ -517,7 +812,10 @@ function diffBlueprint(a: NonNullable<Snapshot["blueprint"]>, b: NonNullable<Sna
   if (!failed(a.defaults) && !failed(b.defaults)) {
     diffEntries(out, { kind: "default" }, defaultEntries(a, b, vars, incomplete("variables")));
   }
-  diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } }, a.props, b.props);
+  diffProps(out, { kind: "property", owner: { kind: "blueprint", name: "Blueprint" } },
+    restOfBlueprint(a.props, widgets?.[0], ownParts), restOfBlueprint(b.props, widgets?.[1], ownParts));
+  const copy = byName(a.compiledWidgets, b.compiledWidgets);
+  if (copy) diffCompiledCopy(ownParts, copy, renamedNames, out);
 }
 
 function diffOtherObjects(a: Snapshot["otherObjects"], b: Snapshot["otherObjects"], out: ChangeEvent[]): void {
@@ -540,7 +838,8 @@ export function diffEvents(a: Snapshot, b: Snapshot): ChangeEvent[] {
   const incomplete = (scope: string) => !!(a.incomplete?.includes(scope) || b.incomplete?.includes(scope));
   if (a.blackboard && b.blackboard) diffBlackboard(a.blackboard, b.blackboard, out, incomplete);
   if (a.blueprint && b.blueprint) diffBlueprint(a.blueprint, b.blueprint, out, incomplete);
-  diffOtherObjects(a.otherObjects, b.otherObjects, out);
+  const copy = byName(a.blueprint?.compiledWidgets, b.blueprint?.compiledWidgets);
+  diffOtherObjects(withoutCopy(a.otherObjects, copy?.[0]), withoutCopy(b.otherObjects, copy?.[1]), out);
   return out;
 }
 

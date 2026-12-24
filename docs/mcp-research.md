@@ -259,12 +259,15 @@ references, so two classes with the same name in different packages differ.
 | Pin | direction + pin name, within its node. Not `PinId`: one pin got a new `PinId` between the two sample saves. | n/a |
 | Link | (node GUID, pin name) at both ends | n/a |
 | Blackboard key | key-type subobject name (e.g. `BlackboardKeyType_Bool_0`). A rename keeps it; a key deleted and re-added gets a new one (`_Object_1` → `_Object_2` in the `BB_Exp-ReplaceLast` experiment). | n/a. An earlier "same index and same `keyType`" fallback turned exactly that delete + add into a false rename, and no real rename ever needed it. |
+| Widget, animation (Widget Blueprints) | name; a renamed one by the id of its Blueprint variable (`WidgetVariableNameToGuidMap`), where the asset saves it | The lists are compared as saved, by position, when a tree and its list of widgets don't agree. |
+| Binding and track of a widget animation | the animated widget's name (from the binding's id, `AnimationBindings`), otherwise that id; the track's property path | The list is compared by position. |
 | Class default | property path on the CDO. Unreal saves a default only when it differs from the value it is compared with, so a property can vanish when it's set back to that value. For a parent class property that value is the parent class's; for one of the Blueprint's own variables (the parent does not have the property) it is the type's zero value (false, 0, empty, None; structs are always saved). A variable's default is saved under the variable's name and matched across versions by the variable's GUID, so it follows a rename, and the default of a variable added or removed in the change is reported as added or removed (`variable` on the event), never as a parent class value. For a bool the unsaved value is known (the opposite of the saved one). | n/a |
 
 The diff matches by `id` only. A matched pair whose name differs is a
 **rename**. Only unmatched items are reported as added or removed. Links on
 an added or removed node are counted on that node's line instead of listed
-one by one.
+one by one, except where an input of another node gained, lost or changed its
+source.
 
 Identity is validated first (`identityIssues`, `packages/uasset-diff/src/snapshot.ts`). In every
 collection above, an id that occurs twice on one side (two Blackboard keys
@@ -307,6 +310,11 @@ into its `props`, and the diff compares those too:
   becomes `{ "[Alpha]": { bShowPin, bIsOverrideEnabled, bIsSetValuePinVisible,
   bIsOverridePinVisible } }`: the settings the editor keeps by name when it
   rebuilds the list; the rest of each entry is regenerated from the struct.
+- **Widgets and animations are also given by name**, in `widgets`, and their
+  compiled copy in `compiledWidgets`: each with its class, the panel it is in, the
+  order of its children and its properties (`Slot` is its place in the panel). The
+  lists as saved stay in `props` and `otherObjects`, for a file whose names don't
+  tell the widgets apart.
 - **Missing means inherited.** As with class defaults, a property that's saved
   on one side only equals the inherited value on the other side: the class
   default for components and nodes, the parent class for the CDO. Bools are
@@ -350,7 +358,8 @@ with their `text` rendering attached:
 - `id` is the match key from §3, and `name` is the name after the change.
 - `graph`, `owner`, `field`, `before`/`after`, `inherited` and (class
   defaults) `variable` appear where they apply. Links have `from`/`to` endpoints; a rewire's `end` says which
-  end moved and `before` is where it was.
+  end moved and `before` is where it was. Where the link comes from a reroute node,
+  `source` (and `sourceBefore`) is the output behind it.
 - Reference fields (class, parent, base class, enum, type) carry full object
   paths in `before`/`after`; the text shows short names unless that would
   make the two sides look the same.

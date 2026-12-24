@@ -84,15 +84,36 @@ From `history` on the scratch repository:
   and identifiers must use hashes; numbers are for display only.
 - **Errors:** an unknown revision hash gives code 79 ("Not found"); an unknown
   branch name gives code 87 ("branch not found").
-- **After a merge** the history follows the first parent (this and the next three points: SDK and
-  server 0.16.0, a disposable server, 2026-12-23).
-- **A merge's number** is one more than its highest parent's. So along one line of history the
-  numbers fall by more than one at a merge whose other branch was longer, and the difference of two
-  numbers is at least the distance between the revisions, not always equal to it.
+- **A merge's second parent is not followed** ([Merges](#merges)).
 - **`<hash>~<count>`** names the revision `count` steps back along first parents. `revisionInfo` took
   6 ms for the next revision and 47 ms for one 1,300 back. Past the first revision: code 88.
 - **No lookup by the start of an id:** code 9, "partial revision hash signature". A text of digits
   only is read as a revision number, and an empty one as the head.
+
+## Merges
+
+Lore 0.16.0, 2026-12-23: merges made by `lore sync` and `lore branch merge` in five repositories,
+on a disposable server and a test server (issue #79).
+
+- **History follows the first parent** at every merge. The second parent's line is not in it; the
+  merge's entry names both parents. A revision has at most two.
+- **Which one is first:** `lore sync` makes the server's revision the first parent and the person's
+  own commits the second; `lore branch merge` makes the current branch's revision the first.
+- **Numbers:** a revision's number is one more than the highest number among its parents. A parent's
+  number is therefore always lower, and numbers along a line of first parents can skip: the
+  difference of two is at least the distance between the revisions, not always equal to it.
+- **No message:** `lore sync` stores an empty `message`. The title that `lore history` prints
+  ("Merge main into main") is made up by the command line.
+- **A branch without commits of its own** still gives a merge, whose second parent is an ancestor of
+  the first.
+- **There is no call** for a common ancestor, or for the revisions between two others. LoreHub works
+  out what a merge brought in from the revisions (`packages/lore-client/src/merges.ts`).
+- **No hash tells whether two revisions have the same files.** The root folder's address is all
+  zeros in every revision, and `treeHash` in `repositoryDump` differs even when nothing else does.
+  Any other folder's hash covers everything below it, but also changes with the files' ids. Equal
+  hashes therefore prove equal content, and different ones prove nothing (`sameFiles` in `tree.ts`).
+- **Cost** on a local server: 4 to 5 ms for a history call and 0.35 to 0.5 ms for each revision in
+  it; about 4 ms to load a revision's tree and list its root.
 
 ## Per-path history
 
@@ -110,7 +131,8 @@ From `history` on the scratch repository:
   listed once, at the merge; the merged branch's own revisions of it are left out. A file the
   merged branch added is listed by that branch's revisions, and the merge is left out.
 - **Git imports.** The importer writes a rename as a removal and an addition, so the history
-  under the old name isn't connected. A Git merge is one ordinary revision with one Lore parent
+  under the old name isn't connected (except a name that changed only in letter case,
+  [git-import.md](git-import.md#letter-case)). A Git merge is one ordinary revision with one Lore parent
   ([git-import.md](git-import.md#what-is-imported)), so the rule above doesn't apply: the merge is
   always listed, and a file its branch added is listed as added by the merge. The branch's own
   commits aren't in Lore.
@@ -121,6 +143,24 @@ From `history` on the scratch repository:
   `git log --first-parent`'s. Nothing says that the path is a folder. The entry in which a folder is
   moved away has an empty path. A folder that a merged branch added is listed as added by the merge.
 - **Errors:** 82 no file found, 79 unknown revision, 4 an absolute Windows path.
+
+## Folder case
+
+Lore keeps the case of a name but compares names without it (Lore 0.16.0, disposable server,
+2026-12-23). So when a folder is renamed only in letter case, `props` to `Props`, `revisionDiff`
+pairs its files by path as if nothing had moved:
+
+- The folder is one entry: a move (action 3) with `fromPath`, neither side a file. A folder inside
+  it whose case changed too has its own.
+- A file in it whose content did not change is **not listed at all**. A changed one is listed as
+  kept (action 0) under its new path, without the old one. Added and removed files are listed as
+  usual, removed ones under their old path.
+- `revisionInfo` with delta does list the files, with `fromPath`, but not for a merge. LoreHub
+  therefore reads the moved folder's files from the revision's tree: one `revisionTreeListChildren`
+  for each folder below it (`listChanges` in `packages/lore-client/src/revision.ts`).
+
+Any other folder rename is listed as a removed and an added folder, with a move for each file. A
+renamed file is listed as a move, also when only its case changed.
 
 ## Freshness of a bare clone
 

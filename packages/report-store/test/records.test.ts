@@ -93,8 +93,8 @@ test("records: each handler's id grammar", () => {
   const event = { op: "changed", kind: "property", name: "Depth", text: "Object MI: Depth 1 → 2" };
   const uasset = (id: string) => validateRecords([{ op: "changed", kind: "property", section: [{ id, label: "x" }] }],
     { status: "diffed", handler: "uasset-diff", output: { status: "ok", summary: ["anything"], warnings: [], result: { status: "ok", changes: [event] } } });
-  for (const id of ["asset", "blueprint", "blackboard", "defaults", "package", "object:MI_Rock.Sub", "graph:GG", "node:N1", "variable:G1", "component:C1", "key:K1", "interface:I"]) assert.equal(uasset(id), true, id);
-  for (const id of ["MI_Rock", "file", "graph:", "level:X"]) assert.equal(uasset(id), false, id);
+  for (const id of ["asset", "blueprint", "blackboard", "defaults", "package", "object:MI_Rock.Sub", "graph:GG", "node:N1", "variable:G1", "component:C1", "key:K1", "interface:I", "compiled", "widget:Title", "animation:FadeIn"]) assert.equal(uasset(id), true, id);
+  for (const id of ["MI_Rock", "file", "graph:", "level:X", "widget:", "compiled:X"]) assert.equal(uasset(id), false, id);
 });
 
 test("records: one file's section over 1 MiB is refused", () => {
@@ -104,6 +104,18 @@ test("records: one file's section over 1 MiB is refused", () => {
   assert.ok(validateRecords([big], unity([change])), "one such record is valid");
   assert.ok(Buffer.byteLength(JSON.stringify(Array.from({ length: 300 }, () => big))) > RECORD_LIMITS.fileBytes);
   assert.equal(validateRecords(changes.map(() => big), unity(changes)), false);
+});
+
+test("records: the parent of a whole object is optional, and one id in the handler's grammar (version 13)", () => {
+  const added = { op: "added", kind: "object", target: "Canvas/Text", text: "Canvas/Text: added (GameObject)" };
+  const row = { op: "added", kind: "object", section: [{ id: "40", label: "Canvas/Text" }] };
+  const valid = (r: object) => validateRecords([r], unity([added]));
+  assert.equal(valid(row), true, "optional");
+  assert.equal(valid({ ...row, parent: "-8679921383154817045" }), true);
+  for (const [parent, why] of [["Canvas", "a name"], ["", "empty"], ["30\n", "a control character"], [30, "a number"], [null, "null"], [["30"], "a list"], ["3".repeat(RECORD_LIMITS.id + 1), "over the id limit"]] as const) {
+    assert.equal(valid({ ...row, parent }), false, why);
+  }
+  assert.deepEqual(rebuildRecords([{ ...row, parent: "30", extra: 1 }, row]), [{ ...row, parent: "30" }, row], "kept when stored, absent when not");
 });
 
 test("rebuildRecords keeps only the allow-listed fields", () => {

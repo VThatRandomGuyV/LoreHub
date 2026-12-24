@@ -15,11 +15,11 @@ export type { RepositorySpec } from "./sdk.ts";
 export { checkTokenServers, isLoopbackServerUrl, LoreCredentialError, readLoreAccessTokenFile, redactSecret, REDACTED, SecretRedactor } from "./credentials.ts";
 export type { DiffEntry, Address, LoreCallEvent, ModeTreeNode, BranchData, RevisionWithMetadata, MetadataValue } from "./sdk.ts";
 
-export { LoreBrowser, DEFAULT_LIMITS, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, FILE_SEARCH_REVISIONS, NEWER_SEARCH_REVISIONS, REVISION_SEARCH_LIMIT, SHORT_REVISION_LENGTH, isRevisionHash, validatePath, gitOrigin, parseMergeRecord } from "./browse.ts";
+export { LoreBrowser, DEFAULT_LIMITS, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, MAX_MERGED_COMMITS, FILE_SEARCH_REVISIONS, NEWER_SEARCH_REVISIONS, REVISION_SEARCH_LIMIT, SHORT_REVISION_LENGTH, isRevisionHash, validatePath, gitOrigin, parseMergeRecord } from "./browse.ts";
 export type {
   BrowseLimits, BrowserOptions, BrowserStats, BrowseSession, RepositoryRef, RepositoryInfo, Branch, BranchList, ResolvedBranch, ResolvedRevision,
   RevisionSummary, GitDate, HistoryPage, FileHistoryEntry, FileHistoryPage, ChangedPath, RevisionDetail, EntryKind, TreeEntry, TreeListing, Blob, Download, RepositoryGuard, CreateOutcome, CreateCall,
-  GitOrigin, MergeSummary, MergedCommit, MergedPath, MergeDetail,
+  GitOrigin, MergeSummary, MergedCommit, MergedPath, MergeDetail, MergedRevisions, MergesPage,
 } from "./browse.ts";
 export { BrowseError } from "./errors.ts";
 export type { BrowseErrorCode } from "./errors.ts";

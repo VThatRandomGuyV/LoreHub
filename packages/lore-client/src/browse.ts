@@ -24,13 +24,14 @@ import type { FileChangeKind } from "@lorehub/core";
 import { LoreFileAction } from "./classify.ts";
 import { BrowseError, OperationAbandoned } from "./errors.ts";
 import { Limiter, type LimiterEvent, type LimiterStats, type Operation } from "./limiter.ts";
+import { authorTally, mergedRevisions } from "./merges.ts";
 import { MirrorIdentityError, MirrorStore, canonicalServerUrl, type Cloner, type LockEnvironment, type Mirror, type ServerTarget } from "./mirrors.ts";
 import { listChanges, sdkVersion } from "./revision.ts";
 import {
   BranchLocation, LoreCallError, LoreErrorCodes, LoreSession, createRepository, listRepositories,
   type FileRevisionData, type RepositoryListing, type RepositorySpec, type RevisionWithMetadata, type TreeNode,
 } from "./sdk.ts";
-import { withRevisionTree } from "./tree.ts";
+import { filesBelow, sameFiles, withRevisionTree } from "./tree.ts";
 
 // ---------------------------------------------------------------- configuration
 
@@ -67,6 +68,11 @@ export const DEFAULT_LIMITS: BrowseLimits = {
 
 export const MAX_HISTORY_LIMIT = 100;
 export const DEFAULT_HISTORY_LIMIT = 30;
+/** Merged commits listed for each merge unless asked otherwise, and the most in one answer (the merges asked about × the commits of each). */
+export const DEFAULT_MERGED_COMMITS = 3;
+export const MAX_MERGED_COMMITS = 300;
+/** Merge lookups that run at once. One can take seconds, and holds one of `maxConcurrentLoreCalls`; the others wait without one. */
+export const MAX_CONCURRENT_MERGE_LOOKUPS = 2;
 /**
  * How many revisions back a file history looks for a path that has no file at the revision it
  * starts from: a removed file, or an earlier file at the same path. Lore reads each of them (about
@@ -127,7 +133,7 @@ export interface CreateCall { outcome: Promise<CreateOutcome>; settled: Promise<
 /** The LoreSession calls browsing makes on a clone. */
 export type BrowseSession = Pick<LoreSession,
   | "repository" | "branches" | "resolveRemoteBranch" | "history" | "fileHistory" | "revisionWithMetadata" | "delta" | "diff" | "writeContent"
-  | "storageOpen" | "storageClose" | "treeLoad" | "treeClose" | "treeResolve" | "treeNodeInfo" | "treeChildren">;
+  | "storageOpen" | "storageClose" | "treeLoad" | "treeClose" | "treeResolve" | "treeNodeInfo" | "treeChildren" | "treeEntries">;
 
 // ---------------------------------------------------------------- results
 
@@ -207,6 +213,18 @@ export interface MergeDetail { commits: MergedCommit[]; paths: MergedPath[]; pat
  */
 export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null; previousCursor?: string | null }
 
+/** See @lorehub/api-types MergedRevisions: what one merge brought in. */
+export interface MergedRevisions {
+  revision: string;
+  commits: number;
+  complete: boolean;
+  authors: Array<{ name: string | null; commits: number }>;
+  listed: RevisionSummary[];
+}
+
+/** See @lorehub/api-types MergesPage. */
+export interface MergesPage { repositoryId: string; revision: string; merges: MergedRevisions[] }
+
 /** See @lorehub/api-types FileHistoryEntry: one revision that changed the file, and what it did to it. */
 export interface FileHistoryEntry { revision: RevisionSummary; path: string; previousPath?: string; kind: FileChangeKind }
 
@@ -234,6 +252,8 @@ export interface RevisionDetail extends RevisionSummary {
   incomplete: boolean;
   /** A merge's full record when `git.merge.state` is `recorded`; null otherwise. */
   mergeDetail: MergeDetail | null;
+  /** On a merge: its files are proven to be its first parent's (sameFiles). Absent otherwise. */
+  sameAsBase?: true;
 }
 
 export type EntryKind = "directory" | "file" | "link";
@@ -402,10 +422,7 @@ export function gitOrigin(metadata: Record<string, unknown>): { origin: GitOrigi
   if (metadata["git.merged"] === undefined) return { origin: { commit, parents, merge: { state: "not_recorded" } }, detail: null };
   const record = parseMergeRecord(metadata["git.merged"]);
   if (record === null) return { origin: { commit, parents, merge: { state: "unreadable" } }, detail: null };
-  const tally = new Map<string | null, number>();
-  for (const c of record.commits) tally.set(c.author, (tally.get(c.author) ?? 0) + 1);
-  const authors = [...tally].map(([name, commits]) => ({ name, commits }))
-    .sort((a, b) => b.commits - a.commits || (a.name === null ? 1 : b.name === null ? -1 : a.name.localeCompare(b.name)));
+  const authors = authorTally(record.commits.map(c => c.author));
   const { total, ...detail } = record;
   return { origin: { commit, parents, merge: { state: "recorded", commits: total, commitsListed: record.commits.length, authors } }, detail };
 }
@@ -588,6 +605,8 @@ export class LoreBrowser {
   private readonly servers: Map<string, ServerTarget>;
   private readonly mirrors: MirrorStore;
   private readonly limiter: Limiter;
+  /** In front of `limiter`, for merge lookups. */
+  private readonly mergeLookups: Limiter;
   /** In front of `limiter`, for lookups of shortened ids. */
   private readonly idLookups: Limiter;
   private readonly maps = new Map<string, RepositoryMap>();
@@ -603,6 +622,7 @@ export class LoreBrowser {
   private constructor(options: BrowserOptions, limits: BrowseLimits, limiter: Limiter, mirrors: MirrorStore) {
     this.limits = limits;
     this.limiter = limiter;
+    this.mergeLookups = new Limiter({ maxConcurrent: MAX_CONCURRENT_MERGE_LOOKUPS, maxQueued: limits.maxQueuedLoreCalls });
     this.idLookups = new Limiter({ maxConcurrent: MAX_CONCURRENT_ID_LOOKUPS, maxQueued: limits.maxQueuedLoreCalls });
     this.mirrors = mirrors;
     this.log = options.log ?? (() => {});
@@ -638,7 +658,7 @@ export class LoreBrowser {
     if (!this.closing) {
       this.closing = (async () => {
         try {
-          await Promise.all([this.idLookups.close(), this.limiter.close()]);
+          await Promise.all([this.mergeLookups.close(), this.idLookups.close(), this.limiter.close()]);
         } finally {
           await this.mirrors.close();
         }
@@ -649,7 +669,8 @@ export class LoreBrowser {
 
   stats(): BrowserStats {
     const calls = this.limiter.stats();
-    return { ...calls, queued: calls.queued + this.idLookups.stats().queued, clones: this.mirrors.usage() };
+    const queued = calls.queued + this.mergeLookups.stats().queued + this.idLookups.stats().queued;
+    return { ...calls, queued, clones: this.mirrors.usage() };
   }
 
   serverIds(): string[] {
@@ -815,6 +836,36 @@ export class LoreBrowser {
   }
 
   /**
+   * What the merges among `revision` and the ones before it (`limit` in all, the line `history`
+   * lists) brought in: the revisions that a history along first parents leaves out (merges.ts),
+   * counted, with their authors and the newest `commits` of each merge.
+   *
+   * Lore calls: `revisionHistory` for that line, then for the merged sides within MERGE_LIMITS. At most
+   * MAX_CONCURRENT_MERGE_LOOKUPS at once; the time limit counts from the call, waiting included.
+   */
+  async merges(serverId: string, name: string, revision: string, options: { limit?: number; commits?: number } = {}, guard?: RepositoryGuard): Promise<MergesPage> {
+    requireHash(revision, "revision");
+    const limit = options.limit ?? DEFAULT_HISTORY_LIMIT, commits = options.commits ?? DEFAULT_MERGED_COMMITS;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HISTORY_LIMIT) throw new BrowseError("bad_request", `limit must be an integer from 1 to ${MAX_HISTORY_LIMIT}`);
+    if (!Number.isInteger(commits) || commits < 0 || limit * commits > MAX_MERGED_COMMITS) {
+      throw new BrowseError("bad_request", `commits must be a whole number, and limit times commits at most ${MAX_MERGED_COMMITS}`);
+    }
+    const label = "merged revisions", deadline = performance.now() + this.limits.requestTimeoutMs;
+    return this.mergeLookups.run(() => this.run(label, op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+      const line = await session.history(revision, limit + 1);
+      if (line.length === 0) throw new BrowseError("revision_not_found", "revision not found");
+      const found = await mergedRevisions(line, limit, (from, length) => session.history(from, length));
+      return {
+        repositoryId, revision,
+        merges: found.map(m => ({
+          revision: m.revision, commits: m.merged.length, complete: m.complete,
+          authors: authorTally(m.merged.map(r => recordedName(r.metadata["created-by"]))), listed: m.merged.slice(0, commits).map(toRevisionSummary),
+        })),
+      };
+    }), deadline - performance.now()), this.limits.requestTimeoutMs, label);
+  }
+
+  /**
    * The revisions that changed one file, or anything in one folder, newest first, up to `revision`
    * (included): `fileHistory`. `path` is its path at `revision`, or one it had before (Lore follows moves).
    *
@@ -869,24 +920,31 @@ export class LoreBrowser {
 
   /**
    * `revisionInfo` with metadata, then the changed paths against the first parent
-   * (`revisionDiff`, or `revisionInfo` with delta for a first revision). No content is read.
+   * (`revisionDiff`, or `revisionInfo` with delta for a first revision; the revision's tree too
+   * when a folder moved, see listChanges). A merge without any is compared with its first parent
+   * folder by folder (sameFiles): an empty list alone doesn't prove that nothing changed. No
+   * content is read.
    */
   async revision(serverId: string, name: string, revision: string, guard?: RepositoryGuard): Promise<RevisionDetail> {
     requireHash(revision, "revision");
-    return this.run("revision detail", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+    return this.run("revision detail", op => this.withRepository(op, serverId, name, guard, async ({ session, mirror, repositoryId, serverUrl }) => {
       const r = await session.revisionWithMetadata(revision);
       if (ZERO_HASH.test(r.revision)) throw new BrowseError("revision_not_found", "revision not found");
       const summary = toRevisionSummary(r);
       const base = summary.parents[0] ?? null;
       const warnings: string[] = [];
       if (summary.parents.length > 1) warnings.push(`merge revision: changes are listed against the first parent ${base}`);
-      const listed = await listChanges(session, r.revision, base);
+      const listed = await listChanges(session, r.revision, base, folders =>
+        withRevisionTree(session, { serverUrl, repositoryId, revision: r.revision }, tree => filesBelow(session, tree, folders), detail => mirror.markSuspect(detail)));
       warnings.push(...listed.warnings);
       const changes = listed.changes.map((c): ChangedPath => c.type === "root"
         ? { path: c.path, kind: "added", contentChanged: true }
         : { path: c.path, ...(c.previousPath !== undefined && { previousPath: c.previousPath }), kind: c.kind, contentChanged: c.contentChanged });
       changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-      return { ...summary, repositoryId, base, changes, warnings, incomplete: listed.incomplete, mergeDetail: gitOrigin(r.metadata).detail };
+      const merge = summary.parents.length > 1 || !!summary.git?.merge;
+      const sameAsBase = merge && base !== null && changes.length + listed.warnings.length === 0 && !listed.incomplete
+        && await this.sameTrees(session, { serverUrl, repositoryId }, base, r.revision, detail => mirror.markSuspect(detail));
+      return { ...summary, repositoryId, base, changes, warnings, incomplete: listed.incomplete, mergeDetail: gitOrigin(r.metadata).detail, ...(sameAsBase && { sameAsBase }) };
     }));
   }
 
@@ -944,6 +1002,17 @@ export class LoreBrowser {
   }
 
   // ------------------------------------------------------------ internals
+
+  /** Whether both revisions are proven to hold the same files. A failure proves nothing, and doesn't cost the page. */
+  private async sameTrees(session: BrowseSession, at: { serverUrl: string; repositoryId: string }, first: string, second: string, onReleaseFailure: (detail: string) => void): Promise<boolean> {
+    try {
+      return await withRevisionTree(session, { ...at, revision: first }, a =>
+        withRevisionTree(session, { ...at, revision: second }, b => sameFiles(session, a, b), onReleaseFailure), onReleaseFailure) === true;
+    } catch (e) {
+      this.log(`revision detail: a merge could not be compared with its first parent (${e instanceof Error ? e.message : String(e)})`);
+      return false;
+    }
+  }
 
   /** The node at `path` in `revision`, or null. The tree is released before this returns. */
   private nodeAt({ session, mirror, repositoryId, serverUrl }: RepoContext, revision: string, path: string): Promise<TreeNode | null> {

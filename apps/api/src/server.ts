@@ -59,7 +59,7 @@ import { Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, AutomaticReports, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MutationHeader, ProcessingLookup,
+  ApiError, AutomaticReports, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MergesPage, MutationHeader, ProcessingLookup,
   ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionDetail,
   ServerSummary, TreeListing,
 } from "@lorehub/api-types";
@@ -104,6 +104,7 @@ export interface RepositoryBrowser {
   resolveBranch(server: string, name: string, branch: string, guard?: RepositoryGuard): Promise<ResolvedBranch>;
   resolveRevision(server: string, name: string, short: string, guard?: RepositoryGuard): Promise<ResolvedRevision>;
   history(server: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number; newer?: boolean }, guard?: RepositoryGuard): Promise<HistoryPage>;
+  merges(server: string, name: string, revision: string, options: { limit?: number; commits?: number }, guard?: RepositoryGuard): Promise<MergesPage>;
   fileHistory(server: string, name: string, revision: string, path: string, options: { limit?: number }, guard?: RepositoryGuard): Promise<FileHistoryPage>;
   revision(server: string, name: string, revision: string, guard?: RepositoryGuard): Promise<RevisionDetail>;
   tree(server: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<TreeListing>;
@@ -672,6 +673,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const { server, repo } = params(req);
     const guard = authorize(req, server);
     const page = await browser.history(server, repo, rev, { cursor, limit, newer: true }, guard);
+    return answered(guard, page.repositoryId, page);
+  });
+
+  // What the merges of that line brought in (issue #79): a request of its own, so the list never waits for it.
+  app.get("/api/repos/:server/:repo/merges/:rev", async (req): Promise<MergesPage> => {
+    const rev = hashParam(params(req).rev, "revision");
+    const limit = limitQuery(query(req).limit);
+    const commits = optionalString(query(req).commits, "commits");
+    if (commits !== undefined && !/^\d{1,3}$/.test(commits)) throw new HttpError("bad_request", "commits must be a whole number");
+    const { server, repo } = params(req);
+    const guard = authorize(req, server);
+    const page = await browser.merges(server, repo, rev, { limit, ...(commits !== undefined && { commits: Number(commits) }) }, guard);
     return answered(guard, page.repositoryId, page);
   });
 

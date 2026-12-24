@@ -18,11 +18,11 @@ import {
 } from "./limits.ts";
 import {
   ANIMATION_CLIP, ANIMATOR_CONTROLLER, ANIMATOR_STATE, ANIMATOR_STATE_MACHINE, ANIMATOR_STATE_TRANSITION, ANIMATOR_TRANSITION, BLEND_TREE,
-  EDITOR_BUILD_SETTINGS, GAME_OBJECT, MATERIAL, MODELLED_TYPES, PREFAB_INSTANCE, QUALITY_SETTINGS, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
+  EDITOR_BUILD_SETTINGS, GAME_OBJECT, MATERIAL, MODELLED_TYPES, MONO_BEHAVIOUR, PREFAB_INSTANCE, QUALITY_SETTINGS, RECT_TRANSFORM, SCENE_ROOTS, TRANSFORM, type SideModel,
 } from "./model.ts";
 import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Doc, Mapping, Node, Ref, Scalar, Sequence } from "./read.ts";
-import { canonicalRef, docSection, RECORD_TEXT, fieldOf, labelSection, nodeValue, refValue, scalarValue, shownValue } from "./records.ts";
+import { canonicalRef, docSection, RECORD_TEXT, fieldOf, labelSection, nodeValue, parentOf, refValue, scalarValue, shownValue } from "./records.ts";
 import { ambiguousScenes, matchScenes, sceneEntries, type SceneEntry } from "./scenes.ts";
 import {
   compareFileIds, cut, cutPair, entries, equal, equalMappings, get, isLocal, needsQuotes, refKey, render, showRef, showRefBounded, showScalar, showScalarBounded, tupleKey,
@@ -77,6 +77,8 @@ const ADDED_SETS = ["m_AddedGameObjects", "m_AddedComponents"] as const;
 const OVERRIDE_KEYS = ["target", "propertyPath", "value", "objectReference"];
 const ADDED_KEYS = ["targetCorrespondingSourceObject", "insertIndex", "addedObject"];
 const PLACEHOLDER_KEYS = ["m_CorrespondingSourceObject", "m_PrefabInstance", "m_PrefabAsset"];
+/** What Unity also writes on a stripped MonoBehaviour, and on no other class (#78): compared like the references. */
+const SCRIPT_PLACEHOLDER_KEYS = ["m_GameObject", "m_Enabled", "m_EditorHideFlags", "m_Script", "m_Name", "m_EditorClassIdentifier"];
 const SCENE_ROOTS_KEYS = new Set(["m_ObjectHideFlags", "m_Roots"]);
 const MATERIAL_LISTS = ["m_TexEnvs", "m_Floats", "m_Ints", "m_Colors"];
 
@@ -125,13 +127,18 @@ class Lazy {
   }
 }
 
-/** A matched (or added, or removed) document as a change target: its label, and its record section. */
+/**
+ * A matched (or added, or removed) document as a change target: its label, its record section and,
+ * for one added or removed, the object that holds it (records.ts).
+ */
 class DocTarget extends Lazy {
   private sec: RecordSegment[] | undefined;
   private readonly makeSection: () => RecordSegment[];
-  constructor(make: () => string, section: () => RecordSegment[]) {
+  readonly parent: () => string | undefined;
+  constructor(make: () => string, section: () => RecordSegment[], parent: () => string | undefined = () => undefined) {
     super(make);
     this.makeSection = section;
+    this.parent = parent;
   }
   section(): RecordSegment[] {
     return (this.sec ??= this.makeSection());
@@ -240,6 +247,8 @@ class Comparer {
   /** Change i's record, from the exact data its line was made from (records.ts). */
   private record(c: Line, change: UnityChange): ChangeRecord {
     const r: ChangeRecord = { op: c.op, kind: c.kind, section: c.target instanceof DocTarget ? c.target.section() : labelSection(String(c.target)) };
+    const parent = c.target instanceof DocTarget ? c.target.parent() : undefined;
+    if (parent !== undefined) r.parent = parent;
     const field = c.rec?.field;
     if (field !== undefined) {
       if (field !== null) Object.assign(r, fieldOf(field));
@@ -372,7 +381,8 @@ class Comparer {
       const label = new Lazy(() => m.label(d));
       const at = (path: string) => new Lazy(() => `${m.label(d)}: ${path}`);
       if (d.stripped) {
-        if (d.body.keys.some(k => !PLACEHOLDER_KEYS.includes(k))) this.partial.add("placeholderExtra", label);
+        const script = scriptPlaceholderKeys(d);
+        if (d.body.keys.some(k => !PLACEHOLDER_KEYS.includes(k) && !script.includes(k))) this.partial.add("placeholderExtra", label);
         if (PLACEHOLDER_KEYS.some(k => d.body.dups?.has(k))) this.partial.add("placeholderRepeated", label);
         if (!PLACEHOLDER_KEYS.every(k => get(d.body, k)?.k === "r")) this.partial.add("placeholderMissing", label);
         continue;
@@ -547,14 +557,14 @@ class Comparer {
 
   private added(d: Doc): void {
     this.cov.documents.added++;
-    const target = new DocTarget(() => this.B.label(d), () => docSection(undefined, { m: this.B, d }));
+    const target = new DocTarget(() => this.B.label(d), () => docSection(undefined, { m: this.B, d }), () => parentOf(this.B, d));
     if (d.stripped) this.add({ op: "added", kind: "placeholder", target, text: `${target}: added` });
     else this.add({ op: "added", kind: "object", target, text: `${target}: added (${this.describe(this.B, d)})` });
   }
 
   private removed(d: Doc): void {
     this.cov.documents.removed++;
-    const target = new DocTarget(() => this.A.label(d), () => docSection({ m: this.A, d }, undefined));
+    const target = new DocTarget(() => this.A.label(d), () => docSection({ m: this.A, d }, undefined), () => parentOf(this.A, d));
     if (d.stripped) this.add({ op: "removed", kind: "placeholder", target, text: `${target}: removed` });
     else this.add({ op: "removed", kind: "object", target, text: `${target}: removed (${this.describe(this.A, d)})` });
   }
@@ -582,13 +592,13 @@ class Comparer {
       this.partial.add("transition", target);
       return;
     }
+    // The type line is not a property: its field segment is a name Unity does not write as a key.
+    if (a.type !== b.type) this.field(b.stripped ? "placeholder" : "property", target, "type", () => a.type, () => b.type, { segs: ["(type line)"], before: () => scalarValue(a.type), after: () => scalarValue(b.type) });
     if (b.stripped) {
       this.placeholder(a, b, target);
       return;
     }
     const expected = MODELLED_TYPES.get(b.classId);
-    // The type line is not a property: its field segment is a name Unity does not write as a key.
-    if (a.type !== b.type) this.field("property", target, "type", () => a.type, () => b.type, { segs: ["(type line)"], before: () => scalarValue(a.type), after: () => scalarValue(b.type) });
     if (expected !== undefined && (a.type !== expected || b.type !== expected)) {
       this.props(a.body, b.body, target, "", {}); // counted by validate (typeLine)
       return;
@@ -1169,15 +1179,23 @@ class Comparer {
     const mb = new Map(eb.filter(e => !repeated.has(e.key)).map(e => [e.key, e]));
     this.cov.prefabInstances.overridesCompared += mb.size; // left-out entries are not compared
     const where = (e: Override) => `${cut(e.path, MAX_VALUE_TEXT)} on ${showRef(e.target, null)}`;
-    const extra = (r: Ref, m: SideModel) => (r.fileID === "0" && r.guid === undefined ? "" : ` (objectReference ${showRef(r, m)})`);
+    const none = (r: Ref) => r.fileID === "0" && r.guid === undefined;
+    // An override sets a value or a reference, and Unity leaves the other one empty. When it sets a
+    // reference, that is what an added or removed override's line shows as its value (#81), marked with
+    // the field it is in. A value and a reference together (Unity does not write that) show both.
+    const setsReference = (e: Override) => e.value.text === "" && !none(e.objectReference);
+    const shown = (e: Override, m: SideModel) => (setsReference(e) ? showRef(e.objectReference, m) : showScalar(e.value.text));
+    const line = (e: Override, m: SideModel) => `${shown(e, m)}${setsReference(e) ? " (objectReference)" : none(e.objectReference) ? "" : ` (objectReference ${showRef(e.objectReference, m)})`}`;
     // An override is keyed by (target, propertyPath): both are exact segments of its record field.
     const at = (e: Override, ...rest: string[]) => [...segs, canonicalRef(e.target), e.path, ...rest];
-    // An added or removed override's line shows its objectReference after the value (F171). Its record
-    // value then shows both, as that line does: never exact (so never folded), and cut whenever any
-    // part of the text was cut (so never reworded from partial text). Without a reference, unchanged.
-    // Whether a part was cut comes from the bounded renderers, never from a whole rendering.
+    // The record value of an added or removed override is what its line shows: the value, or the
+    // reference it sets (type `ref`, so its value is empty). With both (F171), the text shows both, as
+    // the line does: never exact (so never folded), and cut whenever any part of it was cut (so never
+    // reworded from partial text); whether a part was cut comes from the bounded renderers, never
+    // from a whole rendering.
     const value = (e: Override, m: SideModel): RecordValue => {
-      if (e.objectReference.fileID === "0" && e.objectReference.guid === undefined) return scalarValue(e.value.text); // as extra()
+      if (none(e.objectReference)) return scalarValue(e.value.text);
+      if (setsReference(e)) return refValue(e.objectReference, m);
       const ref = showRefBounded(e.objectReference, m);
       const suffix = ` (objectReference ${ref.text})`;
       // The scalar gets the room the reference leaves (its cut mark included), so a long value is
@@ -1191,7 +1209,7 @@ class Comparer {
       const o = ma.get(k);
       if (!o) {
         if (this.full) this.omitted++;
-        else this.add({ op: "added", kind: "override", target, field: cut(e.path, MAX_VALUE_TEXT), after: showScalar(e.value.text), text: `${target}: override added: ${where(e)} = ${showScalar(e.value.text)}${extra(e.objectReference, this.B)}`, rec: { field: at(e), values: { after: value(e, this.B) } } });
+        else this.add({ op: "added", kind: "override", target, field: cut(e.path, MAX_VALUE_TEXT), after: shown(e, this.B), text: `${target}: override added: ${where(e)} = ${line(e, this.B)}`, rec: { field: at(e), values: { after: value(e, this.B) } } });
         continue;
       }
       if (o.value.text !== e.value.text) {
@@ -1204,7 +1222,7 @@ class Comparer {
     for (const [k, o] of ma) {
       if (mb.has(k)) continue;
       if (this.full) this.omitted++;
-      else this.add({ op: "removed", kind: "override", target, field: cut(o.path, MAX_VALUE_TEXT), before: showScalar(o.value.text), text: `${target}: override removed: ${where(o)} (was ${showScalar(o.value.text)}${extra(o.objectReference, this.A)})`, rec: { field: at(o), values: { before: value(o, this.A) } } });
+      else this.add({ op: "removed", kind: "override", target, field: cut(o.path, MAX_VALUE_TEXT), before: shown(o, this.A), text: `${target}: override removed: ${where(o)} (was ${line(o, this.A)})`, rec: { field: at(o), values: { before: value(o, this.A) } } });
     }
   }
 
@@ -1248,7 +1266,11 @@ class Comparer {
 
   // ---- Placeholders ---------------------------------------------------------------------------
 
-  /** Stripped documents: only their three placeholder references are compared (9.5.1). */
+  /**
+   * Stripped documents: their three placeholder references (9.5.1), and on a MonoBehaviour the six
+   * fields Unity also writes there (#78). Every field `validate` accepts is compared here (the type
+   * line by `pair`), so one that differs is a row and never a silent difference in a complete result.
+   */
   private placeholder(a: Doc, b: Doc, target: Target): void {
     // Extra, missing and repeated fields are counted by validate; an incomplete placeholder is not
     // compared, and a reference repeated on either side is compared on neither (Y-D11).
@@ -1259,8 +1281,17 @@ class Comparer {
       const x = get(a.body, k)!, y = get(b.body, k)!;
       if (!equal(x, y)) this.field("placeholder", target, k, () => showRef(x as Ref, this.A), () => showRef(y as Ref, this.B), { segs: [k], before: () => refValue(x as Ref, this.A), after: () => refValue(y as Ref, this.B) });
     }
+    // Accepted on either side is enough: a field one side lacks is then shown as not stored there.
+    for (const k of new Set([...scriptPlaceholderKeys(b), ...scriptPlaceholderKeys(a)])) {
+      if (a.body.dups?.has(k) || b.body.dups?.has(k)) continue; // a repeated key: already a problem
+      const x = get(a.body, k), y = get(b.body, k);
+      if (x === undefined ? y !== undefined : y === undefined || !equal(x, y)) this.nodeField(target, k, x, y, [k], "placeholder");
+    }
   }
 }
+
+/** The fields besides the three references that a stripped document may have: a MonoBehaviour's six (#78). */
+const scriptPlaceholderKeys = (d: Doc): readonly string[] => (d.classId === MONO_BEHAVIOUR && d.type === MODELLED_TYPES.get(MONO_BEHAVIOUR) ? SCRIPT_PLACEHOLDER_KEYS : []);
 
 /** Partial causes in output order, with their texts. */
 const PARTIAL_TEXT: Readonly<Record<string, (n: number, ex: string) => string>> = {

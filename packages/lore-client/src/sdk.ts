@@ -659,6 +659,24 @@ export class LoreSession {
   }
 
   /**
+   * `lore_revision_tree_move`: gives nodes another name or folder, keeping their file ids and what
+   * is below them. The only way to change the case of a name: Lore compares names without their
+   * case, so a node deleted and added again under the other spelling comes back under the first one
+   * (docs/git-import.md, "Letter case"). One bad entry rejects the whole batch.
+   */
+  async treeMove(tree: number, entries: Array<{ nodeId: number; parent: number; name: string }>): Promise<void> {
+    if (entries.length === 0) return;
+    const events = await this.call("revision tree move", () => lore.revisionTreeMove(this.globals, {
+      batchId: this.nextId++, handle: { handleId: tree },
+      entries: entries.map((e, i) => ({ entryId: i + 1, nodeId: e.nodeId, destinationParentId: e.parent, dstName: e.name })),
+    }));
+    this.#batchOk("revision tree move", events);
+    for (const { data: d } of ofTag(events, LoreEventTag.REVISION_TREE_MOVE_COMPLETE)) {
+      if (d.errorCode !== 0) throw new LoreCallError("revision tree move", d.errorCode, `entry ${d.entryId}`);
+    }
+  }
+
+  /**
    * `lore_revision_tree_metadata_set`: the next commit's metadata. Strings and numbers are stored
    * as such; a `{ context }` value is stored as a context (the `branch` key takes the branch id).
    */

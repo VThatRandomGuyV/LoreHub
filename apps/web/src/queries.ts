@@ -9,9 +9,10 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router";
-import type { ReportLookup, ReportProcessing } from "@lorehub/api-types";
+import type { ReportLookup, ReportProcessing, RevisionSummary } from "@lorehub/api-types";
 import { createApi, type Api } from "./lib/api.ts";
 import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "./lib/identity.ts";
+import { isLoreMerge, type Merged } from "./lib/merge.ts";
 import { backoffAfter, isActiveState, POLL, systemClock, type PollClock } from "./lib/processing.ts";
 import { createQueryClient, forgetRepository, forgetServer, queries } from "./lib/query-core.ts";
 
@@ -77,6 +78,18 @@ export const useRevisionId = (server: string, repo: string, short: string, visit
 export const useTree = (server: string, repo: string, rev: string, path: string, enabled = true) => useQuery({ ...useServices().q.tree(server, repo, rev, path), enabled });
 export const useBlob = (server: string, repo: string, rev: string, path: string, enabled = true) => useQuery({ ...useServices().q.blob(server, repo, rev, path), enabled });
 export const useHistory = (server: string, repo: string, rev: string, cursor: string | null, enabled = true) => useQuery({ ...useServices().q.history(server, repo, rev, cursor), enabled });
+/**
+ * What the merges made in Lore among `revisions` (a line of history, newest first) brought in, with
+ * the newest `commits` of each. Asked only when there is such a merge.
+ */
+export function useMerged(server: string, repo: string, revisions: readonly RevisionSummary[], commits: number) {
+  const enabled = revisions.some(isLoreMerge);
+  const query = useQuery({ ...useServices().q.merges(server, repo, revisions[0]?.revision ?? "", revisions.length, commits), enabled });
+  return {
+    failed: query.isError, retry: () => void query.refetch(),
+    of: (r: RevisionSummary): Merged => query.data ? query.data.merges.find(m => m.revision === r.revision) ?? null : query.isError ? null : undefined,
+  };
+}
 export const useFileHistory = (server: string, repo: string, rev: string, path: string) => useQuery(useServices().q.fileHistory(server, repo, rev, path));
 export const useRevision = (server: string, repo: string, rev: string, enabled = true) => useQuery({ ...useServices().q.revision(server, repo, rev), enabled });
 export const useReport = (server: string, repo: string, rev: string, entry: string, enabled = true) => useQuery({ ...useServices().q.report(server, repo, rev, entry), enabled });

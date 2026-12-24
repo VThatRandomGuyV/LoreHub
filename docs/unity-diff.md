@@ -26,7 +26,11 @@ processor version 5. Processor version 6 (G1.5 PR 1, design
 whose closing quote is at column 0, and nested sequences; see "Reader rules" and "Nested
 sequences". Processor version 10 (G1.5 PR 4c) compares animation clips and animator controllers;
 see "Animation clips and animator controllers". Processor version 11 (W5) compares the build's
-scene list scene by scene; see "Build scene list". Processor version 15 (#73) compares the project's
+scene list scene by scene; see "Build scene list". Processor version 13 (#78, #81) compares the
+fields Unity writes on a stripped `MonoBehaviour`, shows the reference that an added or removed
+override sets, and records which object holds one that was added or removed; see "Identity and
+matching" and "Result shape".
+Processor version 15 (#73) compares the project's
 quality levels one by one (see "Quality levels") and cuts the two sides of a long value where they
 differ (see "Limits").
 
@@ -121,9 +125,14 @@ document on either side leaves every document with it out on both sides (`partia
 claimed added or removed for it. A class change under one fileID is a removal plus an addition.
 
 **Stripped placeholders** (`--- !u!4 &N stripped`) are references into a prefab instance. They
-are compared by their three references only, never as objects with properties. A reference
-repeated in either version is compared in neither (Y-D11; `partial`); the others still are. A
-placeholder becoming a full object, or the reverse, is reported and makes the result `partial`.
+are compared by their type line and their three references, never as objects with properties. A
+reference repeated in either version is compared in neither (Y-D11; `partial`); the others still are.
+A placeholder becoming a full object, or the reverse, is reported and makes the result `partial`.
+
+On a stripped `MonoBehaviour` (class 114), and on no other class, Unity also writes `m_GameObject`,
+`m_Enabled`, `m_EditorHideFlags`, `m_Script`, `m_Name` and `m_EditorClassIdentifier` (#78). These
+are compared too, so one that differs, or that one version lacks, is a line. Any other field, or one
+of the six on another class, still makes the result `partial`.
 
 **Prefab instances** (class 1001) are compared within their own instance, never resolved:
 
@@ -133,6 +142,11 @@ placeholder becoming a full object, or the reverse, is reported and makes the re
 | `m_RemovedComponents`, `m_RemovedGameObjects` | The reference triple | Added to or removed from the set |
 | `m_AddedGameObjects`, `m_AddedComponents` | `addedObject` (Y-D3) | Added, removed; target and `insertIndex` compared |
 | `m_TransformParent`, `m_SourcePrefab` | | Compared as references |
+
+An override sets a value or a reference, and Unity leaves the other one empty. The line of an added
+or removed override shows the one it sets (#81): `= 3`, or `= Canvas/HealthBar (objectReference)`.
+`= ""` means neither: Unity stores an empty text and a reference set to None alike. Should a file have
+both, both are shown.
 
 An override's target is shown as written, a `{fileID, guid, type}` triple in another file. The
 effective prefab contents are never claimed. A repeated override or set key leaves all of its
@@ -155,7 +169,7 @@ too, and a malformed structure on one side is reported even when the other side 
 
 | Structure | Checked | Cause (counted per version) |
 |---|---|---|
-| Placeholder | Exactly its three references, each once | Extra, missing or repeated fields |
+| Placeholder | Its three references, each once; on a MonoBehaviour also the six fields named above | Extra, missing or repeated fields |
 | Modelled class | The type line matches the class id | Type-line mismatch |
 | `m_Component`, `m_Children` | Present (never taken to be empty), a list of references | Missing field; unrecognized list; repeated member |
 | SceneRoots | `m_Roots` present, a list of references; no other keys | Missing field; unrecognized list or field |
@@ -509,16 +523,21 @@ passes two more things beside the result, not in it:
   documents, a repeated key, keyed entries sharing a key → `duplicate_identity`; a fileID
   mapping that is not an exact reference, a missing always-written field, a type line that
   does not match, an unrecognized field, a repeated ordered member, an unrecognized list →
-  `compared_as_whole`; a placeholder lacking, repeating or adding a reference →
-  `placeholder_unrecognized`; a stripped/full transition → `class_changed`; a field withheld,
-  an unrecognized prefab modification, a one-sided set → `field_not_compared`; changes past
-  the cap → `changes_truncated`. Counts are the reasons' own counts.
+  `compared_as_whole`; a placeholder lacking or repeating a reference, or with a field Unity is not
+  known to write there → `placeholder_unrecognized`; a stripped/full transition → `class_changed`;
+  a field withheld, an unrecognized prefab modification, a one-sided set → `field_not_compared`;
+  changes past the cap → `changes_truncated`. Counts are the reasons' own counts.
 - `records`: one per change. The section is the GameObject then the component (each with its
   fileID as `id`; the GameObject's only when both sides name the same one), or the document
   alone. The field is the property path, one segment per key (an override:
   `m_Modification.m_Modifications`, the target reference, the property path, then `value` or
   `objectReference`). Values are exact for plain scalars, references (`{fileID: …, guid: …,
-  type: …}`) and vectors and colours of plain numbers; a list or other mapping is display text.
+  type: …}`) and vectors and colours of plain numbers; a list or other mapping is display text. The
+  value of an added or removed override is the reference when it sets one (type `ref`).
+  `parent` (processor version 13): on a GameObject, prefab instance or placeholder added or removed,
+  the fileID of the GameObject or prefab instance that directly holds it in that version. It is left
+  out at the top of the scene and when the file does not prove it: a label that fell back to its
+  fileID, or a Transform that names another GameObject.
 
 ## Limits
 
@@ -624,6 +643,9 @@ Tests: `packages/unity-diff/test/unity-diff.test.ts` (semantics, criteria 1–13
 9.10), `packages/unity-diff/test/reader.test.ts` (the reader contract and the 9.2.5 adversarial
 rows), `apps/api/test/report-unity.test.ts` (the report pipeline, both handler configurations,
 selective compatibility) and `apps/cli/test/lorehub-diff.test.ts` (CLI routing).
+`packages/unity-diff/test/prefab-parts.test.ts` and `apps/api/test/report-unity-prefabs.test.ts` cover
+processor version 13: each field of a stripped MonoBehaviour, every shape of an override, and the
+parent of an added or removed object, also where the file does not prove one.
 `packages/unity-diff/test/g15-parser.test.ts` covers G1.5 PR 1: column-0 closing quotes against
 libyaml-derived strings (LF and CRLF, blank lines, the next key and document read normally, and
 the failure cases), and nested sequences with exact expected rows for moved, added and removed
@@ -674,6 +696,10 @@ steps. Malformed and adversarial inputs are derived in the tests.
   which Unity always writes, are a `partial` cause and are never taken to be empty lists; a
   GameObject without a Transform has no known parent, so its label falls back to its fileID.
 - **`Type: {}`** is accepted as the type line of an empty document.
+- **A stripped MonoBehaviour has nine fields, not three** (9.5.1 allows the three references only;
+  the editor fixtures hold no such object). All 106 in four public projects, 1,168 file versions from
+  Unity 2019 to 6, have exactly the nine, and every stripped object of another class has only the
+  three.
 - **Extra keys** in an override entry or an added record make that instance's modification
   structure unusable (compared generically, `partial`), rather than ignoring the extra key.
 - **A plain scalar containing `: `** (or ending in `:`) is an error. Unity quotes such text.

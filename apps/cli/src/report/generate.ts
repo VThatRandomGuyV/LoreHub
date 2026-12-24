@@ -9,7 +9,7 @@
  *            boundedly, validated and checked for operational text: an envelope's bytes
  *   publish  (here) under the per-key lock, which is taken before any Lore call
  *
- * Termination (section 5.3): on the wall-clock limit, SIGINT/SIGTERM, or a message from the
+ * Termination (section 5.3): on the wall-clock limit, SIGINT/SIGTERM/SIGHUP, or a message from the
  * worker, the worker's whole process tree is killed and the parent waits for its exit
  * (produce.ts). Only after the worker has exited is the work directory removed and the lock
  * released. If the worker does not exit within the wait, the parent keeps the lock and the
@@ -122,12 +122,13 @@ export async function generateReport(request: GenerateRequest, options: Generate
     return e instanceof LockHeldError ? EXIT.refused : EXIT.failed;
   }
 
-  // From here until the lock is released, SIGINT and SIGTERM stop the worker (while there is
-  // one) instead of ending this process, which would leave the lock behind.
+  // From here until the lock is released, SIGINT, SIGTERM and SIGHUP (the terminal closed) stop the
+  // worker (while there is one) instead of ending this process, which would leave the lock behind.
   const interrupt = new AbortController();
   const onSignal = (signal: string) => interrupt.abort(signal);
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
 
   const workDir = join(workRoot, generation);
   let workDirMade = false;
@@ -235,6 +236,7 @@ export async function generateReport(request: GenerateRequest, options: Generate
     } finally {
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
+      process.off("SIGHUP", onSignal);
     }
   }
   return keepLock || cleanupIncomplete ? EXIT.cleanupIncomplete : code;

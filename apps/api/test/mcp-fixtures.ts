@@ -189,6 +189,7 @@ export async function mcpWorld(dir: string): Promise<McpWorld> {
       const next = chain[start + limit];
       return { repositoryId: id, anchor, revisions, nextCursor: next ? hashIn(id, next) : null };
     },
+    merges: async () => { throw new Error("unused"); },
     resolveRevision: async () => { throw new Error("unused"); },
     fileHistory: async () => { throw new Error("unused"); },
     download: async () => { throw new Error("unused"); },

@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { compareSnapshots, diffBytes, formatText, type DiffOptions } from "../src/files.ts";
 import { buildSnapshot } from "../src/snapshot.ts";
-import { LARGE_ARRAY, MAX_GENERIC_EVENTS } from "../src/generic.ts";
+import { LARGE_ARRAY, MAX_GENERIC_EVENTS, MAX_OMITTED_KINDS } from "../src/generic.ts";
 import { eventRecord } from "../src/records.ts";
 import { packageLayout } from "../src/uasset/layout.ts";
 import { loadPackage, type Package, type UObject } from "../src/uasset/package.ts";
@@ -320,7 +320,60 @@ test("generic: a result is bounded: at most MAX_GENERIC_EVENTS events, package d
   assert.equal(r.omittedChanges, 51);
   assert.ok(r.changes.some(c => c.kind === "package"));
   assert.equal(r.status, "partial");
-  assert.ok(r.partialReasons!.includes(`${MAX_GENERIC_EVENTS + 51} changes found, only the first ${MAX_GENERIC_EVENTS} listed`));
+  assert.deepEqual(r.omittedByKind, [{ op: "changed", kind: "property", count: 51 }]);
+  assert.ok(r.partialReasons!.includes(`${MAX_GENERIC_EVENTS + 51} changes found, ${MAX_GENERIC_EVENTS} listed, edits to existing objects first; not listed: 51 edits`));
+});
+
+test("generic: over the limit, edits to existing objects are kept before whole objects, and what is left out is typed (issue #74)", () => {
+  // A level: the added and removed objects are found first, and there are more of them than the limit.
+  const level = (side: "a" | "b") => pkg([
+    { path: "Map", className: "World" }, { path: "Map.Level", className: "Level" },
+    { path: "Map.Level.Sun", className: "Light", props: { Intensity: side === "a" ? 6 : 4 } },
+    ...Array.from({ length: 700 }, (_, i) => [
+      // Components first, as an export table may have them.
+      { path: `Map.Level.${side}${i}.Mesh`, className: i < 20 ? `Rare${i}` : "Mesh" }, { path: `Map.Level.${side}${i}`, className: "Actor" },
+    ]).flat(),
+    { path: "Map.Level.Player", className: "Player", props: { Scale: side === "a" ? 1 : 0.5 }, tail: side === "a" ? [1] : [2] },
+  ], { trailer: [side === "a" ? 1 : 2] });
+  const r = compare(level("a"), level("b"));
+  const found = 4 * 700 + 4;
+  assert.deepEqual([r.changes.length, r.omittedChanges], [MAX_GENERIC_EVENTS, found - MAX_GENERIC_EVENTS], "the limit and the total stay");
+  assert.deepEqual(texts(r).slice(0, 4), [
+    "Object Map.Level.Sun: Intensity 6 → 4", "Object Map.Level.Player: Scale 1 → 0.5", "Object Map.Level.Player: native data changed, not decoded (1 bytes → 1 bytes)",
+    "Object removed: Map.Level.a0 (Actor)",
+  ], "edits first, and an actor before any component");
+  assert.equal(r.changes.at(-1)!.kind, "package");
+  const omitted = r.omittedByKind!;
+  assert.equal(omitted.reduce((n, k) => n + k.count, 0), r.omittedChanges, "the counts add up");
+  assert.deepEqual(omitted.slice(0, 3), [
+    { op: "removed", kind: "object", class: "Mesh", count: 680 }, { op: "added", kind: "object", class: "Mesh", count: 680 }, { op: "added", kind: "object", class: "Actor", count: 404 },
+  ]);
+  // 43 kinds: the last ones are added up without their class.
+  assert.equal(omitted.length, MAX_OMITTED_KINDS + 1);
+  assert.deepEqual(omitted.at(-1), { op: "added", kind: "object", count: 3 });
+  assert.ok(r.partialReasons!.includes(`${found} changes found, ${MAX_GENERIC_EVENTS} listed, edits to existing objects first; not listed: 1104 added objects, 700 removed objects`), r.partialReasons!.join("\n"));
+});
+
+test("generic: with more edits than the limit, every edited object keeps its first ones; under the limit nothing moves", () => {
+  // One object with 1,500 edits before 200 objects with two each and undecoded data: a value, and the bytes after the properties.
+  const level = (v: number, extra: number) => pkg([
+    { path: "Map", className: "World", props: Object.fromEntries(Array.from({ length: extra }, (_, i) => [`P${String(i).padStart(4, "0")}`, v])) },
+    ...Array.from({ length: 200 }, (_, i) => ({ path: `Map.O${i}`, className: "Actor", props: { A: v, B: v, Raw: { $unparsed: "StructProperty", bytes: 4, hash: `h${v}` } }, tail: [v] })),
+  ], { trailer: [1] });
+  const r = compare(level(1, 1500), level(2, 1500));
+  const of = (name: string) => r.changes.filter(c => c.kind === "property" && c.owner!.name === name).length;
+  assert.deepEqual([r.changes.length, of("Map"), of("Map.O0"), of("Map.O199")], [MAX_GENERIC_EVENTS, 600, 2, 2]);
+  // An object's edits stay together, in the order found.
+  assert.deepEqual(texts(r).slice(600, 603), ["Object Map.O0: A 1 → 2", "Object Map.O0: B 1 → 2", "Object Map.O1: A 1 → 2"]);
+  assert.deepEqual(r.omittedByKind, [{ op: "changed", kind: "property", count: 1300 }]);
+
+  // A class name is cut to the length the report store accepts.
+  const many = (n: number) => pkg([{ path: "Map", className: "World" }, ...Array.from({ length: n }, (_, i) => ({ path: `Map.N${i}`, className: "L".repeat(300) }))]);
+  assert.deepEqual(compare(many(0), many(1200)).omittedByKind, [{ op: "added", kind: "object", class: `${"L".repeat(199)}…`, count: 200 }]);
+
+  const small = compare(pkg([{ path: MI }, { path: `${MI}.Old` }, { path: `${MI}.Kept`, props: { A: 1 } }]), pkg([{ path: MI }, { path: `${MI}.New` }, { path: `${MI}.Kept`, props: { A: 2 } }]));
+  assert.deepEqual(texts(small).slice(0, 3), ["Object removed: MI_Rock.Old (MaterialInstanceConstant)", "Object added: MI_Rock.New (MaterialInstanceConstant)", "Object MI_Rock.Kept: A 1 → 2"]);
+  assert.equal("omittedByKind" in small, false);
 });
 
 // ---------------------------------------------------------------- F090 on real bytes

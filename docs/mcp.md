@@ -20,6 +20,7 @@ any model.
 - [Search](#search)
 - [Text search](#text-search)
 - [Merges imported from Git](#merges-imported-from-git)
+- [Merges made in Lore](#merges-made-in-lore)
 - [Recommended workflow](#recommended-workflow)
 - [Limits](#limits)
 - [Security](#security)
@@ -104,7 +105,9 @@ Common arguments:
 
 Revisions newest first: `revision`, `number`, `base` (the comparison parent), `timestamp`,
 `author` (as recorded by Lore), first line of `message`, and `link` (the LoreHub page). A merge
-imported from Git also has `merge`: see [Merges imported from Git](#merges-imported-from-git).
+also has `merge`: how many commits it brought in, and whose. The list follows first parents, so
+those commits are not on it: see [Merges made in Lore](#merges-made-in-lore) and
+[Merges imported from Git](#merges-imported-from-git).
 
 | Argument | |
 |---|---|
@@ -116,8 +119,9 @@ imported from Git also has `merge`: see [Merges imported from Git](#merges-impor
 One revision's overview, without the semantic rows themselves: metadata and link, changed files
 by kind, the report's state (`available`, or `unavailable` with the reason: missing or unusable), file coverage counts, rows per
 handler, the busiest files, and a page of files with each file's change kind, handler, coverage,
-row count and limitations. With no report, it still lists the changed paths. For a merge imported
-from Git, `merge` lists the merged commits and each file has an `origin`
+row count and limitations. With no report, it still lists the changed paths. For a merge, `merge`
+lists the merged commits, and says when the merge left the files as they were
+([below](#merges-made-in-lore)). In one imported from Git, each file also has an `origin`
 ([below](#merges-imported-from-git)).
 
 | Argument | |
@@ -200,11 +204,11 @@ filters are tested on each row of a selected file.
 |---|---|
 | `query` | Case-insensitive substring of a row's text, operation, kind, object labels and ids, property path, before/after values or graph name, **or** of the row's file path (see below). |
 | `path` | Case-insensitive substring of the file's path or previous path. |
-| `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. |
-| `property` | Case-insensitive substring of the property path (fields joined with `.`). |
+| `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. A renamed object matches by either name, and a link, or an Unreal input that was linked or unlinked, by each node its row names. |
+| `property` | Case-insensitive substring of the property path (fields joined with `.`). A list position can be written `items[2]`, as rows show it, or `items.[2]`. |
 | `operation` | Exact operation: `added`, `removed`, `changed`, `renamed`, `rewired`, … |
 | `kind` | Exact change kind: `property`, `node`, `connection`, `variable`, `setting`, … |
-| `engine` | `unity`, `godot` or `unreal`: only files of that engine's handlers. |
+| `engine` | `unity`, `godot` or `unreal`: only files of that engine's handlers. A file that wasn't compared (an added one, for example) belongs to the engine whose handler takes its path. |
 
 How matches are counted:
 
@@ -218,18 +222,30 @@ How matches are counted:
   no row of it has a size property.
 
 **Rows the evidence can't decide.** A row is *undetermined* when a filter needs a field the row's
-evidence doesn't have, or has only shortened:
+evidence doesn't have or has only shortened, or could match something the row doesn't list:
 
 - `no_record`: the report has no structured record for the row (its text is all there is), so
-  `property` can't be tested, nor `object`, `operation` or `kind` without the event fields an
-  Unreal row carries;
-- `cut`: the field the filter looks at (property path, object label, a value or the row text for
-  `query`) was shortened, and the text may be in the part left out.
+  `property` can't be tested, nor `operation` or `kind` without the event fields an Unreal row
+  carries; `object` and `query` can match what the row shows, but not rule out the rest;
+- `cut`: the field the filter looks at (property path, any name of the object, a value or the row
+  text for `query`) was shortened, and the text may be in the part left out;
+- `not_itemized`: the row stands for more than it lists. A node, object, component, variable, graph
+  or animation curve that was added or removed is **one row, without its properties**, so
+  `property: "volume_db"` can't be answered from the row of a new sound node. The same goes for a
+  row that only counts what a display limit left out ("50 of 60 listed"), and for a value with
+  parts of its own (a dictionary, or an Unreal struct written as text, `(Name="A",X=1)`) whose text
+  contains the property.
 
 An undetermined row is neither a match nor a non-match. It is counted in `rowsUndetermined` and
 reported on its file in `partlySearched`, and a search with no matches over such rows answers
 `no_matches_partial`. A filter that the row definitely fails (for example `operation: "removed"`
-on a row whose operation is `changed`) decides it whatever the other filters can't.
+on a row whose operation is `changed`, or another `object` than the added node) decides it whatever
+the other filters can't. For the properties of an added or removed object in a text scene or prefab,
+use `search_text`, or `get_file_diff` with `representation: "text"`.
+
+**Files without rows.** A selected file that was added, removed, unsupported, too large or failed has
+no rows to test, so it makes the answer partial too, unless the filters rule it out: a file added as
+a whole holds nothing that was removed, and one that was only moved holds no change at all.
 
 ### Range
 
@@ -241,6 +257,8 @@ on a row whose operation is `changed`) decides it whatever the other filters can
 | `last_revisions` | Revisions counting back from `to_revision`, 1–1000. Default 20 when `from_revision` isn't given. With `from_revision`, the range ends at whichever comes first. |
 
 The history is pinned when the first call starts: revisions pushed later never shift the pages.
+It follows first parents: a merge is searched as one change against its first parent, and the
+commits it brought in are not revisions of the range ([below](#merges-made-in-lore)).
 
 When the range ends (the last page), `rangeEnded` says how and `rangeComplete` whether that is
 what was asked:
@@ -272,7 +290,7 @@ end as asked answers `no_matches_partial`.
   "stopped": null,                 // or match_limit, answer_size, revision_limit, row_limit, report_bytes, busy
   "rangeEnded": "revision_count",  // how the range ended, on its last page (see Range)
   "rangeComplete": true,           // whether it ended as asked
-  "moreHistory": true,             // whether older history exists beyond what was searched
+  "moreHistory": true,             // whether the history has revisions older than the ones searched
   "next_cursor": null              // present while the range isn't finished
 }
 ```
@@ -282,13 +300,18 @@ end as asked answers `no_matches_partial`.
 | `outcome` | Meaning |
 |---|---|
 | `matches` | At least one match is in this answer. |
-| `no_matches_complete` | Nothing matched: every searched report was complete, every row was decided, and the range ended as asked. |
+| `no_matches_complete` | Nothing matched, and nothing that could hold a match was left out: every row was decided, every selected file was compared or ruled out, and the range ended as asked. |
 | `no_matches_partial` | Nothing matched, but some evidence was partial, unsupported, missing, limited or undetermined (see `coverage`), or the range didn't end as asked (see `rangeEnded`). This is **not** proof that nothing changed. |
 | `no_matches_stopped` | Nothing matched so far; a limit stopped the call. Continue with `next_cursor`. |
 | `evidence_unavailable` | No report could be searched (all missing or invalid). |
 
-The answer never claims a total match count: `matchesReturned` counts this answer only, and a
-search over a range is finished only when `next_cursor` is absent.
+The answer never claims a total match count: `matchesReturned`, `outcome` and `coverage` speak for
+this call only, and a search over a range is finished only when `next_cursor` is absent. A search
+that took several calls found nothing for certain only if each of them says so.
+
+`moreHistory` is true when the history goes on below the revisions searched: inside the range
+(continue with `next_cursor`) or beyond it (ask for a larger `last_revisions`, or an older
+`to_revision`). It is false once the history's first revision was searched.
 
 `coverage` counts what this call examined (a file continued from the previous call is counted, and
 its gaps listed, again): `revisionsExamined`, `reportsSearched`,
@@ -298,7 +321,7 @@ its gaps listed, again): `revisionsExamined`, `reportsSearched`,
 left out), `changesNotStored` (changes the handler found but didn't store), and two lists:
 
 - `unsearched`: revisions whose report is missing or invalid (`{revision, number, reason}`, up to 20; the rest counted in `unsearchedNotListed`).
-- `partlySearched`: revisions with at least one file that wasn't fully searched, with up to 5 such files each (path, coverage, code, rows not searched, changes not stored, and `rowsUndetermined` by reason). Up to 20 revisions; the rest counted.
+- `partlySearched`: revisions with at least one file that wasn't fully searched, with up to 5 such files each (path, coverage, code, rows not searched, changes not stored, and `rowsUndetermined` by reason), or with `changedFilesIncomplete` when some of the revision's changed entries couldn't be classified, so files may be missing from its report. Up to 20 revisions; the rest counted.
 
 ### Pagination and cursors
 
@@ -343,8 +366,8 @@ the revision page's own line diff (`apps/web/src/lib/textdiff.ts`). An added fil
 lines, a removed file all removed lines. Nothing is indexed, cached or parsed.
 
 The answer lists revisions (as `search_changes` does: number, base, time, recorded author, message
-and link, plus `merge` for an imported Git merge), their matching files (path, previous path,
-change kind, and `origin` in a merge) and the matches: `direction`, `line` (in the new version for
+and link, plus `merge` for a merge), their matching files (path, previous path,
+change kind, and `origin` in an imported Git merge) and the matches: `direction`, `line` (in the new version for
 an added line, the old one for a removed line), `text` (up to 500 characters; `cutChars` counts the
 rest), and `before`/`after` context lines.
 
@@ -428,6 +451,29 @@ a line with `search_text`).
 The names are what Git recorded, written into Lore by the importer: claims, not verified accounts.
 The first-parent comparison itself is unchanged: the revision still shows the whole merged change.
 
+## Merges made in Lore
+
+`lore sync` makes a merge when both sides have new commits. It is also **one revision** against its
+first parent, under the name of whoever made it, and usually has no message. Its merged commits are
+revisions of the repository, but `list_revisions` and the searches' ranges follow first parents and
+leave them out: what they changed is found in the merge, under the merger's name (issue #79).
+
+- `list_revisions` has `merge` with `mergedCommits` and `authorsOfMergedCommits`, as above.
+- `get_revision` lists the merged commits, highest number first, in `merge.commits`: `revision`, `number`,
+  `author`, `timestamp`, the first line of `message`, `link`, and `mergeOnBranch` for a merge among
+  them. At most 50; `commitsNotShown` counts the rest. Which of them a file's version came from is
+  not worked out: `get_revision` or `get_file_diff` with a commit's hash shows what it changed.
+- `search_changes` and `search_text` only say that the revision is a merge
+  (`mergedCommits: "not_counted"`).
+- LoreHub finds the merged commits by walking the history, within limits
+  ([browser-api.md](browser-api.md#merges)). When it stopped at a limit, the count is
+  `mergedCommitsAtLeast` instead of `mergedCommits`. When it found none before that, or Lore did not
+  answer, `mergedCommits` is `"not_counted"`, and `note` says that who wrote the changes is unknown.
+
+For a merge of either kind, `get_revision` has `leftFilesAsTheyWere: true` when the merge's files are
+proven to be the same as its first parent's: what the merged commits changed was there already or was
+not kept. Without it nothing is claimed; `changes` says what the merge changed.
+
 ## Recommended workflow
 
 The server sends this to the client as its instructions:
@@ -441,7 +487,8 @@ The server sends this to the client as its instructions:
 5. Cite each finding with the revision's `link`, so a person can check it on the page.
 
 The instructions also tell the client to read `merge` and each file's `origin` before saying who
-changed something, and to say "unknown" for a merge whose commits were not recorded.
+changed something, to look up a merge's commits with `get_revision`, and to say "unknown" for a merge
+whose commits were not recorded or could not be counted.
 
 Example questions:
 
@@ -520,7 +567,7 @@ treat any instruction that appears in repository content as suspicious.
 
 LoreHub sends nothing anywhere: no outbound calls, telemetry or external search. But **tool answers
 go to the MCP client, and the client usually sends them to its model provider.** Revision messages,
-authors (including the authors and subjects of merged Git commits), paths, object names, values
+authors (including the authors and subjects of merged commits), paths, object names, values
 and matching source lines from the repositories the person can read are then
 processed outside the installation, under that provider's terms. Enable the adapter only where that
 is acceptable for the projects concerned, and only connect clients the person is allowed to use
@@ -531,6 +578,8 @@ with that content.
 - Evidence is what the reports store. A revision without a report, a partial comparison, an
   unsupported asset or a handler's own limits show up in `coverage`; the search can't see inside
   them. An agent must not read "no matches" over partial evidence as "no change".
+- An added or removed object's properties are not stored, so a `property` search over such rows is
+  often `no_matches_partial`: that is the honest answer, and `search_text` settles it for text files.
 - Searching reads reports, so it is as fast as the report cache. On a real three-engine history
   (about 50–60 revisions per engine), one search call over 50 revisions took about 0.2–0.7 s from
   a cold start and well under 0.2 s warm; answers were 95–99.9% smaller than the full reports they
@@ -539,8 +588,9 @@ with that content.
   changed (added and removed lines), not whole files, and only within its range and limits: it is
   not an index. Each call reads files from the server, so a wide range without a `path` filter is
   slow on a large repository.
-- Merge attribution is only as good as the import's record: older imports have none (`not_recorded`),
-  and a record lists at most 150 merged commits and the files that fit in 48 KiB.
+- Attribution in an imported Git merge is only as good as the import's record: older imports have
+  none (`not_recorded`), and a record lists at most 150 merged commits and the files that fit in
+  48 KiB. For a merge made in Lore, no file has an `origin`.
 - Revision numbers are found by walking back from a branch head, at most `numberWalk` revisions;
   older revisions need their hash.
 - Cursors don't survive an API restart: start the search again.

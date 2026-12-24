@@ -12,9 +12,10 @@
  * The runner token is never taken from argv or the environment (A36.2): a file (0600 on POSIX,
  * owned by the runner's user) or the supervising API's stdin. It is never logged.
  *
- * Exit codes: RUNNER_EXIT (runner.ts). Stopping: SIGINT, SIGTERM or the end of stdin when
- * supervised. A running attempt is ended at once and its worker killed; the work root's lock is
- * released on every exit this process lives to make (killed outright, it stays: delete it by hand).
+ * Exit codes: RUNNER_EXIT (runner.ts). Stopping: SIGINT, SIGTERM, SIGHUP (its terminal closed) or
+ * the end of stdin when supervised. A running attempt is ended at once and its worker killed; the
+ * work root's lock is released on every exit this process lives to make (killed outright, it stays:
+ * delete it by hand).
  */
 import { pathToFileURL } from "node:url";
 import { readLoreAccessTokenFile, redactSecret } from "@lorehub/lore-client/credentials";
@@ -88,8 +89,12 @@ function parseArgs(argv: string[], env: NodeJS.ProcessEnv): { config: string; su
   return { config, supervised };
 }
 
+const ignore = () => {};
+
 /** Runs the runner; returns its exit code. `options` are test seams (production passes none). */
 export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env, options: RunnerOptions = {}): Promise<number> {
+  // Every write to a closed terminal fails; unhandled, that ends the process before its work directory is removed.
+  for (const stream of [process.stdout, process.stderr]) stream.off("error", ignore).on("error", ignore);
   const out = options.log ?? ((line: string) => console.error(line));
   // Every runner line is without the Lore access token once it is known (F073); worker output
   // and producer messages are redacted by the producer as well.
@@ -150,6 +155,7 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   const onSignal = (signal: string) => stop(signal);
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
   try {
     runner = new Runner(config, new RunnerClient(api, token), work, {
       ...options, log, ...(loreAccessToken !== undefined && { loreAccessToken }), ...(forbiddenStrings?.length && { forbiddenStrings }),
@@ -165,6 +171,7 @@ export async function main(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    process.off("SIGHUP", onSignal);
     release();
     process.off("exit", release);
   }

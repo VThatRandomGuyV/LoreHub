@@ -15,6 +15,10 @@
  * of native data the decoder does not read. `$error` marks an object that
  * could not be decoded; the diff leaves it out instead of guessing.
  *
+ * A Widget Blueprint's widgets and animations are lists of objects without ids. They
+ * are also given by name (`widgets`), once for the Blueprint and once for the copy in
+ * its generated class (`compiledWidgets`), next to the lists as saved.
+ *
  * Display fields (`class`, `parentClass`, `type`, ...) use short names. The
  * full object paths and pin types are kept alongside (`classPath`, `pinType`,
  * ...), and the diff compares those, so two classes with the same name in
@@ -45,6 +49,10 @@ export interface Snapshot {
     /** Class default values: the CDO's saved properties, i.e. those that differ from the parent class. */
     defaults: Props;
     props?: Props;
+    /** Widget Blueprints: the widgets and animations by name. `props` has them too, as saved. */
+    widgets?: WidgetParts;
+    /** The same of the copy in the generated class, which the compiler makes. `otherObjects` has it too, as saved. */
+    compiledWidgets?: WidgetParts;
   };
   /** Objects that belong to no entity above, by path in the package (e.g. timelines). */
   otherObjects?: Record<string, Props>;
@@ -150,11 +158,34 @@ export interface GraphPin {
   links: string[];
   /** The same links as saved: the linked node's id and the linked pin's PinId. */
   linkedPins?: { node: string; pinId: string }[];
+  /** A struct pin split into its members, which are pins of their own: its default is not in use. */
+  split?: true;
   /** Display data, never compared: PinFriendlyName when set, and the shown bits of the pin bit field when any is set. */
   friendlyName?: string;
   flags?: PinFlags;
 }
 export interface PinFlags { hidden: boolean; notConnectable: boolean; advanced: boolean; orphaned: boolean }
+
+/** A Widget Blueprint's widgets and animations, or the compiled copy of them. A part is absent when names can't tell its objects apart. */
+export interface WidgetParts {
+  /** `props`: the tree's own properties. `unsaved`: the compiled copy was saved without its widgets. */
+  tree?: { path: string; widgets: NamedPart[]; props: Props; unsaved?: true };
+  animations?: NamedPart[];
+}
+/** A widget or an animation. The editor keeps its name unique: it is also the name of the Blueprint's variable for it. */
+export interface NamedPart {
+  name: string;
+  /** Object path in the package, never compared. */
+  path: string;
+  class: string;
+  classPath: string;
+  /** Widgets: the panel the widget is in, null for the root and for the content of a named slot. */
+  parent?: string | null;
+  /** Panels: the widgets inside, in display order. */
+  children?: string[];
+  /** Saved properties. For a widget in a panel, `Slot` is its place there (the panel's slot object). */
+  props: Props;
+}
 
 /** The bits of a pin's bit field LoreHub shows, or undefined when none of them is set. */
 function pinFlags(bits: number): PinFlags | undefined {
@@ -332,24 +363,26 @@ const OPTIONAL_PIN_SETTINGS: Record<string, boolean> = {
 };
 
 /**
- * ShowPinForProperties (anim graph nodes, Make/Break struct nodes), keyed by property
- * name instead of position. The editor rebuilds this list from the struct's properties
+ * A list keyed by the name each entry saves instead of by position. Keys are written
+ * "[Name]", which the diff treats like array elements (added / removed). A list that
+ * can't be keyed (a name missing or repeated, an undecoded entry) is kept as it is.
+ */
+function keyByName(v: Value, name: string, value: (entry: Record<string, Value>) => Value): Value {
+  if (!Array.isArray(v)) return v;
+  const names = v.map(e => str(obj(e)[name]));
+  if (names.some(n => !n) || new Set(names).size !== names.length || v.some(isUnparsed)) return v;
+  return Object.fromEntries(v.map((e, i) => [`[${names[i]}]`, value(obj(e))]));
+}
+
+/**
+ * ShowPinForProperties (anim graph nodes, Make/Break struct nodes) by property name. The
+ * editor rebuilds this list from the struct's properties
  * (FOptionalPinManager::RebuildPropertyList, K2Node.cpp): only the settings above carry
  * over, by PropertyName; the friendly name, tooltip, category and the other flags are
- * regenerated from the struct, so they are not the user's and are left out. Keys are
- * written "[Name]", which the diff treats like array elements (added / removed). A list
- * that can't be keyed (a name missing or repeated, an undecoded entry) is kept as it is.
+ * regenerated from the struct, so they are not the user's and are left out.
  */
-function keyOptionalPins(v: Value | undefined): Value | undefined {
-  if (!Array.isArray(v)) return v;
-  const names = v.map(e => str(obj(e).PropertyName));
-  if (names.some(n => !n) || new Set(names).size !== names.length || v.some(isUnparsed)) return v;
-  return Object.fromEntries(v.map((e, i) => {
-    const entry = obj(e);
-    const settings = Object.fromEntries(Object.entries(OPTIONAL_PIN_SETTINGS).map(([k, d]) => [k, entry[k] ?? d]));
-    return [`[${names[i]}]`, settings];
-  }));
-}
+const keyOptionalPins = (v: Value): Value => keyByName(v, "PropertyName", entry =>
+  Object.fromEntries(Object.entries(OPTIONAL_PIN_SETTINGS).map(([k, d]) => [k, entry[k] ?? d])));
 
 /** Graph kinds of graphs nested in nodes, by graph class (anim state machines). */
 const NESTED_KIND: Record<string, string> = {
@@ -410,6 +443,91 @@ function otherObjects(pkg: Package, claimed: Set<UObject>, excluded: Set<UObject
     out[o.path] = { $class: o.className, ...ownedProps(pkg, o, [], claimed) };
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+// ── Widget Blueprints ──────────────────────────────────────────────────────
+
+/** The objects a saved list refers to, when each is `outer`'s own and listed once; null when the list can't be read so. */
+function ownListed(pkg: Package, v: Value | undefined, outer: UObject): UObject[] | null {
+  const found = list(v)?.map(r => pkg.byPath.get(str(r))) ?? [undefined];
+  return found.every(o => o !== undefined && o.outer === outer && !o.error) && new Set(found).size === found.length ? (found as UObject[]) : null;
+}
+
+/**
+ * The widgets of a tree by name. Null unless the data proves which widget is which and where it
+ * is: `AllWidgets` lists exactly the tree's own objects, and every panel's slots, the widgets in
+ * them and their references back agree. The diff then compares the lists as saved.
+ *
+ * `AllWidgets` itself says nothing more: the editor empties it on load and fills it from the tree
+ * on save (UWidgetTree::PostLoad, PreSave), in the order of the tree.
+ */
+function widgetTree(pkg: Package, owner: UObject): WidgetParts["tree"] | null {
+  const tree = pkg.byPath.get(str(owner.props.WidgetTree));
+  if (!tree || tree.outer !== owner || tree.error) return null;
+  const listed = list(tree.props.AllWidgets) ?? [];
+  const unsaved = listed.length > 0 && listed.every(r => r === "None");
+  const widgets = unsaved ? [] : ownListed(pkg, tree.props.AllWidgets, tree);
+  if (!widgets || pkg.objects.filter(o => o.outer === tree).length !== widgets.length) return null;
+
+  const names = new Map(widgets.map(w => [w.path, w.name]));
+  const inside = new Map<UObject, string[]>();
+  const place = new Map<UObject, { panel: UObject; slot: UObject }>();
+  for (const panel of widgets) {
+    // A panel's `Slots` are objects of its own. A user widget may have a variable of that name.
+    if (!isUnparsed(panel.props.Slots) && !arr(panel.props.Slots).some(r => str(r).startsWith(`${panel.path}.`))) continue;
+    const slots = ownListed(pkg, panel.props.Slots, panel);
+    if (!slots) return null;
+    const children: string[] = [];
+    for (const slot of slots) {
+      const w = pkg.byPath.get(str(slot.props.Content));
+      if (!w || !names.has(w.path) || place.has(w) || slot.props.Parent !== panel.path || w.props.Slot !== slot.path) return null;
+      place.set(w, { panel, slot });
+      children.push(w.name);
+    }
+    inside.set(panel, children);
+  }
+  const claimed = new Set([...place.values()].map(p => p.slot));
+  const props = (o: UObject, skip: string[]) => ownedProps(pkg, o, skip, claimed, names);
+  return {
+    path: tree.path,
+    widgets: widgets.map((w): NamedPart => {
+      const at = place.get(w), children = inside.get(w);
+      return {
+        name: w.name, path: w.path, class: w.className, classPath: w.classPath,
+        parent: at ? at.panel.name : null,
+        ...(children && { children }),
+        props: { ...props(w, [...(children ? ["Slots"] : []), ...(at ? ["Slot"] : [])]), ...(at && { Slot: { $class: at.slot.className, ...props(at.slot, ["Parent", "Content"]) } }) },
+      };
+    }),
+    props: props(tree, ["AllWidgets"]),
+    ...(unsaved && { unsaved: true as const }),
+  };
+}
+
+/**
+ * The animations `owner` lists, by name without `suffix`; null when one is not its own object or
+ * the names don't tell them apart. An object without the suffix ("WidgetAnimation_609") has its
+ * name only as its label.
+ */
+function widgetAnimations(pkg: Package, owner: UObject, suffix: string): NamedPart[] | null {
+  const animations = ownListed(pkg, owner.props.Animations, owner);
+  const names = (animations ?? []).map(o => (o.name.endsWith(suffix) ? o.name.slice(0, o.name.length - suffix.length) : str(o.props.DisplayLabel)));
+  if (!animations || names.includes("") || new Set(names).size !== names.length) return null;
+  const claimed = new Set<UObject>();
+  return animations.map((o, i) => ({
+    name: names[i]!, path: o.path, class: o.className, classPath: o.classPath,
+    props: ownedProps(pkg, o, [], claimed),
+  }));
+}
+
+/**
+ * The widgets and animations of a Widget Blueprint (or, with `owner` its generated class, their
+ * compiled copy: the compiler duplicates the tree, and each animation, mostly as "<name>_INST").
+ */
+function widgetParts(pkg: Package, owner: UObject | undefined, suffix = ""): WidgetParts | undefined {
+  if (!owner || pkg.byPath.get(str(owner.props.WidgetTree))?.className !== "WidgetTree") return undefined;
+  const tree = widgetTree(pkg, owner), animations = widgetAnimations(pkg, owner, suffix);
+  return { ...(tree && { tree }), ...(animations && { animations }) };
 }
 
 // ── builders ───────────────────────────────────────────────────────────────
@@ -577,7 +695,7 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
   }
   const nodeProps = (n: UObject): Props => {
     const props = ownedProps(pkg, n, NODE_COVERED, claimed, graphRefs);
-    if (props.ShowPinForProperties !== undefined) props.ShowPinForProperties = keyOptionalPins(props.ShowPinForProperties)!;
+    if (props.ShowPinForProperties !== undefined) props.ShowPinForProperties = keyOptionalPins(props.ShowPinForProperties);
     return props;
   };
   const graphs = graphObjs.map(({ g, kind, nodes: nodeObjs, parent }): Graph => ({
@@ -610,6 +728,7 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
           return `${nodeId(l.node)}/${target ? target.name : l.pinId}`;
         }).sort(),
         linkedPins: pin.linkedTo.map(l => ({ node: nodeId(l.node), pinId: l.pinId })),
+        ...(pin.split && { split: true as const }),
         ...(pin.friendlyName && { friendlyName: pin.friendlyName }),
         ...(pinFlags(pin.flags) && { flags: pinFlags(pin.flags) }),
       })),
@@ -627,6 +746,8 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
   if (ifaces === null || ifaces.some(isUnparsed)) incomplete("interfaces");
   const interfacePaths = (ifaces ?? []).filter(i => !isUnparsed(i)).map(i => str(obj(i).Interface)).sort();
   const parentClassPath = str(p.ParentClass, "None");
+  const widgets = widgetParts(pkg, bp);
+  const compiledWidgets = widgets && widgetParts(pkg, pkg.byPath.get(str(p.GeneratedClass)), "_INST");
   return {
     parentClass: short(parentClassPath),
     parentClassPath,
@@ -637,12 +758,15 @@ function buildBlueprint(pkg: Package, bp: UObject, claimed: Set<UObject>, incomp
     graphs,
     defaults,
     props: blueprintProps(pkg, bp, claimed, excluded),
+    ...(widgets && { widgets }),
+    ...(compiledWidgets && { compiledWidgets }),
   };
 }
 
 /**
  * The Blueprint object's own properties. Anim Blueprint extensions are compiler output
- * (isAnimExtension): they are neither inlined nor listed in `Extensions`.
+ * (isAnimExtension): they are neither inlined nor listed in `Extensions`. A Widget
+ * Blueprint's ids of its widgets and animations are keyed by name.
  */
 function blueprintProps(pkg: Package, bp: UObject, claimed: Set<UObject>, excluded: Set<UObject>): Props {
   const extensions = pkg.objects.filter(o => o.outer === bp && isAnimExtension(o) && !claimed.has(o));
@@ -653,6 +777,9 @@ function blueprintProps(pkg: Package, bp: UObject, claimed: Set<UObject>, exclud
   if (Array.isArray(props.Extensions)) {
     const kept = props.Extensions.filter(r => !(typeof r === "string" && names.has(r)));
     if (kept.length) props.Extensions = kept; else delete props.Extensions;
+  }
+  if (props.WidgetVariableNameToGuidMap !== undefined) {
+    props.WidgetVariableNameToGuidMap = keyByName(props.WidgetVariableNameToGuidMap, "key", entry => entry.value ?? null);
   }
   return props;
 }

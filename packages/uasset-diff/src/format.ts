@@ -2,12 +2,12 @@
  * Text rendering of change events: one line per event. Presentation only;
  * nothing here decides what changed.
  */
-import type { ChangeEvent, Endpoint, Kind, Owner, PropertyEvent } from "./events.ts";
+import { isPinSources, type ChangeEvent, type Endpoint, type Kind, type Owner, type PinSources, type PropertyEvent } from "./events.ts";
 import type { Value } from "./uasset/props.ts";
 
 const LABEL: Partial<Record<Kind, string>> = {
-  key: "Key", variable: "Variable", component: "Component", graph: "Graph", node: "Node",
-  interface: "Interface", object: "Object", pin: "Pin", link: "Link",
+  key: "Key", variable: "Variable", component: "Component", widget: "Widget", animation: "Animation",
+  graph: "Graph", node: "Node", interface: "Interface", object: "Object", pin: "Pin", link: "Link",
 };
 
 const q = (s: unknown) => JSON.stringify(s);
@@ -15,6 +15,8 @@ const isObj = (v: unknown): v is Record<string, Value> => !!v && typeof v === "o
 const isUnparsed = (v: unknown) => isObj(v) && "$unparsed" in v;
 const show = (v: unknown): string => (isUnparsed(v) ? "(undecoded)" : typeof v === "string" ? v : JSON.stringify(v));
 const none = (v: unknown) => (isUnparsed(v) ? "(undecoded)" : v === null || v === undefined || v === "" ? "(none)" : typeof v === "string" ? v : JSON.stringify(v));
+/** A list of names, e.g. an order. */
+const names = (v: unknown) => (Array.isArray(v) ? v.join(", ") : none(v));
 
 /** Object paths inside a value, e.g. "/Script/Engine.Actor" or "/Game/AI/BP_Foo.BP_Foo_C". */
 const OBJECT_PATH = /\/[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)*\.[A-Za-z0-9_]+(?:[.:][A-Za-z0-9_]+)*/g;
@@ -28,7 +30,7 @@ function pair(field: string, a: unknown, b: unknown): [string, string] {
     const sa = shortRefs(a), sb = shortRefs(b);
     if (sa !== sb) return [sa, sb];
   }
-  return [none(a), none(b)];
+  return [names(a), names(b)];
 }
 
 const ownerSubject = (o: Owner) => (o.kind === "blackboard" || o.kind === "blueprint" ? o.name : `${LABEL[o.kind] ?? o.kind} ${o.name}`);
@@ -43,28 +45,58 @@ const sizes = (a: unknown, b: unknown) =>
 const elements = (v: unknown) => (isLargeArray(v) ? v.$array : Array.isArray(v) ? v.length : 0);
 const plural = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n} ${one}s`);
 
+/** Where in its new panel a moved widget is (events.ts `previous`): " (after Title)". */
+export const placeText = (previous: string | null | undefined): string =>
+  (previous === undefined ? "" : previous === null ? " (first in it)" : ` (after ${previous})`);
+
+const reroutes = (n: number) => (n === 1 ? "a reroute" : plural(n, "reroute"));
+
+/** Where a linked pin's value comes from: "from Get Health", "from Break Hit.Location (through a reroute)". */
+export function sourcesText(s: PinSources): string {
+  if (s.from.length === 0) return "from a node that could not be read";
+  const names = s.from.map(f => `${f.only ? f.nodeName : pin(f)}${f.reroutes ? ` (through ${reroutes(f.reroutes)})` : ""}`);
+  const more = s.links - names.length;
+  return `from ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
 export function describe(e: ChangeEvent): string {
+  if (e.compiled) {
+    const { compiled, ...own } = e;
+    return `Compiled copy: ${describe(own as ChangeEvent).replace(/^Blueprint: /, "")}${"differs" in e ? ", not the same as the Blueprint's" : ""}`;
+  }
   const where = e.graph ? ` (${e.graph.name})` : "";
   switch (e.kind) {
     case "link": {
-      if (e.op === "rewired") {
-        const was = e.before ? pin(e.before) : "?";
-        return e.end === "from"
-          ? `Link rewired: ${pin(e.to)} ← ${pin(e.from)} (was ${was})${where}`
-          : `Link rewired: ${pin(e.from)} → ${pin(e.to)} (was ${was})${where}`;
+      // A reroute only lays out the wire: the output behind it is what the value comes from.
+      const now = e.source ?? e.from, was = e.sourceBefore ?? e.before;
+      const via = e.source?.reroutes ?? 0, wasVia = e.sourceBefore?.reroutes ?? 0;
+      if (e.op === "rewired" && e.end === "from") {
+        if ((via || wasVia) && was && now.node === was.node && now.pin === was.pin) {
+          const route = via === wasVia ? `through ${via === 1 ? "another reroute" : "other reroutes"}` : via ? `now through ${reroutes(via)}` : `no longer through ${reroutes(wasVia)}`;
+          return `Link rewired: ${pin(e.to)} ← ${pin(now)} (same source, ${route})${where}`;
+        }
+        const other = was && was.node !== now.node && pin(was) === pin(now) ? "another " : ""; // two nodes that read the same
+        return `Link rewired: ${pin(e.to)} ← ${pin(now)}${via ? `, through ${reroutes(via)}` : ""} (was ${other}${was ? pin(was) : "?"})${where}`;
       }
-      return `Link ${e.op}: ${pin(e.from)} → ${pin(e.to)}${where}`;
+      const ends = `${pin(now)} → ${pin(e.to)}${via ? `, through ${reroutes(via)}` : ""}`;
+      return e.op === "rewired" ? `Link rewired: ${ends} (was ${e.before ? pin(e.before) : "?"})${where}` : `Link ${e.op}: ${ends}${where}`;
     }
     case "pin": {
       const at = `${e.owner.name}.${e.name}`;
       if (e.op === "removed") return `Pin removed: ${at}${where}`;
       if (e.op === "added") return `Pin added: ${at} (${e.type})${where}`;
       if (e.field === "type") { const [a, b] = pair("type", e.before, e.after); return `Pin type changed: ${at} ${a} → ${b}${where}`; }
-      return `Pin default changed: ${at} ${q(e.before)} → ${q(e.after)}${where}`;
+      if (e.field === "value") {
+        const uses = (v: unknown) => (isPinSources(v) ? sourcesText(v) : q(v));
+        return `Pin ${isPinSources(e.after) ? "connected" : "disconnected"}: ${at} ${uses(e.before)} → ${uses(e.after)}${where}`;
+      }
+      return `Pin default changed${e.unused ? ", not in use" : ""}: ${at} ${q(e.before)} → ${q(e.after)}${where}`;
     }
     case "property":
     case "default":
       return describeProperty(e as Extract<ChangeEvent, { kind: "property" | "default" }>) + where;
+    case "compiled":
+      return `Compiled copy: has ${e.same === e.of ? "the same" : `${e.same} of the`} ${e.of === 1 ? "change" : plural(e.of, "change")} to widgets and animations, not listed again`;
     case "package":
       if (e.op === "changed") return `Package data changed, not decoded: ${e.name} (${sizes(e.before, e.after)})`;
       return `Package data ${e.op}, not decoded: ${e.name} (${byteSize((e.after ?? e.before)?.bytes ?? 0)})`;
@@ -75,18 +107,20 @@ export function describe(e: ChangeEvent): string {
       const what = `${LABEL[e.kind]} ${e.op}: ${e.kind === "interface" ? shortRefs(e.name) : e.name}`;
       if (e.kind === "graph") return `${what} (${e.type}, ${plural(e.nodes ?? 0, "node")})`;
       if (e.kind === "node") return `${what} (${e.graph?.name}${e.links ? `, ${plural(e.links, "link")}` : ""})`;
-      if (e.kind === "interface") return what;
+      if (e.kind === "interface" || e.kind === "animation") return what;
+      if (e.kind === "widget") return `${what} (${e.class}${e.parent ? `, ${e.previous === null ? "first " : ""}in ${e.parent}${e.previous ? ` after ${e.previous}` : ""}` : ""})`;
       return `${what} (${e.kind === "component" || e.kind === "object" ? e.class : e.type})`;
     }
     case "renamed":
-      return `${LABEL[e.kind]} renamed: ${e.before} → ${e.after} (${e.kind === "component" ? e.class : e.type})`;
+      if (e.kind === "animation") return `Animation renamed: ${e.before} → ${e.after}`;
+      return `${LABEL[e.kind]} renamed: ${e.before} → ${e.after} (${e.type ?? e.class})`;
     case "changed": {
       if (e.kind === "asset") return `Asset class changed: ${e.before} → ${e.after}`;
       if (e.kind === "node" && e.field === "title") return `Node changed: ${e.before} → ${e.after}${where}`;
       if (e.kind === "node" && e.field === "enabled") return `Node ${e.after ? "enabled" : "disabled"}: ${e.name}${where}`;
       if (e.kind === "node" && e.field === "comment") return `Node ${e.name}: comment ${q(e.before)} → ${q(e.after)}${where}`;
       const [a, b] = pair(e.field, e.before, e.after);
-      return `${subject(e.kind, e.name)}: ${e.field} ${a} → ${b}${where}`;
+      return `${subject(e.kind, e.name)}: ${e.field} ${a} → ${b}${placeText(e.previous)}${where}`;
     }
   }
   const unknown: never = e;

@@ -52,7 +52,8 @@ output as unverified.
 | `BlackboardData` | Keys (name, type, base class, enum, instance synced, category, description) and every other saved property. |
 | `Blueprint` (Actor and AIController Blueprints tested) | Parent class, interfaces, member variables, components (SCS), event graphs, functions, macros and delegate graphs with their nodes, pins and links, class defaults, and every other saved property through the catch-all. |
 | `AnimBlueprint` (pilot template and an MCP-edited copy, UE 5.6 and 5.8) | Everything a Blueprint has, plus the AnimGraph and every graph nested in its nodes: state machines, states, transition rules (and conduits, untested), each matched by GraphGuid with its nodes, pins and links. State machine nodes are titled `State machine Locomotion`, `State Idle`, `Transition Idle to Walk / Run`, `Alias To Falling`, `Entry`; changes inside them are located as `(AnimGraph > Locomotion > Transition Idle to Walk / Run)`. |
-| Other classes whose name ends in `Blueprint` (Widget, Control Rig, ...) | Read with the same Blueprint rules. Their extra data (widget trees, RigVM models) is diffed only by the catch-all. A graph owned by a node is listed as a graph (kind `subgraph`) whatever its class. Untested beyond the pilot files. |
+| `WidgetBlueprint` and its subclasses (public projects, UE 5.4 to 5.7) | Everything a Blueprint has, plus its widgets and animations, matched by name: a widget's class, the panel it is in, the order of a panel's children, its saved properties and its place in the panel (`Slot.…`); an animation with everything in it. The compiled copy of both is compared too ([below](#what-the-result-guarantees)). |
+| Other classes whose name ends in `Blueprint` (Control Rig, ...) | Read with the same Blueprint rules. Their extra data (e.g. RigVM models) is diffed only by the catch-all. A graph owned by a node is listed as a graph (kind `subgraph`) whatever its class. Untested beyond the pilot files. |
 | Anything else (materials, meshes, textures, animations, input assets, `UserDefinedStruct`, levels, ...) | The [generic comparison](#generic-comparison): objects by path, their decoded properties, and hashes of everything it does not decode. Status `partial` for every class until a class is verified (the list is empty). |
 
 ## What the result guarantees
@@ -60,8 +61,9 @@ output as unverified.
 - **Identity, not position or name.** Entities are matched by GUID (variables,
   components, graphs, nodes, including graphs nested in nodes and their nodes),
   by key-type subobject (Blackboard keys), by object path (other objects), pins
-  by direction + name within their node, and a node's optional pin settings
-  (`ShowPinForProperties`) by property name.
+  by direction + name within their node, a node's optional pin settings
+  (`ShowPinForProperties`) by property name, and the widgets and animations of a
+  Widget Blueprint by name.
   Nothing is matched by array index, and no rename or replacement is inferred
   from position, links or timing.
 - **Unique ids are checked.** In every collection matched by id, an id that
@@ -72,7 +74,50 @@ output as unverified.
   not resolve, an entity whose id was in the part that failed), the snapshot
   lists it in `incomplete`. Nothing in it is reported as added or removed, and
   the status is `partial`. A node that failed to decode is not compared, and
-  links are reported only between nodes matched and decoded on both sides.
+  links are reported only between nodes matched and decoded on both sides
+  (inputs, next, are the exception).
+- **An input says what it uses.** The editor ignores the default of a linked
+  input pin, and resets it to the type's own default when the pin is linked. So
+  an input that gains or loses its connection is one change between its default
+  and what is linked to it: `Pin connected: Set Max.Max "10.0" → from Get Limit`,
+  `Pin disconnected: Set Max.Max from Get Limit → "0.0"`. The JSON event (field
+  `value`) also keeps the default left behind. An input that is linked to
+  something else is a rewired link, and one with no default to name (an object,
+  a pose) a link added or removed. Each names the other node even when it was
+  added or removed in the same change; the other links of such a node (exec pins,
+  outputs, pins that are new themselves) are only counted on its own line.
+  Reroute nodes only lay out a wire, so the output behind them is named: `Link rewired:
+  Apply.Damage ← Get B.Value, through a reroute (was Get A.Value)`. When that is the
+  same output as before, only the route changed, and the line says so: `(same source,
+  now through a reroute)`. An end that can't be read is said to be so. A default that
+  changed while neither side uses it (the pin is linked on both, or split into its
+  members) is still reported, as "not in use".
+- **Widgets are matched by name, never by their place in a list.** The editor keeps
+  the names in a Widget Blueprint unique. A widget moved into another panel is one
+  change of its `parent`; a panel whose children changed places says their order. An
+  added or removed widget or animation is one line, without its own properties (as for
+  components and nodes). The line of an added, removed or moved widget says which one it
+  comes after in its panel. A rename is told only when the asset proves it: newer engine
+  versions save an id per widget variable, which follows a rename, also when another
+  widget has the old name now or had the new one before; without it, a renamed widget is
+  one removed and one added. If a file's widget list doesn't hold exactly the widgets of
+  its tree, or the panels and their slots disagree, nothing is guessed: the lists are
+  compared as saved, by position.
+- **Inside a widget animation, a binding goes by the widget it animates and a track by
+  the property**: `Animation Fade: MovieScene.ObjectBindings[Title].Tracks[RenderOpacity]…`
+  (`[Title.Slot]` is the widget's place in its panel). The engine sorts the bindings by a
+  random id, so animating one more widget moves the others in the list. A binding goes by
+  its id where the asset doesn't tie that id to one widget, the same on both sides. Entries
+  that nothing tells apart, and the sections of a track, are compared by position.
+- **The compiled copy of the widgets is counted, not repeated.** The generated class
+  holds a copy of the widgets and animations, which the compiler makes. It is compared
+  the same way (an animation by its label when the copy's object has another name). A
+  change the copy shares with the Blueprint, with the very same content (the whole widget
+  and its place, for one added or removed), is only counted, on one line: `Compiled copy:
+  has the same 113 changes to widgets and animations, not listed again`. Every other
+  change of the copy is listed as its own: `Compiled copy: Widget Title: Text A → B`. A
+  widget added or removed in both, but with other content, says so (`not the same as the
+  Blueprint's`). A copy saved without its widgets is one line (`saved widgets 27 → 0`).
 - **Unparsed values are still compared.** A property the decoder can't read is
   kept as its byte hash (`$unparsed`), so a change to it is reported as
   "changed (undecoded value)" and is never silently equal. A named field built
@@ -110,7 +155,12 @@ output as unverified.
   `MutableData`), and anim Blueprint extensions (`AnimBlueprintExtension_*`,
   e.g. the compiled property access library that
   `AnimBlueprintExtension_PropertyAccess` writes at compile time), which are
-  also left out of the Blueprint's `Extensions` list and of the warnings.
+  also left out of the Blueprint's `Extensions` list and of the warnings. The
+  compiled copy of a Widget Blueprint's widgets and animations is compared
+  (above).
+- The order of a Widget Blueprint's list of all widgets (`AllWidgets`): the editor
+  empties it on load and fills it from the widget tree on save. The order inside
+  each panel is compared.
 - In `ShowPinForProperties` (anim graph nodes, Make/Break struct nodes): the
   friendly name, tooltip, category and other flags of each entry, and the
   order of the entries. The editor rebuilds the list from the struct
@@ -200,11 +250,11 @@ In this order:
    - a value is not decoded (compared as its hash), on either side, even if equal;
    - data LoreHub does not decode (native data, package data, an object compared as bytes)
      changed;
-   - more than 1,000 changes (`MAX_GENERIC_EVENTS`): the first 1,000 are stored, package data
-     changes always among them, and `omittedChanges` counts the rest. The report API carries that
-     count (`eventsNotStored`) and the revision page says how many changes were found, stored and
-     received. The cap bounds the number of events, not their bytes: the worker's and the stored
-     report's own limits still apply;
+   - more than 1,000 changes (`MAX_GENERIC_EVENTS`): 1,000 are stored, edits to existing objects
+     first ([below](#over-the-limit)), and `omittedChanges` counts the rest. The report API carries
+     that count (`eventsNotStored`) and the revision page says how many changes were found, stored
+     and received. The cap bounds the number of events, not their bytes: the worker's and the
+     stored report's own limits still apply;
    - the class is not on the verified list.
 4. **`ok`:** only for a verified class, with every property decoded and every hashed region
    unchanged. Header bytes may differ (the summary, the tables and the thumbnail change on every
@@ -214,6 +264,27 @@ The verified list (`VERIFIED_GENERIC_CLASSES`) is **empty**. A class joins it on
 authorized edit pair that names the edit and a plain resave pair, recorded below, and the owner's
 approval. Until then every generic result is `partial`, and the text ends with "Partial
 comparison: … (see warnings)".
+
+### Over the limit
+
+Added and removed objects are found before edits. Until processor version 14 a result kept the
+first 1,000 changes, so a level with thousands of new objects kept none of its edits (issue #74).
+Now a result with more than 1,000 changes, and only such a result, keeps:
+
+1. every package data change;
+2. edits to objects both sides have: the first edit of every object, then the second of every
+   object, and so on, so that one object with many edits can't hide the others. Data LoreHub does
+   not decode comes after every decoded edit;
+3. whole objects added or removed, the outermost first: an actor before its components.
+
+It stores the kept edits in the order they were found, then the kept objects, then package data.
+Whatever shortens the list later (the API's response limit, the page) leaves out objects before
+edits.
+
+`omittedByKind` says what was left out: `op`, `kind`, for whole objects their `class`, and `count`,
+the most first. At most 40 kinds are listed on their own (`MAX_OMITTED_KINDS`); the rarer ones are
+added up per `op` and `kind`, without a class. A class name is cut at 200 characters. The counts
+always add up to `omittedChanges`.
 
 ### Evidence (UE 5.8, LoreHubTest editor, through the Unreal MCP)
 
@@ -297,8 +368,14 @@ first difference from processor version 15, #73, as in [unity-diff.md](unity-dif
   (e.g. a `SetTimerByFunctionName` string, another Blueprint's nodes).
 - **Replacing a node** (e.g. a call to `Max` changed to `Min`) is reported as
   the node removed and a node added, because that is what the editor saves: a
-  new node with a new GUID. Pairing them as a replacement would be a
-  presentation feature on top of the events, not part of the diff.
+  new node with a new GUID. An input that took its value from the old node and
+  now takes it from the new one is a rewired link, unless the new node is an exact
+  copy: the same class, title, saved properties and output, and the same on every
+  input that takes a value, through copied nodes as well (for a reroute, that is
+  what is behind it). When two nodes read the same but are not copies, the line
+  says so: `Apply.Damage ← Damage.Value (was another Damage.Value)`. Pairing the
+  nodes as a replacement would be a presentation feature on top of the events, not
+  part of the diff.
 - **A key deleted and re-added** with the same name, or a variable deleted and
   recreated, is removed + added (new identity), never a rename.
 - **Duplicated Blueprints share VarGuids.** Within one file this is handled

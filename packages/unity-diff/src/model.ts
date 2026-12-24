@@ -267,6 +267,29 @@ export class SideModel implements Labels {
     return fd && isTransform(fd) ? this.aboveTransform(fd) : { fail: true };
   }
 
+  /**
+   * The GameObject or prefab instance that directly holds a GameObject, a prefab instance or a
+   * placeholder: the step its label's path takes (a placeholder on the way counts as its instance).
+   * Undefined at the top, for any other object, and when the file does not prove it: the label fell
+   * back to the fileID, or the Transform a GameObject lists names another GameObject.
+   */
+  parentOf(d: Doc): Doc | undefined {
+    let step: Up;
+    if (d.stripped) step = this.placeholderUp(d);
+    else if (d.classId !== GAME_OBJECT && d.classId !== PREFAB_INSTANCE) return undefined;
+    else {
+      if (this.path(d) === undefined) return undefined;
+      if (d.classId === GAME_OBJECT) {
+        const own = this.transformOf(d);
+        const go = own && !own.body.dups?.has("m_GameObject") ? localRef(get(own.body, "m_GameObject")) : undefined;
+        if (go?.fileID !== d.fileId) return undefined;
+      }
+      step = this.up(d);
+      if ("next" in step && step.next.stripped) step = this.placeholderUp(step.next);
+    }
+    return "next" in step ? step.next : undefined;
+  }
+
   /** A path segment and the separator before it: `/Name` for GameObjects and instances, `[<source fileID>]` for a placeholder. */
   private segment(d: Doc): { sep: string; text: string } {
     if (d.stripped) {

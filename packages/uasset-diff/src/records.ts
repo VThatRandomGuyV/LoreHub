@@ -8,13 +8,16 @@
  *   chain (Level → actor → component), each id that level's own path;
  * - `graph:<GUID>`, then `node:<GUID>`: a Blueprint graph and a node in it;
  * - `variable:<id>`, `component:<id>`, `key:<id>`, `interface:<id>`: a matched entity;
- * - `asset`, `blueprint`, `blackboard`, `defaults`, `package`: the one of each in a file.
+ * - `widget:<name>`, `animation:<name>`: a widget or an animation of a Widget Blueprint;
+ * - `asset`, `blueprint`, `blackboard`, `defaults`, `package`: the one of each in a file;
+ * - `compiled`, above the widget or animation: the compiled copy of a Widget Blueprint's.
  * An entity without an id has a segment without one (never grouped).
  *
  * Values are the decoded values as JSON (strings as they are): exact unless cut or undecoded.
  */
 import type { ChangeRecord, RecordSegment, RecordValue } from "@lorehub/core";
-import type { Change, Owner } from "./events.ts";
+import { isPinSources, type Change, type Owner } from "./events.ts";
+import { placeText, sourcesText } from "./format.ts";
 
 const RECORD_TEXT = 200;
 const MAX_ID = 1024;
@@ -97,6 +100,16 @@ function wholeValue(v: unknown, ref: boolean): RecordValue | undefined {
   return { type, text, exact: true };
 }
 
+/** How a change's value is read, before a long text is cut. Display text has no `exact`. */
+type Read = (v: unknown) => RecordValue | undefined;
+const asValue: Read = v => wholeValue(v, false), asRef: Read = v => wholeValue(v, true);
+
+/** A pin's value: the default typed into it, or, as display text, where its value comes from. */
+const pinValue: Read = v => (isPinSources(v) ? { type: "ref", text: sourcesText(v) } : asValue(v));
+
+/** A named field's value: a reference, or, as display text, the names of an order. */
+const fieldValue = (name: string): Read => v => (Array.isArray(v) ? { type: "list", text: v.join(", ") } : wholeValue(v, REF_FIELDS.has(name)));
+
 /** Fields whose values are object references (format.ts shortens them for display). */
 const REF_FIELDS = new Set(["class", "parent", "parent class", "base class", "enum"]);
 
@@ -109,8 +122,8 @@ function field(segs: string[]): Pick<ChangeRecord, "field" | "fieldCut"> {
  * `r` with a change's two values. Values too long to show whole are cut around their first
  * difference (cutPair), never both before it (#73).
  */
-function values(r: ChangeRecord, before: unknown, after: unknown, ref = false): ChangeRecord {
-  const x = wholeValue(before, ref), y = wholeValue(after, ref);
+function values(r: ChangeRecord, before: unknown, after: unknown, read = asValue, readAfter = read): ChangeRecord {
+  const x = read(before), y = readAfter(after);
   const pair = x && y && cutPair(x.text, y.text, RECORD_TEXT);
   const b = pair ? { type: x!.type, text: pair[0], cut: true as const } : cutValue(x);
   const a = pair ? { type: y!.type, text: pair[1], cut: true as const } : cutValue(y);
@@ -121,13 +134,18 @@ function values(r: ChangeRecord, before: unknown, after: unknown, ref = false): 
 
 /** Change i's record. */
 export function eventRecord(e: Change): ChangeRecord {
+  const r = ownRecord(e);
+  return e.compiled ? { ...r, section: [segment("compiled", "Compiled copy"), ...r.section.filter(s => s.id !== "blueprint")] } : r;
+}
+
+function ownRecord(e: Change): ChangeRecord {
   const base = { op: e.op, kind: e.kind };
   switch (e.kind) {
     case "link":
       return { ...base, section: [e.graph ? segment(`graph:${e.graph.id}`, e.graph.name) : segment(undefined, e.name)] };
     case "pin":
-      return values({ ...base, section: ownerSection(e.owner, e.graph), ...(e.field ? field([e.name, e.field]) : field([e.name])) },
-        e.before, e.after);
+      return values({ ...base, section: ownerSection(e.owner, e.graph), ...field([e.name, ...(e.field ? [e.unused ? "unused default" : e.field] : [])]) },
+        e.before, e.after, pinValue);
     case "property":
     case "default":
       return values({ ...base, section: ownerSection(e.owner, e.graph), ...field([e.name]) }, e.before, e.after);
@@ -138,17 +156,20 @@ export function eventRecord(e: Change): ChangeRecord {
     case "node":
       return { ...base, section: [...(e.graph ? [segment(`graph:${e.graph.id}`, e.graph.name)] : []), segment(e.id !== undefined ? `node:${e.id}` : undefined, e.name)] };
     case "object":
-      if (e.op === "changed") return values({ ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)], ...field([e.field]) }, e.before, e.after, true);
+      if (e.op === "changed") return values({ ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)], ...field([e.field]) }, e.before, e.after, asRef);
       return { ...base, section: e.id !== undefined ? objectSection(e.id) : [segment(undefined, e.name)] };
+    case "compiled":
+      return { ...base, section: [segment("compiled", e.name)] };
     case "asset":
     case "blueprint":
     case "blackboard":
-      return values({ ...base, section: [segment(e.kind, e.name)], ...field([e.field]) }, e.before, e.after, REF_FIELDS.has(e.field));
+      return values({ ...base, section: [segment(e.kind, e.name)], ...field([e.field]) }, e.before, e.after, fieldValue(e.field));
     default: {
-      // key, variable, component, interface: added, removed, renamed or a field change.
+      // key, variable, component, widget, animation, interface: added, removed, renamed or a field change.
       const section = [segment(e.id !== undefined ? `${e.kind}:${e.id}` : undefined, e.name)];
       if (e.op === "renamed") return values({ ...base, section, ...field(["(name)"]) }, e.before, e.after);
-      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, e.before, e.after, REF_FIELDS.has(e.field));
+      if (e.op === "changed") return values({ ...base, section, ...field([e.field]) }, e.before, e.after, fieldValue(e.field),
+        e.previous === undefined ? undefined : () => ({ type: "ref", text: `${e.after}${placeText(e.previous)}` }));
       return { ...base, section };
     }
   }

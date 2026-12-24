@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DataDirLock, MirrorIdentityError, MirrorStore, canonicalServerUrl, serverKey, type Cloner, type LockEnvironment } from "../src/mirrors.ts";
@@ -53,6 +53,19 @@ test("the data directory lock refuses a second owner and is released on close", 
   assert.throws(() => DataDirLock.acquire(dir, env({ pid: 2000 })), /in use by process 1000 on this-host/);
   lock.release();
   DataDirLock.acquire(dir, env({ pid: 2000 })).release();
+});
+
+test("a data directory it creates is closed to other users whatever the umask; an existing one keeps its mode (#84)", { skip: process.platform === "win32" && "POSIX permission bits only" }, t => {
+  const dir = tempDir(t);
+  const umask = process.umask(0o002); // a default Ubuntu account's
+  t.after(() => { process.umask(umask); });
+  DataDirLock.acquire(join(dir, "new", "data"), env()).release();
+  assert.equal(statSync(join(dir, "new", "data")).mode & 0o777, 0o700);
+  const existing = join(dir, "existing");
+  mkdirSync(existing);
+  chmodSync(existing, 0o755);
+  DataDirLock.acquire(existing, env()).release();
+  assert.equal(statSync(existing).mode & 0o777, 0o755);
 });
 
 test("fails closed: a lock left by a process that no longer runs is not taken over, and the error says so", t => {

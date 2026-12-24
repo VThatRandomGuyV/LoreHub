@@ -67,6 +67,7 @@ function fakeLore() {
     branches: async () => { throw new Error("unused"); },
     resolveBranch: async () => { throw new Error("unused"); },
     history: async () => { throw new Error("unused"); },
+    merges: async () => { throw new Error("unused"); },
     resolveRevision: async () => { throw new Error("unused"); },
     fileHistory: async () => { throw new Error("unused"); },
     download: async () => { throw new Error("unused"); },

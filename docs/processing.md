@@ -40,6 +40,7 @@ Processing is opt-in **[4a]**. Without a `processing` key, the API browses only,
   "listen": { "host": "127.0.0.1", "port": 4300 },
   "dataDir": "data",
   "reportsDir": "reports",
+  "auth": { "mode": "development" },
   "servers": [{ "id": "local", "label": "Local Lore", "url": "lore://lore.example.test:41337" }],
   "processing": { "runner": { "port": 4301 }, "admin": { "port": 4302 } }
 }
@@ -304,7 +305,7 @@ This narrows the design's original "a complete body is connection-independent" f
 ### After the body is complete
 
 The connection no longer matters:
-1. A digest mismatch is refused directly. Otherwise the thread validates. Validation reads the envelope bounded, parses it, applies `validateStoredReport` in refuse mode, checks the job's key, generation and baseline, and runs the forbidden-string scan. Forbidden strings are the configured Lore URLs, their host:port, and the API's directories.
+1. A digest mismatch is refused directly. Otherwise the thread validates. Validation reads the envelope bounded, parses it, applies `validateStoredReport` in refuse mode, checks the job's key, generation and baseline, and runs the forbidden-string scan. Forbidden strings are the configured Lore URLs, their host:port, and the API's directories: data, reports, spool, installation, home and temporary ([how they match](report-generator.md#diagnostics-what-is-stored)).
 2. One transaction commits T6 or T28. If the attempt is no longer current (cancel, expiry), it gets the state's answer, for example 410 or 409.
 3. On T6, ownership of the spool file passes to the publication in the same synchronous step, so no await separates the commit from the handover. A disconnect at any point, including a lost 202, cannot remove an accepted input (A35.13).
 
@@ -541,7 +542,7 @@ Other test files:
 
 ## Limitations
 
-- **Deployment:** loopback only (no TLS, no remote runner); no discovery (stage 7).
+- **Deployment:** loopback only (no TLS, no remote runner).
 - **Progress age:** progress is as old as the last heartbeat, up to 15 s, and is forgotten by an API restart until the next heartbeat.
 - **Runner health:** the admin status shows the supervised (profile A) runner only. A profile B runner's health is its service manager's; the API knows only its last requests.
 - **Status by key:** the status shows the most recently updated job of the key, any baseline. The page's lookup reconciles the report's baseline as before.

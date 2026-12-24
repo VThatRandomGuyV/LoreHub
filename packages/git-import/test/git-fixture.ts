@@ -44,6 +44,17 @@ export class GitFixture {
     this.git("add", "--", path);
   }
 
+  /** Stages exactly `files` (path → text) in the index alone: a file system may not hold, or tell apart, names that differ only in case. */
+  stage(files: Record<string, string>): void {
+    const run = (args: string[], lines: string[]) => execFileSync("git", ["-c", "core.ignorecase=false", ...args], { cwd: this.dir, env: this.#env, encoding: "utf8", input: `${lines.join("\n")}\n` }).trim().split("\n");
+    const bodies = join(this.dir, ".git", "stage");
+    mkdirSync(bodies, { recursive: true });
+    const paths = Object.keys(files);
+    const oids = run(["hash-object", "-w", "--stdin-paths", "--no-filters"], paths.map((p, i) => { writeFileSync(join(bodies, String(i)), files[p]!); return `.git/stage/${i}`; }));
+    this.git("read-tree", "--empty");
+    run(["update-index", "--index-info"], paths.map((p, i) => `100644 ${oids[i]}\t${p}`));
+  }
+
   remove(path: string): void {
     this.git("rm", "-q", "--", path);
   }

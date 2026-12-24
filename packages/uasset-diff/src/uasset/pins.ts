@@ -28,6 +28,8 @@ export interface Pin {
   defaultObject: string;
   defaultText: string;
   linkedTo: PinRef[];
+  /** Split into its members (SubPins): each member is a pin of its own, and this one, hidden, holds no value in use. */
+  split: boolean;
   /** PinFriendlyName: the label the editor shows instead of the name, when set (display only). */
   friendlyName: string;
   /** The pin's saved bit field (bHidden, bNotConnectable, ..., bAdvancedView, bOrphanedPin); display only. */
@@ -74,12 +76,12 @@ function readPin(c: Cursor, ctx: DecodeContext): Pin {
   const defaultObject = ctx.ref(c.i32());
   const defaultText = readText(c, ctx);
   const linkedTo = readPinRefs(c, ctx);
-  readPinRefs(c, ctx);              // SubPins
+  const split = readPinRefs(c, ctx).length > 0; // SubPins
   readPinRef(c, ctx);               // ParentPin
   readPinRef(c, ctx);               // RefPassThroughPin
   c.bytesOf(16);                    // PersistentGuid
   const flags = c.u32();            // bit field (hidden, advanced view, orphaned, ...): display only
-  return { id, name, direction: dir === 0 ? "in" : "out", type, defaultValue, defaultObject, defaultText, linkedTo, friendlyName, flags };
+  return { id, name, direction: dir === 0 ? "in" : "out", type, defaultValue, defaultObject, defaultText, linkedTo, split, friendlyName, flags };
 }
 
 /**
