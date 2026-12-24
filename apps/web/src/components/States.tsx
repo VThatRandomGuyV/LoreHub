@@ -58,6 +58,9 @@ const TITLES: Record<FailureCode, string> = {
   revision_not_trusted: "This revision can't be built from here",
   downloads_off: "Downloads are turned off",
   package_unavailable: "This package can't be downloaded any more",
+  setup_not_allowed: "You can't set this up",
+  setup_changed: "Something changed while you had this open",
+  engine_unavailable: "This version can't be used right now",
   report_missing: "No stored report for this revision",
   report_invalid: "The stored report can't be used",
   report_replaced: "The report was replaced",
@@ -80,6 +83,9 @@ const HINTS: Partial<Record<FailureCode, string>> = {
   forbidden_origin: "Changes are accepted only from LoreHub's own pages at its configured address. If this persists, ask the administrator to check auth.publicOrigin.",
   principal_not_found: "Ask them to open LoreHub and sign in once, then add them again.",
   ambiguous_email: "Ask the administrator to add them by their subject.",
+  setup_not_allowed: "An administrator decides what a repository's owners can set up.",
+  setup_changed: "Nothing was saved. Close these settings and open them again to see the present ones.",
+  engine_unavailable: "Nothing was saved. Choose another version, or ask your LoreHub administrator.",
   revision_not_trusted: "Owners can build what is in the history of the target's branch. An administrator can build any other revision.",
 };
 

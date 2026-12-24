@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BuildChanges, GameBuild } from "@lorehub/api-types";
 import { ApiFailure, createApi } from "../src/lib/api.ts";
-import { buildStatus, canRepeat, changesLead, earlierNote, formatAge, formatDuration, keptText, madeFor, packageNote, platformName, repeatLabel, targetDetail, targetName } from "../src/lib/builds.ts";
+import { buildStatus, canRepeat, changesLead, earlierNote, formatAge, formatDuration, keptText, madeFor, packageNote, platformName, projectDirectory, repeatLabel, setupNote, targetDetail, targetName, versionChoices } from "../src/lib/builds.ts";
 import { RepositoryIdentities } from "../src/lib/identity.ts";
 
 const ID = "a".repeat(32), REV = "1".repeat(64), OLD = "2".repeat(64);
@@ -65,6 +65,22 @@ test("an owner's request names the repository by its id and is marked as LoreHub
     ["POST", `/api/servers/local/repositories/${ID}/builds`, JSON.stringify({ target: "1", revision: REV })], ["POST", `/api/servers/local/repositories/${ID}/builds/7/cancel`, "{}"],
   ]);
   assert.equal(new Headers(sent[0]!.init.headers).get("x-lorehub-request"), "1");
+});
+
+test("an owner's settings: the directory is checked before it is sent, a version that is gone is still named, and a change names the setup it was made from", async () => {
+  assert.deepEqual(["", " . ", "game/", " client/game "].map(projectDirectory), ["", "", "game", "client/game"]);
+  assert.deepEqual(["/", "/game", "../game", "a//b", "a\\b"].map(projectDirectory), [null, null, null, null, null]);
+  assert.deepEqual(versionChoices(["4.8"], "4.4.1"), [{ version: "4.4.1", label: "4.4.1 (no longer installed)" }, { version: "4.8", label: "4.8" }]);
+
+  const target = { id: "2", name: "web", branch: "main", engine: "godot", engineVersion: "4.8", platform: "web", automatic: true };
+  const { api, sent } = client({ repositoryId: ID, target, created: true });
+  const settings = { version: "v", engineVersion: "4.8", projectDir: "game" };
+  assert.match(setupNote(await api.addBuildTarget("local", ID, { ...settings, platform: "web" })), /newest revision of main, and every new one/);
+  await api.changeBuildTarget("local", ID, "2", settings);
+  await assert.rejects(api.changeBuildTarget("local", ID, "3", settings), "an answer about another target");
+  assert.deepEqual(sent.slice(0, 2).map(r => [r.url, r.init.body]), [
+    [`/api/servers/local/repositories/${ID}/build-targets`, JSON.stringify({ ...settings, platform: "web" })], [`/api/servers/local/repositories/${ID}/build-targets/2`, JSON.stringify(settings)],
+  ]);
 });
 
 function client(body: object) {

@@ -41,7 +41,7 @@ export function Layout({ children }: { children: ReactNode }) {
  * when the page has one, so it keeps the same snapshot. Commits follows the branch the page
  * was reached from (its current head, resolved on arrival), even from an older snapshot; a
  * page without branch context links to the pinned revision's history (lib/refstate.ts). Builds is
- * there only for a repository that has any (docs/builds.md).
+ * there only for a repository that has any, or whose owner may set some up (docs/builds.md).
  */
 export function RepoHeader({ server, repo, active, rev, branch, branchRoute, repositoryId, title = [] }: {
   /** `access`: the collaborators page (S1), which is neither tab. */

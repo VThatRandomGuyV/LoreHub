@@ -442,6 +442,77 @@ test("what the pages ask: one repository's builds by page, each target's newest 
   assert.equal(newest(rev(2))[windows.id], other, "neither fits: the newest one");
 });
 
+describe("what owners may set up", () => {
+  const web = parseRecipe({ ...recipe, platform: "web" }), linux = parseRecipe({ ...recipe, platform: "linux-x86_64" });
+  const HERE = { server: SERVER, repositoryId: REPO };
+  const allowed = { ...HERE, repositoryName: "game", branch: "main", engine: "godot" as const, platforms: ["windows-x86_64", "linux-x86_64"] as const, timeoutMs: 60_000, automatic: false };
+
+  test("a target is added only where nothing is in its way, and changed only if it is the one that the permission describes", t => {
+    const { builds, configure } = open(t);
+    /** What is addable and editable with these targets of the operator's, by name. */
+    const rule = (targets: Array<Partial<ConfigurationInput> & { automatic?: boolean }>, permission: Partial<typeof allowed> = {}) => {
+      for (const { automatic, ...target } of targets) { const { id } = configure(target); if (automatic) builds.setAutomatic(id, true); }
+      builds.allowOwners({ ...allowed, ...permission });
+      const { addable, editable } = builds.ownerSetup(HERE)!, found = [addable, editable.map(c => c.name)];
+      for (const c of builds.configurations()) builds.removeConfiguration(c.id);
+      return found;
+    };
+    assert.deepEqual(rule([]), [["windows-x86_64", "linux-x86_64"], []], "the web isn't allowed");
+    assert.deepEqual(rule([{ name: "steam" }]), [["linux-x86_64"], ["steam"]], "the operator's own, as the permission has it");
+    assert.deepEqual(rule([{ name: "steam", branch: "release" }]), [["windows-x86_64", "linux-x86_64"], []], "another branch");
+    assert.deepEqual(rule([{ name: "steam", timeoutMs: 90_000 }]), [["linux-x86_64"], []], "another time limit: not changed, and no second one beside it");
+    assert.deepEqual(rule([{ name: "steam" }, { name: "itch" }]), [["linux-x86_64"], []], "two that fit: neither");
+    assert.deepEqual(rule([{ name: "steam", automatic: true }]), [["linux-x86_64"], []], "automatic builds aren't allowed");
+    assert.deepEqual(rule([{ name: "steam", automatic: true }], { automatic: true }), [["linux-x86_64"], ["steam"]]);
+    assert.deepEqual(rule([{ name: "windows-x86_64", branch: "release" }]), [["linux-x86_64"], []], "the name is taken");
+    assert.deepEqual(rule([{ name: "windows-x86_64", recipe: linux }]), [[], []], "it is called by another platform's name");
+    assert.deepEqual(rule([{ name: "web", recipe: web }]), [["windows-x86_64", "linux-x86_64"], []], "a platform that isn't allowed");
+    assert.deepEqual(rule([{ name: "steam", repositoryId: OTHER }]), [["windows-x86_64", "linux-x86_64"], []], "another repository");
+  });
+
+  test("an owner's change writes the recipe and nothing else, and never from an outdated view", t => {
+    const { builds, configure, claim } = open(t);
+    const version = () => builds.ownerSetup(HERE)!.version;
+    const save = (id: string | null, wanted: typeof recipe, seen = version()) => builds.configureAsOwner({ ...HERE, repositoryName: "game now", version: seen, id, recipe: wanted });
+    const all = () => builds.configurations(true);
+    assert.equal(save(null, recipe, "0".repeat(64)), "not_allowed", "nobody allowed it");
+
+    const steam = configure({ name: "steam" });
+    builds.enqueue({ configurationId: steam.id, revision: rev(1), trigger: "manual" });
+    claim("t1");
+    builds.succeed("1", "t1", RESULT);
+    builds.allowOwners({ ...allowed, automatic: true });
+    const seen = version(), moved = parseRecipe({ ...recipe, projectDir: "game", options: { preset: "Demo" } });
+    const changed = save(steam.id, moved);
+    assert.ok(typeof changed === "object");
+    assert.deepEqual([changed.created, { ...changed.configuration, updatedAt: 0 }], [false, { ...steam, recipe: moved, updatedAt: 0 }], "name, branch, time limit, switch and repository stay");
+    assert.deepEqual([builds.lastSuccessful().get(steam.id)!.map(b => b.id), builds.get("1")!.recipe], [["1"], recipe], "its builds and its last package too");
+
+    const before = all();
+    assert.equal(save(steam.id, recipe, seen), "changed", "somebody saved meanwhile");
+    assert.equal(save(steam.id, linux), "not_allowed", "a target keeps its platform");
+    assert.equal(save(null, moved), "not_allowed", "Windows has a target");
+    assert.equal(save(null, web), "not_allowed");
+    assert.equal(save("99", recipe), "not_allowed");
+    const stale = version();
+    builds.allowOwners({ ...allowed, branch: "release" });
+    assert.equal(save(null, linux, stale), "changed", "the operator moved the permission to another branch");
+    assert.equal(save(steam.id, recipe), "not_allowed", "and with it away from this target");
+    assert.deepEqual(all(), before);
+
+    builds.allowOwners({ ...allowed, automatic: true, timeoutMs: 5000 });
+    const added = save(null, linux);
+    assert.ok(typeof added === "object" && added.created);
+    const { name, branch, timeoutMs, automatic, repositoryName } = added.configuration;
+    assert.deepEqual([name, branch, timeoutMs, automatic, repositoryName], ["linux-x86_64", "main", 5000, true, "game now"]);
+
+    const last = version();
+    assert.deepEqual([builds.disallowOwners(HERE), builds.disallowOwners(HERE), builds.ownerSetup(HERE)], [true, false, null]);
+    assert.equal(save(added.configuration.id, linux, last), "not_allowed");
+    assert.deepEqual(builds.configurations().map(c => [c.name, c.automatic]), [["steam", false], ["linux-x86_64", true]], "what is set up stays");
+  });
+});
+
 test("migration 9 changes nothing about existing configurations: manual, and the package that finished last stays the protected one", () => {
   const path = join(dir, "v8.db");
   const { DatabaseSync } = loadSqlite();
@@ -464,7 +535,8 @@ test("migration 9 changes nothing about existing configurations: manual, and the
   const jobs = new SqliteJobStore({ path, clock: new FakeClock(T0) });
   try {
     const builds = new SqliteBuildStore(jobs);
-    assert.deepEqual([SCHEMA_VERSION, builds.configurations(true).map(c => [c.name, c.automatic])], [9, [["empty", false], ["gone", false], ["windows", false]]]);
+    assert.deepEqual([SCHEMA_VERSION, builds.configurations(true).map(c => [c.name, c.automatic])], [10, [["empty", false], ["gone", false], ["windows", false]]]);
+    assert.deepEqual([builds.permissions(), builds.ownerSetup({ server: SERVER, repositoryId: REPO })], [[], null], "migration 10 lets no owner set anything up");
     assert.deepEqual([...builds.lastSuccessful()].map(([id, found]) => [id, found.map(b => b.id)]), [["1", ["1", "2"]]]);
     assert.deepEqual([builds.get("4")!.state, builds.get("4")!.skippable, builds.head("1")], ["queued", false, null], "what the operator queued is never skipped");
     assert.equal(connectionOf(jobs).prepare("SELECT last_successful_id AS id FROM build_configurations WHERE id = 1").get()!.id, 1);
@@ -484,7 +556,7 @@ test("migration 8 keeps what version 7 has: its runners stay report runners", ()
   try {
     assert.deepEqual(jobs.listRunners().map(r => [r.name, r.kind]), [["r", "reports"]]);
     assert.throws(() => connectionOf(jobs).exec("UPDATE runners SET kind = 'builds'"), /only by revocation/);
-    assert.deepEqual([SCHEMA_VERSION, new SqliteBuildStore(jobs).configurations()], [9, []]);
+    assert.deepEqual([SCHEMA_VERSION, new SqliteBuildStore(jobs).configurations()], [10, []]);
   } finally {
     jobs.close();
   }

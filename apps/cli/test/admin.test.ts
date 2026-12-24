@@ -241,6 +241,22 @@ test("lorehub-admin build: opting a repository in, a build and its log, a builde
   assert.equal((await run("build", "remove", configuration.id)).code, EXIT.ok);
   assert.deepEqual((await run("build", "list", "--state", "queued")).json().builds, [], "removing the opt-in cancels what waits");
 
+  const allow = ["build", "allow", "local", "game"];
+  const allowed = (await run(...allow, "--platforms", "web,linux-x86_64", "--timeout-minutes", "30", "--automatic")).json().permission;
+  assert.deepEqual([allowed.server, allowed.repositoryName, allowed.branch, allowed.platforms, allowed.timeoutMs, allowed.automatic], ["local", "game", "main", ["linux-x86_64", "web"], 1_800_000, true]);
+  await run(...configure, "--name", "steam", "--platform", "linux-x86_64", "--timeout-minutes", "30");
+  await run(...configure, "--name", "other", "--platform", "web");
+  const listed = (await run("build", "configurations")).json();
+  assert.deepEqual([listed.configurations.map((c: { name: string; ownersCanChange: boolean }) => [c.name, c.ownersCanChange]), listed.permissions], [[["other", false], ["steam", true]], [allowed]]);
+  const again = (await run(...allow)).json();
+  assert.deepEqual([again.permission.platforms.length, again.permission.automatic, again.configurations.map((c: { ownersCanChange: boolean }) => c.ownersCanChange)], [3, false, [true, false]], "it replaces the first one");
+  h.lore.down = true;
+  const ended = (await run("build", "disallow", "local", again.permission.repositoryId)).json();
+  assert.deepEqual([ended.removed.repositoryName, ended.configurations.length], ["game", 2], "without asking Lore; what is set up stays");
+  h.lore.down = false;
+  assert.deepEqual([(await run("build", "disallow", "local", "game")).json().code, (await run(...allow, "--platforms", "amiga")).code], ["permission_not_found", EXIT.refused]);
+  for (const args of [["build", "allow", "local"], [...allow, "--engine", "godot"], ["build", "disallow", "local", "game", "--automatic"]]) assert.equal((await run(...args)).code, EXIT.usage, args.join(" "));
+
   const builder = await run("runner", "add", "builder", "--servers", "local", "--kind", "builds");
   assert.deepEqual([builder.json().runner.kind, /shown only once/.test(builder.err)], ["builds", true]);
   for (const args of [configure.slice(0, 6), [...configure, "--command", "make"], ["build", "run", "main"], ["build", "show"], ["build", "deploy", "1"], ["build", "automatic", "1"], ["build", "automatic", "1", "yes"], [...configure, "--timeout-minutes", "soon"]]) assert.equal((await run(...args)).code, EXIT.usage, args.join(" "));

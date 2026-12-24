@@ -40,11 +40,15 @@ async function world(t: { after(fn: () => unknown): void }, options: { limits?: 
     call(h.api.url, "GET", `/api/repos/local/game/${path}${path.includes("?") ? "&" : "?"}repositoryId=${id}`, { headers: who === null ? {} : { "cf-access-jwt-assertion": who } });
   const post = (path: string, body: object = {}, who = alice, headers: Record<string, string> = {}, id = ID) =>
     call(h.api.url, "POST", `/api/servers/local/repositories/${id}/builds${path}`, { headers: { "cf-access-jwt-assertion": who, "x-lorehub-request": "1", origin: ORIGIN, ...headers }, body });
+  const targets = (path: string, body: object, who = alice, headers: Record<string, string> = {}, id = ID) =>
+    call(h.api.url, "POST", `/api/servers/local/repositories/${id}/build-targets${path}`, { headers: { "cf-access-jwt-assertion": who, "x-lorehub-request": "1", origin: ORIGIN, ...headers }, body });
+  /** The operator lets the repository's owners set up builds. */
+  const allow = async (over: object = {}) => assert.equal((await h.admin.call("POST", "/admin/v1/builds/permissions", { server: "local", repository: "game", ...over })).status, 200);
   const run = (revision: string) => h.admin.call("POST", "/admin/v1/builds", { configurationId: target, revision });
   /** Builds a revision successfully, or with `null` fails it. */
   const built = async (revision: string, bytes: Buffer | null) => { await run(revision); return bytes ? builder.build(bytes) : builder.fail(); };
   const queued = () => h.api.builds!.store.list({}).length;
-  return { h, store, alice, bob, target, builder, get, post, run, built, queued };
+  return { h, store, alice, bob, target, builder, get, post, targets, allow, run, built, queued };
 }
 
 test("a broken revision: the last good package stays easy to find and downloads as recorded, and the revisions since are named", async t => {
@@ -252,6 +256,115 @@ test("nothing is queued unless the revision is proven to be on the trusted branc
   w.store.grantRepository(BOB, GAME, "owner");
   w.h.lore.reading = () => { w.store.revokeRepository(ALICE, GAME); };
   await refused("the owner lost the repository meanwhile", "unknown_server");
+});
+
+test("an owner sets a target up within the operator's permission, and a wrong directory leaves the last package alone", async t => {
+  const w = await world(t);
+  w.h.api.builds!.removeConfiguration(w.target);
+  const page = async () => (await w.get("builds", w.alice)).body as RepositoryBuilds;
+  const add = async (over: object = {}) => w.targets("", { version: (await page()).setup!.version, platform: "windows-x86_64", engineVersion: "4.8", projectDir: "game", ...over });
+  assert.deepEqual([(await page()).setup, (await w.targets("", { version: "", platform: "windows-x86_64", engineVersion: "4.8" })).body.error.code], [null, "setup_not_allowed"], "nothing without the operator");
+
+  await w.allow({ timeoutMinutes: 30 });
+  const { version, ...setup } = (await page()).setup!;
+  assert.deepEqual(setup, { branch: "main", engine: "godot", engineVersions: [], automatic: false, timeoutMinutes: 30, addable: ["windows-x86_64", "linux-x86_64", "web"], editable: [] });
+  assert.equal(((await w.get("builds")).body as RepositoryBuilds).setup, null, "a reader isn't told");
+  assert.equal((await add()).body.error.code, "engine_unavailable", "no builder has connected");
+  await w.builder.claim({ godot: ["4.4.1", "4.10", "4.8"] });
+  assert.deepEqual((await page()).setup!.engineVersions, ["4.10", "4.8", "4.4.1"]);
+
+  const added = await add();
+  const { id, ...target } = added.body.target;
+  assert.deepEqual([added.status, target], [201, { name: "windows-x86_64", branch: "main", engine: "godot", engineVersion: "4.8", platform: "windows-x86_64", automatic: false }]);
+  assert.deepEqual([w.queued(), w.h.api.builds!.configuration(id).timeoutMs], [0, 1_800_000], "built when asked");
+  const start = () => w.post("", { target: id, revision: R4 });
+  await start();
+  const game = Buffer.from("a game");
+  assert.equal((await w.builder.build(game)).recipe.projectDir, "game");
+
+  const changed = await w.targets(`/${id}`, { version: (await page()).setup!.version, engineVersion: "4.8", projectDir: "gmae", preset: "Demo" });
+  assert.deepEqual([changed.status, changed.body.created, (await page()).setup!.editable], [200, false, [{ target: id, projectDir: "gmae", preset: "Demo" }]]);
+  await start();
+  await w.builder.fail("project_not_found", "There is no project.godot in gmae. This revision has one in: game.");
+  const [shown] = (await page()).targets, sent = await w.get("builds/1/package");
+  assert.deepEqual([shown!.newest!.state, shown!.newest!.summary, shown!.lastSuccessful!.id, shown!.lastSuccessful!.earlierSettings], ["failed", "There is no project.godot in gmae. This revision has one in: game.", "1", true]);
+  assert.deepEqual([sent.status, sha256(sent.text)], [200, sha256(game)]);
+});
+
+test("a target added with automatic builds is built at once and for the next push; without them nothing starts by itself", async t => {
+  const w = await world(t);
+  w.h.api.builds!.removeConfiguration(w.target);
+  await w.builder.claim();
+  const add = async (platform: string) => (await w.targets("", { version: ((await w.get("builds", w.alice)).body as RepositoryBuilds).setup!.version, platform, engineVersion: "4.8" })).body.target;
+  await w.allow({ automatic: true });
+  const windows = await add("windows-x86_64");
+  await w.allow({ automatic: false });
+  const linux = await add("linux-x86_64");
+  const built = () => w.h.api.builds!.store.list({}).map(b => [b.configurationId, b.revision, b.trigger]);
+  assert.deepEqual([windows.automatic, linux.automatic, built()], [true, false, [[windows.id, R4, "automatic"]]]);
+  w.h.lore.head = SIDE;
+  await w.h.api.buildDiscovery!.check();
+  assert.deepEqual(built()[0], [windows.id, SIDE, "automatic"]);
+  assert.equal(built().length, 2);
+});
+
+test("nobody else sets targets up, and an owner nothing the operator holds", async t => {
+  const w = await world(t);
+  await w.allow({ platforms: ["windows-x86_64", "linux-x86_64"], branch: "main" });
+  await w.builder.claim();
+  const version = async () => ((await w.get("builds", w.alice)).body as RepositoryBuilds).setup!.version;
+  const valid = { engineVersion: "4.8", projectDir: "game" }, linux = { ...valid, platform: "linux-x86_64" };
+  const store = w.h.api.builds!.store, before = store.configurations();
+  /** Each is tried with the present version, so that nothing but its own reason refuses it. */
+  const refused = async (what: string, code: string, path: string, body: object, who = w.alice, headers = {}, id = ID) => {
+    assert.equal((await w.targets(path, { version: await version(), ...body }, who, headers, id)).body.error.code, code, what);
+    assert.deepEqual(store.configurations(), before, what);
+  };
+  await refused("a reader adds", "repository_not_found", "", linux, w.bob);
+  await refused("a reader changes", "repository_not_found", `/${w.target}`, valid, w.bob);
+  await refused("another site", "forbidden_origin", "", linux, w.alice, { origin: "https://evil.example" });
+  await refused("another repository", "repository_not_found", "", linux, w.alice, {}, OTHER_ID);
+  await refused("a platform that isn't allowed", "setup_not_allowed", "", { ...linux, platform: "web" });
+  await refused("a name that is taken", "setup_not_allowed", "", { ...linux, platform: "windows-x86_64" });
+  await refused("a version no builder has", "engine_unavailable", "", { ...linux, engineVersion: "4.7" });
+  await refused("a target that isn't there", "build_not_found", "/99", valid);
+  for (const projectDir of ["../other", "/etc", "a//b", "C:\\games"]) await refused(projectDir, "bad_request", "", { ...linux, projectDir });
+  for (const [key, value] of Object.entries({ branch: "release", timeoutMinutes: 600, automatic: true, name: "mine", engine: "godot", options: { x: "y" }, command: "make" })) await refused(key, "bad_request", "", { ...linux, [key]: value });
+  await refused("another platform for a target", "bad_request", `/${w.target}`, linux);
+
+  // The operator's targets, when the permission doesn't describe them exactly.
+  for (const [what, over] of Object.entries({ "another branch": { branch: "release" }, "another time limit": { timeoutMinutes: 90 }, "another platform": { platforms: ["linux-x86_64"] } })) {
+    w.h.lore.release = R2;
+    await w.allow(over);
+    await refused(what, "setup_not_allowed", `/${w.target}`, valid);
+  }
+  await w.allow({});
+  store.setAutomatic(w.target, true);
+  before.splice(0, 1, store.configurations()[0]!);
+  await refused("an automatic target", "setup_not_allowed", `/${w.target}`, valid);
+
+  // While Lore answers, the permission goes or changes, or the ownership does.
+  const late = async (what: string, code: string, meanwhile: () => void) => {
+    const seen = await version();
+    w.h.lore.listing = () => { w.h.lore.listing = undefined; meanwhile(); };
+    assert.equal((await w.targets("", { version: seen, ...linux })).body.error.code, code, what);
+    assert.deepEqual(store.configurations(), before, what);
+  };
+  const permission = store.permissions()[0]!;
+  await late("the operator allows something else", "setup_changed", () => { store.allowOwners({ ...permission, branch: "release" }); });
+  await late("the permission was withdrawn", "setup_not_allowed", () => { store.disallowOwners(permission); });
+  store.allowOwners(permission);
+  w.h.lore.repositoryId = OTHER_ID;
+  const recreated = await w.targets("", { version: store.ownerSetup(permission)!.version, ...linux });
+  assert.deepEqual([recreated.body.error.code, store.configurations()], ["repository_not_found", before], "made again under the same name");
+  w.h.lore.repositoryId = ID;
+  w.store.grantRepository(BOB, GAME, "owner");
+  await late("the owner lost the repository", "unknown_server", () => { w.store.revokeRepository(ALICE, GAME); });
+
+  const dev = await harness(t, { builds: {} });
+  await dev.admin.call("POST", "/admin/v1/builds/permissions", { server: "local", repository: "game" });
+  const [seen, sent] = [await call(dev.api.url, "GET", `/api/repos/local/game/builds?repositoryId=${ID}`), await call(dev.api.url, "POST", `/api/servers/local/repositories/${ID}/build-targets`, { body: { version: "", ...linux } })];
+  assert.deepEqual([seen.body.setup, sent.status], [null, 404], "development mode");
 });
 
 test("a line of history is followed for 1,000 revisions, the first one included", async t => {

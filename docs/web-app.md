@@ -63,7 +63,7 @@ There is no authentication, so both servers serve this machine only:
 | `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve`; `/merges/{hash}` as above |
 | `/{server}/{repo}/revision/{rev}?branch=&file=` | A revision, its game builds, its changed paths and its semantic report; `file` opens that changed path (W6) | `/revisions/{rev}`, `/revisions/{rev}/report`, `/revisions/{rev}/builds`; `/builds/{build}/changes` for a failed one; `/merges/{rev}` for a merge made in Lore; `/blob` twice per opened text diff |
 | `/{server}/{repo}/revision/{rev}/graph?entry=&path=&graph=&branch=` | Stage 3: the stored Blueprint graph views of one report entry, drawn read-only before and after (see "Graph views") | `/revisions/{rev}/report`, then `/report/graphs?generation=&entry=` and `/report/graphs/{graphId}?generation=&entry=` |
-| `/{server}/{repo}/builds?before=` | Game builds: each target's last successful package, then every build ([builds.md](builds.md#builds-in-the-browser)). The tab appears on every page of a repository that has targets or builds | `/repos/…`, `/builds`; `/history/{hash}` for the revisions' titles |
+| `/{server}/{repo}/builds?before=` | Game builds: each target's last successful package, then every build ([builds.md](builds.md#builds-in-the-browser)). The tab appears on every page of a repository that has targets or builds, and for an owner who may set some up ([builds.md](builds.md#letting-owners-set-up-builds)) | `/repos/…`, `/builds`; `/history/{hash}` for the revisions' titles |
 | `/{server}/{repo}/collaborators` | An owner's repository: its collaborators (S1) and, since S3, a warning when its reports are not automatic | `/servers/{s}/repositories/{id}/collaborators` |
 
 The `/tree/{rev}` route is an addition to the design's table. It keeps folder
@@ -329,6 +329,7 @@ configured `webDir`.
 | `src/lib/merge.ts` | What the pages say about merges, made in Lore or imported from Git: titles, counts, authors. |
 | `src/lib/builds.ts` | Game builds: what a state, a missing package or a line of history is called. |
 | `src/components/Builds.tsx`, `src/components/RevisionBuilds.tsx` | A build's state, package, log and owner's buttons; the builds of one revision. |
+| `src/components/TargetForm.tsx` | An owner's form to add or change a build target. |
 | `src/lib/title.ts` | The browser tab's title. |
 | `src/components/FullRevision.tsx` | Shortened revision ids in an address. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |

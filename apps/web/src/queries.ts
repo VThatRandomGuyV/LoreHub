@@ -111,10 +111,10 @@ export const useBuilds = (server: string, repo: string, repositoryId: string | u
       return d?.builds.some(isActiveBuild) || d?.targets.some(t => t.newest && isActiveBuild(t.newest)) ? BUILDS_POLL_MS : d?.targets.some(t => t.target.automatic) ? NEW_BUILDS_POLL_MS : false;
     },
   });
-/** Whether the repository has builds to show, for its tab. Shares the builds page's answer and doesn't ask on every page. */
+/** Whether the repository has builds to show, or the person may set some up, for its tab. Shares the builds page's answer and doesn't ask on every page. */
 export function useHasBuilds(server: string, repo: string, repositoryId: string | undefined): boolean {
   const { data } = useQuery({ ...useServices().q.builds(server, repo, repositoryId ?? "", null), enabled: repositoryId !== undefined, staleTime: 60_000, retry: false });
-  return data !== undefined && (data.targets.length > 0 || data.builds.length > 0);
+  return data !== undefined && (data.targets.length > 0 || data.builds.length > 0 || data.setup !== null);
 }
 export const useBuildChanges = (server: string, repo: string, repositoryId: string, build: string, visit: string) =>
   useQuery(useServices().q.buildChanges(server, repo, repositoryId, build, visit));

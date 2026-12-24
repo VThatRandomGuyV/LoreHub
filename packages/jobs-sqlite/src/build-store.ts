@@ -1,14 +1,15 @@
 /**
- * Game builds in the job store's file (migrations 8 and 9; docs/builds.md): the operator's build
- * configurations, every build, and the branch heads discovery saw. It shares the job store's
- * connection, so the API stays the one writer, and one backup covers both.
+ * Game builds in the job store's file (migrations 8 to 10; docs/builds.md): the build
+ * configurations, every build, the branch heads discovery saw, and whose owners may configure
+ * builds. It shares the job store's connection, so the API stays the one writer, and one backup covers both.
  *
  * Every method is one transaction. A build is held by the lease token of its claim: a caller
  * whose token no longer holds the build gets `null` and changes nothing, so an old builder can
  * never overwrite a newer run. Log and package files are the API's business, not this store's.
  */
-import { isActive, parseRecipe, recipeKey, type BuildFailure, type BuildState, type InstalledEngines, type Recipe, type Trigger } from "@lorehub/builds";
+import { PLATFORMS, isActive, parseRecipe, recipeKey, type BuildFailure, type Engine, type BuildState, type InstalledEngines, type Recipe, type Trigger } from "@lorehub/builds";
 import { tokenMatches, type Clock } from "@lorehub/jobs";
+import { ownerSetup, type BuildPermission, type OwnerSetup } from "./build-setup.ts";
 import { deepFreeze } from "./codec.ts";
 import type { Database, StatementSync } from "./driver.ts";
 import { connections } from "./internal.ts";
@@ -103,6 +104,16 @@ export interface ClaimOffer {
 /** A repository by its server key and its id. */
 export interface BuildRepository { server: string; repositoryId: string }
 
+/** An owner's change: another recipe for the target `id`, or with null a new target for the recipe's platform. */
+export interface OwnerChange extends BuildRepository {
+  /** For a new target (display only). */
+  repositoryName: string;
+  /** The `OwnerSetup.version` the owner saw. */
+  version: string;
+  id: string | null;
+  recipe: Recipe;
+}
+
 /** A build the sweep ended, and the build it queued in its place, if any. */
 export interface EndedBuild { build: Build; requeued: Build | null }
 
@@ -188,6 +199,62 @@ export class SqliteBuildStore {
       this.#sql("UPDATE build_configurations SET automatic = ?, updated_at = ? WHERE id = ? AND removed_at IS NULL AND automatic <> ?").run(on ? 1 : 0, now, rowId(id) ?? 0, on ? 1 : 0);
       const c = this.#configuration(id);
       return c?.removedAt === null ? c : null;
+    });
+  }
+
+  // ----- what owners may configure -----
+
+  /** Lets the repository's owners set up builds within these bounds, in place of any earlier ones. */
+  allowOwners(input: Omit<BuildPermission, "allowedAt">): BuildPermission {
+    if (!SERVER.test(input.server) || !REPOSITORY.test(input.repositoryId)) throw new TypeError("a permission needs a server key and a repository id");
+    const platforms = PLATFORMS.filter(p => input.platforms.includes(p));
+    if (platforms.length === 0 || platforms.length !== input.platforms.length) throw new TypeError("a permission needs platforms, each once");
+    if (!Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0) throw new TypeError("a build's time limit must be a positive number of milliseconds");
+    return this.#write(now => {
+      this.#sql(`INSERT OR REPLACE INTO build_permissions (server, repository_id, repository_name, branch, engine, platforms, timeout_ms, automatic, allowed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(input.server, input.repositoryId, input.repositoryName, input.branch, input.engine, JSON.stringify(platforms), input.timeoutMs, input.automatic ? 1 : 0, now);
+      return this.#permission(input)!;
+    });
+  }
+
+  /** Ends the permission. Every configuration stays as it is. False: there was none. */
+  disallowOwners({ server, repositoryId }: BuildRepository): boolean {
+    return this.#write(() => this.#sql("DELETE FROM build_permissions WHERE server = ? AND repository_id = ?").run(server, repositoryId).changes === 1);
+  }
+
+  permissions(): BuildPermission[] {
+    return this.#read(() => this.#sql("SELECT * FROM build_permissions ORDER BY server, repository_name, repository_id").all().map(decodePermission));
+  }
+
+  /** What the repository's owners may set up now. Null: nothing, the operator didn't allow it. */
+  ownerSetup(repository: BuildRepository): OwnerSetup | null {
+    return this.#read(() => this.#ownerSetup(repository));
+  }
+
+  /**
+   * Writes an owner's change, if the rule in build-setup.ts allows it now and nothing has changed
+   * since the owner looked (`changed`). It gives a target another recipe for the same engine and
+   * platform, or adds one with the permission's branch, time limit and switch. Of a target that is
+   * there, only the recipe changes: its name, branch, time limit, switch, builds and packages stay.
+   */
+  configureAsOwner(change: OwnerChange): { configuration: BuildConfiguration; created: boolean } | "not_allowed" | "changed" {
+    const wanted = parseRecipe(change.recipe), recipe = JSON.stringify(wanted);
+    return this.#write(now => {
+      const setup = this.#ownerSetup(change);
+      if (!setup) return "not_allowed";
+      if (setup.version !== change.version) return "changed";
+      const { permission: p, addable, editable } = setup;
+      if (wanted.engine !== p.engine) return "not_allowed";
+      if (change.id !== null) {
+        const current = editable.find(c => c.id === change.id);
+        if (!current || current.recipe.platform !== wanted.platform) return "not_allowed";
+        if (JSON.stringify(current.recipe) !== recipe) this.#sql("UPDATE build_configurations SET recipe = ?, updated_at = ? WHERE id = ?").run(recipe, now, Number(current.id));
+        return { configuration: this.#configuration(current.id)!, created: false };
+      }
+      if (!addable.includes(wanted.platform)) return "not_allowed";
+      const { lastInsertRowid } = this.#sql(`INSERT INTO build_configurations (server, repository_id, repository_name, name, branch, recipe, timeout_ms, automatic, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.server, p.repositoryId, change.repositoryName, wanted.platform, p.branch, recipe, p.timeoutMs, p.automatic ? 1 : 0, now, now);
+      return { configuration: this.#configuration(String(lastInsertRowid))!, created: true };
     });
   }
 
@@ -440,6 +507,17 @@ export class SqliteBuildStore {
     return row ? decodeConfiguration(row) : null;
   }
 
+  #permission({ server, repositoryId }: BuildRepository): BuildPermission | null {
+    const row = this.#sql("SELECT * FROM build_permissions WHERE server = ? AND repository_id = ?").get(server, repositoryId);
+    return row ? decodePermission(row) : null;
+  }
+
+  #ownerSetup(repository: BuildRepository): OwnerSetup | null {
+    const permission = this.#permission(repository);
+    return permission && ownerSetup(permission, this.#sql("SELECT * FROM build_configurations WHERE server = ? AND repository_id = ? AND removed_at IS NULL ORDER BY id")
+      .all(repository.server, repository.repositoryId).map(decodeConfiguration));
+  }
+
   #get(id: string): Build | null {
     const row = this.#sql(`${SELECT} WHERE b.id = ?`).get(rowId(id) ?? 0);
     return row ? decodeBuild(row) : null;
@@ -579,6 +657,14 @@ function decodeConfiguration(row: Record<string, unknown>): BuildConfiguration {
     id: String(row.id), server: row.server as string, repositoryId: row.repository_id as string, repositoryName: row.repository_name as string,
     name: row.name as string, branch: row.branch as string, recipe: parseRecipe(JSON.parse(row.recipe as string)), timeoutMs: row.timeout_ms as number,
     automatic: row.automatic === 1, createdAt: row.created_at as number, updatedAt: row.updated_at as number, removedAt: row.removed_at as number | null,
+  });
+}
+
+function decodePermission(row: Record<string, unknown>): BuildPermission {
+  const platforms = JSON.parse(row.platforms as string) as string[];
+  return deepFreeze({
+    server: row.server as string, repositoryId: row.repository_id as string, repositoryName: row.repository_name as string, branch: row.branch as string,
+    engine: row.engine as Engine, platforms: PLATFORMS.filter(p => platforms.includes(p)), timeoutMs: row.timeout_ms as number, automatic: row.automatic === 1, allowedAt: row.allowed_at as number,
   });
 }
 

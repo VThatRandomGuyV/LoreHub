@@ -298,8 +298,8 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       if (config.builds) {
         const opened = processing;
         builds = new Builds({ dir: config.builds.dir, limits: config.builds.limits, jobs: opened.jobs, log: (level, fields, message) => built.log[level](fields, message) });
-        buildPages = new BuildPages({ builds, browser, downloads: config.builds.downloads });
         buildDiscovery = new BuildDiscovery({ builds, browser, serverIdOf: key => opened.serverIdOf(key), log: (level, fields, message) => built.log[level](fields, message) });
+        buildPages = new BuildPages({ builds, browser, discovery: buildDiscovery, downloads: config.builds.downloads });
         builderApp = buildBuilderListener(builds, { port: config.builds.listen.port, builderOf: token => opened.runnerOf(token, "builds"), logger, timeouts: knobs.timeouts });
       }
       runnerApp = buildRunnerListener(processing, { port: p.runner.port, logger, claimWaitMs: knobs.claimWaitMs, timeouts: knobs.timeouts });

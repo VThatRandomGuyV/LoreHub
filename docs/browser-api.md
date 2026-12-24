@@ -112,7 +112,7 @@ The graceful path (`startApi().stop()`) is covered by tests.
 ## Endpoints
 
 All under `/api`, read only except the collaborator routes (S1), repository creation (S2) and
-an owner's build actions, which take LoreHub's same-origin marks. `rev` and `cursor` are full 64-character
+an owner's build actions and targets, which take LoreHub's same-origin marks. `rev` and `cursor` are full 64-character
 lower-case hashes; `/resolve?revision=` gives the full one for a shortened one. Branch names and
 paths go in query parameters. Each parameter may be given once.
 
@@ -142,12 +142,14 @@ paths go in query parameters. Each parameter may be given once.
 | `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes, up to `maxBlobBytes`; header `X-LoreHub-Repository-Id` |
 | `GET /repos/{server}/{repo}/download/{rev}?path=` | the same for a file up to `maxDownloadBytes`, streamed ([below](#large-files)) |
 | `GET /repos/{server}/{repo}/revisions/{rev}/builds?repositoryId=` | `RevisionBuilds`: each build target and how it built this revision ([Game builds](#game-builds)) |
-| `GET /repos/{server}/{repo}/builds?repositoryId=&before=` | `RepositoryBuilds`: each target's last successful and newest build, and 20 builds, newest first |
+| `GET /repos/{server}/{repo}/builds?repositoryId=&before=` | `RepositoryBuilds`: each target's last successful and newest build, and 20 builds, newest first; for an owner who may set up targets, `setup` |
 | `GET /repos/{server}/{repo}/builds/{build}/changes?repositoryId=` | `BuildChanges`: the last successful build before this one and the revisions since |
 | `GET /repos/{server}/{repo}/builds/{build}/log?repositoryId=` | the log, `text/plain` |
 | `GET /repos/{server}/{repo}/builds/{build}/package?repositoryId=` | the package's bytes, only with `builds.downloads` |
 | `POST /servers/{server}/repositories/{id}/builds` | body `{ target, revision? }`: an owner builds a revision of the trusted branch, or its head; `BuildChange`, 201 or, when nothing new was queued, 200 (cloudflare-access mode) |
 | `POST /servers/{server}/repositories/{id}/builds/{build}/retry`, `/cancel` | body `{}`: `BuildChange` |
+| `POST /servers/{server}/repositories/{id}/build-targets` | body `{ version, platform, engineVersion, projectDir?, preset? }`: an owner adds a build target, where the operator [allowed it](builds.md#letting-owners-set-up-builds); 201 `BuildTargetChange` (cloudflare-access mode) |
+| `POST /servers/{server}/repositories/{id}/build-targets/{target}` | the same without `platform`: changes one; `BuildTargetChange` |
 
 `automaticReports` (`AutomaticReports`, S3) tells an owner whether discovery makes the
 repository's reports automatically ([discovery.md](discovery.md#enrolled-repositories)):
@@ -305,13 +307,18 @@ and nothing is claimed.
 What the pages show is in [builds.md](builds.md#builds-in-the-browser). For clients:
 
 - `repositoryId` is required on every build route: builds belong to a repository's id. All but `changes`
-  and the two that start a build read LoreHub's records only, so a page may ask again while a build runs.
+  and an owner's requests other than `cancel` read LoreHub's records only, so a page may ask again while a build runs.
 - With builds off, the two lists are empty and the other routes answer `build_not_found`. A build of
   another repository is `build_not_found` too.
 - `engine` and `platform` are open strings: LoreHub will add values. A package is always one ZIP,
   whatever it holds. `package.state` is `available`, `expired` or `missing`.
 - A build's `engine`, `engineVersion` and `platform` are what it was made with, and its package is for.
   `earlierSettings` says that its target is set up differently now.
+- `setup` is null unless the person owns the repository and the operator allowed its owners to set up
+  builds. It lists the platforms a target can be added for (`addable`), the targets that can be changed
+  (`editable`) and the installed `engineVersions`. A change sends the `version` of the `setup` it was made
+  from. Every setting is replaced: a `projectDir` left out is the repository's root, a `preset` left out
+  is none. Any other field, such as a branch or a time limit, is refused by name.
 - `changes.state` is `found` (`revisions` are proven to lie in between, `count` says how many),
   `not_in_history`, `unknown` (the history could not be followed far enough) or `none`.
 - An answer names no builder, path or token. In `summary` and the log, `<hidden path>` stands for an
@@ -325,9 +332,9 @@ What the pages show is in [builds.md](builds.md#builds-in-the-browser). For clie
 |---|---|
 | 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request. `invalid_name`: a repository name LoreHub or Lore refuses (S2) |
 | 401 | `unauthenticated`: no valid Access token (cloudflare-access mode) |
-| 403 | `forbidden`: may not create repositories on this server (S2); `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured); `downloads_off`: build packages can't be downloaded on this LoreHub |
+| 403 | `forbidden`: may not create repositories on this server (S2); `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured); `downloads_off`: build packages can't be downloaded on this LoreHub; `setup_not_allowed`: the operator hasn't allowed this repository's owners to set up this build target |
 | 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found`, `principal_not_found` (nobody has signed in with that identity), `grant_not_found`, `build_not_found` (no such build or build target in this repository), `package_unavailable` (it was removed, or its file is missing) |
-| 409 | `not_a_directory`, `not_a_file`, `ambiguous_revision` (a shortened id that fits more than one revision), `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner), `name_taken` (the server has a repository with this name), `provisioning_pending` (a request for this name is in progress), `build_active` (only an ended build can be built again), `revision_not_trusted` (the revision was not found on the branch that the target builds) |
+| 409 | `not_a_directory`, `not_a_file`, `ambiguous_revision` (a shortened id that fits more than one revision), `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner), `name_taken` (the server has a repository with this name), `provisioning_pending` (a request for this name is in progress), `build_active` (only an ended build can be built again), `revision_not_trusted` (the revision was not found on the branch that the target builds), `setup_changed` (the targets, or what owners may set up, are no longer as in the `setup` that was sent), `engine_unavailable` (no connected builder for this repository has this engine version) |
 | 429 | `quota_exceeded`: a creation limit (S2); the hourly rate with `Retry-After` |
 | 413 | `too_large` (folder entries or file size over the limits; `reason: "downloadable"` for a file `/download` gives) |
 | 500 | `internal_error`: a bug, logged with details |

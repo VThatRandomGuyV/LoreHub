@@ -9,10 +9,10 @@
 import { randomBytes } from "node:crypto";
 import {
   BUILD_FAILURES, LEASE_MS, MAX_LOG_BYTES, SKIPPED, isActive, isBuildFailure, planRetention, plainText, summaryText,
-  type ClaimAnswer, type ClaimRequest, type FailureRequest, type InstalledEngines, type ResultRequest,
+  type ClaimAnswer, type ClaimRequest, type Engine, type FailureRequest, type InstalledEngines, type ResultRequest,
 } from "@lorehub/builds";
 import { hashToken } from "@lorehub/jobs";
-import { SqliteBuildStore, type Build, type BuildConfiguration, type ConfigurationInput, type RunnerRecord, type SqliteJobStore } from "@lorehub/jobs-sqlite";
+import { SqliteBuildStore, type Build, type BuildConfiguration, type BuildRepository, type ConfigurationInput, type RunnerRecord, type SqliteJobStore } from "@lorehub/jobs-sqlite";
 import { BuildFiles, type FileKind } from "./files.ts";
 
 export interface BuildLimits {
@@ -242,6 +242,12 @@ export class Builds {
     return [...this.#seen.values()].filter(b => this.#now() - b.at < SEEN_MS || busy.has(b.name));
   }
 
+  /** The exact versions of an engine that connected builders have which may build this repository, newest first. */
+  engineVersions({ server, repositoryId }: BuildRepository, engine: Engine): string[] {
+    const found = new Set(this.#connected().filter(b => mayBuild(b, server, repositoryId)).flatMap(b => b.engines[engine] ?? []));
+    return [...found].sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  }
+
   status() {
     const packages = this.#kept();
     return {
@@ -406,9 +412,12 @@ export class Builds {
   }
 }
 
+const mayBuild = (builder: SeenBuilder, server: string, repositoryId: string): boolean =>
+  builder.servers.includes(server) && (builder.repositories?.includes(repositoryId) ?? true);
+
 /** Whether a builder could be given this build: the conditions of the store's `claim`. */
 function canBuild(builder: SeenBuilder, { server, repositoryId, recipe }: Build): boolean {
-  return builder.servers.includes(server) && (builder.repositories?.includes(repositoryId) ?? true) && (builder.engines[recipe.engine]?.includes(recipe.engineVersion) ?? false);
+  return mayBuild(builder, server, repositoryId) && (builder.engines[recipe.engine]?.includes(recipe.engineVersion) ?? false);
 }
 
 /**
