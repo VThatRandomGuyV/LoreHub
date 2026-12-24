@@ -558,6 +558,8 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
   revision page's report, text diffs and the report's job
   ([revision-report.md](revision-report.md)). `harness.tsx`'s `ManualClock`
   drives the job polling.
+- **`build-setup.test.tsx`:** an owner's form for a build target. Refreshing the engine versions keeps
+  the draft and the chosen version while builders come and go, and when the first target appears.
 
 Each component test was checked against its defect: with the defect put back
 (no `RepoGuard`, branch lists not keyed by visit, download links neither bound

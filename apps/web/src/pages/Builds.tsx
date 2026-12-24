@@ -48,7 +48,7 @@ export function BuildsPage() {
       <>
         {header}
         <Empty>{before !== null ? "There are no older builds." : setup ? "Nothing is set up to be built yet. Add a target for each platform you want your game for." : "This repository isn't built by LoreHub. An administrator can set up builds for it."}</Empty>
-        {setup && <AddTarget of={of} setup={setup} />}
+        {setup && <AddTarget key="add" of={of} setup={setup} />}
       </>
     );
   }
@@ -65,7 +65,7 @@ export function BuildsPage() {
           </div>
         </section>
       )}
-      {setup && <AddTarget of={of} setup={setup} />}
+      {setup && <AddTarget key="add" of={of} setup={setup} />}
       <Box title={before === null ? "All builds" : "Older builds"} className="text-sm">
         {data.builds.length === 0 ? <p className="px-4 py-6 text-center text-muted">Nothing has been built yet.</p> : (
           <ul className="divide-y divide-line">{data.builds.map(b => <BuildRow key={b.id} of={of} build={b} data={data} titles={titles} />)}</ul>
@@ -82,7 +82,7 @@ export function BuildsPage() {
   );
 }
 
-/** For an owner: a button for a new target, while there is a platform left to add, and its form. */
+/** For an owner: a button for a new target, while there is a platform left to add, and its form. Keyed, so that an open form stays when the first target appears above it. */
 function AddTarget({ of, setup }: { of: BuildsOf; setup: BuildSetup }) {
   const [form, setForm] = useState<"never" | "open" | "closed">("never");
   const [note, setNote] = useState<string | null>(null);

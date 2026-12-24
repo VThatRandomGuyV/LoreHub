@@ -70,7 +70,7 @@ test("an owner's request names the repository by its id and is marked as LoreHub
 test("an owner's settings: the directory is checked before it is sent, a version that is gone is still named, and a change names the setup it was made from", async () => {
   assert.deepEqual(["", " . ", "game/", " client/game "].map(projectDirectory), ["", "", "game", "client/game"]);
   assert.deepEqual(["/", "/game", "../game", "a//b", "a\\b"].map(projectDirectory), [null, null, null, null, null]);
-  assert.deepEqual(versionChoices(["4.8"], "4.4.1"), [{ version: "4.4.1", label: "4.4.1 (no longer installed)" }, { version: "4.8", label: "4.8" }]);
+  assert.deepEqual(versionChoices(["4.8"], "4.4.1"), [{ version: "4.4.1", label: "4.4.1 (not available right now)" }, { version: "4.8", label: "4.8" }]);
 
   const target = { id: "2", name: "web", branch: "main", engine: "godot", engineVersion: "4.8", platform: "web", automatic: true };
   const { api, sent } = client({ repositoryId: ID, target, created: true });

@@ -303,7 +303,7 @@ lorehub-admin build disallow main orbit
 
 With `build allow`, the operator lets the [owners](access-control.md#owners-and-collaborators) of one repository add build targets on the Builds page and change them, without a command for each. No repository is allowed until then. Development mode has no owners, so there it has no effect.
 
-![An owner adds a Windows target on the Builds page](images/builds/owner-setup.png)
+![The form for a new target on the Builds page](images/builds/owner-setup.png)
 
 | The operator decides, with `build allow` | An owner chooses, for each target |
 |---|---|
@@ -326,6 +326,8 @@ With `build allow`, the operator lets the [owners](access-control.md#owners-and-
 - it doesn't carry the name of another platform.
 
 All others stay yours: the page shows them to owners without the button and says that only an administrator can change them. They also stand in the way of a new target if they have its name, or build the same platform from the same branch, whatever their time limit. Nothing an owner does replaces or removes a target.
+
+**Which versions there are.** A builder counts as connected if it asked for work within the last 30 seconds or is building. One that you revoke (`runner revoke`) stops counting at once, also while its build still runs and after a restart of the API; a version that another connected builder has stays available. If a builder starts while the form is open, "Refresh versions" finds it: what was typed and the chosen version stay.
 
 **When it is refused.** Everything is checked when the owner saves: that they still own the repository, the permission, the platform, that a connected builder has the version (also if it wasn't changed), and that neither the permission nor any target of the repository has changed since they opened the form. If one of these fails, nothing is saved and the page says which.
 
@@ -623,7 +625,8 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, shared builds, the last successful build; what the pages ask; which targets owners may add and change, and stale changes; migrations. |
 | `packages/lore-client/test/checkout.test.ts` | The checkout with a fake Lore session. |
 | `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; automatic builds without report discovery, a replaced repository, which package stays; real listeners, no engine. |
-| `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation; targets set up by owners, every refusal, and rights withdrawn while Lore is asked. |
+| `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation; targets set up by owners, every refusal, and rights withdrawn while Lore is asked; versions of a revoked builder. |
+| `apps/web/test/ui/build-setup.test.tsx` | Refreshing the versions in an owner's form keeps the draft (`npm run test:web`). |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages. |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |

@@ -308,6 +308,55 @@ test("a target added with automatic builds is built at once and for the next pus
   assert.equal(built().length, 2);
 });
 
+test("a revoked builder's engine versions are gone at once: from the page, for a form that is open, and while its build still runs, also after a restart", async t => {
+  const w = await world(t);
+  const setup = async () => ((await w.get("builds", w.alice)).body as RepositoryBuilds).setup!;
+  const configurations = () => w.h.api.builds!.store.configurations();
+  const register = async (name: string) => new FakeBuilder(w.h.api.builderUrl!, (await w.h.admin.call("POST", "/admin/v1/runners", { name, kind: "builds", servers: ["local"] })).body.token);
+  const revoke = async (name: string) => assert.equal((await w.h.admin.call("POST", `/admin/v1/runners/${name}/revoke`)).status, 200);
+  const save = ({ version }: { version: string }, path = "") => w.targets(path, { version, engineVersion: "4.8", projectDir: "game", ...(path === "" && { platform: "linux-x86_64" }) });
+  const refused = async (what: string, opened: { version: string }, before = configurations()) => {
+    for (const path of ["", `/${w.target}`]) assert.deepEqual([(await save(opened, path)).body.error.code, configurations()], ["engine_unavailable", before], `${what}: ${path || "a new target"}`);
+  };
+  await w.allow();
+
+  // Two builders have the version, then one, then none.
+  await w.builder.claim();
+  const second = await register("second");
+  await second.claim({ godot: ["4.8", "4.10"] });
+  await revoke("secret-builder-name");
+  assert.deepEqual((await setup()).engineVersions, ["4.10", "4.8"], "the other builder has it too");
+  assert.equal((await save(await setup(), `/${w.target}`)).status, 200);
+  const opened = await setup();
+  await revoke("second");
+  assert.deepEqual(await setup(), { ...opened, engineVersions: [] }, "nothing else about the setup has changed");
+  await refused("the form was open", opened);
+
+  // The only builder is revoked while Lore answers a save.
+  await (await register("third")).claim();
+  const before = configurations();
+  w.h.lore.listing = () => { w.h.lore.listing = undefined; w.store.revokeRunner("third"); };
+  assert.deepEqual([(await save(await setup())).body.error.code, configurations()], ["engine_unavailable", before]);
+
+  // One that builds asks for nothing: its running build shows that it is there, until it is revoked.
+  const busy = await register("busy");
+  await w.run(R4);
+  assert.equal((await busy.claim()).body.build.id, "1");
+  const restart = async () => { await w.h.api.stop(); await w.h.restart(); };
+  await restart();
+  assert.deepEqual((await setup()).engineVersions, ["4.8"], "after a restart it is known by its build");
+  const form = await setup(), running = () => w.h.api.builds!.store.list({ state: "running" }).length;
+  await w.run(R3);
+  const waiting = async () => (await w.h.admin.call("GET", "/admin/v1/builds/2")).body.build.waiting;
+  assert.equal(await waiting(), "queued");
+  await revoke("busy");
+  for (const when of ["at once", "after a restart"]) {
+    assert.deepEqual([(await setup()).engineVersions, running(), await waiting(), w.h.api.builds!.status().builders], [[], 1, "no_builder", []], when);
+    await refused(when, form);
+    if (when === "at once") await restart();
+  }
+});
+
 test("nobody else sets targets up, and an owner nothing the operator holds", async t => {
   const w = await world(t);
   await w.allow({ platforms: ["windows-x86_64", "linux-x86_64"], branch: "main" });

@@ -122,9 +122,9 @@ export function projectDirectory(typed: string): string | null {
   return isValidPath(dir, false) ? dir : null;
 }
 
-/** The versions to choose from: those a builder has, and the target's own even if none has it any more. */
+/** The versions to choose from: those a builder has, and the chosen one even if none has it any more. */
 export const versionChoices = (installed: readonly string[], current: string): Array<{ version: string; label: string }> => [
-  ...(installed.includes(current) ? [] : [{ version: current, label: `${current} (no longer installed)` }]),
+  ...(installed.includes(current) ? [] : [{ version: current, label: `${current} (not available right now)` }]),
   ...installed.map(version => ({ version, label: version })),
 ];
 

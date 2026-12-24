@@ -81,6 +81,7 @@ export class Builds {
   readonly store: SqliteBuildStore;
   readonly files: BuildFiles;
   readonly limits: BuildLimits;
+  readonly #jobs: SqliteJobStore;
   readonly #log: Log;
   /** By name, which is unique and never used again. */
   readonly #seen = new Map<string, SeenBuilder>();
@@ -91,6 +92,7 @@ export class Builds {
     this.store = new SqliteBuildStore(options.jobs);
     this.files = new BuildFiles(options.dir);
     this.limits = options.limits;
+    this.#jobs = options.jobs;
     this.#log = options.log;
     this.#reconcile(options.jobs.listRunners());
   }
@@ -236,10 +238,15 @@ export class Builds {
     };
   }
 
+  /**
+   * The builders that are there and may work. A revoked one is out at once, whatever it said last
+   * and whatever it still builds: the job store is asked each time, so this holds after a restart too.
+   */
   #connected(): SeenBuilder[] {
+    const registered = new Set(this.#jobs.listRunners().filter(r => r.revokedAt === null).map(r => r.name));
     // A builder at work doesn't ask for more: its running build shows that it is there.
     const busy = new Set(this.store.list({ state: "running" }).map(b => b.builder));
-    return [...this.#seen.values()].filter(b => this.#now() - b.at < SEEN_MS || busy.has(b.name));
+    return [...this.#seen.values()].filter(b => registered.has(b.name) && (this.#now() - b.at < SEEN_MS || busy.has(b.name)));
   }
 
   /** The exact versions of an engine that connected builders have which may build this repository, newest first. */

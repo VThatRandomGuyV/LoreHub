@@ -118,10 +118,10 @@ export function useHasBuilds(server: string, repo: string, repositoryId: string 
 }
 export const useBuildChanges = (server: string, repo: string, repositoryId: string, build: string, visit: string) =>
   useQuery(useServices().q.buildChanges(server, repo, repositoryId, build, visit));
-/** Asks for everything shown about a repository's builds again, after an owner's change. */
-export function useBuildsChanged(server: string, repo: string): () => Promise<void> {
+/** Asks for everything shown about a repository's builds again, after an owner's change or request. Resolves also if that fails, unless `throwOnError`. */
+export function useBuildsChanged(server: string, repo: string): (options?: { throwOnError: boolean }) => Promise<void> {
   const client = useQueryClient();
-  return useCallback(() => client.invalidateQueries({ queryKey: buildsKey(server, repo) }), [client, server, repo]);
+  return useCallback(options => client.invalidateQueries({ queryKey: buildsKey(server, repo) }, options), [client, server, repo]);
 }
 
 /**
