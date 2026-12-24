@@ -4,8 +4,9 @@
  * Engines and platforms are the API's own strings. One that isn't named here is shown as it is,
  * and nothing assumes what kind of game a package holds: it is a ZIP for its platform.
  */
-import type { BuildChanges, BuildTarget, GameBuild, RepositoryBuilds } from "@lorehub/api-types";
+import type { BuildChanges, BuildTarget, BuildTargetChange, GameBuild, RepositoryBuilds } from "@lorehub/api-types";
 import { formatSize } from "./format.ts";
+import { isValidPath } from "./routes.ts";
 
 const ENGINES: Record<string, string> = { godot: "Godot", unity: "Unity", unreal: "Unreal Engine" };
 const SYSTEMS: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "macOS", web: "Web" };
@@ -112,7 +113,26 @@ export function changesLead(c: BuildChanges): string {
     case "unknown": return "LoreHub could not establish whether the target's last successful build comes before this revision, so it doesn't list what changed since.";
   }
 }
-export const SETTINGS_CHANGED = "The administrator also changed what this target builds in between, so the cause may not be in these revisions.";
+export const SETTINGS_CHANGED = "What this target builds was also changed in between, so the cause may not be in these revisions.";
+
+/** A project directory as the API takes it ("" is the repository's root), or null if it can't be one. */
+export function projectDirectory(typed: string): string | null {
+  const dir = typed.trim().replace(/\/+$/, "");
+  if (dir === "" || dir === ".") return typed.trim().startsWith("/") ? null : "";
+  return isValidPath(dir, false) ? dir : null;
+}
+
+/** The versions to choose from: those a builder has, and the chosen one even if none has it any more. */
+export const versionChoices = (installed: readonly string[], current: string): Array<{ version: string; label: string }> => [
+  ...(installed.includes(current) ? [] : [{ version: current, label: `${current} (not available right now)` }]),
+  ...installed.map(version => ({ version, label: version })),
+];
+
+/** What to say once an owner's settings are saved. */
+export const setupNote = ({ created, target }: BuildTargetChange): string =>
+  !created ? "Saved. New builds use these settings. Packages that are there already stay as they are."
+    : target.automatic ? `Added. LoreHub builds the newest revision of ${target.branch}, and every new one from here on.`
+      : `Added. Nothing is built yet: use "Build newest revision" to start.`;
 
 /** What stays downloadable, and for how long. */
 export function keptText({ packagesPerTarget: n, packageBytes, logs }: RepositoryBuilds["kept"]): string {

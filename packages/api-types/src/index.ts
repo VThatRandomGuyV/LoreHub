@@ -406,6 +406,7 @@ export type ErrorCode =
   | "forbidden" | "invalid_name" | "name_taken" | "provisioning_pending" | "quota_exceeded"
   /** Game builds (docs/builds.md, "Builds in the browser"). */
   | "build_not_found" | "build_active" | "revision_not_trusted" | "downloads_off" | "package_unavailable"
+  | "setup_not_allowed" | "setup_changed" | "engine_unavailable"
   /** Graph routes (docs/report-api.md, "Graph views"). */
   | "report_missing" | "report_invalid" | "report_replaced" | "graph_view_missing";
 
@@ -419,13 +420,13 @@ export type RepositoryIdHeader = "x-lorehub-repository-id";
 export type GameBuildState = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped";
 
 /**
- * What the operator set up to be built: one engine and platform, for one trusted branch. `engine`
+ * What was set up to be built: one engine and platform, for one trusted branch. `engine`
  * and `platform` are the recipe's own words (`godot`, `windows-x86_64`); a client shows one it
  * doesn't know as it is.
  */
 export interface BuildTarget {
   id: string;
-  /** The operator's name for it; the platform when none was given. */
+  /** The operator's name for it; otherwise the platform. */
   name: string;
   branch: string;
   engine: string;
@@ -447,7 +448,7 @@ export interface GameBuildPackage {
 
 export interface GameBuild {
   id: string;
-  /** The target it was queued for, which the operator may have changed or removed since. */
+  /** The target it was queued for, which may have been changed or removed since. */
   targetId: string;
   targetName: string;
   /** What it was built with, which its package is for. The target may be set up differently now. */
@@ -510,8 +511,31 @@ export interface RevisionBuilds extends BuildsAnswer {
   targets: Array<{ target: BuildTarget; build: GameBuild | null }>;
 }
 
+/**
+ * What an owner may set up: the operator allowed it for this repository, and fixed the rest
+ * (docs/builds.md, "Letting owners set up builds").
+ */
+export interface BuildSetup {
+  /** Changes with the permission and with every target. A change sends the one it was made from. */
+  version: string;
+  /** The branch that new targets build. */
+  branch: string;
+  engine: string;
+  /** The exact versions that connected builders have which may build this repository, newest first. */
+  engineVersions: string[];
+  /** New targets build every new head of the branch. */
+  automatic: boolean;
+  timeoutMinutes: number;
+  /** Platforms a target can be added for. */
+  addable: string[];
+  /** The targets the person can change, with the settings that a BuildTarget leaves out. The others are the operator's. */
+  editable: Array<{ target: string; projectDir: string; preset: string | null }>;
+}
+
 /** `GET /api/repos/{server}/{repo}/builds?repositoryId=&before=`. */
 export interface RepositoryBuilds extends BuildsAnswer {
+  /** Null unless the person owns the repository and the operator allowed its owners to set up builds. */
+  setup: BuildSetup | null;
   /** How much is kept: packages for each target, bytes of packages and number of logs in this LoreHub altogether. */
   kept: { packagesPerTarget: number; packageBytes: number; logs: number };
   /**
@@ -544,7 +568,7 @@ export interface BuildChanges {
   revision: string;
   state: "found" | "not_in_history" | "unknown" | "none";
   previous: GameBuild | null;
-  /** The operator changed what the target builds between the two, so the revisions may not be the reason. */
+  /** What the target builds was changed between the two, so the revisions may not be the reason. */
   settingsChanged: boolean;
   revisions: RevisionSummary[];
   count: number;
@@ -557,6 +581,15 @@ export interface BuildChanges {
  * build was there already.
  */
 export interface BuildChange { build: GameBuild; created: boolean }
+
+/**
+ * The answer to an owner's `POST` of a target's settings (cloudflare-access mode only):
+ * `/api/servers/{server}/repositories/{id}/build-targets`
+ * `{ version, platform, engineVersion, projectDir?, preset? }` adds one, and `.../{target}` with the
+ * same without `platform` changes one. `projectDir` is the repository's root when left out, and a
+ * preset that is left out is none.
+ */
+export interface BuildTargetChange { repositoryId: string; target: BuildTarget; created: boolean }
 
 // ---------------------------------------------------------------- semantic reports
 // docs/design/semantic-diff-integration.md, section 6.

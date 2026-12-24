@@ -9,10 +9,10 @@
 import { randomBytes } from "node:crypto";
 import {
   BUILD_FAILURES, LEASE_MS, MAX_LOG_BYTES, SKIPPED, isActive, isBuildFailure, planRetention, plainText, summaryText,
-  type ClaimAnswer, type ClaimRequest, type FailureRequest, type InstalledEngines, type ResultRequest,
+  type ClaimAnswer, type ClaimRequest, type Engine, type FailureRequest, type InstalledEngines, type ResultRequest,
 } from "@lorehub/builds";
 import { hashToken } from "@lorehub/jobs";
-import { SqliteBuildStore, type Build, type BuildConfiguration, type ConfigurationInput, type RunnerRecord, type SqliteJobStore } from "@lorehub/jobs-sqlite";
+import { SqliteBuildStore, type Build, type BuildConfiguration, type BuildRepository, type ConfigurationInput, type RunnerRecord, type SqliteJobStore } from "@lorehub/jobs-sqlite";
 import { BuildFiles, type FileKind } from "./files.ts";
 
 export interface BuildLimits {
@@ -81,6 +81,7 @@ export class Builds {
   readonly store: SqliteBuildStore;
   readonly files: BuildFiles;
   readonly limits: BuildLimits;
+  readonly #jobs: SqliteJobStore;
   readonly #log: Log;
   /** By name, which is unique and never used again. */
   readonly #seen = new Map<string, SeenBuilder>();
@@ -91,6 +92,7 @@ export class Builds {
     this.store = new SqliteBuildStore(options.jobs);
     this.files = new BuildFiles(options.dir);
     this.limits = options.limits;
+    this.#jobs = options.jobs;
     this.#log = options.log;
     this.#reconcile(options.jobs.listRunners());
   }
@@ -236,10 +238,21 @@ export class Builds {
     };
   }
 
+  /**
+   * The builders that are there and may work. A revoked one is out at once, whatever it said last
+   * and whatever it still builds: the job store is asked each time, so this holds after a restart too.
+   */
   #connected(): SeenBuilder[] {
+    const registered = new Set(this.#jobs.listRunners().filter(r => r.revokedAt === null).map(r => r.name));
     // A builder at work doesn't ask for more: its running build shows that it is there.
     const busy = new Set(this.store.list({ state: "running" }).map(b => b.builder));
-    return [...this.#seen.values()].filter(b => this.#now() - b.at < SEEN_MS || busy.has(b.name));
+    return [...this.#seen.values()].filter(b => registered.has(b.name) && (this.#now() - b.at < SEEN_MS || busy.has(b.name)));
+  }
+
+  /** The exact versions of an engine that connected builders have which may build this repository, newest first. */
+  engineVersions({ server, repositoryId }: BuildRepository, engine: Engine): string[] {
+    const found = new Set(this.#connected().filter(b => mayBuild(b, server, repositoryId)).flatMap(b => b.engines[engine] ?? []));
+    return [...found].sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
   }
 
   status() {
@@ -406,9 +419,12 @@ export class Builds {
   }
 }
 
+const mayBuild = (builder: SeenBuilder, server: string, repositoryId: string): boolean =>
+  builder.servers.includes(server) && (builder.repositories?.includes(repositoryId) ?? true);
+
 /** Whether a builder could be given this build: the conditions of the store's `claim`. */
 function canBuild(builder: SeenBuilder, { server, repositoryId, recipe }: Build): boolean {
-  return builder.servers.includes(server) && (builder.repositories?.includes(repositoryId) ?? true) && (builder.engines[recipe.engine]?.includes(recipe.engineVersion) ?? false);
+  return mayBuild(builder, server, repositoryId) && (builder.engines[recipe.engine]?.includes(recipe.engineVersion) ?? false);
 }
 
 /**

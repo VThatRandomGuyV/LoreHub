@@ -111,17 +111,17 @@ export const useBuilds = (server: string, repo: string, repositoryId: string | u
       return d?.builds.some(isActiveBuild) || d?.targets.some(t => t.newest && isActiveBuild(t.newest)) ? BUILDS_POLL_MS : d?.targets.some(t => t.target.automatic) ? NEW_BUILDS_POLL_MS : false;
     },
   });
-/** Whether the repository has builds to show, for its tab. Shares the builds page's answer and doesn't ask on every page. */
+/** Whether the repository has builds to show, or the person may set some up, for its tab. Shares the builds page's answer and doesn't ask on every page. */
 export function useHasBuilds(server: string, repo: string, repositoryId: string | undefined): boolean {
   const { data } = useQuery({ ...useServices().q.builds(server, repo, repositoryId ?? "", null), enabled: repositoryId !== undefined, staleTime: 60_000, retry: false });
-  return data !== undefined && (data.targets.length > 0 || data.builds.length > 0);
+  return data !== undefined && (data.targets.length > 0 || data.builds.length > 0 || data.setup !== null);
 }
 export const useBuildChanges = (server: string, repo: string, repositoryId: string, build: string, visit: string) =>
   useQuery(useServices().q.buildChanges(server, repo, repositoryId, build, visit));
-/** Asks for everything shown about a repository's builds again, after an owner's change. */
-export function useBuildsChanged(server: string, repo: string): () => Promise<void> {
+/** Asks for everything shown about a repository's builds again, after an owner's change or request. Resolves also if that fails, unless `throwOnError`. */
+export function useBuildsChanged(server: string, repo: string): (options?: { throwOnError: boolean }) => Promise<void> {
   const client = useQueryClient();
-  return useCallback(() => client.invalidateQueries({ queryKey: buildsKey(server, repo) }), [client, server, repo]);
+  return useCallback(options => client.invalidateQueries({ queryKey: buildsKey(server, repo) }, options), [client, server, repo]);
 }
 
 /**

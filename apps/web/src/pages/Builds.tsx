@@ -4,16 +4,20 @@
  * apart from its newest one, which may have failed or still run. Either may be from before the
  * target was set up differently, and then says what it was built for. Below it, every build.
  *
+ * An owner whom the operator allowed to adds targets here and changes them (components/TargetForm.tsx).
+ *
  * The page asks again while something is being built, and less often for new automatic builds. The
  * names of the revisions come from one page of history and may be missing; their ids never are.
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Button } from "@primer/react";
-import type { GameBuild, RepositoryBuilds, RevisionSummary } from "@lorehub/api-types";
+import { PlusIcon } from "@primer/octicons-react";
+import type { BuildSetup, GameBuild, RepositoryBuilds, RevisionSummary } from "@lorehub/api-types";
 import { Ago, buildNow, BuildStatus, LogLink, OwnerAction, PackageAction, RevisionLink, type BuildsOf } from "../components/Builds.tsx";
 import { Box, RepoHeader } from "../components/Layout.tsx";
 import { RevisionTitle } from "../components/RevisionTitle.tsx";
+import { TargetForm } from "../components/TargetForm.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { canRepeat, DOWNLOADS_OFF, earlierNote, formatDuration, isActiveBuild, keptText, lastChange, madeFor, madeWith, repeatLabel, targetDetail, targetName, triggerText } from "../lib/builds.ts";
 import { routes } from "../lib/routes.ts";
@@ -38,9 +42,15 @@ export function BuildsPage() {
   if (failed) return <>{header}<ErrorView error={failed.error} onRetry={() => void failed.refetch()} /></>;
   if (!builds.data || id === undefined) return <>{header}<Loading label="Loading builds…" /></>;
 
-  const data = builds.data, of = { server, repo, repositoryId: id };
+  const data = builds.data, of = { server, repo, repositoryId: id }, setup = before === null ? data.setup : null;
   if (data.targets.length === 0 && data.builds.length === 0) {
-    return <>{header}<Empty>{before === null ? "This repository isn't built by LoreHub. An administrator can set up builds for it." : "There are no older builds."}</Empty></>;
+    return (
+      <>
+        {header}
+        <Empty>{before !== null ? "There are no older builds." : setup ? "Nothing is set up to be built yet. Add a target for each platform you want your game for." : "This repository isn't built by LoreHub. An administrator can set up builds for it."}</Empty>
+        {setup && <AddTarget key="add" of={of} setup={setup} />}
+      </>
+    );
   }
   return (
     <>
@@ -55,6 +65,7 @@ export function BuildsPage() {
           </div>
         </section>
       )}
+      {setup && <AddTarget key="add" of={of} setup={setup} />}
       <Box title={before === null ? "All builds" : "Older builds"} className="text-sm">
         {data.builds.length === 0 ? <p className="px-4 py-6 text-center text-muted">Nothing has been built yet.</p> : (
           <ul className="divide-y divide-line">{data.builds.map(b => <BuildRow key={b.id} of={of} build={b} data={data} titles={titles} />)}</ul>
@@ -68,6 +79,20 @@ export function BuildsPage() {
       )}
       <p className="text-xs text-muted">{keptText(data.kept)}</p>
     </>
+  );
+}
+
+/** For an owner: a button for a new target, while there is a platform left to add, and its form. Keyed, so that an open form stays when the first target appears above it. */
+function AddTarget({ of, setup }: { of: BuildsOf; setup: BuildSetup }) {
+  const [form, setForm] = useState<"never" | "open" | "closed">("never");
+  const [note, setNote] = useState<string | null>(null);
+  if (form === "open") return <div className="my-6 max-w-xl"><TargetForm of={of} setup={setup} target={null} onClose={saved => { setForm("closed"); setNote(saved); }} /></div>;
+  if (setup.addable.length === 0 && note === null) return null;
+  return (
+    <div className="my-6 flex flex-wrap items-center gap-3">
+      {setup.addable.length > 0 && <Button leadingVisual={PlusIcon} autoFocus={form === "closed"} onClick={() => { setNote(null); setForm("open"); }}>Add a build target</Button>}
+      {note !== null && <span role="status" className="text-sm text-muted">{note}</span>}
+    </div>
   );
 }
 
@@ -85,6 +110,10 @@ function Revision({ of, revision, titles, className = "" }: { of: BuildsOf; revi
 const Checksum = ({ sha256 }: { sha256: string }) => <p className="mt-2 text-xs text-muted">SHA-256 <code className="font-mono break-all">{sha256}</code></p>;
 
 function TargetCard({ of, shown: { target, lastSuccessful: last, newest }, data, titles }: { of: BuildsOf; shown: RepositoryBuilds["targets"][number]; data: RepositoryBuilds; titles: Titles }) {
+  const [form, setForm] = useState<"never" | "open" | "closed">("never");
+  const [note, setNote] = useState<string | null>(null);
+  const { setup } = data, editable = setup?.editable.some(e => e.target === target.id) ?? false;
+  if (form === "open" && setup) return <TargetForm of={of} setup={setup} target={target} onClose={saved => { setForm("closed"); setNote(saved); }} />;
   return (
     <section className="flex flex-col rounded-md border border-line p-4 text-sm" aria-label={`Builds for ${targetName(target)}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -111,9 +140,14 @@ function TargetCard({ of, shown: { target, lastSuccessful: last, newest }, data,
       <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-3 text-xs text-muted">
         <span>{target.automatic ? "Builds every new head of" : "Builds on request, from"} <span className="font-medium text-fg">{visibleName(target.branch)}</span></span>
         {data.canManage && (
-          <OwnerAction of={of} label="Build newest revision" work={buildNow(of, target.id)} />
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {editable && <Button size="small" autoFocus={form === "closed"} onClick={() => { setNote(null); setForm("open"); }}>Change settings</Button>}
+            <OwnerAction of={of} label="Build newest revision" work={buildNow(of, target.id)} />
+          </span>
         )}
       </div>
+      {setup && !editable && <p className="mt-2 text-xs text-muted">Only an administrator can change what this target builds.</p>}
+      {note !== null && <p role="status" className="mt-2 text-xs text-muted">{note}</p>}
     </section>
   );
 }

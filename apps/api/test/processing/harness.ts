@@ -32,10 +32,10 @@ export async function freePorts(n: number): Promise<number[]> {
 }
 
 /** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, `head` (default REV) on its branch `main` and `release`, if set, on the branch of that name; no listing while it is `down`.
- * `parents`: each revision's first parent, for the history. `reading` runs whenever a history is asked for. */
+ * `parents`: each revision's first parent, for the history. `reading` runs whenever a history is asked for, `listing` whenever the repositories are. */
 export interface FakeLore {
   repositoryId: string; base: string | null; calls: number; head?: string; release?: string; down?: boolean;
-  parents?: Record<string, string | undefined>; reading?: () => void;
+  parents?: Record<string, string | undefined>; reading?: () => void; listing?: () => void;
 }
 
 export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrowser {
@@ -45,6 +45,7 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
     repositories: async (server: string) => {
       lore.calls++;
       if (lore.down) await unavailable();
+      lore.listing?.();
       return [{ server, name: "game", id: lore.repositoryId }];
     },
     revision: async (_server: string, name: string, revision: string): Promise<RevisionDetail> => {

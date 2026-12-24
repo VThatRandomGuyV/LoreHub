@@ -9,12 +9,16 @@
  * `run` without a revision takes the head of the configuration's trusted branch at that moment.
  * What is queued is always a full revision hash the server knows.
  *
+ * `permissions` lets a repository's owners set up targets in the browser within fixed bounds
+ * (docs/builds.md, "Letting owners set up builds"). Withdrawing one asks nobody but the job store,
+ * so it works when Lore doesn't answer or the repository is gone.
+ *
  * `configurations/:id/automatic` is the switch for automatic builds (discovery.ts). Turning it on
  * checks the branch before it answers.
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { BUILD_STATES, PLATFORMS, RecipeError, parseRecipe, type BuildState } from "@lorehub/builds";
-import { BUILD_CONFIGURATION_NAME, type BuildConfiguration } from "@lorehub/jobs-sqlite";
+import { BUILD_CONFIGURATION_NAME, type BuildConfiguration, type BuildPermission, type BuildRepository } from "@lorehub/jobs-sqlite";
 import { BrowseError } from "@lorehub/lore-client";
 import { createReadStream } from "node:fs";
 import type { RepositoryBrowser } from "../server.ts";
@@ -70,34 +74,23 @@ export function registerBuildAdmin(app: FastifyInstance, options: BuildAdminOpti
   const only = (repositoryId: string) => (id: string) => {
     if (id !== repositoryId) throw new BuildRefused(409, "identity_changed", "the repository changed meanwhile; try again");
   };
-  /** A configuration, the branch head discovery saw last, its last check, and the build whose package is always kept. */
+  /** A configuration, whether owners may change it, the branch head discovery saw last, its last check, and the build whose package is always kept. */
   const shown = (c: BuildConfiguration, last = builds.lastSuccessful()) => ({
-    ...c, server: options.serverIdOf(c.server) ?? c.server, head: builds.store.head(c.id), lastCheck: c.automatic ? discovery.lastCheck(c.id) : null, lastSuccessfulBuildId: last.get(c.id)?.id ?? null,
+    ...c, server: options.serverIdOf(c.server) ?? c.server, ownersCanChange: builds.store.ownerSetup(c)?.editable.some(e => e.id === c.id) ?? false,
+    head: builds.store.head(c.id), lastCheck: c.automatic ? discovery.lastCheck(c.id) : null, lastSuccessfulBuildId: last.get(c.id)?.id ?? null,
   });
+  const shownPermission = (p: BuildPermission) => ({ ...p, server: options.serverIdOf(p.server) ?? p.server });
+  const configurationsOf = ({ server, repositoryId }: BuildRepository) => builds.store.configurations().filter(c => c.server === server && c.repositoryId === repositoryId).map(c => shown(c));
 
-  // ---------------------------------------------------------------- configurations
-
-  app.get("/admin/v1/builds/configurations", async () => {
-    const last = builds.lastSuccessful();
-    return { configurations: builds.store.configurations().map(c => shown(c, last)) };
-  });
-
-  app.post("/admin/v1/builds/configurations", async (req, reply) => {
-    const b = fields(req, ["server", "repository", "name", "branch", "engine", "engineVersion", "projectDir", "platform", "options", "timeoutMinutes"]);
-    if (typeof b.server !== "string" || typeof b.repository !== "string" || b.repository === "") throw bad("a build configuration needs a server and a repository");
-    let recipe;
-    try {
-      recipe = parseRecipe({ engine: b.engine, engineVersion: b.engineVersion, projectDir: b.projectDir, platform: b.platform === undefined ? PLATFORMS[0] : b.platform, options: b.options });
-    } catch (e) {
-      if (e instanceof RecipeError) throw bad(e.message);
-      throw e;
-    }
-    const name = b.name === undefined ? recipe.platform : b.name;
-    if (typeof name !== "string" || !BUILD_CONFIGURATION_NAME.test(name)) throw bad("name must be 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit");
-    const minutes = b.timeoutMinutes === undefined ? DEFAULT_TIMEOUT_MINUTES : b.timeoutMinutes;
-    if (!Number.isInteger(minutes) || (minutes as number) < 1 || (minutes as number) > MAX_TIMEOUT_MINUTES) throw bad(`timeoutMinutes must be an integer from 1 to ${MAX_TIMEOUT_MINUTES}`);
+  const minutesOf = (v: unknown): number => {
+    if (v === undefined) return DEFAULT_TIMEOUT_MINUTES;
+    if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > MAX_TIMEOUT_MINUTES) throw bad(`timeoutMinutes must be an integer from 1 to ${MAX_TIMEOUT_MINUTES}`);
+    return v as number;
+  };
+  /** The repository a request names, as the server lists it now, and the branch to trust: the named one, or its default branch. */
+  const trusted = async (b: Record<string, unknown>) => {
+    if (typeof b.server !== "string" || typeof b.repository !== "string" || b.repository === "") throw bad("name the server and the repository");
     if (b.branch !== undefined && (typeof b.branch !== "string" || b.branch === "" || b.branch.length > 255)) throw bad("branch must be a branch name");
-
     const server = options.serverKeyOf(b.server);
     if (!server) throw new BuildRefused(404, "unknown_server", "unknown server");
     const listed = (await browser.repositories(b.server)).filter(r => r.name === b.repository);
@@ -107,10 +100,54 @@ export function registerBuildAdmin(app: FastifyInstance, options: BuildAdminOpti
     // The branch must exist now, and is kept as Lore spells it; it may still be empty.
     const branch = await browser.resolveBranch(b.server, b.repository, wanted, only(repositoryId))
       .then(r => r.branch, (e: unknown) => { if (e instanceof BrowseError && e.code === "branch_empty") return wanted; throw e; });
+    return { server, repositoryId, repositoryName: b.repository, branch };
+  };
 
-    const { configuration, created } = builds.configure({ server, repositoryId, repositoryName: b.repository, name, branch, recipe, timeoutMs: (minutes as number) * 60_000 });
-    req.log.info({ configuration: configuration.id, repositoryId, branch, recipe, created }, "saved a build configuration");
+  // ---------------------------------------------------------------- configurations
+
+  app.get("/admin/v1/builds/configurations", async () => {
+    const last = builds.lastSuccessful();
+    return { configurations: builds.store.configurations().map(c => shown(c, last)), permissions: builds.store.permissions().map(shownPermission) };
+  });
+
+  app.post("/admin/v1/builds/configurations", async (req, reply) => {
+    const b = fields(req, ["server", "repository", "name", "branch", "engine", "engineVersion", "projectDir", "platform", "options", "timeoutMinutes"]);
+    let recipe;
+    try {
+      recipe = parseRecipe({ engine: b.engine, engineVersion: b.engineVersion, projectDir: b.projectDir, platform: b.platform === undefined ? PLATFORMS[0] : b.platform, options: b.options });
+    } catch (e) {
+      if (e instanceof RecipeError) throw bad(e.message);
+      throw e;
+    }
+    const name = b.name === undefined ? recipe.platform : b.name;
+    if (typeof name !== "string" || !BUILD_CONFIGURATION_NAME.test(name)) throw bad("name must be 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit");
+    const minutes = minutesOf(b.timeoutMinutes), repository = await trusted(b);
+    const { configuration, created } = builds.configure({ ...repository, name, recipe, timeoutMs: minutes * 60_000 });
+    req.log.info({ configuration: configuration.id, repositoryId: repository.repositoryId, branch: repository.branch, recipe, created }, "saved a build configuration");
     return reply.code(created ? 201 : 200).send({ created, configuration: shown(configuration) });
+  });
+
+  app.post("/admin/v1/builds/permissions", async req => {
+    const b = fields(req, ["server", "repository", "branch", "platforms", "timeoutMinutes", "automatic"]);
+    const platforms = b.platforms === undefined ? PLATFORMS : b.platforms;
+    if (!Array.isArray(platforms) || platforms.length === 0 || new Set(platforms).size !== platforms.length || !platforms.every(p => PLATFORMS.includes(p))) throw bad(`platforms must be some of: ${PLATFORMS.join(", ")}`);
+    if (b.automatic !== undefined && typeof b.automatic !== "boolean") throw bad("automatic must be true or false");
+    const minutes = minutesOf(b.timeoutMinutes), repository = await trusted(b);
+    const permission = builds.store.allowOwners({ ...repository, engine: "godot", platforms, timeoutMs: minutes * 60_000, automatic: b.automatic ?? false });
+    req.log.info({ permission }, "allowed a repository's owners to set up builds");
+    return { permission: shownPermission(permission), configurations: configurationsOf(permission) };
+  });
+
+  app.post("/admin/v1/builds/permissions/remove", async req => {
+    const { server, repository } = fields(req, ["server", "repository"]);
+    if (typeof server !== "string" || typeof repository !== "string") throw bad("name the server and the repository, or its id");
+    const key = options.serverKeyOf(server) ?? server; // also a server that is no longer configured, by its key
+    const found = builds.store.permissions().filter(p => p.server === key && (p.repositoryId === repository || p.repositoryName === repository));
+    if (found.length === 0) throw new BuildRefused(404, "permission_not_found", "no such permission; the build configurations list shows them all, with the name the repository had then");
+    if (found.length > 1) throw new BuildRefused(409, "ambiguous_repository", `more than one permission was given for this name; name the repository by its id: ${found.map(p => p.repositoryId).join(", ")}`);
+    builds.store.disallowOwners(found[0]!);
+    req.log.info({ permission: found[0] }, "a repository's owners may no longer set up builds");
+    return { removed: shownPermission(found[0]!), configurations: configurationsOf(found[0]!) };
   });
 
   app.post("/admin/v1/builds/configurations/:id/automatic", async req => {

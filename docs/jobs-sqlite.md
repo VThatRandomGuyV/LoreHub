@@ -77,7 +77,7 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
   lock). The design's deployment still has one writer, the API; the multi-process tests check
   that nothing breaks if more connections exist.
 
-## Schema (version 9)
+## Schema (version 10)
 
 | Table | Holds | Notes |
 |---|---|---|
@@ -97,12 +97,14 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
 | `build_configurations` (migration 8, game builds) | the opt-in: one fixed recipe for one repository | Keyed by server key and repository id, never the name. A unique name per repository among the rows that aren't removed. `removed_at` is set once; the row stays, because its builds point at it. Migration 9 adds `automatic` (0 for every older row), `last_successful_id`, the build whose package is always kept (for an older row the one that finished last), and `last_successful_head`, its place among the observed heads. See [builds.md](builds.md). |
 | `builds` (migration 8) | one row per run of a build, with its own copy of the recipe | At most one queued or running row per identity (server key, repository id, revision, recipe key). The claim (`builder_id`, the lease token's hash, `lease_expires_at`) stays after the end, so a repeated result gets the same answer. An ended row never changes, except that `package_removed_at` is set once. Migration 9 adds `skippable`: only discovery asked for the build, so a newer head may skip it while it waits (0 for every older row); and `withdrawn`: stopped only because its configuration was removed. |
 | `build_heads` (migration 9, automatic builds) | one row each time discovery saw a configuration's trusted branch at another revision than before | The id is the order of observation; a branch that returns to a revision gets another row. `build_id` is the build that answers for the head, written in the same transaction; only a requeue changes it. Never deleted. |
+| `build_permissions` (migration 10, owners set up builds) | the repositories whose owners may add and change build targets | Keyed by server key and repository id, never the name (`repository_name` is the name when given, for display). The trusted branch, engine, platforms (a JSON array of names, so a platform added later isn't allowed by it), time limit, and whether new targets build automatically. Empty after the migration. Withdrawing a permission deletes the row and changes no configuration. An owner's change is checked against it in the transaction that writes. See [builds.md](builds.md#letting-owners-set-up-builds). |
 
 - All tables are `STRICT`. Constraints check formats (hex ids, the key patterns, states,
   booleans), non-negative counters and times, and that a `running` or `publishing` job has its
   attempt. They are defence in depth; the lifecycle rules are only in `@lorehub/jobs`.
 - No job data is deleted (triggers on `jobs` and `job_attempts` too); only a revoked grant, an
-  unmarked community repository row (migration 4) or a denied creator (migration 6) is. Provisioning
+  unmarked community repository row (migration 4), a denied creator (migration 6) or a withdrawn build
+  permission (migration 10) is. Provisioning
   intents are never deleted. Retention (§17, stage 7) will
   need a migration that drops those triggers. Builds and build configurations are kept too.
 - Values read back are validated: an unknown state, code or outcome, or a malformed key, throws

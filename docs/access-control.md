@@ -76,11 +76,12 @@ after the existing loopback and Host checks:
 | `GET /api/health` | Any authenticated principal: `{ "ok": true }` only (F079). The instance's Lore call counts appear only in development mode, and always in the admin listener's `status` (`loreCalls`). |
 | `GET`, `PUT`, `DELETE /api/servers/{s}/repositories/{id}/collaborators` | Owners of exactly that repository id only, checked in the same job store transaction as the change. Anyone else gets the answer of a missing repository (404 `repository_not_found`). A server that is not configured, or where the caller can read nothing, answers 404 `unknown_server` first, before the id or the body is validated, so a malformed request can't reveal a hidden server (F099). No Lore call. See [Owners and collaborators](#owners-and-collaborators). |
 | `POST /api/servers/{s}/repositories/{id}/builds`, `/builds/{build}/retry`, `/builds/{build}/cancel` | Owners of exactly that repository id only; anyone else gets the answers of the collaborator routes. Starting and retrying also need proof that the revision is on the trusted branch, and check the owner again after Lore has answered ([builds.md](builds.md#what-owners-can-do)). |
+| `POST /api/servers/{s}/repositories/{id}/build-targets`, `/build-targets/{target}` | Owners of exactly that repository id only, as above, and only if the operator allowed that id with `lorehub-admin build allow`. Lore is asked whether the id is still listed, then ownership is checked again; the permission is checked in the same transaction as the change ([builds.md](builds.md#letting-owners-set-up-builds)). |
 | Any `PUT`, `POST`, `PATCH`, `DELETE` | Refused with **403 `forbidden_origin`** before authentication, with nothing read or written, unless it carries `Content-Type: application/json`, `X-LoreHub-Request: 1` and `Origin` equal to `auth.publicOrigin`. |
 
 Nothing on the browser listener starts, changes or cancels a report job, whoever asks. Those come from
-discovery and from the admin listener. A browser request can change a read grant or a game build, by an
-owner of that repository, and create a repository, by a person who may
+discovery and from the admin listener. A browser request can change a read grant, a game build or, where the operator allowed it, a build
+target, by an owner of that repository, and create a repository, by a person who may
 ([repository-provisioning.md](repository-provisioning.md)).
 
 ## Roles stay separate

@@ -1,6 +1,6 @@
 # Game builds
 
-LoreHub can build a game from a Lore revision and keep the finished package. An operator opts one repository in; a build then checks out that exact revision, exports the game with the engine the operator installed, and stores the ZIP with its log and SHA-256. The operator starts builds by hand, or lets LoreHub build every new head of a trusted branch it sees ([Automatic builds](#automatic-builds)). Everyone who can read the repository sees its builds in the browser, and can download them if the operator allows it ([Builds in the browser](#builds-in-the-browser)).
+LoreHub can build a game from a Lore revision and keep the finished package. An operator opts one repository in; a build then checks out that exact revision, exports the game with the engine the operator installed, and stores the ZIP with its log and SHA-256. The operator starts builds by hand, or lets LoreHub build every new head of a trusted branch it sees ([Automatic builds](#automatic-builds)). Everyone who can read the repository sees its builds in the browser, and can download them if the operator allows it ([Builds in the browser](#builds-in-the-browser)). The operator can also let a repository's owners choose there what is built ([Letting owners set up builds](#letting-owners-set-up-builds)).
 
 Builds are **off** until the API's configuration has a `builds` section, and nothing is built until a repository is configured.
 
@@ -10,7 +10,7 @@ Builds are **off** until the API's configuration has a `builds` section, and not
 | Targets | Windows x86-64, Linux x86-64 and the [Web](#godot-for-the-web), all from a Linux builder | |
 | Started by | the operator, for a branch's head or a given revision; a new head of a trusted branch, once the operator turns that on; a repository's owner, for a revision of the trusted branch | |
 | Seen in | `lorehub-admin`, the revision page and the repository's Builds page | |
-| Configured in | `lorehub-admin` | |
+| Configured in | `lorehub-admin`; the Builds page, by owners of a repository for which the operator [allowed it](#letting-owners-set-up-builds) | |
 
 LoreHub does not run, test or host the finished game. A build succeeds when the engine finished and produced the expected files.
 
@@ -25,6 +25,7 @@ LoreHub does not run, test or host the finished game. A build succeeds when the 
 - [Automatic builds](#automatic-builds)
 - [Last successful build](#last-successful-build)
 - [Builds in the browser](#builds-in-the-browser)
+- [Letting owners set up builds](#letting-owners-set-up-builds)
 - [States and failures](#states-and-failures)
 - [Checkout](#checkout)
 - [Engine process](#engine-process)
@@ -152,6 +153,7 @@ lorehub-admin build cancel 3
 lorehub-admin build retry 3
 lorehub-admin build configurations
 lorehub-admin build remove 1
+lorehub-admin build allow main orbit            # owners may set up targets in the browser; see below
 ```
 
 `build configure` is the opt-in. It fixes one target:
@@ -237,11 +239,11 @@ Everyone who can read a repository sees its builds, in every sign-in mode. A rep
 
 - **the last successful build before it**, with its package, and the revisions since. LoreHub looks for the nearest successful revision by following first parents through Lore, through at most 1,000 revisions, this one included. It lists the newest 50 of the revisions in between.
 - If the last successful build is **not in this revision's history** (another branch, or a branch that was moved), the page says so and lists nothing. It also says so when the history could not be followed to its start.
-- If the operator changed what the target builds in the meantime, the page says that the cause may not be in these revisions.
+- If what the target builds was changed in the meantime, the page says that the cause may not be in these revisions.
 
 ### After a target was changed
 
-The operator can change what a target builds, from Linux to Windows for example (`build configure` with the same name). Its earlier packages stay, with everything that applies to them: the last successful one is still protected, and the others expire as before.
+The operator can change what a target builds, from Linux to Windows for example (`build configure` with the same name), and [allowed owners](#letting-owners-set-up-builds) its engine version, directory and preset. Its earlier packages stay, with everything that applies to them: the last successful one is still protected, and the others expire as before.
 
 ![A revision built for Linux, on a target that now builds Windows](images/builds/earlier-settings.png)
 
@@ -288,7 +290,57 @@ An [owner](access-control.md#owners-and-collaborators) of the repository gets th
 
 Before anything is queued, LoreHub asks Lore where the trusted branch is and follows its first parents. The revision must be among the newest 1,000 on that line, the head included, and the person must still be an owner once Lore has answered. If any of this can't be shown, nothing is queued. So an owner can't have code built that the operator's choice of branch doesn't cover. A revision that came in through a merge is not on that line: build the merge, or ask the operator, who can name any revision.
 
-Targets, engine versions, the trusted branch, automatic builds and retention stay with the operator. There is no limit on how often an owner builds, apart from one build per revision and recipe at a time and `limits.concurrent`. The API's log says who started or stopped a build; the build's record does not.
+Owners add and change targets only where the operator [allowed it](#letting-owners-set-up-builds). The trusted branch, time limits, automatic builds, removing a target and retention always stay with the operator. There is no limit on how often an owner builds, apart from one build per revision and recipe at a time and `limits.concurrent`. The API's log says who started or stopped a build; the build's record does not.
+
+## Letting owners set up builds
+
+```sh
+lorehub-admin build allow main orbit                                  # every platform, the default branch, 60 minutes, by hand
+lorehub-admin build allow main orbit --platforms windows-x86_64,web --branch main --timeout-minutes 30 --automatic
+lorehub-admin build configurations                                    # permissions, and ownersCanChange for each configuration
+lorehub-admin build disallow main orbit
+```
+
+With `build allow`, the operator lets the [owners](access-control.md#owners-and-collaborators) of one repository add build targets on the Builds page and change them, without a command for each. No repository is allowed until then. Development mode has no owners, so there it has no effect.
+
+![The form for a new target on the Builds page](images/builds/owner-setup.png)
+
+| The operator decides, with `build allow` | An owner chooses, for each target |
+|---|---|
+| the repository, by its **id** | one of the allowed platforms (new targets only) |
+| the trusted branch (default: the repository's default branch) | the Godot version, from those on connected builders that may build this repository |
+| the platforms (default: all that LoreHub has now) | the project directory |
+| the time limit of a build (default: 60 minutes) | an export preset, if they want a certain one |
+| whether targets that owners add build every new head (`--automatic`; default: no) | |
+
+**What you give away.** Owners can have any directory of the trusted branch built, with any preset it has, by any engine version you installed on a builder. That runs the same code as before, with the same [isolation](#security): whatever is on the trusted branch. With `--automatic`, everyone who can push to that branch starts builds, as described under [Automatic builds](#automatic-builds). Each target also keeps packages of its own ([Disk use](#disk-use)).
+
+**A new target** is named after its platform, and there can be one for each. LoreHub doesn't look whether the directory exists; the first build says so if it doesn't. Without `--automatic`, nothing is built until somebody asks. With it, the present head is built at once and every new one from then on.
+
+**A changed target** keeps its name, branch, time limit, automatic switch, builds and packages. What happens to its earlier packages is under [After a target was changed](#after-a-target-was-changed). Saving builds nothing, also with automatic builds: the new settings apply from the next build.
+
+**Targets that you made** with `build configure` can be changed by owners only if there is no doubt that the permission is about them:
+
+- the target has the permission's repository id, branch, engine, time limit and one of its platforms, and it is the only one that has;
+- if it builds automatically, the permission has `--automatic`;
+- it doesn't carry the name of another platform.
+
+All others stay yours: the page shows them to owners without the button and says that only an administrator can change them. They also stand in the way of a new target if they have its name, or build the same platform from the same branch, whatever their time limit. Nothing an owner does replaces or removes a target.
+
+**Which versions there are.** A builder counts as connected if it asked for work within the last 30 seconds or is building. One that you revoke (`runner revoke`) stops counting at once, also while its build still runs and after a restart of the API; a version that another connected builder has stays available. If a builder starts while the form is open, "Refresh versions" finds it: what was typed and the chosen version stay.
+
+**When it is refused.** Everything is checked when the owner saves: that they still own the repository, the permission, the platform, that a connected builder has the version (also if it wasn't changed), and that neither the permission nor any target of the repository has changed since they opened the form. If one of these fails, nothing is saved and the page says which.
+
+**Changing or ending the permission.** Another `build allow` replaces the first one completely, so name every flag again. `build disallow` also takes the repository's id, and works if the repository is gone or Lore doesn't answer. Neither changes a target:
+
+- After `build disallow`, the targets that owners added stay and automatic ones go on building. Use `build automatic <id> off` or `build remove <id>` for those you don't want.
+- After `build allow` with another branch or time limit, existing targets no longer match and are yours to change. A target can then be added for the new branch only if the platform's name is free.
+
+If a repository is deleted and another one is made under its name, the new one's owners are not allowed anything.
+
+Removing a target, its branch, its time limit and its automatic switch are the operator's, also for targets that owners added. The API's log says which owner added or changed a target; the target does not.
+
+**Existing installations.** The first start with this version changes the job store (migration 10), and older versions can't open it afterwards: [back it up](operations.md#backup-and-restore) first. No configuration changes, and no repository is allowed.
 
 ## States and failures
 
@@ -488,7 +540,7 @@ A package holds exactly what the engine put in its output directory, and Linux p
 
 At its start the API removes files without a record. A package whose file is missing or has another size is not offered, and `build run` builds it again. Its record stays, so it is offered again once the file is back (for example, when the disk was not mounted).
 
-**Backups.** Build records and configurations are in the job store and its backups. Logs and packages are not backed up: they can be built again. After a restore, the API removes the logs and packages of builds the restored store doesn't know. A restore also brings back the build configurations and waiting builds of its backup, and automatic builds go on from the heads it knew: stop the builder first, and look at `build configurations` and `build list` before you start it again.
+**Backups.** Build records and configurations are in the job store and its backups. Logs and packages are not backed up: they can be built again. After a restore, the API removes the logs and packages of builds the restored store doesn't know. A restore also brings back the build configurations, the permissions for owners and the waiting builds of its backup, also permissions you have withdrawn since. Automatic builds go on from the heads it knew. Stop the builder first, and look at `build configurations` and `build list` before you start it again.
 
 ## Logs
 
@@ -519,7 +571,7 @@ Game projects are treated as code, although LoreHub's commands are fixed. In the
 | Resources | Memory, CPU, process count and time are limited, and LoreHub gets the CPU first. |
 | Afterwards | Nothing it leaves running gets another build or sees its files ([why](#engine-process)). |
 
-Owners can start builds in the browser, but only of what is already on the trusted branch ([What owners can do](#what-owners-can-do)). This runs no code that a push could not run.
+Owners can start builds in the browser, but only of what is already on the trusted branch ([What owners can do](#what-owners-can-do)). This runs no code that a push could not run. The same goes for targets they set up where you [allowed it](#letting-owners-set-up-builds): they choose a directory, a preset and an installed engine version, never a branch, a command, a flag or a path outside the repository.
 
 What remains with whoever may push to a trusted branch: they decide what is in the package, so it is as trustworthy as they are. They can use up the build's time, memory and disk space. On a host where a process may trace another one of its user (`kernel.yama.ptrace_scope` 0; Ubuntu sets 1), they can also keep the container from ending, and other builds waiting until you restart it. And Docker shares the host's kernel: a container is not a virtual machine.
 
@@ -562,17 +614,19 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 - Real game projects have not been built yet, only synthetic ones.
 - What the browser shows of a log hides whatever looks like an absolute path, and only that ([Logs](#logs)).
 - A download can't be resumed, and access that is taken away doesn't end one that has started.
-- A build's record doesn't say which owner started it; the API's log does.
+- A build's record doesn't say which owner started it, nor a target who set it up; the API's log does.
+- Owners can't remove a target, and can add only one for each platform. A project directory is not checked before the first build.
 
 ## Tests
 
 | File | |
 |---|---|
 | `packages/builds/test/builds.test.ts` | Recipes and their key, plain text, hidden paths, retention. |
-| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, shared builds, the last successful build; what the pages ask; migrations. |
+| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, shared builds, the last successful build; what the pages ask; which targets owners may add and change, and stale changes; migrations. |
 | `packages/lore-client/test/checkout.test.ts` | The checkout with a fake Lore session. |
 | `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; automatic builds without report discovery, a replaced repository, which package stays; real listeners, no engine. |
-| `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation. |
+| `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation; targets set up by owners, every refusal, and rights withdrawn while Lore is asked; versions of a revoked builder. |
+| `apps/web/test/ui/build-setup.test.tsx` | Refreshing the versions in an owner's form keeps the draft (`npm run test:web`). |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages. |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |

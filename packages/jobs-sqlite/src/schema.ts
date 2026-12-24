@@ -459,6 +459,31 @@ CREATE TRIGGER build_heads_history BEFORE UPDATE ON build_heads
   BEGIN SELECT RAISE(ABORT, 'an observed head does not change'); END;
 `;
 
+/**
+ * Version 10 (owners set up builds; docs/builds.md): the repositories whose owners may do so, by
+ * server key and repository id. Empty after the migration: nobody gets anything by an upgrade.
+ * Withdrawing a permission deletes its row and changes no configuration.
+ *
+ * - `platforms`: the allowed ones by name, as a JSON list, so one that LoreHub learns later is not
+ *   allowed by an older permission. `engine` likewise.
+ * - `automatic`: targets added under it build every new head.
+ */
+const V10 = `
+CREATE TABLE build_permissions (
+  server TEXT NOT NULL CHECK ${hex("server", 16)},
+  repository_id TEXT NOT NULL CHECK ${hex("repository_id", 32)},
+  -- As listed when the permission was given (display only).
+  repository_name TEXT NOT NULL CHECK (length(repository_name) BETWEEN 1 AND 255),
+  branch TEXT NOT NULL CHECK (length(branch) BETWEEN 1 AND 255),
+  engine TEXT NOT NULL CHECK (length(engine) BETWEEN 1 AND 32),
+  platforms TEXT NOT NULL CHECK (json_valid(platforms) AND json_type(platforms) = 'array' AND json_array_length(platforms) > 0),
+  timeout_ms INTEGER NOT NULL CHECK (timeout_ms > 0),
+  automatic INTEGER NOT NULL CHECK (${bool("automatic")}),
+  allowed_at INTEGER NOT NULL CHECK (allowed_at >= 0),
+  PRIMARY KEY (server, repository_id)
+) STRICT;
+`;
+
 /** Every migration, in order. Released migrations are never edited (their checksum is recorded). */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "jobs, attempts and history", sql: V1 }),
@@ -470,6 +495,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 7, name: "discovery enrollments", sql: V7 }),
   Object.freeze({ version: 8, name: "game builds", sql: V8 }),
   Object.freeze({ version: 9, name: "automatic game builds", sql: V9 }),
+  Object.freeze({ version: 10, name: "owners set up builds", sql: V10 }),
 ]);
 
 export const SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

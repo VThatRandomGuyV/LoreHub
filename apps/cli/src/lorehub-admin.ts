@@ -20,6 +20,8 @@
  *       [--name <name>] [--platform windows-x86_64|linux-x86_64|web] [--project-dir <directory>]
  *       [--preset <export preset>] [--branch <branch>] [--timeout-minutes <n>]
  *   build automatic <configuration id> on|off
+ *   build allow <server id> <repository> [--platforms <platform,...>] [--branch <branch>] [--timeout-minutes <n>] [--automatic]
+ *   build disallow <server id> <repository or its id>
  *   build configurations | build remove <configuration id>
  *   build run <configuration id> [--revision <revision>]
  *   build list [--configuration <id>] [--state <state>] [--limit <n>]
@@ -44,8 +46,10 @@
  * Game builds (docs/builds.md): `build configure` is the opt-in for one repository and one target,
  * and gives that repository's code permission to run in the builder's engine process. `build run`
  * takes the head of the configuration's branch unless --revision names one. `build automatic` lets
- * LoreHub build every new head of that branch it sees; it is off until then. A builder is a runner
- * added with `--kind builds`.
+ * LoreHub build every new head of that branch it sees; it is off until then. `build allow` lets the
+ * repository's owners add and change targets in the browser, for one branch, time limit and list of
+ * platforms; a second one replaces the first. `build configurations` lists both. A builder is a
+ * runner added with `--kind builds`.
  *
  * Discovery enrollments (self-service S3, docs/discovery.md): `discovery enroll` lets automatic
  * discovery follow a repository's default branch, by its id, within the target limit shared with
@@ -96,6 +100,8 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
       [--platform windows-x86_64|linux-x86_64|web] [--project-dir <directory>] [--preset <export preset>]
       [--branch <branch>] [--timeout-minutes <n>]
   build automatic <configuration id> on|off
+  build allow <server id> <repository> [--platforms <platform,...>] [--branch <branch>] [--timeout-minutes <n>] [--automatic]
+  build disallow <server id> <repository or its id>
   build configurations | build remove <configuration id>
   build run <configuration id> [--revision <revision>]
   build list [--configuration <id>] [--state <state>] [--limit <n>]
@@ -137,7 +143,7 @@ const CONFIGURE: Readonly<Record<string, string>> = {
 };
 
 /** Flags that take no value (their value is "true"). */
-const SWITCHES = ["--orphan", "--keep-read"];
+const SWITCHES = ["--orphan", "--keep-read", "--automatic"];
 
 /** Splits `--name value` flags and switches (each at most once) from positional arguments. */
 function parse(argv: string[], allowed: string[]): { flags: Map<string, string>; rest: string[] } {
@@ -226,6 +232,8 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
       if (sub === "automatic" && args.length === 3 && /^[1-9][0-9]{0,15}$/.test(id!) && (repository === "on" || repository === "off")) {
         return { method: "POST", path: `${root}/configurations/${id}/automatic`, body: { enabled: repository === "on" }, flags: [] };
       }
+      if (sub === "allow" && args.length === 3) return { method: "POST", path: `${root}/permissions`, body: { server: id, repository }, flags: ["--platforms", "--branch", "--timeout-minutes", "--automatic"] };
+      if (sub === "disallow" && args.length === 3) return { method: "POST", path: `${root}/permissions/remove`, body: { server: id, repository }, flags: [] };
       if (sub === "configurations" && args.length === 1) return { method: "GET", path: `${root}/configurations`, flags: [] };
       if (sub === "list" && args.length === 1) return { method: "GET", path: root, flags: ["--configuration", "--state", "--limit"] };
       if (args.length === 2 && /^[1-9][0-9]{0,15}$/.test(id!)) {
@@ -235,7 +243,7 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
         if (sub === "log") return { method: "GET", path: `${root}/${id}/log`, flags: [] };
         if (sub === "cancel" || sub === "retry") return { method: "POST", path: `${root}/${id}/${sub}`, flags: [] };
       }
-      throw new Usage("build configure <server id> <repository> ... | automatic <configuration id> on|off | configurations | remove <configuration id> | run <configuration id> | list | show | log | cancel | retry <id> (see usage)");
+      throw new Usage("build configure <server id> <repository> ... | automatic <configuration id> on|off | allow|disallow <server id> <repository> | configurations | remove <configuration id> | run <configuration id> | list | show | log | cancel | retry <id> (see usage)");
     }
     case "access": {
       const [sub, server, repository, extra] = args;
@@ -288,13 +296,18 @@ function request(argv: string[]): { method: "GET" | "POST"; path: string; body?:
   }
 }
 
+function minutes(given: string | undefined): { timeoutMinutes?: number } {
+  if (given !== undefined && !/^[1-9][0-9]{0,5}$/.test(given)) throw new Usage("--timeout-minutes takes a positive number");
+  return given === undefined ? {} : { timeoutMinutes: Number(given) };
+}
+
 export async function main(argv: string[], io: Io = defaultIo): Promise<number> {
   let url: URL, token: string, req: ReturnType<typeof request>;
   let batch: { revisions: string[]; limit: number } | null = null;
   try {
     const parsed = parse(argv, [
       "--url", "--token-file", "--state", "--limit", "--servers", "--repositories", "--subject", "--issuer", "--email", "--repository-id", "--role",
-      "--to-subject", "--to-email", "--from-subject", "--from-email", "--file", "--kind", "--revision", "--configuration", ...Object.keys(CONFIGURE),
+      "--to-subject", "--to-email", "--from-subject", "--from-email", "--file", "--kind", "--revision", "--configuration", "--platforms", ...Object.keys(CONFIGURE),
     ]);
     const commandFlags = new Map([...parsed.flags].filter(([k]) => k !== "--url" && k !== "--token-file"));
     req = request(parsed.rest);
@@ -368,8 +381,14 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     if (req.path === "/admin/v1/builds/configurations" && req.method === "POST") {
       const { preset, timeoutMinutes, ...settings } = Object.fromEntries([...commandFlags].map(([flag, value]) => [CONFIGURE[flag]!, value]));
       if (!settings.engine || !settings.engineVersion) throw new Usage("build configure needs --engine and --engine-version");
-      if (timeoutMinutes !== undefined && !/^[1-9][0-9]{0,5}$/.test(timeoutMinutes)) throw new Usage("--timeout-minutes takes a positive number");
-      req.body = { ...(req.body as object), ...settings, ...(preset !== undefined && { options: { preset } }), ...(timeoutMinutes !== undefined && { timeoutMinutes: Number(timeoutMinutes) }) };
+      req.body = { ...(req.body as object), ...settings, ...(preset !== undefined && { options: { preset } }), ...minutes(timeoutMinutes) };
+    }
+    if (req.path === "/admin/v1/builds/permissions") {
+      const platforms = commandFlags.get("--platforms"), branch = commandFlags.get("--branch");
+      req.body = {
+        ...(req.body as object), ...(platforms !== undefined && { platforms: platforms.split(",") }), ...(branch !== undefined && { branch }),
+        ...minutes(commandFlags.get("--timeout-minutes")), automatic: commandFlags.has("--automatic"),
+      };
     }
     if (req.path === "/admin/v1/builds" && req.method === "POST" && commandFlags.has("--revision")) (req.body as Record<string, unknown>).revision = commandFlags.get("--revision");
   } catch (e) {

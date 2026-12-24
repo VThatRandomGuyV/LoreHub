@@ -58,14 +58,15 @@
  *   `/builds/{id}/...` are addressed by the repository id the page has, and authorized for it on
  *   every request, a log and a package too. They read the job store and the builds directory; only
  *   `/changes` calls Lore. Packages are sent only with `builds.downloads` on. An owner starts,
- *   retries and cancels builds at `/api/servers/{server}/repositories/{id}/builds...`, under the
+ *   retries and cancels builds at `/api/servers/{server}/repositories/{id}/builds...`, and sets up
+ *   targets at `.../build-targets` within what the operator allowed for the repository, under the
  *   same rules as collaborators: not in development mode, and to a non-owner the repository is missing.
  */
 import { Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, AutomaticReports, BranchList, BranchSummary, BuildChange, BuildChanges, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MergesPage, MutationHeader, ProcessingLookup,
+  ApiError, AutomaticReports, BranchList, BranchSummary, BuildChange, BuildChanges, BuildTargetChange, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MergesPage, MutationHeader, ProcessingLookup,
   ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryBuilds, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionBuilds, RevisionDetail,
   ServerSummary, TreeListing,
 } from "@lorehub/api-types";
@@ -73,7 +74,7 @@ import { GrantError, type PrincipalLookup, type PrincipalRef, type ProvisioningI
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode, type RepositoryGuard } from "@lorehub/lore-client";
 import { ACCESS_JWT_HEADER, AccessError, type Access, type Viewer } from "./access.ts";
 import type { ConfiguredServer } from "./config.ts";
-import { noBuild, type BuildPages, type BuildRepositoryRef } from "./builds/pages.ts";
+import { noBuild, type BuildPages, type BuildRepositoryRef, type TargetSettings } from "./builds/pages.ts";
 import { HttpError } from "./http-error.ts";
 import { MAX_DESCRIPTION_LENGTH, ProvisioningRefused, validRepositoryName, type Provisioner } from "./provisioning.ts";
 import { BROWSER_TIMEOUTS, serverFactory, type ListenerTimeouts } from "./http-server.ts";
@@ -204,6 +205,9 @@ const STATUS: Record<ErrorCode, number> = {
   revision_not_trusted: 409,
   downloads_off: 403,
   package_unavailable: 404,
+  setup_not_allowed: 403,
+  setup_changed: 409,
+  engine_unavailable: 409,
   report_missing: 404,
   report_invalid: 422,
   report_replaced: 409,
@@ -872,7 +876,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const before = optionalString(query(req).before, "before");
     if (before !== undefined && !BUILD_ID.test(before)) throw new HttpError("bad_request", "before must be a build's id");
     const { server, repositoryId } = repositoryOf(req), pages = buildPages();
-    if (!pages) return { repositoryId, downloads: false, canManage: false, kept: { packagesPerTarget: 0, packageBytes: 0, logs: 0 }, targets: [], builds: [], next: null };
+    if (!pages) return { repositoryId, downloads: false, canManage: false, setup: null, kept: { packagesPerTarget: 0, packageBytes: 0, logs: 0 }, targets: [], builds: [], next: null };
     return pages.repository(refOf({ server, repositoryId }), before, owns(req, server, repositoryId));
   });
 
@@ -937,6 +941,34 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     app.post(`${path}/:build/cancel`, async (req): Promise<BuildChange> => {
       const { of } = owned(req), { pages, build } = named(req);
       return changed(req, of, pages.cancel(of, build), "an owner cancelled a build");
+    });
+
+    /** What an owner sends of a target. Anything else, such as a branch, a time limit or a command, is refused by its name. */
+    const settingsOf = (req: FastifyRequest, more: readonly string[] = []): TargetSettings & { platform?: unknown } => {
+      const b = req.body, allowed = ["version", "engineVersion", "projectDir", "preset", ...more];
+      if (typeof b !== "object" || b === null || Array.isArray(b)) throw new HttpError("bad_request", "send a JSON object");
+      for (const key of Object.keys(b)) if (!allowed.includes(key)) throw new HttpError("bad_request", `owners can't set "${key.slice(0, 40)}"; send ${allowed.join(", ")}`);
+      const settings = b as unknown as TargetSettings;
+      if (typeof settings.version !== "string") throw new HttpError("bad_request", "version must be the one of the setup these settings were made from");
+      return settings;
+    };
+    const targets = "/api/servers/:server/repositories/:id/build-targets";
+    const configured = (req: FastifyRequest, of: BuildRepositoryRef, change: BuildTargetChange): BuildTargetChange => {
+      req.log.info({ ...actorOf(req), server: of.server, repositoryId: of.repositoryId, target: change.target }, change.created ? "an owner added a build target" : "an owner changed a build target");
+      return change;
+    };
+
+    app.post(targets, async (req, reply) => {
+      const { of, stillOwner } = owned(req), pages = buildPages();
+      if (!pages) throw noBuild();
+      const settings = settingsOf(req, ["platform"]);
+      return reply.code(201).send(configured(req, of, await pages.configure(of, { platform: settings.platform }, settings, stillOwner)));
+    });
+
+    app.post(`${targets}/:target`, async (req): Promise<BuildTargetChange> => {
+      const { of, stillOwner } = owned(req), pages = buildPages(), { target } = req.params as { target: string };
+      if (!pages || !BUILD_ID.test(target)) throw noBuild();
+      return configured(req, of, await pages.configure(of, { id: target }, settingsOf(req), stillOwner));
     });
   }
 

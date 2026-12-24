@@ -13,7 +13,7 @@
  * repository data: pages render them as text only.
  */
 import type {
-  AutomaticReports, BranchList, BranchSummary, BuildChange, BuildChanges, BuildTarget, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, GameBuild, GameBuildPackage, GameBuildState, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  AutomaticReports, BranchList, BranchSummary, BuildChange, BuildChanges, BuildSetup, BuildTarget, BuildTargetChange, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, GameBuild, GameBuildPackage, GameBuildState, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryBuilds, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionBuilds, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeAuthor, MergeDetail, MergeSummary, MergesPage, UnreadableCode,
@@ -52,7 +52,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "busy", "identity_unavailable", "lore_unavailable", "lore_error", "timeout", "internal_error",
   "forbidden_origin", "principal_not_found", "ambiguous_email", "grant_not_found", "owner_change_admin_only",
   "forbidden", "invalid_name", "name_taken", "provisioning_pending", "quota_exceeded",
-  "build_not_found", "build_active", "revision_not_trusted", "downloads_off", "package_unavailable",
+  "build_not_found", "build_active", "revision_not_trusted", "downloads_off", "package_unavailable", "setup_not_allowed", "setup_changed", "engine_unavailable",
   "report_missing", "report_invalid", "report_replaced", "graph_view_missing",
 ]);
 
@@ -115,6 +115,7 @@ export const apiPaths = {
     withQuery(`${apiPaths.repository(server, repo)}/builds/${seg(build)}/package`, { repositoryId }),
   /** An owner's requests. */
   ownedBuilds: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/builds`,
+  ownedTargets: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/build-targets`,
   /** Self-service S1: addressed by the repository id, never the name. */
   collaborators: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/collaborators`,
   /** Self-service S2: one of the person's own creation requests. */
@@ -752,6 +753,9 @@ function reportLookup(v: unknown): ReportLookup {
 
 const BUILD_STATES = Object.keys({ queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, skipped: 0 } satisfies Record<GameBuildState, 0>) as GameBuildState[];
 
+/** An owner's settings for a target. `version`: of the BuildSetup they were made from. */
+export interface TargetSettings { version: string; engineVersion: string; projectDir: string; preset?: string }
+
 function buildTarget(v: unknown): BuildTarget {
   const o = obj(v, "build target");
   return {
@@ -790,10 +794,19 @@ function revisionBuilds(v: unknown): RevisionBuilds {
   };
 }
 
+function buildSetup(v: unknown): BuildSetup {
+  const o = obj(v, "build setup"), strings = (x: unknown, what: string) => arr(x, what).map(s => str(s, what));
+  return {
+    version: str(o.version, "setup version"), branch: str(o.branch, "branch"), engine: str(o.engine, "engine"), engineVersions: strings(o.engineVersions, "engine versions"),
+    automatic: bool(o.automatic, "automatic"), timeoutMinutes: num(o.timeoutMinutes, "time limit"), addable: strings(o.addable, "platforms"),
+    editable: arr(o.editable, "editable targets").map(t => { const x = obj(t, "editable target"); return { target: str(x.target, "target id"), projectDir: str(x.projectDir, "project directory"), preset: nullableStr(x.preset, "preset") }; }),
+  };
+}
+
 function repositoryBuilds(v: unknown): RepositoryBuilds {
   const o = obj(v, "builds"), kept = obj(o.kept, "kept");
   return {
-    ...buildsAnswer(o),
+    ...buildsAnswer(o), setup: o.setup === null ? null : buildSetup(o.setup),
     kept: { packagesPerTarget: counted(kept.packagesPerTarget, "packages kept"), packageBytes: counted(kept.packageBytes, "bytes kept"), logs: counted(kept.logs, "logs kept") },
     targets: arr(o.targets, "targets").map(t => {
       const x = obj(t, "target");
@@ -816,6 +829,7 @@ function buildChanges(v: unknown): BuildChanges {
   return c;
 }
 
+const buildTargetChange = (v: unknown): BuildTargetChange => { const o = obj(v, "answer"); return { repositoryId: repoId(o.repositoryId, "repository id"), target: buildTarget(o.target), created: bool(o.created, "created") }; };
 const buildChange = (v: unknown): BuildChange => { const o = obj(v, "answer"); return { build: gameBuild(o.build), created: bool(o.created, "created") }; };
 
 // ---------------------------------------------------------------- client
@@ -1131,6 +1145,13 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       change("POST", `${apiPaths.ownedBuilds(server, repositoryId)}/${seg(build)}/retry`, {}, buildChange),
     cancelBuild: (server: string, repositoryId: string, build: string): Promise<BuildChange> =>
       change("POST", `${apiPaths.ownedBuilds(server, repositoryId)}/${seg(build)}/cancel`, {}, buildChange),
+    addBuildTarget: async (server: string, repositoryId: string, settings: TargetSettings & { platform: string }): Promise<BuildTargetChange> =>
+      sameRepository(repositoryId, await change("POST", apiPaths.ownedTargets(server, repositoryId), settings, buildTargetChange)),
+    changeBuildTarget: async (server: string, repositoryId: string, target: string, settings: TargetSettings): Promise<BuildTargetChange> => {
+      const saved = sameRepository(repositoryId, await change("POST", `${apiPaths.ownedTargets(server, repositoryId)}/${seg(target)}`, settings, buildTargetChange));
+      if (saved.target.id !== target) throw mismatch("build target");
+      return saved;
+    },
 
     tree: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<TreeListing> => {
       const ticket = identities.ticket(server);

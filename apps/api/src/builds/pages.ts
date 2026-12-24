@@ -8,15 +8,16 @@
  * summaries are stored as they came, for the operator, and cleaned here.
  *
  * Reading asks the job store and the builds directory only, so that a page can ask again while a
- * build runs. Only `changes`, `start` and `retry` ask Lore.
+ * build runs. Only `changes` and what an owner starts or sets up ask Lore.
  */
 import type { Readable } from "node:stream";
-import type { BuildChange, BuildChanges, BuildTarget, GameBuild, HistoryPage, RepositoryBuilds, RevisionBuilds } from "@lorehub/api-types";
-import { recipeKey, withoutLocalPaths } from "@lorehub/builds";
+import type { BuildChange, BuildChanges, BuildSetup, BuildTarget, BuildTargetChange, GameBuild, HistoryPage, RepositoryBuilds, RevisionBuilds } from "@lorehub/api-types";
+import { RecipeError, parseRecipe, recipeKey, withoutLocalPaths } from "@lorehub/builds";
 import type { Build, BuildConfiguration } from "@lorehub/jobs-sqlite";
 import { BrowseError, MAX_HISTORY_LIMIT, type RepositoryGuard } from "@lorehub/lore-client";
 import { HttpError } from "../http-error.ts";
 import type { RepositoryBrowser } from "../server.ts";
+import type { BuildDiscovery } from "./discovery.ts";
 import { MAX_FOLLOWED, followFirstParents } from "./first-parents.ts";
 import { KEPT_LOGS, packageName, type Builds } from "./service.ts";
 
@@ -31,13 +32,18 @@ export interface BuildRepositoryRef { serverId: string; server: string; reposito
 export interface BuildPagesOptions {
   builds: Builds;
   browser: Pick<RepositoryBrowser, "repositories" | "resolveBranch" | "history">;
+  discovery: Pick<BuildDiscovery, "check">;
   /** `builds.downloads`: whether finished packages can be downloaded in the browser. */
   downloads: boolean;
 }
 
+/** An owner's settings for a target, as sent. `version` is the one of the setup they were made from. */
+export interface TargetSettings { version: string; engineVersion: unknown; projectDir: unknown; preset: unknown }
+
 /** Also the answer for a build of another repository. */
 export const noBuild = () => new HttpError("build_not_found", "this repository has no such build");
 const noTarget = () => new HttpError("build_not_found", "this is no longer one of the repository's build targets");
+const notAllowed = (message: string) => new HttpError("setup_not_allowed", message);
 const gone = () => new BrowseError("repository_not_found", "repository not found");
 
 function targetOf({ id, name, branch, recipe, automatic }: BuildConfiguration): BuildTarget {
@@ -69,6 +75,7 @@ export class BuildPages {
     const page = store.ofRepository(of, { before, limit: BUILDS_PER_PAGE + 1 });
     return {
       repositoryId: of.repositoryId, downloads: this.#o.downloads, canManage,
+      setup: canManage ? this.#setup(of) : null,
       kept: { packagesPerTarget: limits.keepPackages, packageBytes: limits.maxStoredBytes, logs: KEPT_LOGS },
       targets: this.#targets(of).map(c => ({ target: targetOf(c), lastSuccessful: this.#shown(last.get(c.id), c), newest: this.#shown(newest.get(c.id), c) })),
       builds: page.slice(0, BUILDS_PER_PAGE).map(b => this.#show(b)),
@@ -149,6 +156,44 @@ export class BuildPages {
     return { build: this.#show(this.#o.builds.cancel(this.#build(of, id).id)), created: false };
   }
 
+  /**
+   * Adds a target for a platform (`{ platform }`), or gives one new settings (`{ id }`), within what
+   * the operator allowed for this repository's id (docs/builds.md, "Letting owners set up builds").
+   * An owner never sends the branch, the time limit or the switch for automatic builds. Lore is
+   * asked whether the repository is still there; ownership is asked again after that. The store
+   * then checks the permission, and that nothing has changed since the owner looked, in the same
+   * transaction that writes.
+   */
+  async configure(of: BuildRepositoryRef, target: { platform: unknown } | { id: string }, settings: TargetSettings, stillOwner: () => void): Promise<BuildTargetChange> {
+    const { store } = this.#o.builds;
+    const listed = (await this.#o.browser.repositories(of.serverId)).find(r => r.id === of.repositoryId);
+    if (!listed) throw gone();
+    stillOwner();
+    const setup = store.ownerSetup(of);
+    if (!setup) throw notAllowed("the administrator has not allowed this repository's owners to set up builds");
+    const { engine, platforms } = setup.permission, id = "id" in target ? target.id : null;
+    const platform = "id" in target ? this.#target(of, target.id).recipe.platform : target.platform;
+    let recipe;
+    try {
+      const { engineVersion, projectDir, preset } = settings;
+      recipe = parseRecipe({ engine, engineVersion, projectDir, platform, options: preset === undefined ? {} : { preset } });
+    } catch (e) {
+      if (e instanceof RecipeError) throw new HttpError("bad_request", e.message);
+      throw e;
+    }
+    if (!platforms.includes(recipe.platform)) throw notAllowed(`the administrator has not allowed this repository's owners to set up builds for ${recipe.platform}`);
+    if (!this.#o.builds.engineVersions(of, engine).includes(recipe.engineVersion)) {
+      throw new HttpError("engine_unavailable", `no connected builder that may build this repository has ${engine} ${recipe.engineVersion}`);
+    }
+    const done = store.configureAsOwner({ server: of.server, repositoryId: of.repositoryId, repositoryName: listed.name, version: settings.version, id, recipe });
+    if (done === "changed") throw new HttpError("setup_changed", "this repository's build targets, or what its owners may set up, have changed since you opened these settings");
+    if (done === "not_allowed") {
+      throw notAllowed(id === null ? "this repository has a target in the way of a new one for this platform; an administrator can change it" : "only an administrator can change this target");
+    }
+    if (done.created && done.configuration.automatic) await this.#o.discovery.check(); // builds the branch's head now, not at the next check
+    return { repositoryId: of.repositoryId, target: targetOf(done.configuration), created: done.created };
+  }
+
   /** The revision, once it is shown to be on the target's trusted branch; the branch's head when none is given. */
   async #trusted(of: BuildRepositoryRef, target: BuildConfiguration, revision: string | undefined, stillOwner: () => void): Promise<string> {
     const only: RepositoryGuard = id => { if (id !== of.repositoryId) throw gone(); };
@@ -167,6 +212,16 @@ export class BuildPages {
   }
 
   // ---------------------------------------------------------------- shared
+
+  #setup(of: BuildRepositoryRef): BuildSetup | null {
+    const setup = this.#o.builds.store.ownerSetup(of);
+    if (!setup) return null;
+    const { permission: p, version, addable, editable } = setup;
+    return {
+      version, branch: p.branch, engine: p.engine, engineVersions: this.#o.builds.engineVersions(of, p.engine), automatic: p.automatic, timeoutMinutes: p.timeoutMs / 60_000,
+      addable: [...addable], editable: editable.map(({ id, recipe }) => ({ target: id, projectDir: recipe.projectDir, preset: recipe.options.preset ?? null })),
+    };
+  }
 
   #history(of: BuildRepositoryRef, name: string, guard: RepositoryGuard): (from: string) => Promise<HistoryPage> {
     return async from => {
