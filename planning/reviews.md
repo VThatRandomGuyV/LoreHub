@@ -8,6 +8,14 @@ December 24, 2026 · Main through #94 at [ec80247](https://github.com/VThatRando
 
 ### PR 95 — Experimental Unity desktop builds
 
+**December 24, 2026 · Re-review · Recommend merge** on [9c3fc75](https://github.com/VThatRandomGuyV/LoreHub/commit/9c3fc75a17e8f44de8bd905db2a24b5c78b41909) against ec80247. Open at review. Both earlier findings resolved.
+
+- **F1.** The engine filters lines before diagnostic collection and logging, with separate filter state for stdout and stderr. The stand-in editor regression preserved the safe cause and suppressed the licensing details in both outputs.
+- **F2.** Required output components now have to be nonempty regular files. The directory regression passed.
+- **Evidence.** Reviewed the five-file delta. Eleven focused Unity tests passed in a temporary Node 24 harness with local imports and Godot and ZIP stubs. The successful packaging integration case failed on the deliberate ZIP stub and was excluded from the focused run. No independent ZIP, Node 22 or real Editor verification. Keep development-only restrictions. Licensing, isolation and Linux validation remain open. No deployment or follow-on authorization.
+
+#### Original review
+
 **December 24, 2026 · Request changes** on [#95](https://github.com/VThatRandomGuyV/LoreHub/pull/95) at [d9ad0d8](https://github.com/VThatRandomGuyV/LoreHub/commit/d9ad0d81531e755bf0c88a4fba3dbcd4bc4f47c1) against ec80247. Open at review.
 
 - **F1 · Failure summary bypasses log filtering.** In apps/builder/src/engine.ts lines 95–101 and 173–174, raw lines reach UnityErrors before filtering. After `Aborting batchmode due to fatal error:`, a synthetic `[Licensing::Client] LicenseClient-somebody` is hidden in the log but copied into the failure detail (unity.ts:169), which engine.ts:113 sends as the summary. Apply the stateful filter once before collecting displayable diagnostics and logs. Preserve safe failure classification. Check both outputs with a stand-in editor.
