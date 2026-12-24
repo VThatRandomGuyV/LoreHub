@@ -6,6 +6,14 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 December 23, 2026 · [main at 981ed6e](https://github.com/VThatRandomGuyV/LoreHub/commit/981ed6e8c5c939a17bb9e71143108320f5240b2a). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
 
+### PR 94 — Owner setup of Godot build targets
+
+**December 23, 2026 · Request changes** on [#94](https://github.com/VThatRandomGuyV/LoreHub/pull/94) at [3eab3ff](https://github.com/VThatRandomGuyV/LoreHub/commit/3eab3ff970e7f431f4c027aa69e7b1373db728c7) against 981ed6e.
+
+- **F1 · Medium · Open.** [engineVersions](https://github.com/VThatRandomGuyV/LoreHub/blob/3eab3ff970e7f431f4c027aa69e7b1373db728c7/apps/api/src/builds/service.ts#L239-L249) counts a revoked builder for 30 seconds after its last poll or while marked busy. I registered one eligible builder, advertised Godot 4.8, revoked it, and immediately saved a Web target through BuildPages.configure. It returned `created: true`. The revoked runner cannot claim new work. Check live registration on display and save, including after restart. Test that revocation of the only eligible builder hides the version and refuses a pending save without a write, while a second eligible builder keeps it available.
+- **Nonblocking UI observation.** The first target form has no periodic refresh on an idle repository. Offer a version refresh so someone starting a builder can keep their draft. Preserve the initial version selection across refreshes.
+- **Independent checks.** Node 24.24.0 passed 65 tests across SQLite builds, schema and web build helpers. F1 used real SQLite and build services with a stub Lore listing and owner check. CLI tests could not load the Lore SDK. Full HTTP, browser and engine runs remain author evidence.
+
 ### PR 93 — Godot Web export
 
 **December 23, 2026 · Re-review · Recommend merge** on [#93](https://github.com/VThatRandomGuyV/LoreHub/pull/93) at [a15ad24](https://github.com/VThatRandomGuyV/LoreHub/commit/a15ad24039f12e4f55ad36e30109fcc30fda7d3a) against 5bb3812. Merged at [981ed6e](https://github.com/VThatRandomGuyV/LoreHub/commit/981ed6e8c5c939a17bb9e71143108320f5240b2a). [Earlier finding](https://github.com/VThatRandomGuyV/LoreHub/blob/6dbe8560634feae971c6abd5818fa320e360958f/planning/reviews.md#pr-93--godot-web-export).
