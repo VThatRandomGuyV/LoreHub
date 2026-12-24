@@ -384,9 +384,22 @@ A project can bring its own (`custom_template/release` with a `res://` path); on
 
 - `index.html`, `index.js`, `index.wasm`, `index.pck` and `index.audio.worklet.js` are there and not empty, `index.side.wasm` with Extensions Support, and the manifest, service worker and offline page with the PWA option;
 - the `.wasm` and `.pck` files start as such files do;
-- `index.html` loads the game. A custom HTML shell without Godot's [placeholders](https://docs.godotengine.org/en/stable/tutorials/platform/web/customizing_html5_shell.html) `$GODOT_URL` and `$GODOT_CONFIG`, or one copied from an earlier export, fails here. Godot itself exports such a page without a word.
+- `index.html` loads, sets up and starts the engine (below).
 
-The rest is as for every target: scripts that don't compile fail the build. No browser is started, so an error that only happens in one is not found.
+If any of this is wrong, the build fails with `output_missing`. Scripts that don't compile fail it as for every target.
+
+**Custom HTML shells.** Godot's own page always passes. A shell of the project's own has to do what Godot [documents](https://docs.godotengine.org/en/stable/tutorials/platform/web/customizing_html5_shell.html), in the page itself:
+
+1. include the engine's script as an element: `<script src="$GODOT_URL"></script>`;
+2. have the export's settings, `$GODOT_CONFIG`, or name the exported files (`index.wasm`, `index.pck`) in its script;
+3. create the engine with `new Engine(…)` and call its `startGame()` or `start()`, in a script or in an attribute such as `onclick`.
+
+Only what a browser would run counts. An element or a line that is commented out, in a `<template>` or in a string does not.
+
+**What this can't tell you.** LoreHub reads the page and never runs it. So:
+
+- **A page can pass and still not start the game**: its script has an error, starts the engine before the engine's script is there or under a condition that never comes true, or changes the settings to wrong ones. The same goes for an error in the game itself. Such a build counts as successful: it becomes the [last successful build](#last-successful-build), and older packages can expire for it. Open the first package of a new or changed shell in a browser before you rely on it.
+- **A shell can work and still be refused**, if it does one of the three steps another way: it adds the engine's script by code, for example, or starts the engine from a script file elsewhere. Put these steps in the page.
 
 ### Hosting a Web build
 
@@ -542,6 +555,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 - Every build starts from nothing: Godot's import cache is not kept between builds.
 - One build at a time per builder.
 - New heads are found by asking once a minute, not by a message from Lore.
+- Whether a Web page starts its game is judged by [reading it](#godot-for-the-web), not by running it.
 - Web builds were not run in the containers yet, and their games only in Chrome. A game that uses a GDExtension was not tried.
 - The isolated setup was checked on cgroup v1 (WSL 2). There is no systemd unit for it yet.
 - Bind mounts have no size limit of their own: the free-space checks bound a build's disk use.
@@ -560,7 +574,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; automatic builds without report discovery, a replaced repository, which package stays; real listeners, no engine. |
 | `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation. |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
-| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates and checks, packaging, messages. |
+| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages. |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
 
 No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).

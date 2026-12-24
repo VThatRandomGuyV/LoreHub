@@ -16,6 +16,7 @@ import { godot, GodotErrors } from "../src/godot.ts";
 import { writePackage } from "../src/package.ts";
 import { pathNames, POSIX } from "../src/processes.ts";
 import { EngineProcess } from "../src/sandbox.ts";
+import { wrongPage } from "../src/web-page.ts";
 
 type T = { after(fn: () => unknown): void };
 function tempDir(t: T): string {
@@ -50,7 +51,11 @@ const PRESETS = preset(0, "Web", "Web") + preset(1, "Steam", "Windows Desktop") 
 
 /** What Godot 4.8 exports for the Web with a preset's defaults (its icons left out), as far as the adapter looks. */
 const WEB = {
-  "index.html": `<script src="index.js"></script><script>const GODOT_CONFIG = {"executable":"index"};</script>`,
+  "index.html": `<!DOCTYPE html><html><body><canvas id="canvas"></canvas><script src="index.js"></script><script>
+const GODOT_CONFIG = {"args":[],"executable":"index","gdextensionLibs":[]};
+const engine = new Engine(GODOT_CONFIG); // see https://docs.godotengine.org
+engine.startGame({ 'onProgress': function (current, total) {} });
+</script></body></html>`,
   "index.js": "js", "index.wasm": "\0asm\x01", "index.pck": "GDPC\x03", "index.audio.worklet.js": "js", "index.audio.position.worklet.js": "js", "index.png": "png",
 };
 
@@ -138,9 +143,36 @@ describe("Godot", () => {
     const { "index.html": page, "index.pck": _, ...rest } = WEB;
     assert.equal(await failed({ ...rest, "index.js": "" }), "output_missing: Godot exited normally, but the Web export has no index.html, no index.js, no index.pck.");
     assert.equal(await failed({ ...WEB, "index.wasm": "<html>" }), "output_missing: Godot exited normally, but index.wasm can't be read by a browser.");
-    assert.match(String(await failed({ ...WEB, "index.html": page.replaceAll("index", "mygame") })), /index\.html does not load the game \(index\.js\)/, "a shell copied from an earlier export");
+    assert.match(String(await failed({ ...WEB, "index.html": page.replace(`<script src="index.js"></script>`, `<!-- <script src="index.js"></script> -->`) })), /^output_missing: .*index\.html does not load Godot's script \(index\.js\)\. The preset's custom HTML shell must/);
     assert.match(String(await failed(WEB, "variant/extensions_support=true")), /no index\.side\.wasm/);
     assert.match(String(await failed(WEB, "progressive_web_app/enabled=true")), /no index\.manifest\.json, no index\.service\.worker\.js, no index\.offline\.html/);
+  });
+
+  test("a page has to load, set up and start the engine in what a browser runs", () => {
+    const load = `<script src="index.js"></script>`, config = `{"args":[],"executable":"index"}`, start = `new Engine(${config}).startGame();`;
+    const good: Record<string, string> = {
+      "Godot's own": WEB["index.html"],
+      "Godot's documented minimum": `<canvas id="canvas"></canvas>${load}<script>var engine = new Engine(${config}); engine.startGame();</script>`,
+      "file names of its own, without the settings": `${load}<script>const e = new Engine(); Promise.all([e.init('index'), e.preloadFile('index.pck')]).then(() => e.start({ args: ['--main-pack', 'index.pck'] }));</script>`,
+      "a click starts it, the script has a version": `<script type="text/javascript" src="./index.js?v=2"></script><script>const engine = new Engine(${config});</script><button onclick="engine.startGame()">Play</button>`,
+      "settings as JSON, in one line with an address": `${load}<script type="application/json" id="c">${config}</script><script type="module">const home="https://example.test";new window.Engine(JSON.parse(c.text)).startGame()</script>`,
+    };
+    for (const [what, page] of Object.entries(good)) assert.equal(wrongPage(page), null, what);
+
+    const noScript = "does not load Godot's script (index.js)", noStart = "loads Godot's script, but never starts the game";
+    const bad: Array<[what: string, page: string, wrong: string]> = [
+      ["the script is commented out", `<!-- ${load} --><script>${start}</script>`, noScript],
+      ["only the settings", `<script>const GODOT_CONFIG = ${config};</script>`, noScript],
+      ["the script is in a template", `<template>${load}</template><script>${start}</script>`, noScript],
+      ["the script is text", `<textarea>${load}</textarea><script>const s = 'src="index.js"'; ${start}</script>`, noScript],
+      ["a type that doesn't run", `<script type="text/plain" src="index.js"></script><script>${start}</script>`, noScript],
+      ["copied from an earlier export", WEB["index.html"].replaceAll("index", "mygame"), noScript],
+      ["the script and the settings, but no start", `${load}<script>const GODOT_CONFIG = ${config};</script>`, noStart],
+      ["the start is commented out", `${load}<script>const c = ${config};\n// ${start}\n/* ${start} */</script>`, noStart],
+      ["the start is a string", `${load}<script>const c = ${config}, help = "new Engine(c).startGame()";</script>`, noStart],
+      ["no settings", `${load}<script>new Engine({}).startGame();</script>`, "does not have the settings of this export"],
+    ];
+    for (const [what, page, wrong] of bad) assert.equal(wrongPage(page), wrong, what);
   });
 
   test("a game whose scripts don't compile fails, although Godot exports it and exits 0", async t => {

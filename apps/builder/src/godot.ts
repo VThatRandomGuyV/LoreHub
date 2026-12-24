@@ -19,6 +19,7 @@ import type { Platform, Recipe } from "@lorehub/builds";
 import { parseConfig, type ConfigEntry, type Value } from "@lorehub/godot-diff";
 import { BuildError, headOf, isProgram, type EngineAdapter, type EngineRun, type Installation, type OnLine, type ProgramPlatform } from "./adapter.ts";
 import { environment, POSIX } from "./processes.ts";
+import { wrongPage } from "./web-page.ts";
 
 /** One export preset. `option` reads its options; what the file leaves out has Godot's default. */
 interface Preset { name: string; platform: string; architecture: string; option(key: string): Value | undefined }
@@ -59,7 +60,7 @@ const THREADS = "variant/thread_support", EXTENSIONS = "variant/extensions_suppo
 
 /**
  * What a browser needs: the page, the engine, the game, and the files of the options the preset has
- * on. Godot also exits normally when the project's own HTML shell never loads the game.
+ * on. Godot also exits normally when the project's own HTML shell never starts the game.
  */
 function wrongOnTheWeb(output: string, page: string, preset: Preset): string | null {
   const files = [page, "index.js", "index.wasm", "index.pck", "index.audio.worklet.js"];
@@ -70,11 +71,8 @@ function wrongOnTheWeb(output: string, page: string, preset: Preset): string | n
   const starts = (file: string, magic: string) => headOf(join(output, file), 4).toString("latin1") === magic;
   const broken = files.filter(f => (f.endsWith(".wasm") && !starts(f, "\0asm")) || (f.endsWith(".pck") && !starts(f, "GDPC")));
   if (broken.length) return `${broken.join(" and ")} can't be read by a browser`;
-  // Godot's page names the script; a shell can also take the name from the settings Godot puts in it.
-  if (!/index\.js|"executable":\s*"index"/.test(readFileSync(join(output, page), "utf8"))) {
-    return `${page} does not load the game (index.js). The preset's custom HTML shell needs Godot's placeholders $GODOT_URL and $GODOT_CONFIG`;
-  }
-  return null;
+  const wrong = wrongPage(readFileSync(join(output, page), "utf8"));
+  return wrong && `${page} ${wrong}. The preset's custom HTML shell must include $GODOT_URL as a script element, and create new Engine($GODOT_CONFIG) and start it in the page itself`;
 }
 
 const TARGETS: { readonly [P in Platform]: Target } = {
