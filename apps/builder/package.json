@@ -14,6 +14,7 @@
     "@lorehub/godot-diff": "0.0.0",
     "@lorehub/lore-client": "0.0.0",
     "@lorehub/runner": "0.0.0",
+    "@lorehub/unity-diff": "0.0.0",
     "parse5": "8.1.1",
     "yazl": "3.3.1"
   },

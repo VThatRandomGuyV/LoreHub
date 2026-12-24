@@ -6,11 +6,11 @@ Builds are **off** until the API's configuration has a `builds` section, and not
 
 | | Now | Later |
 |---|---|---|
-| Engines | Godot 4.3 and later (checked with 4.8 and 4.4.1), standard edition | Unity |
-| Targets | Windows x86-64, Linux x86-64 and the [Web](#godot-for-the-web), all from a Linux builder | |
+| Engines | Godot 4.3 and later (checked with 4.8 and 4.4.1), standard edition. [Unity 6](#unity) as an experiment, only without isolation | Unity in isolation |
+| Targets | Godot: Windows x86-64, Linux x86-64 and the [Web](#godot-for-the-web), all from a Linux builder. Unity: Windows x86-64; Linux x86-64 unchecked | |
 | Started by | the operator, for a branch's head or a given revision; a new head of a trusted branch, once the operator turns that on; a repository's owner, for a revision of the trusted branch | |
 | Seen in | `lorehub-admin`, the revision page and the repository's Builds page | |
-| Configured in | `lorehub-admin`; the Builds page, by owners of a repository for which the operator [allowed it](#letting-owners-set-up-builds) | |
+| Configured in | `lorehub-admin`; for Godot also the Builds page, by owners of a repository for which the operator [allowed it](#letting-owners-set-up-builds) | |
 
 LoreHub does not run, test or host the finished game. A build succeeds when the engine finished and produced the expected files.
 
@@ -32,6 +32,7 @@ LoreHub does not run, test or host the finished game. A build succeeds when the 
 - [Engines](#engines)
 - [Godot](#godot)
 - [Godot for the Web](#godot-for-the-web)
+- [Unity](#unity) (experimental)
 - [Builder](#builder)
 - [Builder configuration](#builder-configuration)
 - [Builder protocol](#builder-protocol)
@@ -62,7 +63,7 @@ Builds share the job store's file with report processing and nothing else. A fai
 
 A build's identity is the Lore server, the repository **id**, the revision hash and the recipe (engine and exact version, project directory, target, options, and the version of LoreHub's own build commands). At most one build of an identity is queued or running. Each run is a record of its own, so history stays as it was.
 
-The shared parts (queue, protocol, checkout, isolation, logs, packages, retention) know nothing about engines. An engine is one entry in [`recipe.ts`](../packages/builds/src/recipe.ts) (which versions and options a recipe accepts) and one adapter in the builder ([`godot.ts`](../apps/builder/src/godot.ts)) that finds the installed engine and runs its commands.
+The shared parts (queue, protocol, checkout, isolation, logs, packages, retention) know nothing about engines. An engine is one entry in [`recipe.ts`](../packages/builds/src/recipe.ts) (which versions and options a recipe accepts) and one adapter in the builder ([`godot.ts`](../apps/builder/src/godot.ts), [`unity.ts`](../apps/builder/src/unity.ts)) that finds the installed engine and runs its commands.
 
 ## With Docker Compose
 
@@ -160,10 +161,11 @@ lorehub-admin build allow main orbit            # owners may set up targets in t
 
 | Flag | Default | |
 |---|---|---|
-| `--engine`, `--engine-version` | required | An exact release as the engine names it (`4.8`, `4.4.1`). It must be installed on the builder. |
-| `--platform` | `windows-x86_64` | or `linux-x86_64`, or `web` |
+| `--engine`, `--engine-version` | required | `godot` or [`unity`](#unity), and an exact release as the engine names it (`4.8`, `4.4.1`; `6000.3.19f1`). It must be installed on the builder. |
+| `--platform` | `windows-x86_64` | or `linux-x86_64`, or `web` (Godot only) |
 | `--project-dir` | the repository's root | The engine project's directory. |
 | `--preset` | see [Godot](#godot) | A Godot export preset, by name. |
+| `--profile` | the project's own build settings | A Unity build profile, as its path in the project: `Assets/Settings/Build Profiles/Windows.asset`. |
 | `--branch` | the repository's default branch | The branch the operator trusts. `build run` without `--revision` takes its head. |
 | `--name` | the platform | Part of the package's file name. The same name for the same repository changes that configuration, but not whether it builds automatically. |
 | `--timeout-minutes` | 60 | Up to 720, for the whole build. |
@@ -301,7 +303,7 @@ lorehub-admin build configurations                                    # permissi
 lorehub-admin build disallow main orbit
 ```
 
-With `build allow`, the operator lets the [owners](access-control.md#owners-and-collaborators) of one repository add build targets on the Builds page and change them, without a command for each. No repository is allowed until then. Development mode has no owners, so there it has no effect.
+With `build allow`, the operator lets the [owners](access-control.md#owners-and-collaborators) of one repository add Godot build targets on the Builds page and change them, without a command for each. It never covers [Unity](#where-it-can-run). No repository is allowed until then. Development mode has no owners, so there it has no effect.
 
 ![The form for a new target on the Builds page](images/builds/owner-setup.png)
 
@@ -351,9 +353,13 @@ A failure has a code, one sentence that explains it, and `summary`: the lines th
 | Code | Meaning |
 |---|---|
 | `script_errors` | The game's scripts don't compile. `summary` lists file, line and message. |
-| `project_not_found`, `preset_not_found` | The project directory or the export preset isn't in this revision. `summary` says what is. |
-| `engine_version_mismatch`, `unsupported_project` | A project saved by a newer Godot minor version; a C# or Godot 3 project. |
-| `engine_not_installed` | The version or its export templates are missing on the builder. |
+| `project_not_found`, `preset_not_found` | The project directory, or the export preset or build profile, isn't in this revision or is for another platform. `summary` says what is there. |
+| `engine_version_mismatch` | Godot: a project saved by a newer minor version. Unity: by any other version. |
+| `unsupported_project` | A C# or Godot 3 project; a Unity project with IL2CPP or with settings saved as binary. |
+| `scenes_missing` | Unity: no scene is enabled, or an enabled one isn't in this revision. |
+| `packages_unavailable` | Unity: packages the project needs can't be had. `summary` names them and says why. |
+| `engine_not_installed` | The version, its export templates (Godot) or its platform module (Unity) is missing on the builder. |
+| `engine_not_licensed` | Unity found no valid [license](#your-license) on the builder. |
 | `engine_failed`, `output_missing` | The engine stopped with an error (also: killed for using too much memory), or ended without a game that can start. |
 | `revision_not_found`, `checkout_failed`, `checkout_too_large`, `unsupported_content` | The [checkout](#checkout). |
 | `timeout`, `disk_full`, `output_too_large`, `storage_full` | Limits. |
@@ -396,7 +402,7 @@ What comes back over the socket is untrusted: anything but a well-formed message
 }
 ```
 
-The engine process checks each entry at its start: the editor runs, reports this version, and the templates are for it. An entry that fails is named in its log and left out; the others still build.
+The engine process checks each entry at its start: the editor runs, reports this version, and the templates are for it. An entry that fails is named in its log and left out; the others still build. Entries for Unity look [different](#setting-it-up) and count in development mode only.
 
 ## Godot
 
@@ -473,6 +479,94 @@ A line near the end of the build's log, "Hosting: …", says which of these two 
 
 To try a package on your own computer, unpack it and run Godot's test server ([`serve.py`](https://raw.githubusercontent.com/godotengine/godot/master/platform/web/serve.py)) in its directory: `python serve.py --root .`. It sends both headers.
 
+## Unity
+
+**Experimental, and only for a builder in [development mode](#for-development).** Unity then runs as you: without isolation, with your files, your network and your Unity license. Use it for projects whose code you would run yourself, and read [Your license](#your-license) first. There is no isolated way to run it yet, and LoreHub never picks the one without isolation by itself.
+
+```text
+Unity -batchmode -nographics -quit -projectPath <project> -buildTarget win64 -buildWindows64Player <output>/<game>.exe -logFile -
+Unity -batchmode -nographics -quit -projectPath <project> -activeBuildProfile <profile> -build <output>/<game>.exe -logFile -
+```
+
+The first command builds with the project's own settings, the second with a build profile. Both are Unity's own: LoreHub adds no script to the project.
+
+| | |
+|---|---|
+| **Demonstrated** | Unity 6000.3.19f1 on Windows 11 with a Personal license, building for Windows x86-64 (Mono): with the project's settings, with a build profile, and with a profile that compresses the data. From a Lore revision to a package that was downloaded and started. Failed and cancelled builds, which left the packages before them. The projects were small and synthetic. |
+| **Experimental** | All of it. Not checked with a real editor: builds for Linux x86-64, other Unity 6 versions, and real game projects. The log of a Linux build says so. |
+| **Not supported** | The Web, macOS, mobile and server targets, IL2CPP, 32-bit and ARM, Unity before version 6, alpha, beta and China releases, signing, a project's own build scripts, Unity version upgrades. Owners of a repository can't set Unity up. Nothing is cached between builds. |
+| **Blocked** | Unity on a Linux builder, isolated or not: the Linux editor starts there without privileges or network and then stops, because it finds no license. Unity supports containers from 6000.7 on, with a floating license, which Unity Personal can't have. Whether a Personal license may be used for automatic builds at all is a question for Unity. |
+
+### Setting it up
+
+1. A builder [for development](#for-development), on the computer where you use Unity. Give it an engines file with Unity only, and limit it to the repositories you trust: `runner add unity-1 --servers local --repositories <id> --kind builds`. Your isolated builder for Godot stays as it is.
+2. In Unity Hub, install the exact version the project is saved with, with Windows Build Support (Mono) or Linux Build Support (Mono).
+3. Add it to `engines.json`:
+
+   ```json
+   {
+     "unity": {
+       "6000.3.19f1": {
+         "editor": "C:/Program Files/Unity/Hub/Editor/6000.3.19f1/Editor/Unity.exe",
+         "license": "C:/Users/<you>/AppData/Local/Unity/licenses",
+         "experimental": true
+       }
+     }
+   }
+   ```
+
+   `experimental` must be `true`; it says that you have read this section. `license` is the directory where Unity Hub put your license. On Linux the editor is `…/Editor/Unity` and the directory `~/.config/unity3d/Unity/licenses`.
+4. Configure a target. That is always the operator's command:
+
+   ```sh
+   lorehub-admin build configure local jam --engine unity --engine-version 6000.3.19f1 --project-dir game
+   lorehub-admin build configure local jam --engine unity --engine-version 6000.3.19f1 --project-dir game --name demo --profile "Assets/Settings/Build Profiles/Windows.asset"
+   ```
+
+[Back up the job store](operations.md#backup-and-restore) before the first Unity target. LoreHub versions without Unity refuse to start with a store that has one ("the engine must be one of …"), also after `build remove`. To go back to such a version, restore that backup. Without a Unity target you can go back and forth. A builder that is older than the API ignores the `unity` entry and builds Godot games as before.
+
+### Your license
+
+A build in development mode is the project's code running as you. Editor scripts, packages and build callbacks in the repository all run. So whoever can push to the branch can:
+
+- **use, read, copy, change or delete your Unity license.** The build has a home directory of its own, and `license` makes your real licenses directory appear in it. It is a link, not a copy;
+- do the same with everything else your user can reach: files, saved sign-ins, the network, the builder's token and its Lore token.
+
+**Leaving `license` out is no protection.** Unity runs one licensing process per user and shares it. A build without the entry was refused when it ran alone, and succeeded while another Unity of the same user was open. The code could also just open the directory.
+
+What LoreHub does: it links the directory for a build and removes the link afterwards. It doesn't activate or return licenses, ask for a Unity account, or store or change anything of the license, and it doesn't imitate another machine. There is no setting for a license in the isolated setup, and Compose mounts none.
+
+Which plan allows automatic builds is between you and Unity. A Unity seat is for one person on one computer at a time, so a builder on a second computer that works while you use the editor on the first may not be covered.
+
+### Where it can run
+
+Three things must come together, and nothing falls back from one to another:
+
+- **The target**, which only the operator makes. [Letting owners set up builds](#letting-owners-set-up-builds) is for Godot: with it, owners can't add a Unity target, change one, or turn a Godot target into one. They can start, repeat and cancel the builds of a Unity target you made, as for any target, from its trusted branch.
+- **A builder with `sandbox.kind: "none"`.** An isolated engine process doesn't offer Unity, whatever its engines file says, and its log says why. With only isolated builders, a Unity build stays `queued` with `no_builder`.
+- **`"experimental": true`** in that builder's engines file.
+
+### What is checked first
+
+Before Unity starts, the build fails if:
+
+- **the version differs** (`engine_version_mismatch`). The project must be saved with exactly the configured version: Unity would otherwise convert it, and could lose data. The builder also asks each editor for its version at its start, and leaves out one that isn't what `engines.json` says;
+- **the module is missing** (`engine_not_installed`);
+- **the profile can't be used** (`preset_not_found`). `--profile` is a path in the project's `Assets` folder, written with `/` and ending in `.asset`. Anything that leads elsewhere (`..`, a drive, an absolute path, `\`) is refused when you configure the target. In the revision, it must be a file of exactly that name, upper and lower case included, reached without a link, and a profile for the target's platform;
+- **the scripting backend isn't Mono** (`unsupported_project`), in the project or in the profile's own Player settings;
+- **a scene is missing** (`scenes_missing`): none is enabled, or an enabled one isn't in the revision. Unity itself leaves such a scene out of the game and reports success;
+- **the settings are saved as binary** (`unsupported_project`). Unity 6 projects save them as text unless that was changed.
+
+If Unity then fails, the first cause counts: no license (`engine_not_licensed`), packages that can't be had (`packages_unavailable`), scripts that don't compile (`script_errors`), or its last words (`engine_failed`). An export that ends without a complete game is `output_missing`: the program, `UnityPlayer.dll` or `UnityPlayer.so`, `boot.config`, and `globalgamemanagers` or `data.unity3d` must each be a file with something in it.
+
+`Library` and `Temp` directories in the repository are not used, and the folders that Unity names `…_DoNotShip` and `…_BackUpThisFolder_ButDontShipItWithYourGame` don't go into the package.
+
+**Packages.** Unity's package manager fetches what the project needs from the internet in every build. A Git package needs `git` on the builder's `PATH`; packages from private registries were not tried.
+
+**The log and the reason of a failure** leave out Unity's lines about the license and its lines with your computer's name and addresses, because everyone who can read the repository can read both. What the project's own code prints is not filtered beyond the [usual](#logs).
+
+**Unity writes outside the build's directories**, for example a lighting cache under `AppData/LocalLow/Unity` of your user. Builds therefore share it with each other and with your own editor.
+
 ## Builder
 
 `apps/builder` claims one build at a time. It asks for work every 5 seconds, sends a heartbeat every 5 seconds while it builds, and holds a build for 60 seconds after its last heartbeat.
@@ -544,7 +638,7 @@ At its start the API removes files without a record. A package whose file is mis
 
 ## Logs
 
-The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>`, `<output>`, `<editor>` and `<templates>` instead of the builder's paths. The browser gets it as plain text that it may not interpret, also while the build runs. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
+The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>`, `<output>`, `<editor>` and `<templates>` instead of the builder's paths. Lines in which [Unity](#what-is-checked-first) names the license or the computer are left out, also of a failure's summary. The browser gets it as plain text that it may not interpret, also while the build runs. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
 
 **Paths in the browser.** The builder only replaces the directories it knows, and builders from before the browser showed logs replaced fewer of them. So the API also hides every absolute path in what it sends to the browser, in logs and in failure summaries: `<hidden path>` stands for the path and the rest of its line. This covers records from before an upgrade and builders that were not upgraded, and doesn't depend on `builds.downloads`. Nothing stored is changed: `build log`, `build show` and the files give the operator everything.
 
@@ -577,7 +671,7 @@ What remains with whoever may push to a trusted branch: they decide what is in t
 
 The builder holds a Lore token that can read, but it never runs project code. Lore's tokens reach every repository of their server; `runner add --repositories` limits what the builder is given to build, not what its token could read.
 
-`sandbox.kind: "none"` has none of this isolation.
+`sandbox.kind: "none"` has none of this isolation. It is the only mode that runs [Unity](#unity), where it also exposes [your Unity license](#your-license).
 
 ## Measurements
 
@@ -600,6 +694,14 @@ Their packages were downloaded, unpacked, served from `127.0.0.1` and played in 
 
 Almost all of the package is Godot's own program. Both games started without the editor or the project, the Windows one on Windows 11 and the Linux one in a bare container. While another build used up its 4 GiB of memory, LoreHub answered in 2 ms (median) and 59 ms (slowest).
 
+Unity 6000.3.19f1 for Windows, in development mode on Windows 11 (16 threads, 32 GB), 2026-12-24, with synthetic projects and nothing cached:
+
+| Build | Time | Memory, peak | Package |
+|---|---|---|---|
+| A small project (built-in render pipeline), from claim to stored package | 26 to 28 s | 1.0 GiB | 32.2 MiB |
+| An almost empty project with the Universal Render Pipeline, engine step only | 3 min | 3.6 GiB | 37.2 MiB |
+| Scripts that don't compile | 6 s | | |
+
 A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory from a local Lore server; 2,359 files (89 MB) took 3 to 5 s.
 
 ## Limitations
@@ -612,6 +714,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 - The isolated setup was checked on cgroup v1 (WSL 2). There is no systemd unit for it yet.
 - Bind mounts have no size limit of their own: the free-space checks bound a build's disk use.
 - Real game projects have not been built yet, only synthetic ones.
+- Unity is [experimental](#unity): without isolation, for Windows checked with one version, without a cache, and with Mono only.
 - What the browser shows of a log hides whatever looks like an absolute path, and only that ([Logs](#logs)).
 - A download can't be resumed, and access that is taken away doesn't end one that has started.
 - A build's record doesn't say which owner started it, nor a target who set it up; the API's log does.
@@ -629,6 +732,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `apps/web/test/ui/build-setup.test.tsx` | Refreshing the versions in an owner's form keeps the draft (`npm run test:web`). |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages. |
+| `apps/builder/test/unity.test.ts` | The Unity adapter with Unity's real settings files and output: commands, build profiles, everything refused before Unity runs, the order of causes, the license link, the lines that neither the log nor a failure's summary has, what a complete game needs, and that only a development builder offers it. With a stand-in for the editor from end to end (not on Windows). |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
 
 No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).

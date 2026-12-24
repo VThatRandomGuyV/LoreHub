@@ -20,9 +20,10 @@ import { PACKAGE, SOURCE, type BuildFrame, type EngineFrame } from "./frames.ts"
 import { godot } from "./godot.ts";
 import { writePackage } from "./package.ts";
 import { environment, killTree, pathNames, POSIX } from "./processes.ts";
+import { unity } from "./unity.ts";
 
 /** Every engine's adapter. Each one only ever gets installations it made itself. */
-const ADAPTERS: { readonly [E in Engine]: EngineAdapter<Installation> } = { godot };
+const ADAPTERS: { readonly [E in Engine]: EngineAdapter<Installation> } = { godot, unity };
 
 export type Installations = Map<Engine, Map<string, Installation>>;
 
@@ -30,15 +31,20 @@ export const installedVersions = (all: Installations): InstalledEngines => Objec
 
 /**
  * Reads the engines file, `{ "godot": { "4.8": { ... } } }`, with paths relative to it. A version
- * that can't be used is reported and left out: the others still build.
+ * that can't be used is reported and left out: the others still build. `development` is the
+ * builder's `sandbox: none`: without it, engines that can't be isolated yet are left out too.
  */
-export async function loadInstallations(file: string, log: (line: string) => void): Promise<Installations> {
+export async function loadInstallations(file: string, log: (line: string) => void, development = false): Promise<Installations> {
   const all: Installations = new Map();
   const json = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   const path = (relative: string) => resolve(dirname(resolve(file)), relative);
   for (const [engine, versions] of Object.entries(json)) {
     if (!(ENGINES as readonly string[]).includes(engine)) {
       log(`engine: ${file} names an engine this version of LoreHub doesn't know: ${engine}`);
+      continue;
+    }
+    if (ADAPTERS[engine as Engine].developmentOnly && !development) {
+      log(`engine: ${engine} is not offered: it can't be isolated yet, so only a builder in development mode (sandbox "none") runs it`);
       continue;
     }
     for (const [version, entry] of Object.entries(versions ?? {})) {
@@ -85,11 +91,10 @@ export async function runBuild(request: BuildFrame, exchange: string, installati
     const project = recipe.projectDir === "" ? source : join(source, recipe.projectDir);
     if (!existsSync(project)) throw new BuildError("project_not_found", `This revision has no directory "${recipe.projectDir}".`);
     for (const dir of [output, join(home, "tmp"), ...(POSIX ? [] : WINDOWS_FOLDERS.map(f => join(home, f)))]) await mkdir(dir, { recursive: true });
-    const options = {
-      cwd: project, env: environment(homeVariables(home)), signal,
-      onOutput: (lines: string[]) => send({ type: "log", text: `${lines.map(shown).join("\n")}\n` }),
-    };
-    const { warnings } = await ADAPTERS[recipe.engine].build({ source, project, output, home, recipe, phase, log, run: (program, args, onLine) => run(program, args, { ...options, onLine }) }, installation);
+    const adapter = ADAPTERS[recipe.engine], options = { cwd: project, env: environment(homeVariables(home)), signal };
+    const runProgram = (program: string, args: string[], onLine?: OnLine) =>
+      run(program, args, { ...options, hides: adapter.hides, onLine, onOutput: lines => send({ type: "log", text: `${lines.map(shown).join("\n")}\n` }) });
+    const { warnings } = await adapter.build({ source, project, output, home, recipe, phase, log, run: runProgram }, installation);
     phase("package");
     const { files, unpacked, bytes } = await writePackage(output, join(exchange, PACKAGE), request.maxPackageBytes);
     log(`Packaged ${files} file${files === 1 ? "" : "s"}: ${mib(unpacked)} MiB, ${mib(bytes)} MiB compressed.`);
@@ -118,9 +123,11 @@ interface RunOptions {
   cwd: string;
   env: Record<string, string>;
   signal: AbortSignal;
+  /** The adapter's: what it hides reaches neither `onLine`, whose lines can end in a summary, nor `onOutput`. */
+  hides?: EngineAdapter<Installation>["hides"];
+  onLine?: OnLine;
   /** Gets the lines as they come; the program waits while this takes. */
   onOutput(lines: string[]): Promise<void>;
-  onLine?: OnLine;
 }
 
 /** Runs one program to its end and returns its exit code. A signal that ended it is an error. */
@@ -150,13 +157,13 @@ async function run(program: string, args: string[], options: RunOptions): Promis
 }
 
 async function read(stream: Readable, from: "stdout" | "stderr", options: RunOptions): Promise<void> {
-  const decoder = new StringDecoder("utf8");
+  const decoder = new StringDecoder("utf8"), hidden = options.hides?.() ?? (() => false);
   let rest = "";
   const take = async (text: string, end: boolean) => {
     const lines = (rest + text).split("\n");
     rest = end ? "" : lines.pop()!;
     if (rest.length > MAX_LINE) lines.push(rest), rest = ""; // a line without an end is not kept in memory
-    const plain = lines.map(l => plainText(l).trimEnd()).filter(l => l !== "");
+    const plain = lines.map(l => plainText(l).trimEnd()).filter(l => l !== "" && !hidden(l));
     for (const line of plain) options.onLine?.(line, from);
     if (plain.length) await options.onOutput(plain);
   };

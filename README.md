@@ -160,5 +160,6 @@ LoreHub can build a Godot game for Windows, Linux or the Web from a Lore revisio
 machine, and keep the package with its log. Builds are off by default; you turn them on, supply the
 engine, and choose which repository and branch may be built, with `lorehub-admin`. People who can read
 the repository see its builds in the browser and, if you allow it, download the packages. Its owners
-can start builds of the branch you chose and, if you allow it, set up what is built there. See
+can start builds of the branch you chose and, if you allow it, set up what is built there. Unity 6
+games can be built as an experiment, without isolation, on a development builder only. See
 [docs/builds.md](docs/builds.md).

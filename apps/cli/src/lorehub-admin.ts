@@ -16,9 +16,9 @@
  *   runner add <name> --servers <id or key,...> [--repositories <id,...>] [--kind reports|builds]
  *   runner list
  *   runner revoke <name>
- *   build configure <server id> <repository> --engine godot --engine-version <version>
+ *   build configure <server id> <repository> --engine godot|unity --engine-version <version>
  *       [--name <name>] [--platform windows-x86_64|linux-x86_64|web] [--project-dir <directory>]
- *       [--preset <export preset>] [--branch <branch>] [--timeout-minutes <n>]
+ *       [--preset <Godot export preset> | --profile <Unity build profile>] [--branch <branch>] [--timeout-minutes <n>]
  *   build automatic <configuration id> on|off
  *   build allow <server id> <repository> [--platforms <platform,...>] [--branch <branch>] [--timeout-minutes <n>] [--automatic]
  *   build disallow <server id> <repository or its id>
@@ -96,9 +96,9 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   status
   runner add <name> --servers <id or key,...> [--repositories <id,...>] [--kind reports|builds]
   runner list | runner revoke <name>
-  build configure <server id> <repository> --engine godot --engine-version <version> [--name <name>]
-      [--platform windows-x86_64|linux-x86_64|web] [--project-dir <directory>] [--preset <export preset>]
-      [--branch <branch>] [--timeout-minutes <n>]
+  build configure <server id> <repository> --engine godot|unity --engine-version <version> [--name <name>]
+      [--platform windows-x86_64|linux-x86_64|web] [--project-dir <directory>]
+      [--preset <Godot export preset> | --profile <Unity build profile>] [--branch <branch>] [--timeout-minutes <n>]
   build automatic <configuration id> on|off
   build allow <server id> <repository> [--platforms <platform,...>] [--branch <branch>] [--timeout-minutes <n>] [--automatic]
   build disallow <server id> <repository or its id>
@@ -139,7 +139,7 @@ class Usage extends Error {}
 /** `build configure`'s flags, and the setting each one gives. */
 const CONFIGURE: Readonly<Record<string, string>> = {
   "--engine": "engine", "--engine-version": "engineVersion", "--name": "name", "--platform": "platform", "--project-dir": "projectDir",
-  "--branch": "branch", "--timeout-minutes": "timeoutMinutes", "--preset": "preset",
+  "--branch": "branch", "--timeout-minutes": "timeoutMinutes", "--preset": "preset", "--profile": "profile",
 };
 
 /** Flags that take no value (their value is "true"). */
@@ -379,9 +379,9 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       req.body = { ...(req.body as object), servers: servers.split(","), ...(repositories && { repositories: repositories.split(",") }), ...(kind && { kind }) };
     }
     if (req.path === "/admin/v1/builds/configurations" && req.method === "POST") {
-      const { preset, timeoutMinutes, ...settings } = Object.fromEntries([...commandFlags].map(([flag, value]) => [CONFIGURE[flag]!, value]));
+      const { preset, profile, timeoutMinutes, ...settings } = Object.fromEntries([...commandFlags].map(([flag, value]) => [CONFIGURE[flag]!, value]));
       if (!settings.engine || !settings.engineVersion) throw new Usage("build configure needs --engine and --engine-version");
-      req.body = { ...(req.body as object), ...settings, ...(preset !== undefined && { options: { preset } }), ...minutes(timeoutMinutes) };
+      req.body = { ...(req.body as object), ...settings, ...((preset ?? profile) !== undefined && { options: { ...(preset !== undefined && { preset }), ...(profile !== undefined && { profile }) } }), ...minutes(timeoutMinutes) };
     }
     if (req.path === "/admin/v1/builds/permissions") {
       const platforms = commandFlags.get("--platforms"), branch = commandFlags.get("--branch");
@@ -454,6 +454,9 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
     }
   }
   if (response.ok && req.path === "/admin/v1/runners" && req.method === "POST") io.err("The runner's token is shown only once: store it now (a file only the runner's user can read).");
+  if (response.ok && req.path === "/admin/v1/builds/configurations" && req.method === "POST" && (req.body as { engine?: unknown }).engine === "unity") {
+    io.err(`Unity builds are experimental. Only a builder in development mode runs them: without isolation, with its user's files, network and Unity license. Until one is connected they wait. See "Unity" in docs/builds.md.`);
+  }
   return response.ok ? EXIT.ok : EXIT.refused;
 }
 

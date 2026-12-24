@@ -4,12 +4,11 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseRecipe } from "@lorehub/builds";
-import { BuildError, type EngineRun, type ProgramPlatform } from "../src/adapter.ts";
+import { BuildError, type EngineRun } from "../src/adapter.ts";
 import { loadInstallations, runBuild } from "../src/engine.ts";
 import { engineFrame, FrameReader, MAX_FRAME_BYTES, type EngineFrame } from "../src/frames.ts";
 import { godot, GodotErrors } from "../src/godot.ts";
@@ -17,33 +16,7 @@ import { writePackage } from "../src/package.ts";
 import { pathNames, POSIX } from "../src/processes.ts";
 import { EngineProcess } from "../src/sandbox.ts";
 import { wrongPage } from "../src/web-page.ts";
-
-type T = { after(fn: () => unknown): void };
-function tempDir(t: T): string {
-  const dir = mkdtempSync(join(tmpdir(), "lorehub-engine-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  return dir;
-}
-function write(dir: string, files: Record<string, string | Buffer>): void {
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), content);
-  }
-}
-/** The start of an x86-64 program, as far as the adapter looks. */
-function program(platform: ProgramPlatform): Buffer {
-  const b = Buffer.alloc(128);
-  if (platform === "linux-x86_64") {
-    b.write("\x7fELF\x02", "latin1");
-    b.writeUInt16LE(0x3e, 18);
-  } else {
-    b.write("MZ", "latin1");
-    b.writeUInt32LE(0x40, 0x3c);
-    b.write("PE\0\0", 0x40, "latin1");
-    b.writeUInt16LE(0x8664, 0x44);
-  }
-  return b;
-}
+import { program, tempDir, write, type T } from "./files.ts";
 
 const PROJECT = `config_version=5\n[application]\nconfig/name="Orbit: Courier"\nconfig/features=PackedStringArray("4.8", "Forward Plus")\n`;
 const preset = (i: number, name: string, platform: string, options = "") => `[preset.${i}]\nname="${name}"\nplatform="${platform}"\n[preset.${i}.options]\nbinary_format/architecture="x86_64"\n${options}\n`;

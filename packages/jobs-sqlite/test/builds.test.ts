@@ -470,6 +470,19 @@ describe("what owners may set up", () => {
     assert.deepEqual(rule([{ name: "steam", repositoryId: OTHER }]), [["windows-x86_64", "linux-x86_64"], []], "another repository");
   });
 
+  test("a permission for Godot covers no Unity target: not to change, not to add, not to turn a Godot target into", t => {
+    const { builds, configure } = open(t);
+    const unity = parseRecipe({ engine: "unity", engineVersion: "6000.3.19f1", platform: "windows-x86_64" });
+    const game = configure({ name: "game", recipe: unity }), godot = configure({ name: "steam" });
+    builds.allowOwners({ ...allowed, automatic: true });
+    const { permission, version, addable, editable } = builds.ownerSetup(HERE)!, before = builds.configurations();
+    assert.deepEqual([permission.engine, addable, editable.map(c => c.id)], ["godot", ["linux-x86_64"], [godot.id]]);
+    const save = (id: string | null, wanted: typeof recipe) => builds.configureAsOwner({ ...HERE, repositoryName: "game", version, id, recipe: wanted });
+    const linuxUnity = parseRecipe({ ...unity, platform: "linux-x86_64" });
+    for (const [id, wanted] of [[game.id, unity], [game.id, recipe], [godot.id, unity], [null, linuxUnity]] as const) assert.equal(save(id, wanted), "not_allowed", `${id} ${wanted.engine} ${wanted.platform}`);
+    assert.deepEqual(builds.configurations(), before);
+  });
+
   test("an owner's change writes the recipe and nothing else, and never from an outdated view", t => {
     const { builds, configure, claim } = open(t);
     const version = () => builds.ownerSetup(HERE)!.version;

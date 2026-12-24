@@ -89,6 +89,31 @@ test("a build from request to package: claim, log, a package in parts, result", 
   assert.equal((await call(h.api.builderUrl!, "GET", "/admin/v1/status", { headers: headers(token) })).status, 404, "the builder's port has nothing else");
 });
 
+test("Unity: its builds wait for a builder that has it, and a failed one leaves the package before it", async t => {
+  const { h, builder } = await setup(t);
+  const UNITY = { ...GODOT, engine: "unity", engineVersion: "6000.3.19f1", name: "unity" }, installed = { unity: ["6000.3.19f1"] };
+  assert.equal((await h.admin.call("POST", "/admin/v1/builds/configurations", { ...UNITY, platform: "web" })).body.code, "bad_request", "refused when it is configured");
+  const { configuration } = (await h.admin.call("POST", "/admin/v1/builds/configurations", UNITY)).body;
+  await run(h, configuration.id);
+  // What an isolated builder offers, and a builder from before LoreHub knew Unity.
+  assert.deepEqual([(await builder.claim()).status, (await show(h, "1")).build.waiting], [204, "no_builder"]);
+  // A newer builder's engine that this API doesn't know changes nothing about the others.
+  const good = (await builder.claim({ ...installed, unreal: ["5.6"] })).body, game = Buffer.from("game");
+  assert.deepEqual([good.build.recipe.engine, good.build.recipe.engineVersion], ["unity", "6000.3.19f1"]);
+  await builder.part("package", good, 0, game);
+  assert.equal((await builder.result(good, game)).body.state, "succeeded");
+
+  await run(h, configuration.id, OTHER_REV);
+  const bad = (await builder.claim(installed)).body;
+  await builder.post(`builds/${bad.build.id}/failure`, { leaseToken: bad.leaseToken, code: "scenes_missing", summary: "Assets/Scenes/Gone.unity" });
+  const { build } = await show(h, bad.build.id);
+  assert.deepEqual([build.code, build.message, build.summary], ["scenes_missing", "The project's list of scenes to build is empty, or a scene in it is missing.", "Assets/Scenes/Gone.unity"]);
+  assert.deepEqual(files(h, "packages"), ["1.zip"]);
+
+  const allowed = await h.admin.call("POST", "/admin/v1/builds/permissions", { server: "local", repository: "game" });
+  assert.deepEqual([allowed.body.permission.engine, allowed.body.configurations.map((c: { name: string; ownersCanChange: boolean }) => [c.name, c.ownersCanChange])], ["godot", [["unity", false], ["windows-x86_64", true]]]);
+});
+
 test("a failed build says why, keeps the last package, and can be retried; a cancelled one ends as cancelled", async t => {
   const { h, builder, configuration } = await setup(t);
   await run(h, configuration.id);
