@@ -4,7 +4,8 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseRecipe } from "@lorehub/builds";
@@ -13,7 +14,7 @@ import { loadInstallations, runBuild } from "../src/engine.ts";
 import { engineFrame, FrameReader, MAX_FRAME_BYTES, type EngineFrame } from "../src/frames.ts";
 import { godot, GodotErrors } from "../src/godot.ts";
 import { writePackage } from "../src/package.ts";
-import { pathNames, POSIX } from "../src/processes.ts";
+import { killTree, pathNames, POSIX, removeTree } from "../src/processes.ts";
 import { EngineProcess } from "../src/sandbox.ts";
 import { wrongPage } from "../src/web-page.ts";
 import { program, tempDir, write, type T } from "./files.ts";
@@ -212,7 +213,7 @@ test("a program is run in the project, its output is logged without the machine'
   assert.equal((frames.at(-1) as { code?: string }).code, "engine_not_installed");
 });
 
-test("ending an engine process that runs as a child ends the engine too", { skip: !POSIX && "process groups; on Windows taskkill ends the whole tree" }, async t => {
+test("ending an engine process that runs as a child ends the engine too", { skip: !POSIX && "a stand-in for Godot needs a shell script; the next test is for Windows" }, async t => {
   const dir = tempDir(t), exchange = join(dir, "exchange"), pidFile = join(dir, "godot.pid");
   // Stands in for Godot: it says its version, and otherwise runs until it is killed.
   write(dir, {
@@ -234,6 +235,36 @@ test("ending an engine process that runs as a child ends the engine too", { skip
   await engine.close();
   assert.equal(await built, "ended");
   assert.throws(() => process.kill(running, 0), { code: "ESRCH" });
+});
+
+test("on Windows, ending a build spares what the user's other programs share, and what that holds doesn't stop the cleanup", { skip: POSIX && "only Windows keeps what is in use" }, async t => {
+  const dir = tempDir(t), exchange = join(dir, "exchange"), shared = join(dir, "Unity.Licensing.Client.exe"), elsewhere = join(dir, "elsewhere");
+  // ping stands in for Unity's licensing process, which works in a directory of the build that started it.
+  copyFileSync(join(process.env.SystemRoot!, "System32", "PING.EXE"), shared);
+  write(exchange, { "source/Library/deep/er/big.dll": "x", "source/file": "x", "work/home/x": "x" });
+  write(elsewhere, { "mine.txt": "mine" });
+  symlinkSync(elsewhere, join(exchange, "source", "link"), "junction");
+  // A direct child of Node.js would end with it, whoever kills it; Unity's children don't.
+  const script = `const { spawn } = require("node:child_process");
+    const shared = spawn(${JSON.stringify(shared)}, ["-n", "60", "127.0.0.1"], { cwd: ${JSON.stringify(join(exchange, "source"))}, detached: true, stdio: "ignore" });
+    const own = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });
+    console.log(JSON.stringify([shared.pid, own.pid])); setTimeout(() => {}, 60000);`;
+  const editor = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+  const [licensing, own] = JSON.parse(String(await new Promise(said => editor.stdout.once("data", said)))) as [number, number];
+  const runs = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+  try {
+    await killTree(editor.pid!);
+    await sleep(100);
+    assert.deepEqual([editor.pid!, own, licensing].map(runs), [false, false, true]);
+
+    await assert.rejects(removeTree(exchange), { code: /^E(?:BUSY|PERM|ACCES|NOTEMPTY)$/ });
+    assert.deepEqual(readdirSync(exchange, { recursive: true }), ["source"], "only the directory in use is left, and it is empty");
+  } finally {
+    if (runs(licensing)) process.kill(licensing);
+  }
+  await sleep(200);
+  await removeTree(exchange);
+  assert.deepEqual([existsSync(exchange), readFileSync(join(elsewhere, "mine.txt"), "utf8")], [false, "mine"]);
 });
 
 test("the machine's paths are named, whatever slashes and case the engine uses", () => {

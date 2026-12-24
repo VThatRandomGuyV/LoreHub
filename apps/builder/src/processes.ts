@@ -1,7 +1,8 @@
 /** Child processes of the builder and of the engine process: what they inherit, what their output may show, and how they end. */
-import { execFile, spawn } from "node:child_process";
-import { chmod, readdir, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export const POSIX = process.platform !== "win32";
 
@@ -43,20 +44,78 @@ export async function removeTree(path: string): Promise<void> {
     await chmod(directory, 0o700);
     for (const entry of await readdir(directory, { withFileTypes: true })) if (entry.isDirectory()) queue.push(join(directory, entry.name));
   }
-  await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  if (POSIX) return rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  // A scanner has a new file open for a moment.
+  for (const wait of [100, 400]) {
+    if (await removeAll(path).then(() => true, () => false)) return;
+    await sleep(wait);
+  }
+  await removeAll(path);
 }
 
-/** Kills a process and everything it started. On POSIX the process must lead its own group (`detached`). */
-export async function killTree(pid: number): Promise<void> {
-  if (POSIX) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch { /* the group is gone */ }
-    return;
+/**
+ * Removes all that can be removed, and then fails for what can't. Windows keeps a file that is open and
+ * a directory that a process works in; `rm` would leave everything beside them, too. And it applies its
+ * `maxRetries` at every level again: with a file in use some levels down, it doesn't end for hours.
+ */
+async function removeAll(path: string): Promise<void> {
+  try {
+    await rm(path, { recursive: true, force: true });
+  } catch (e) {
+    // Never through a link: what it leads to is not the build's.
+    if ((await lstat(path)).isDirectory()) for (const name of await readdir(path)) await removeAll(join(path, name)).catch(() => {});
+    throw e;
   }
-  await new Promise<void>(done => {
-    const kill = spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    kill.once("error", () => done());
-    kill.once("exit", () => done());
-  });
+}
+
+/**
+ * Programs that a build can start on Windows and that are not its own: one process serves everything
+ * its user runs. Ending Unity's licensing process with a build would cut off the editor that the user
+ * has open. It ends by itself once nothing uses it.
+ */
+const SHARED = ["Unity.Licensing.Client.exe"];
+
+/**
+ * Ends a process, then what it started, then what those have started meanwhile, but no shared program.
+ * `taskkill /T` can't leave one out. A process id is only one together with its start time: Windows
+ * uses them again. As a command, because a script file may not be allowed to run.
+ */
+const windowsKill = (pid: number): string => `$ErrorActionPreference = 'Stop'; $shared = ${SHARED.map(name => `'${name}'`).join(", ")}; $tree = [ordered]@{}
+for ($pass = 0; $pass -lt 10; $pass++) {
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate)
+  do {
+    $before = $tree.Count
+    foreach ($p in $all) {
+      $id = [string]$p.ProcessId; $parent = [string]$p.ParentProcessId
+      if ($tree.Contains($id) -or $shared -contains $p.Name) { continue }
+      if ($id -eq '${pid}' -or ($tree.Contains($parent) -and $p.CreationDate -ge $tree[$parent])) { $tree[$id] = $p.CreationDate }
+    }
+  } while ($tree.Count -gt $before)
+  $left = @($tree.Keys | Where-Object { $id = $_; $all | Where-Object { [string]$_.ProcessId -eq $id -and $_.CreationDate -eq $tree[$id] } })
+  if ($left.Count -eq 0) { exit 0 }
+  foreach ($id in $left) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+}
+exit 1`;
+
+const system32 = (...path: string[]) => join(process.env.SystemRoot ?? "C:\\Windows", "System32", ...path);
+const ends = (program: string, args: string[], timeout: number) => new Promise<boolean>(done => execFile(program, args, { windowsHide: true, timeout }, error => done(!error)));
+
+const kills = new Set<Promise<void>>();
+/** Resolves once every `killTree` that has begun is done: on Windows, a process that ends takes the programs it started with it, also the one that kills. */
+export const killed = async (): Promise<void> => void (await Promise.all(kills));
+
+/** Kills a process and everything it started. On POSIX the process must lead its own group (`detached`). */
+export function killTree(pid: number): Promise<void> {
+  const kill = (async () => {
+    if (POSIX) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch { /* the group is gone */ }
+      return;
+    }
+    // A build that was cancelled must end, whatever else that takes.
+    if (!await ends(system32("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", windowsKill(pid)], 15_000)) await ends(system32("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], 15_000);
+  })().finally(() => kills.delete(kill));
+  kills.add(kill);
+  return kill;
 }

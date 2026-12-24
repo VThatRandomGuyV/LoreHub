@@ -26,7 +26,7 @@ import type { WorkRoot } from "@lorehub/runner/work-root";
 import { BuildError } from "./adapter.ts";
 import { runCheckout } from "./checkout.ts";
 import { backoff, BuildCalls, claim, claimAnswer, StaleBuild } from "./client.ts";
-import { exchangeOf, RETIRED_EXCHANGE, type BuilderConfig } from "./config.ts";
+import { exchangeOf, isExchange, RETIRED_EXCHANGE, type BuilderConfig } from "./config.ts";
 import { PACKAGE, SOCKET, SOURCE } from "./frames.ts";
 import { BuildLog } from "./log.ts";
 import { removeTree } from "./processes.ts";
@@ -74,7 +74,9 @@ export class Builder {
   readonly #client: RunnerClient;
   readonly #work: WorkRoot;
   readonly #options: BuilderOptions;
-  readonly #exchange: string;
+  #exchange: string;
+  /** Used exchange directories that could not be removed yet; each is logged once. */
+  readonly #stuck = new Set<string>();
   readonly #log: (line: string) => void;
   readonly #stop = new AbortController();
   #stopReason = "";
@@ -135,10 +137,18 @@ export class Builder {
   /** Puts a new, empty exchange directory in the place of a used one, which keeps another name until its container is gone. */
   #renewExchange(): void {
     if (!this.#used) return;
+    const retired = () => `${exchangeOf(this.#config)}-${randomBytes(8).toString("hex")}`;
+    if (this.#config.sandbox.kind === "none") {
+      // Windows doesn't rename a directory that something still uses. Nothing needs the old name here, so that can't keep the next build waiting.
+      this.#exchange = retired();
+      mkdirSync(this.#exchange, { mode: 0o700 });
+      this.#used = false;
+      return;
+    }
     const next = `${this.#exchange}.new`;
     rmSync(next, { recursive: true, force: true });
     mkdirSync(next, { mode: 0o700 });
-    if (existsSync(this.#exchange)) renameSync(this.#exchange, `${this.#exchange}-${randomBytes(8).toString("hex")}`);
+    if (existsSync(this.#exchange)) renameSync(this.#exchange, retired());
     renameSync(next, this.#exchange);
     this.#used = false;
   }
@@ -147,7 +157,7 @@ export class Builder {
   async #engine(): Promise<EngineProcess> {
     const { sandbox, workRoot } = this.#config;
     const socket = (directory: string) => this.#options.socket ?? join(directory, SOCKET);
-    const retired = readdirSync(workRoot).filter(name => RETIRED_EXCHANGE.test(name)).map(name => join(workRoot, name));
+    const retired = readdirSync(workRoot).filter(name => (sandbox.kind === "none" ? isExchange(name) : RETIRED_EXCHANGE.test(name))).map(name => join(workRoot, name)).filter(path => path !== this.#exchange);
     let engine: EngineProcess;
     try {
       engine = sandbox.kind === "socket" ? await EngineProcess.connect(socket(this.#exchange)) : await EngineProcess.start(sandbox.engines, this.#exchange, line => this.#log(line));
@@ -157,7 +167,15 @@ export class Builder {
       throw e;
     }
     // There is one engine process at a time, so nothing uses the old directories any more.
-    for (const directory of retired) await removeTree(directory).catch((e: unknown) => this.#log(`could not remove ${directory} (${(e as Error).message}); trying again after the next build`));
+    for (const directory of retired) {
+      try {
+        await removeTree(directory);
+        this.#stuck.delete(directory);
+      } catch (e) {
+        if (!this.#stuck.has(directory)) this.#log(`could not remove all of ${directory} (${(e as Error).message}); trying again after each build`);
+        this.#stuck.add(directory);
+      }
+    }
     return engine;
   }
 

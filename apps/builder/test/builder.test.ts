@@ -5,6 +5,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -194,6 +195,32 @@ test("a process that a build leaves in its engine process's place never gets ano
   const built = await b.show((await b.ended(two)).id);
   assert.equal(readFileSync(built.packagePath, "utf8"), "two");
   assert.deepEqual([Buffer.concat(got).length, existsSync(join(b.config.workRoot, used[0]!))], [0, false], "and its directory is gone");
+});
+
+test("without isolation, an exchange directory that is still in use doesn't keep the builder from its next build", async t => {
+  const h = await harness(t, { builds: {} });
+  const { token } = (await h.admin.call("POST", "/admin/v1/runners", { name: "builder", kind: "builds", servers: ["local"] })).body;
+  const dir = join(h.dir, "builder"), used = ["exchange", `exchange-${"0".repeat(16)}`].map(name => join(dir, "work", name)); // also the name that earlier versions used
+  for (const path of used) {
+    mkdirSync(join(path, "source", "Library"), { recursive: true });
+    writeFileSync(join(path, "source", "Library", "big"), "x");
+  }
+  writeFileSync(join(dir, "engines.json"), "{}");
+  // As Unity's licensing process does, which an open editor keeps running.
+  const holders = used.map(path => spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { cwd: join(path, "source"), stdio: "ignore" }));
+  await Promise.all(holders.map(p => new Promise(started => p.once("spawn", started))));
+  const config = parseBuilderConfig({ api: h.api.builderUrl, tokenFile: "t", workRoot: "work", servers: [{ url: SERVERS[0]!.url }], sandbox: { kind: "none", engines: "engines.json" }, limits: { minFreeMiB: 0 } }, dir);
+  const work = await WorkRoot.open(config.workRoot), lines: string[] = [];
+  const builder = new Builder(config, new RunnerClient(config.api, token), work, { log: line => lines.push(line), claimIntervalMs: 30 });
+  const done = builder.run();
+  h.defer(async () => { builder.stop("the test is over"); await done; work.release(); });
+  for (let i = 0; i < 400 && !lines.some(l => /no usable engine/.test(l)); i++) await sleep(25);
+  const said = lines.join("\n");
+  assert.match(said, /the engine process has no usable engine/, "it asks for builds");
+  assert.doesNotMatch(said, /not claiming/);
+  assert.deepEqual(used.map(path => existsSync(join(path, "source", "Library"))), [false, false], "all that isn't in use is gone");
+  assert.equal(lines.filter(l => /could not remove all of/.test(l)).length, POSIX ? 0 : 2);
+  await Promise.all(holders.map(p => new Promise(ended => { p.once("exit", ended); p.kill(); })));
 });
 
 test("a builder whose lease ran out drops the build without a word, and takes the one queued in its place", async t => {

@@ -18,8 +18,8 @@ export type ProgressFrame = Extract<EngineFrame, { type: "phase" | "log" }>;
 
 /** How long a started engine process may take to look at its installations. */
 const READY_MS = 60_000;
-/** How long a child may take to end by itself. */
-const END_MS = 5000;
+/** How long a child may take to end by itself. Windows takes seconds to say what the engine has started. */
+const END_MS = POSIX ? 5000 : 40_000;
 
 export class EngineProcess {
   /** Aborted, with the reason, once the connection has ended. */
@@ -74,6 +74,8 @@ export class EngineProcess {
     });
     child.on("error", () => {}); // its streams end too
     const exited = new Promise<void>(done => child.once("close", () => done()));
+    // On Windows, what outlives the engine (killTree) can hold this process's output open: don't wait for it.
+    child.once("exit", () => setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 500));
     let line = "";
     child.stderr.on("data", (chunk: Buffer) => {
       const lines = (line + chunk.toString("utf8")).split("\n");
@@ -83,9 +85,9 @@ export class EngineProcess {
     return this.#ready(new EngineProcess(child.stdout, child.stdin, async () => {
       if (child.pid === undefined) return;
       const running = () => child.exitCode === null && child.signalCode === null;
-      // On POSIX the engine leads a process group of its own. The engine process ends it, and then itself, once its stdin has ended.
+      // Only the engine process knows all that the engine has started. It ends that, and then itself, once its stdin has ended.
       child.stdin.destroy();
-      if (POSIX && running()) await Promise.race([exited, sleep(END_MS, undefined, { ref: false })]);
+      if (running()) await Promise.race([exited, sleep(END_MS, undefined, { ref: false })]);
       if (running()) await killTree(child.pid);
       await exited;
     }));
