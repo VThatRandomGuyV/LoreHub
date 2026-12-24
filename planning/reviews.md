@@ -8,12 +8,12 @@ December 23, 2026 · [main at 6d2dd31](https://github.com/VThatRandomGuyV/LoreHu
 
 ### PR 92 — Build pages and private delivery
 
-**December 23, 2026 · Request changes** on [#92](https://github.com/VThatRandomGuyV/LoreHub/pull/92) at [92dec78](https://github.com/VThatRandomGuyV/LoreHub/commit/92dec7887a70f1916e05ebdadb981a3456924b3b). Open against 6d2dd31.
+**December 23, 2026 · Re-review · Recommend merge** on [#92](https://github.com/VThatRandomGuyV/LoreHub/pull/92) at [514abab](https://github.com/VThatRandomGuyV/LoreHub/commit/514abab44d5beaf4492dfbdb9d71e8fdc442e8f1). Open and mergeable against 6d2dd31. [Earlier findings](https://github.com/VThatRandomGuyV/LoreHub/blob/e0c09812640b1250e210d50709b7d7b867742357/planning/reviews.md#pr-92--build-pages-and-private-delivery).
 
-- **F1. Package identity after reconfiguration.** In an isolated SQLite check, both newest by revision and last successful selected the existing Linux build after the same target switched to Windows. The two pages label it with the current target and the revision page hides Build when that package exists. Show the actual package platform and engine, flag a changed recipe and allow an owner to build the revision with current settings. Preserve the previous ZIP.
-- **F2. Stored diagnostics.** The builder masks installation paths for future output. In a BuildPages check with a simulated older record, the log and list summary returned the original absolute path even with downloads off. Protect both surfaces for pre-upgrade and older builder output. Preserve local evidence.
-- **F3. History boundary.** The first-parent helper accepted positions 1,000 and 1,001 and rejected 1,002 as unknown. Enforce the documented 1,000 inclusive of the head before matching for owner actions.
-- **Evidence.** Independent source review and isolated checks on Node 24.24.0 only. The author reports Godot checksum, access, failure navigation and layout walkthroughs, focused tests and typecheck. The author reports 116 component failures also seen on an earlier checkout. No independent suite, browser run or deployment.
+- **F1 resolved.** SQLite selected Linux, Windows after rebuilding, and the original Linux build after switching back. The page model marked the old package as built with earlier settings. Presentation helpers identified Linux, offered Build with current settings and produced distinct download names.
+- **F2 resolved.** With downloads off, the browser log and list summary masked stored absolute paths while preserving the operator record and a Godot resource reference. Form-based filtering can miss fragmented paths and hide useful text after a match.
+- **F3 resolved.** Position 1,000 was found and 1,001 returned unknown, both with ten 100-entry reads.
+- **Evidence.** Independent review of the correction and isolated Node 24.24.0 checks using the changed SQL, helpers and BuildPages with stand-in dependencies. The author reports real Godot downloads on both platforms, desktop and 390 px checks, an older builder, owner request boundaries, focused suites, typecheck and web build. No independent browser, full suite or deployment. Merge and deployment remain owner decisions.
 
 ### PR 85 — Godot builds and shared build infrastructure
 
