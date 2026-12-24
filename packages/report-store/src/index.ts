@@ -18,7 +18,7 @@ export {
   PUBLISHER_FILE, PUBLISHER_SCHEMA, PublisherConflictError, checkPublisher, readPublisher, registerPublisher,
 } from "./lock.ts";
 export type { LockRecord, LockEnvironment, LockHooks, LockReleaseOptions, PublisherRecord } from "./lock.ts";
-export { forbiddenStrings, findForbidden } from "./forbidden.ts";
+export { forbiddenStrings, findForbidden, machineDirectories } from "./forbidden.ts";
 export {
   PROCESSING_MESSAGES, handlerErrorSummary, MAX_PATH_BYTES, MAX_GRAPH_ID, SEMANTIC_HANDLERS, isSemanticHandler,
   isRepositoryPath, validateStoredReport, validateCommitReport,

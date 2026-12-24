@@ -33,7 +33,6 @@
  */
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { fstatSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
 import { isatty } from "node:tty";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,7 +45,7 @@ import {
 } from "@lorehub/report-store";
 import { HANDLERS } from "./handlers.ts";
 import { FAILURE_FILE, REPORT_FILE, WORKER_FAILURES, type WorkerFailureCode, type WorkerJob } from "./protocol.ts";
-import { findForbidden, forbiddenStrings, storedCommitReport } from "./sanitize.ts";
+import { findForbidden, forbiddenStrings, machineDirectories, storedCommitReport } from "./sanitize.ts";
 import { attachGraphViews } from "./graph-section.ts";
 import { attachRecords, leftOutLine } from "./records-section.ts";
 import { workerEnvironment } from "./worker-environment.ts";
@@ -67,7 +66,7 @@ export interface ProduceRequest {
    * `limits`: files over it are coded `download_limit`. Unset: no budget.
    */
   maxDownloadBytes?: number;
-  /** Local directories that must not appear in the envelope, besides the work directory and the home and temp directories (a report store, for example). */
+  /** Local directories that must not appear in the envelope, besides the work directory and this machine's (`machineDirectories`): a report store, for example. */
   privateDirectories?: string[];
   /**
    * Strings that must not appear in the envelope, used as given (a supervising API's own forbidden
@@ -519,7 +518,7 @@ export async function produceEnvelope(request: ProduceRequest, options: ProduceO
       if (!final.ok || final.malformed.length) {
         return fail(`the stored report would be invalid (${final.ok ? "malformed output" : `${final.reason}: ${final.detail}`})`, "invalid_report");
       }
-      const forbidden = forbiddenStrings({ url, serverUrl, directories: [workDir, ...(request.privateDirectories ?? []), homedir(), tmpdir()] });
+      const forbidden = forbiddenStrings({ url, serverUrl, directories: [workDir, ...(request.privateDirectories ?? []), ...machineDirectories()] });
       for (const s of request.forbiddenStrings ?? []) if (s.length > 0) forbidden.push(s);
       if (options.loreAccessToken !== undefined) forbidden.push(options.loreAccessToken); // never published, whatever a handler wrote
       if (findForbidden(envelope, forbidden) !== null) return fail("the report contains a server URL or a local directory; nothing was published", "forbidden_content");

@@ -99,4 +99,4 @@ export function storedRecords(file: FileReport): unknown {
 }
 
 // The forbidden-string check moved to @lorehub/report-store (shared with the API, stage 4).
-export { forbiddenStrings, findForbidden } from "@lorehub/report-store";
+export { forbiddenStrings, findForbidden, machineDirectories } from "@lorehub/report-store";

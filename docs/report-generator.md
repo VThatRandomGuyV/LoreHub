@@ -8,8 +8,12 @@ disk. It is step 1 of section 15 in
 step 2), and the revision page shows it
 ([revision-report.md](revision-report.md), step 3).
 
-Generation is manual only. No HTTP request generates a report (SD-9 is
-deferred), and nothing discovers revisions automatically.
+This command makes one report by hand. With `processing` configured, LoreHub
+makes them by itself: discovery finds the new revisions
+([discovery.md](discovery.md)) and a runner produces their reports with the
+same code ([runner.md](runner.md)); the [README](../README.md#turn-on-reports)
+has a complete configuration. Opening a page never generates a report (SD-9 is
+deferred).
 
 ```sh
 npm run lore -- report --url lore://<host>:<port>/<repository> \
@@ -174,10 +178,10 @@ for its exit, step 15)
     that can't be removed. (Before stage 4a, release left such a lock without
     a message.)
 
-SIGINT and SIGTERM are handled from the lock's acquisition to its release:
-while a worker runs they stop it ("Termination"); before the worker starts
-they end the run without one; during publication and cleanup they are
-ignored, so the lock is never left behind by a Ctrl-C.
+SIGINT, SIGTERM and SIGHUP are handled from the lock's acquisition to its
+release: while a worker runs they stop it ("Termination"); before the worker
+starts they end the run without one; during publication and cleanup they are
+ignored, so neither a Ctrl-C nor a closed terminal leaves the lock behind.
 
 ## Worker process
 
@@ -298,7 +302,7 @@ storage open and tree load, 18–23 ms per side. 500 files would add about
 
 ## Termination and cleanup
 
-- **Kill.** The wall clock, SIGINT/SIGTERM to the parent, or any message from
+- **Kill.** The wall clock, SIGINT/SIGTERM/SIGHUP to the parent, or any message from
   the worker (the protocol is one-way) kills the worker's whole process tree.
   The parent then **waits for the worker's `exit`** (up to 30 s) before it
   touches the work directory.
@@ -352,12 +356,45 @@ Lore and filesystem error messages, exception text, server URLs, local paths.
 - **Handler errors.** For `handler_error`, the summary becomes a fixed message
   ("The file could not be read as a supported Unreal package" for
   `uasset-diff`). The handler result's `error` text is dropped.
-- **Fail closed.** The whole envelope (keys and values) is searched, ignoring
-  case and slash direction, for the URL given, the canonical server URL, its
-  `host:port`, the work directory, the store (as given and resolved), the home
-  directory and the OS temp directory. Any hit: nothing is published. This is a
-  substring match, so a repository path that happens to contain one of these
-  strings also stops publication.
+- **Fail closed.** The whole envelope (keys and values) is searched for the
+  strings below. Any hit: nothing is published. The API repeats the search with
+  its own directories before it publishes; both use
+  `packages/report-store/src/forbidden.ts`.
+  - **Server URLs:** the URL given, the canonical server URL and its
+    `host:port`, anywhere, ignoring case. A host of one word without a port
+    (`lore://lore`) is an ordinary word, so it is searched for as the host of a
+    URL (`https://lore/x`, but not Godot's `res://lore/x.png`) and with Lore's
+    port (`lore:41337`).
+  - **Directories:** the work directory, the store, the home directory, the OS
+    temp directory and LoreHub's own installation directory, each as given and
+    as the real path behind any link.
+
+  Directories are compared as paths, because game projects are full of folders
+  named like a server's (#72): `/tmp` is in `Resources/TMP Settings.asset` when
+  case is ignored. POSIX paths match with their letter case, Windows paths in any
+  case and with either slash, and both on whole names (`/home/me` is not in
+  `/home/melissa`). Then it depends on the directory:
+
+  | Directory | Refused | Ordinary content |
+  |---|---|---|
+  | several names, `/home/me` | `/home/me` and anything below it, also in `-I/home/me/sdk` or `../../home/me` | where it goes on from a folder: `Assets/home/me/a.png` |
+  | one name, `/config` | a path below it: `see /config/app.json` | `Assets/config/a.png`, `Button/config/Icon`, `/config` alone |
+  | `/tmp` as the temp directory | what LoreHub puts there: `/tmp/lorehub…` | anything else in `/tmp`, which is the same on every machine |
+  | `/root` as the home directory (LoreHub runs as root) | `/root/.ssh`, `/root/app/server.log` | Godot's node paths where its own syntax says so: `NodePath("/root/Global")`, `get_node("/root/Global")` |
+
+  A path in quotes alone, `"/root/Global"`, can also come from an error message, so it is refused.
+  This matters only when LoreHub runs as root, with `/root` as its home.
+
+  What the search still gets wrong:
+  - It refuses a neighbour whose name goes on after a `-`, `_` or `.`
+    (`/home/me-laptop`), and an object path like `Button /config/Icon`, where a
+    name ends in a space before a folder that is also the server's.
+  - It refuses content that really holds a path below one of the directories,
+    such as an import path from a developer's PC on which LoreHub also runs.
+  - It does not know a directory in another system's spelling: a Linux home seen
+    from Windows (`//wsl.localhost/Ubuntu/home/me`) or in Wine (`Z:/home/me`).
+  - It does not find a directory of one name directly after a character that a
+    name can end with: `-I/config/app.json`, `../../config/app.json`.
 
 ## Store trust
 

@@ -42,6 +42,52 @@ LOREHUB_CONFIG=lorehub.config.json npm run api                # open http://127.
 There is no authentication: the API and the dev server listen on loopback only.
 See `docs/web-app.md` and `docs/browser-api.md`.
 
+### Turn on reports
+
+With only the steps above, every revision says "No semantic report for this revision". LoreHub
+makes the reports, which say what changed inside each asset, once processing is configured.
+
+1. Make `lorehub.config.json` look like this, with your Lore server's address, your repository's
+   name and its branch:
+
+   ```json
+   {
+     "listen": { "host": "127.0.0.1", "port": 4300 },
+     "dataDir": ".lorehub-data",
+     "reportsDir": ".lorehub-reports",
+     "auth": { "mode": "development" },
+     "servers": [{ "id": "local", "label": "Local Lore", "url": "lore://127.0.0.1:41337" }],
+     "processing": {
+       "runner": { "port": 4301, "supervise": { "config": "runner.config.json" } },
+       "admin": { "port": 4302 },
+       "discovery": { "targets": [{ "server": "local", "repository": "my-game", "branches": ["main"] }] }
+     }
+   }
+   ```
+
+2. Save this beside it as `runner.config.json`, with the same server address:
+
+   ```json
+   { "workRoot": ".lorehub-runner", "servers": [{ "url": "lore://127.0.0.1:41337" }] }
+   ```
+
+3. Start the API again. It makes a report for the branch's newest revision, then checks every
+   minute for new ones. For an older revision, give its full hash:
+
+   ```sh
+   LOREHUB_CONFIG=lorehub.config.json npm run admin -- enqueue local my-game <revision hash>
+   ```
+
+If the start is refused because "the data directory is accessible to other users", an older
+LoreHub created it: run `chmod 700 .lorehub-data` once. In WSL, keep the checkout in the Linux file
+system (such as `~/LoreHub`): folders under `/mnt/c` stay open to other users whatever `chmod` says.
+
+This runs everything under your own account and is meant for private use on one machine. To install
+LoreHub on a server, see [docs/operations-compose.md](docs/operations-compose.md) (Docker Compose) or
+[docs/operations.md](docs/operations.md) (systemd). The settings are explained in
+[docs/processing.md](docs/processing.md), [docs/runner.md](docs/runner.md) and
+[docs/discovery.md](docs/discovery.md).
+
 ## `lorehub-diff` (spike)
 
 A deterministic CLI that diffs two versions of an Unreal `.uasset` (UE 5.8.4

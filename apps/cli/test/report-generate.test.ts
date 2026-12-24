@@ -191,6 +191,14 @@ test("criterion 6: a worker that never finishes is tree-killed at the wall-clock
   assertClean(run);
 });
 
+test("SIGHUP (the terminal closed) ends a run like SIGTERM: worker killed, work directory removed, lock released (#84)", async t => {
+  const run = await generate(t, "hang", {}, { onWorkerStart: () => { setTimeout(() => process.emit("SIGHUP", "SIGHUP"), 300); } });
+  assert.equal(run.code, EXIT.failed);
+  assert.ok(run.logs.some(l => l.includes("interrupted (SIGHUP); killing the worker")), run.logs.join(" | "));
+  assertNothingPublished(run);
+  assertClean(run);
+});
+
 test("a worker that does not exit after the kill keeps the lock and the work directory (fail closed): exit 4", async t => {
   let workerPid = 0;
   t.after(() => { if (workerPid) try { process.kill(workerPid); } catch { /* gone */ } });

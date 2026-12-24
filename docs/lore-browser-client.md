@@ -71,6 +71,9 @@ the name map is stale.
   clones/<serverKey>/<repositoryId>/ bare clone; lorehub-clone.json marks it complete
 ```
 
+- The directory is created when it is missing, closed to other users: 0700 on
+  POSIX, which report processing requires ([processing.md](processing.md)); on
+  Windows its ACL decides. An existing directory's mode is not changed.
 - `serverKey`: the first 16 hex characters of the SHA-256 of the canonical
   server URL (`lore://host:port`, host lower-cased). Server URLs with a path,
   credentials, query or fragment are refused.
