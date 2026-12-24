@@ -145,7 +145,8 @@ describe("graph index and graph view", () => {
 
   test("a version-2 report is served when there is no version-3 one, and has no views", async t => {
     const s = setup(t);
-    const fs = [diffed("Content/BP_A.uasset", [pinEvent(1)])];
+    // A change that every version tells the same way (a changed pin default is not one, since version 14).
+    const fs = [diffed("Content/BP_A.uasset", [event(1, { kind: "variable" })])];
     const v2 = { ...KEY, processorVersion: "2" };
     await s.publish(envelope(fs, { key: v2, report: report(fs) }), v2);
     const summary = await s.lookup();

@@ -147,12 +147,17 @@ function isUnityRename({ handler, record: r }: Row): boolean {
 /**
  * The names a row has for its object besides its sections', and whether one was shortened: every node
  * a link's text names (a rewired one also the node it was linked to before), an input action's own name
- * (its section is only `[input]`), and both names of a renamed object.
+ * (its section is only `[input]`), both names of a renamed object, and the nodes an Unreal input was or
+ * is now linked to ("from Get Health, Get Armor").
  */
 function otherNames(row: Row, op: string | undefined, kind: string | undefined): { names: (string | undefined)[]; cut?: boolean } {
   const r = row.record;
   if (kind === "link") return { names: [row.text.slice(row.text.indexOf(": ") + 1)], cut: r?.rowCut || r?.textCut };
   if (kind === "input_action") return { names: r?.field ?? [], cut: r?.fieldCut };
+  if (kind === "pin") {
+    const linked = [r?.before, r?.after].filter(v => v?.type === "ref" && v.text.startsWith("from "));
+    return { names: linked.map(v => v!.text.slice("from ".length)), cut: linked.some(v => v!.cut) };
+  }
   if (op === "renamed" || isUnityRename(row)) return { names: [r?.before?.text, r?.after?.text], cut: r?.before?.cut || r?.after?.cut };
   return { names: [] };
 }

@@ -118,6 +118,25 @@ describe("criterion 18: response budget", () => {
     assert.equal(s.eventsNotStored, 0);
   });
 
+  test("what was not stored, by kind (version 14), is sent whole or not at all, and is paid for", () => {
+    const omittedByKind = [{ op: "added", kind: "object", class: "L".repeat(3000), count: 180 }, { op: "changed", kind: "property", count: 9 }];
+    const stored = envelope([diffed("Level.umap", [event(1)], "partial", { omittedChanges: 189, omittedByKind })]);
+    const at = (budget: number) => {
+      const body = projectReport(stored, [], { ...LIMITS, maxResponseBytes: budget })!;
+      assert.ok(body.length <= budget, `${body.length} > ${budget}`);
+      return available(JSON.parse(body.toString()) as ReportLookup).files[0]!.semantic!;
+    };
+    assert.deepEqual(at(LIMITS.maxResponseBytes).notStoredByKind, [{ op: "added", kind: "object", class: `${"L".repeat(1999)}…`, count: 180 }, { op: "changed", kind: "property", count: 9 }]);
+    const identity = projectReport(stored, [], { ...LIMITS, maxEventsPerFile: 0 })!.length;
+    for (let budget = identity; budget < identity + 3000; budget += 97) {
+      const s = at(budget);
+      assert.ok(s.notStoredByKind === undefined || s.notStoredByKind.length === 2);
+      assert.equal(s.eventsNotStored, 189, "the count is identity");
+    }
+    const plain = envelope([diffed("Level.umap", [event(1)], "partial", { omittedChanges: 189 })]);
+    assert.equal("notStoredByKind" in available(JSON.parse(projectReport(plain, [], LIMITS)!.toString()) as ReportLookup).files[0]!.semantic!, false, "an older report says only how many");
+  });
+
   test("graph ids count as identity: many of them are refused rather than dropped", () => {
     const stored = envelope([diffed("a.uasset", Array.from({ length: 300 }, (_, n) => event(n, { graph: { id: `${n}`.padEnd(128, "g"), name: "G" } })))]);
     assert.equal(projectReport(stored, [], { ...LIMITS, maxResponseBytes: 64 * 1024 }), null);

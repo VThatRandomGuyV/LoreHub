@@ -102,12 +102,20 @@ const component = (radius: number) => ({ id: "C1", name: "Sight", class: "AIPerc
 const variable = (type: string, category: string) => ({ id: "V1", name: "Health", type, defaultValue: "", category, props: { Tooltip: category } });
 const wired = (link: boolean) => blueprint({ graphs: [graph("G1", "EventGraph", [node("N1", "Begin", [pin("Out", "", link ? ["N2/In"] : [], "out")]), node("N2", "Print", [pin("In", "", link ? ["N1/Out"] : [])])])] });
 const withPin = (...p: unknown[]) => blueprint({ graphs: [graph("G1", "EventGraph", [node("N1", "Print", p)])] });
+const part = (name: string, cls: string, props: object, more: object = {}) => ({ name, path: `WBP_Menu.${name}`, class: cls, classPath: `/Script/UMG.${cls}`, props, ...more });
+const design = (labels: string[], lengths: number[]) => ({
+  tree: { path: "WBP_Menu.WidgetTree", props: {}, widgets: [part("Root", "CanvasPanel", {}, { parent: null, children: labels.map((_, i) => `Label${i}`) }), ...labels.map((Text, i) => part(`Label${i}`, "TextBlock", { Text }, { parent: "Root" }))] },
+  animations: lengths.map((Length, i) => part(`Fade${i}`, "WidgetAnimation", { Length })),
+});
+const menu = (labels: string[], lengths: number[] = []) => blueprint({ widgets: design(labels, lengths) });
 const unreal = (kind: string, ...versions: Case["versions"]): Case => ({ handler: "uasset-diff", kind, versions, rows: snapshotRows });
 
 const UNREAL: Case[] = [
   unreal("graph", blueprint({}), blueprint({ graphs: [graph("G2", "Fire", [node("N9", "Spawn", [pin("Class", "A")])])] }), blueprint({ graphs: [graph("G2", "Fire", [node("N9", "Spawn", [pin("Class", "B")]), node("N8", "Delay", [])])] })),
   unreal("node", nodes(), nodes(node("N3", "Delay", [pin("Duration", "1.0")], { Latent: true })), nodes(node("N3", "Delay", [pin("Duration", "2.0"), pin("Extra", "")], { Latent: false }))),
   unreal("component", blueprint({}), blueprint({ components: [component(1)] }), blueprint({ components: [component(2)] })),
+  unreal("widget", menu([]), menu(["Play"]), menu(["Start"])),
+  unreal("animation", menu([]), menu([], [1]), menu([], [2])),
   unreal("variable", blueprint({}), blueprint({ variables: [variable("int", "Stats")] }), blueprint({ variables: [variable("float", "Combat")] })),
   unreal("key", blackboard(), blackboard(bbKey("EMode")), blackboard(bbKey("EState"))),
   unreal("object", { ...blueprint({}), otherObjects: {} }, { ...blueprint({}), otherObjects: { "BP_Test.Timeline": { Length: 5 } } }, { ...blueprint({}), otherObjects: { "BP_Test.Timeline": { Length: 6 } } }),
@@ -269,6 +277,31 @@ test("a row that only counts what a display cap left out never says no to it", a
   for (const f of [{ property: "(5, 15)" }, { operation: "added" }, { query: "(5, 15): " }] as Filters[]) assert.equal(answer(ground!, f), "not_itemized", JSON.stringify(f));
   assert.equal(answer(ground!, { property: "volume_db" }), "no", "only cells are left out");
   for (const f of [{ property: "(5, 15)" }, { operation: "added" }, { query: "(5, 15): " }] as Filters[]) assert.equal(answer(painted!, f), "no", JSON.stringify(f));
+});
+
+test("the row of a Widget Blueprint's compiled copy decides: its changes are the ones listed above it", async () => {
+  const both = (label: string) => blueprint({ widgets: design([label], []), compiledWidgets: design([label], []) });
+  const rows = await snapshotRows(both("Play"), both("Start"));
+  assert.deepEqual(rows.map(r => r.record!.kind), ["property", "compiled"]);
+  for (const f of [{ property: "text" }, { object: "nowhere" }, { kind: "property" }, { query: "nowhere" }] as Filters[]) assert.equal(answer(rows[1]!, f), "no", JSON.stringify(f));
+});
+
+test("an input linked to more nodes than its row names can't rule out the others", async () => {
+  const names = ["A", "B", "C", "D", "Hidden"];
+  const target = (links: number) => blueprint({ graphs: [graph("G1", "EventGraph", [
+    ...names.map((n, i) => node(`S${i}`, n, [pin("Out", "", i < links ? ["N1/In"] : [], "out")])), node("N1", "Print", [pin("In", links ? "" : "typed", names.slice(0, links).map((_, i) => `S${i}/Out`))]),
+  ])] });
+  const [many] = await snapshotRows(target(0), target(5)), [few] = await snapshotRows(target(0), target(3));
+  assert.match(many!.text, /from A, B, C, D and 1 more/);
+  assert.deepEqual([answer(many!, { query: "hidden" }), answer(many!, { object: "hidden" }), answer(many!, { property: "nowhere" })], ["not_itemized", "not_itemized", "no"]);
+  assert.deepEqual([answer(few!, { query: "hidden" }), answer(few!, { object: "hidden" })], ["no", "no"]);
+  // The node is found by its name, as it is in the row of a link.
+  assert.deepEqual(["b", "c", "print"].map(object => answer(few!, { object })), ["match", "match", "match"]);
+  const [unlinked] = await snapshotRows(target(3), target(0));
+  assert.deepEqual(["b", "hidden"].map(object => answer(unlinked!, { object })), ["match", "no"]);
+  const long = (links: string[]) => blueprint({ graphs: [graph("G1", "EventGraph", [node("S0", `${"Long".repeat(300)}Hidden`, [pin("Out", "", links.length ? ["N1/In"] : [], "out")]), node("N1", "Print", [pin("In", links.length ? "" : "typed", links)])])] });
+  const [cut] = await snapshotRows(long([]), long(["S0/Out"]));
+  assert.deepEqual([cut!.record!.after!.cut, answer(cut!, { object: "longlong" }), answer(cut!, { object: "hidden" })], [true, "match", "cut"]);
 });
 
 test("a file without a recorded handler belongs to the engine whose handler takes its path", () => {

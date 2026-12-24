@@ -16,7 +16,7 @@ import type { ReportFile } from "@lorehub/api-types";
 import {
   buildFileView, editorOnlyLines, FLAT_WORDING, NEST_LEVELS, planOf, PREVIEW_LINES, previewOf, textCut, withoutRecordNotice, type PlanLine, type Row,
 } from "../lib/changeview.ts";
-import { eventCountsNotice, graphsNotSent, plural } from "../lib/report.ts";
+import { eventCountsNotice, graphsNotSent, notStoredLines, plural } from "../lib/report.ts";
 import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
 import { foldText, nestText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedSizes, undecodedText, valueLines } from "../lib/unified.ts";
 import type { Worded } from "../lib/changeview.ts";
@@ -46,6 +46,7 @@ export function ChangeView({ file, label, mode = "readable" }: { file: ReportFil
   const preview = previewOf(lines);
   const shown = all ? lines : preview.lines;
   const notice = eventCountsNotice(s);
+  const notStored = notStoredLines(s);
   const graphsLeftOut = view.handler === "uasset-diff" ? graphsNotSent(s) : 0;
   const withoutRecord = view.mode === "flat" ? null : withoutRecordNotice(view);
   const region = `${mode === "raw" ? "Raw semantic rows" : "Semantic changes"} of ${label}`;
@@ -68,10 +69,13 @@ export function ChangeView({ file, label, mode = "readable" }: { file: ReportFil
         </button>
       )}
       {notice !== null && (
-        <p className="border-t border-line px-4 py-2 text-chg">
-          {notice}
-          {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
-        </p>
+        <div className="border-t border-line px-4 py-2 text-chg">
+          <p>
+            {notice}
+            {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
+          </p>
+          {notStored.length > 0 && <ul className="mt-1 list-disc pl-5">{notStored.map(line => <li key={line} className="break-words">{visibleName(line)}</li>)}</ul>}
+        </div>
       )}
       {view.editorOnly.length > 0 && <EditorOnly lines={editorOnlyLines(view)} mode={mode} label={label} />}
       <Notes file={file} extra={view.extraLines} />

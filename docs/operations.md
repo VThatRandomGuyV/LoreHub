@@ -245,6 +245,20 @@ Nothing regenerates them automatically.
   as a tree. A report that is not served stays on disk, and the page shows that a report of another
   version exists. Regenerate only the revisions you choose; the job and runner steps below apply: stop
   every version-11 runner and drain or cancel version-11 jobs first.
+- **Version 14 (Unreal correctness: pins, widgets, large levels).** `uasset-diff`
+  ([format-support.md](format-support.md)) tells three things differently: an input pin that gained or
+  lost its connection is one change between its default and what is linked to it; the widgets and
+  animations of a Widget Blueprint are matched by name, and its compiled copy lists only what it has
+  differently; and a level or other generic result with more than 1,000 changes keeps edits to
+  existing objects before added and removed objects, and says what kinds of change it left out.
+  Nothing else changes. Every version-11 report is served as current unless it has an Unreal file one
+  of these may concern, read from stored fields only: a result that did not keep every change
+  (`omittedChanges`); a Blueprint with a changed link or pin default, or with an added or removed node
+  that had links; a Widget Blueprint with a change in its widgets or animations or in their compiled
+  copy; a Blueprint that was not read in full. Versions 10 to 2 keep the rules above, plus the same
+  one. Such a report stays on disk, is not served, and the page shows that a report of another version
+  exists. Regenerate only the revisions you choose; the job and runner steps below apply: stop every
+  runner of an older version and drain or cancel its jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:

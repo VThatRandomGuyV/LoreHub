@@ -54,7 +54,7 @@ export const WHOLE_ROWS: Table = {
   // A graph or a node went with its nodes, pins, links and nested graphs.
   "uasset-diff": {
     graph: EVERYTHING, node: EVERYTHING,
-    component: ITS_PROPERTIES, variable: ITS_PROPERTIES, key: ITS_PROPERTIES, object: ITS_PROPERTIES,
+    component: ITS_PROPERTIES, widget: ITS_PROPERTIES, animation: ITS_PROPERTIES, variable: ITS_PROPERTIES, key: ITS_PROPERTIES, object: ITS_PROPERTIES,
     interface: null, link: null,
   },
 };
@@ -107,6 +107,10 @@ export function unlisted(handler: string | null, op: string, kind: string, recor
     const only = record.before === undefined ? record.after : record.after === undefined ? record.before : undefined;
     return only !== undefined && only.text !== "0 cells" ? CELLS : null;
   }
+  // A Widget Blueprint's compiled copy has the very changes of the rows above it, and those decide.
+  if (kind === "compiled") return null;
+  // An input names at most four of the nodes linked to it, and none that could not be read.
+  if (handler === "uasset-diff" && kind === "pin" && / and \d+ more\b|from a node that could not be read/.test(text)) return { property: () => false, kinds: [], objects: true };
   // The record doesn't name the property that changed, or the graph's former name (Unreal nodes and graphs).
   if (bare && op === "changed") return { property: any, kinds: [] };
   if (bare && op === "renamed") return { property: any, kinds: [], objects: true };

@@ -404,6 +404,11 @@ test("owner walkthrough: overrides, animation keys, Godot header attributes, Blu
   assert.deepEqual([attr("node", "@type"), attr("ext_resource", "@path", seg("ext:uid:1", "external resource uid://1")), attr("file", "@uid", seg("file", "file"))].map(r => wording("godot-diff", r)!.label), ["Type", "Path", "UID"]);
   const pin = (what: string) => rec("changed", "pin", [seg("graph:g", "EventGraph"), seg("node:n", "Delay")], { field: ["Duration", what], before: exact("string", "4.0"), after: exact("string", "5.0") });
   assert.deepEqual([wording("uasset-diff", pin("default"))!.note, wording("uasset-diff", pin("type"))!.note, wording("uasset-diff", pin("default"))!.label], ["pin default", "pin type", "Duration"]);
+  assert.equal(wording("uasset-diff", pin("unused default"))!.note, "pin default, not in use");
+  // An input that was linked (issue #76): its default, and in place of the one left behind, where its value comes from.
+  const connected = wording("uasset-diff", { ...pin("value"), before: exact("string", "10.000000"), after: { type: "ref", text: "from Get CameraPitchLimit" } })!;
+  assert.deepEqual([connected.label, connected.note, valueLines(connected).map(l => `${l.side}: ${l.value.text}`)], ["Duration", "pin value", ["before: 10.000000", "after: from Get CameraPitchLimit"]]);
+  assert.equal(wording("uasset-diff", pin("something else")), null);
   assert.equal(wording("uasset-diff", rec("changed", "default", [seg("defaults", "Class defaults")], prop("MaxHealth", "6", "1")))!.label, "MaxHealth");
   // Unreal native data: a note with each side's size; package payloads likewise.
   const bytes = (n: number) => exact("bytes", JSON.stringify({ bytes: n, hash: "f00" }));
@@ -440,6 +445,40 @@ test("Blueprint events are worded under the node, component or defaults their re
   assert.ok(shape.join(" ").includes("@ Component Capsule 3"), shape.join(" "));
 });
 
+test("Widget Blueprints (issue #75): widgets, animations and the compiled copy are groups of their own", () => {
+  const widget = (name: string) => seg(`widget:${name}`, name), copy = seg("compiled", "Compiled copy");
+  const f = uassetFile([
+    [ev(0, "added", "widget"), rec("added", "widget", [widget("Frame")])],
+    [ev(1, "changed", "widget"), rec("changed", "widget", [widget("Bar")], { field: ["parent"], before: exact("ref", "Canvas"), after: exact("ref", "Frame") })],
+    [ev(2, "changed", "property"), rec("changed", "property", [widget("Bar")], { field: ["Percent"], before: exact("float", "0.5"), after: exact("float", "0.4") })],
+    [ev(3, "changed", "widget"), rec("changed", "widget", [widget("Canvas")], { field: ["order of children"], before: { type: "list", text: "Bar, Title" }, after: { type: "list", text: "Title, Bar" } })],
+    [ev(4, "changed", "widget"), rec("changed", "widget", [widget("Title")], { field: ["class"], before: exact("ref", "/Script/UMG.TextBlock"), after: exact("ref", "/Script/UMG.RichTextBlock") })],
+    [ev(5, "renamed", "animation"), rec("renamed", "animation", [seg("animation:FadeIn", "FadeIn")], { field: ["(name)"], before: exact("string", "Fade"), after: exact("string", "FadeIn") })],
+    [ev(6, "changed", "property"), rec("changed", "property", [seg("animation:FadeIn", "FadeIn")], { field: ["Length"], before: exact("int", "1"), after: exact("int", "2") })],
+    [ev(7, "changed", "property"), rec("changed", "property", [seg("blueprint", "Blueprint")], prop("Zoom", "1", "2"))],
+    [ev(8, "changed", "compiled"), rec("changed", "compiled", [copy])],
+    [ev(9, "changed", "property"), rec("changed", "property", [copy, widget("Bar")], { field: ["Percent"], before: exact("float", "0.3"), after: exact("float", "0.4") })],
+    [ev(10, "added", "node", { graph: { id: "g1", name: "EventGraph" } }), rec("added", "node", [seg("graph:g1", "EventGraph"), seg("node:n1", "Print")])],
+  ], { assetClass: "WidgetBlueprint" });
+  const shape = readableItems(planOf(view(f), f.semantic!)).map(i => {
+    if (i.t === "category") return `# ${i.text} ${i.count}`;
+    if (i.t === "context") return `@ ${i.path.map(p => p.label).join(" › ")}${i.id === undefined ? "" : " id"}`;
+    if (i.t === "gap" || i.line.t !== "event") return i.t;
+    return i.line.words ? valueLines(i.line.words).map(l => `${l.label}: ${l.value.text}`).join(" → ") : i.line.row.text;
+  });
+  assert.deepEqual(shape, [
+    "# Class and defaults 1", "@ Blueprint", "Zoom: 1 → Zoom: 2",
+    "# Widgets 5", "widget added 0",
+    "@ Widget Bar", "Parent: Canvas → Parent: Frame", "Percent: 0.5 → Percent: 0.4",
+    "@ Widget Canvas", "Order of children: Bar, Title → Order of children: Title, Bar",
+    "@ Widget Title", "widget changed 4",
+    "# Animations 2", "@ Animation FadeIn", "Name: Fade → Name: FadeIn", "Length: 1 → Length: 2",
+    "# Graph EventGraph 1", "node added 10",
+    // Last, and never mistaken for the widget itself.
+    "# Compiled copy 2", "compiled changed 8", "@ Compiled copy › Widget Bar", "Percent: 0.3 → Percent: 0.4",
+  ]);
+});
+
 /** A uasset-diff file: [event, record or null] rows, records stored up to the first null. */
 function uassetFile(rows: Array<[SemanticEvent, ProjectedRecord | null]>, s: Partial<SemanticDiff> = {}): ReportFile {
   const items = rows.map(([, r]) => r);
@@ -468,6 +507,20 @@ test("F175: generic Unreal rows that can't be placed are Other changes; genuine 
   assert.equal(other.find(l => l.row.index === 1)!.words, null, "an object row under Other changes keeps its original text");
   // Package data names no object: its note (owner walkthrough, December 20) loses nothing.
   assert.equal(other.find(l => l.row.index === 2)!.words?.label, "Package payloads");
+});
+
+test("an input whose source was replaced by a node of the same name has its row beside the two nodes, in their graph", () => {
+  const graph = { id: "g1", name: "EventGraph" }, section = seg("graph:g1", "EventGraph");
+  const text = "Link rewired: Apply.Damage ← Damage.Value (was another Damage.Value) (EventGraph)";
+  const f = uassetFile([
+    [ev(0, "removed", "node", { graph }), rec("removed", "node", [section, seg("node:n2", "Damage")])],
+    [ev(1, "added", "node", { graph }), rec("added", "node", [section, seg("node:n3", "Damage")])],
+    [ev(2, "rewired", "link", { graph, text }), rec("rewired", "link", [section])],
+  ]);
+  const lines = planOf(view(f), f.semantic!);
+  assert.deepEqual(lines.filter(l => l.t === "heading").map(l => l.t === "heading" && l.text), ["Graph EventGraph"]);
+  assert.deepEqual(lines.flatMap(l => (l.t === "event" ? [[l.row.index, l.words]] : [])), [[0, null], [1, null], [2, null]], "each in its own words");
+  assert.equal(lines.flatMap(l => (l.t === "event" && l.row.index === 2 ? [l.row.text] : []))[0], text);
 });
 
 test("F175: without usable records a generic Unreal file is flat with its reason; a Blueprint keeps its groups", () => {

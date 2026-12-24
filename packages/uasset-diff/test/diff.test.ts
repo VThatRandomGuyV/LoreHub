@@ -172,12 +172,13 @@ sampleTest("experiment: anim state machine edits are graph changes, located by s
   // 0.2 → 0.5; in the Walk / Run → Idle rule, Result fed by ShouldMove instead of NOT ShouldMove
   // and the NOT node deleted. Before: 41 lines of compiled property-access data and one opaque
   // "EditorStateMachineGraph.Nodes[4].BoundGraph.Nodes[2] removed"; the new link was not reported.
+  // Version 14: Result was fed all along, so its new source is a move, not only a link added.
   const r = diffPair("ABP_ExpSM", "StateMachine");
   assert.equal(r.status, "ok");
   assert.deepEqual(texts(r), [
     "Node Transition Idle to Walk / Run: CrossfadeDuration = 0.5 (was the default) (AnimGraph > Locomotion)",
     "Node removed: Not_PreBool (AnimGraph > Locomotion > Transition Walk / Run to Idle, 2 links)",
-    "Link added: Get ShouldMove.ShouldMove → AnimGraphNode_TransitionResult.bCanEnterTransition (AnimGraph > Locomotion > Transition Walk / Run to Idle)",
+    "Link rewired: AnimGraphNode_TransitionResult.bCanEnterTransition ← Get ShouldMove.ShouldMove (was Not_PreBool.ReturnValue) (AnimGraph > Locomotion > Transition Walk / Run to Idle)",
     "Default changed: undecoded native data changed",
   ]);
 });
@@ -209,8 +210,13 @@ sampleTest("experiment: a deleted and recreated variable is removed + added (new
 
 sampleTest("experiment: swapping a function call is a node removed + added", pair("BP_Exp", "ChangeCall"), () => {
   // Neither the MCP nor the editor can change a call node's function in place:
-  // FMax was deleted, FMin created at the same spot and wired the same way.
-  expectLines("BP_Exp", "ChangeCall", ["Node removed: FMax (EventGraph, 2 links)", "Node added: FMin (EventGraph, 2 links)"]);
+  // FMax was deleted, FMin created at the same spot and wired the same way. Version 14 also names
+  // the input that now takes its value from the other call.
+  expectLines("BP_Exp", "ChangeCall", [
+    "Node removed: FMax (EventGraph, 2 links)",
+    "Node added: FMin (EventGraph, 2 links)",
+    "Link rewired: Set Health.Health ← FMin.ReturnValue (was FMax.ReturnValue) (EventGraph)",
+  ]);
 });
 
 sampleTest("experiment: an added function is one graph line", pair("BP_Exp", "AddFunction"), () => {
@@ -645,6 +651,189 @@ test("component and graph renames, pin defaults and links", () => {
   ]);
   assert.deepEqual(ofKind(changes[3], "link").from, { node: "N1", nodeName: "MakeLiteralName", pin: "ReturnValue" });
   assert.deepEqual(ofKind(changes[2], "pin").owner, { kind: "node", id: "N1", name: "MakeLiteralName" });
+});
+
+// ── What an input pin uses: its default, or what is linked to it (issue #76) ──
+
+type Pin = GraphNode["pins"][number];
+const input = (name: string, defaultValue: string, links: string[] = [], more: Partial<Pin> = {}): Pin =>
+  ({ name, direction: "in", type: "float", defaultValue, links, ...more });
+const output = (name: string, links: string[], more: Partial<Pin> = {}): Pin => ({ name, direction: "out", type: "float", defaultValue: "", links, ...more });
+const inGraph = (...nodes: GraphNode[]) => blueprint({ graphs: [graph("F", nodes)] });
+const reroute = (id: string, from: string[], to: string[]): GraphNode => ({ ...node(id, "Reroute", [input("InputPin", "", from), output("OutputPin", to)]), class: "K2Node_Knot" });
+const lines = (a: Snapshot, b: Snapshot) => texts({ changes: diffSnapshots(a, b) });
+
+test("an input that gains a connection says what it uses instead of the default left behind; losing it says the reverse", () => {
+  // As saved by the editor: linking the pin resets its default to the type's own.
+  const typed = inGraph(node("N1", "Set Max", [input("Max", "10.000000")]));
+  const linked = inGraph(node("N1", "Set Max", [input("Max", "0.0", ["N2/Limit"])]), node("N2", "Get Limit", [output("Limit", ["N1/Max"])]));
+  const events = diffEvents(typed, linked);
+  assert.deepEqual(events[1], {
+    op: "changed", kind: "pin", name: "Max", graph: { id: "GG", name: "F" }, owner: { kind: "node", id: "N1", name: "Set Max" }, field: "value",
+    before: "10.000000", after: { links: 1, from: [{ node: "N2", nodeName: "Get Limit", pin: "Limit", only: true }], default: "0.0" },
+  });
+  assert.deepEqual(lines(typed, linked), ["Node added: Get Limit (F, 1 link)", 'Pin connected: Set Max.Max "10.000000" → from Get Limit (F)']);
+  assert.deepEqual(lines(linked, typed), ["Node removed: Get Limit (F, 1 link)", 'Pin disconnected: Set Max.Max from Get Limit → "10.000000" (F)']);
+  // Unlinking resets nothing, so the default left behind comes into effect with no change of its own.
+  const unlinked = inGraph(node("N1", "Set Max", [input("Max", "0.0")]));
+  assert.deepEqual(lines(linked, unlinked), ["Node removed: Get Limit (F, 1 link)", 'Pin disconnected: Set Max.Max from Get Limit → "0.0" (F)']);
+  // Records: the default is a value, what is linked is display text.
+  assert.deepEqual(diffSnapshots(typed, linked).map(eventRecord)[1], {
+    op: "changed", kind: "pin", section: [{ id: "graph:GG", label: "F" }, { id: "node:N1", label: "Set Max" }], field: ["Max", "value"],
+    before: { type: "string", text: "10.000000", exact: true }, after: { type: "ref", text: "from Get Limit" },
+  });
+});
+
+test("a connection between existing nodes is told once: by the input when it has a default, else by the link", () => {
+  const source = (to: string[]) => node("N2", "Roll", [output("Total", to), output("Lucky", [], { type: "bool" })]);
+  const target = (value: string, from: string[], more: Partial<Pin> = {}) => node("N1", "Apply", [input("Damage", value, from, more)]);
+  assert.deepEqual(lines(inGraph(source([]), target("5", [])), inGraph(source(["N1/Damage"]), target("0", ["N2/Total"]))),
+    ['Pin connected: Apply.Damage "5" → from Roll.Total (F)']);
+  // An object pin, or a pose with the compiler's link number for a default: there is no value to name.
+  for (const [value, type] of [["", "Actor (object)"], ["(LinkID=-1,SourceLinkID=-1)", "PoseLink"]] as const) {
+    const a = inGraph(source([]), target(value, [], { type })), b = inGraph(source(["N1/Damage"]), target(value, ["N2/Total"], { type }));
+    assert.deepEqual(lines(a, b), ["Link added: Roll.Total → Apply.Damage (F)"]);
+    assert.deepEqual(lines(b, a), ["Link removed: Roll.Total → Apply.Damage (F)"]);
+  }
+});
+
+test("an input whose source moves to a new node is a rewired link, never only a removed one", () => {
+  const at = (id: string, title: string, to: string[]) => node(id, title, [output("Value", to)]);
+  const fed = (from: string) => node("N1", "Apply", [input("Damage", "0", [`${from}/Value`])]);
+  const kept = at("N2", "Get Base", ["N1/Damage"]), old = at("N3", "Get Old", ["N1/Damage"]), fresh = at("N4", "Get New", ["N1/Damage"]);
+  assert.deepEqual(lines(inGraph(fed("N2"), kept), inGraph(fed("N4"), at("N2", "Get Base", []), fresh)),
+    ["Node added: Get New (F, 1 link)", "Link rewired: Apply.Damage ← Get New.Value (was Get Base.Value) (F)"]);
+  assert.deepEqual(lines(inGraph(fed("N3"), old), inGraph(fed("N4"), fresh)),
+    ["Node removed: Get Old (F, 1 link)", "Node added: Get New (F, 1 link)", "Link rewired: Apply.Damage ← Get New.Value (was Get Old.Value) (F)"]);
+  // A node deleted and created again reads the same, so its own two lines are all there is to say.
+  assert.deepEqual(lines(inGraph(fed("N3"), old), inGraph(fed("N4"), at("N4", "Get Old", ["N1/Damage"]))), ["Node removed: Get Old (F, 1 link)", "Node added: Get Old (F, 1 link)"]);
+  // The old and new source of one input go together, before an output that also feeds something else.
+  const two = (d: string, m: string) => node("N1", "Apply", [input("Damage", "", [`${d}/Value`]), input("Bonus", "", m ? [`${m}/Value`] : [])]);
+  assert.deepEqual(lines(inGraph(two("N2", ""), at("N2", "Get Base", ["N1/Damage"]), at("N3", "Get Old", [])), inGraph(two("N3", "N2"), at("N2", "Get Base", ["N1/Bonus"]), at("N3", "Get Old", ["N1/Damage"]))),
+    ["Link rewired: Apply.Damage ← Get Old.Value (was Get Base.Value) (F)", "Link added: Get Base.Value → Apply.Bonus (F)"]);
+});
+
+test("an input whose source was replaced by a node that only reads the same is still a rewired link", () => {
+  const fed = (from: string) => node("N1", "Apply", [input("Damage", "0", [`${from}/Value`])]);
+  type Source = Partial<Omit<GraphNode, "pins">> & { inputs?: Pin[]; type?: string };
+  const source = (id: string, { inputs = [], type = "float", ...more }: Source): GraphNode => ({ ...node(id, "Damage", [...inputs, output("Value", ["N1/Damage"], { type })]), ...more });
+  const rows = (was: Source, now: Source, before: GraphNode[] = [], after: GraphNode[] = []) =>
+    lines(inGraph(fed("N2"), source("N2", was), ...before), inGraph(fed("N3"), source("N3", now), ...after)).filter(l => !l.startsWith("Node "));
+  const rewired = ["Link rewired: Apply.Damage ← Damage.Value (was another Damage.Value) (F)"];
+  const calls = (MemberParent: string) => ({ props: { FunctionReference: { MemberParent, MemberName: "Damage" } } });
+  const max = (value: string, links: string[] = [], type = "float") => ({ inputs: [input("Max", value, links, { type })] });
+  const differing: Record<string, [Source, Source]> = {
+    "another class": [{ class: "ClassA" }, { class: "ClassB" }],
+    "a class of the same name in another place": [{ classPath: "/Game/A.Damage_C" }, { classPath: "/Game/B.Damage_C" }],
+    "the function of another class": [calls("/Script/Game.Sword"), calls("/Script/Game.Bow")],
+    "another value typed into it": [max("5"), max("10")],
+    "an input more": [{}, max("5")],
+    "an input of another type": [max("5"), max("5", [], "int")],
+    "an output of another type": [{}, { type: "double" }],
+    "a disabled one": [{}, { enabled: false }],
+    "properties that say something else": [{ props: { bIsPure: true } }, {}],
+  };
+  for (const [what, [was, now]] of Object.entries(differing)) {
+    assert.deepEqual(rows(was, now), rewired, what);
+    assert.deepEqual(rows(now, was), rewired, `${what}, the other way round`);
+    assert.deepEqual([rows(was, was), rows(now, now)], [[], []], `${what}: an exact copy is only its own two lines`);
+  }
+  // What a source is computed from counts as well: the same output of a node that stayed, or of a copy.
+  const get = (id: string, title: string, to: string, props = {}) => node(id, title, [output("Out", [to])], props);
+  const from = (id: string) => max("", [`${id}/Out`]);
+  assert.deepEqual(rows(from("A"), from("A"), [get("A", "Get A", "N2/Max")], [get("A", "Get A", "N3/Max")]), []);
+  assert.deepEqual(rows(from("A"), from("B"), [get("A", "Get A", "N2/Max")], [get("B", "Get A", "N3/Max")]), []);
+  assert.deepEqual(rows(from("A"), from("B"), [get("A", "Get A", "N2/Max")], [get("B", "Get A", "N3/Max", { bOther: true })]), rewired);
+  assert.deepEqual(rows(from("A"), from("B"), [get("A", "Get A", "N2/Max"), get("B", "Get B", "X/In")], [get("A", "Get A", "X/In"), get("B", "Get B", "N3/Max")]), rewired);
+  assert.deepEqual(rows(from("A"), max("5"), [get("A", "Get A", "N2/Max")]), rewired);
+  assert.deepEqual(rows(from("Z"), from("Z")), rewired, "a source that could not be read is not known to be the same");
+  // A copy that already was in the graph has no line of its own, so the input's is needed.
+  const spare = source("N3", {}), old = source("N2", {});
+  spare.pins = [output("Value", [])];
+  assert.deepEqual(lines(inGraph(fed("N2"), old, spare), inGraph(fed("N3"), source("N3", {}))), ["Node removed: Damage [0,0] (F, 1 link)", "Link rewired: Apply.Damage ← Damage.Value (was Damage [0,0].Value) (F)"]);
+  // Through a reroute that was replaced too, what is behind it decides.
+  const via = (knot: string, id: string, cls: string) => inGraph(fed2(knot), reroute(knot, [`${id}/Value`], ["N1/Damage"]), { ...node(id, "Damage", [output("Value", [`${knot}/InputPin`])]), class: cls });
+  const fed2 = (knot: string) => node("N1", "Apply", [input("Damage", "0", [`${knot}/OutputPin`])]);
+  const links = (a: Snapshot, b: Snapshot) => lines(a, b).filter(l => l.startsWith("Link"));
+  assert.deepEqual(links(via("K1", "N2", "ClassA"), via("K2", "N3", "ClassA")), []);
+  assert.deepEqual(links(via("K1", "N2", "ClassA"), via("K2", "N3", "ClassB")), ["Link rewired: Apply.Damage ← Damage.Value, through a reroute (was another Damage.Value) (F)"]);
+});
+
+test("the row of such a rewire is stored with both nodes and its graph", () => {
+  const at = (id: string, cls: string) => inGraph(node("N1", "Apply", [input("Damage", "0", [`${id}/Value`])]), { ...node(id, "Damage", [output("Value", ["N1/Damage"])]), class: cls });
+  const event = ofKind(diffSnapshots(at("N2", "ClassA"), at("N3", "ClassB")).at(-1)!, "link");
+  assert.deepEqual([event.op, event.end, event.from, event.before, event.to], ["rewired", "from",
+    { node: "N3", nodeName: "Damage", pin: "Value" }, { node: "N2", nodeName: "Damage", pin: "Value" }, { node: "N1", nodeName: "Apply", pin: "Damage" }]);
+  assert.deepEqual(eventRecord(event), { op: "rewired", kind: "link", section: [{ id: "graph:GG", label: "F" }] });
+});
+
+test("many replaced nodes that share their sources are compared once each", () => {
+  // Every step takes both inputs from the step before: 2^60 ways through the graph.
+  const chain = (id: string, last = "1") => Array.from({ length: 60 }, (_, i) => node(`${id}${i}`, "Add", [
+    ...["A", "B"].map(name => input(name, i ? "" : last, i ? [`${id}${i - 1}/Sum`] : [])), output("Sum", i < 59 ? [`${id}${i + 1}/A`, `${id}${i + 1}/B`] : ["N1/Damage"]),
+  ]));
+  const graphOf = (id: string, last?: string) => inGraph(node("N1", "Apply", [input("Damage", "0", [`${id}59/Sum`])]), ...chain(id, last));
+  const links = (a: Snapshot, b: Snapshot) => lines(a, b).filter(l => l.startsWith("Link"));
+  assert.equal(links(graphOf("A"), graphOf("B")).length, 0);
+  assert.equal(links(graphOf("A"), graphOf("B", "2")).length, 1);
+});
+
+test("a link from a reroute says what is behind it: another source, or the same one by another route", () => {
+  const get = (id: string, name: string, to: string[] = []) => node(id, `Get ${name}`, [output("Value", to)]);
+  const fed = (...links: string[]) => node("N1", "Apply", [input("Damage", "", links)]);
+  const direct = inGraph(fed("A/Value"), get("A", "A", ["N1/Damage"]), get("B", "B"));
+  const through = (knot: string, by: "A" | "B") => inGraph(fed(`${knot}/OutputPin`), get("A", "A", by === "A" ? [`${knot}/InputPin`] : []), get("B", "B", by === "B" ? [`${knot}/InputPin`] : []), reroute(knot, [`${by}/Value`], ["N1/Damage"]));
+  const row = (a: Snapshot, b: Snapshot) => lines(a, b).filter(l => l.startsWith("Link"));
+  assert.deepEqual(row(direct, through("K1", "B")), ["Link rewired: Apply.Damage ← Get B.Value, through a reroute (was Get A.Value) (F)"]);
+  // The editor's reroute dropped on a wire: the value is still the same.
+  assert.deepEqual(row(direct, through("K1", "A")), ["Link rewired: Apply.Damage ← Get A.Value (same source, now through a reroute) (F)"]);
+  assert.deepEqual(row(through("K1", "A"), direct), ["Link rewired: Apply.Damage ← Get A.Value (same source, no longer through a reroute) (F)"]);
+  // Every reroute reads the same: a replaced one is only its own two lines while the source behind it stays.
+  assert.deepEqual(lines(through("K1", "A"), through("K2", "A")), ["Node removed: Reroute (F, 2 links)", "Node added: Reroute (F, 2 links)"]);
+  assert.deepEqual(row(through("K1", "A"), through("K2", "B")), ["Link rewired: Apply.Damage ← Get B.Value, through a reroute (was Get A.Value) (F)"]);
+  // No source before.
+  const event = ofKind(diffSnapshots(inGraph(fed(), get("A", "A"), get("B", "B")), through("K1", "B")).at(-1)!, "link");
+  assert.equal(event.text, "Link added: Get B.Value → Apply.Damage, through a reroute (F)");
+  assert.deepEqual([event.from.node, event.source], ["K1", { node: "B", nodeName: "Get B", pin: "Value", only: true, reroutes: 1 }]);
+});
+
+test("exec pins, and links of a pin that is itself new, stay counted on the added node's line", () => {
+  const exec = (name: string, direction: "in" | "out", links: string[]): Pin => ({ name, direction, type: "exec", defaultValue: "", links });
+  const a = inGraph(node("N1", "Print", [exec("execute", "in", []), exec("then", "out", [])]));
+  const b = inGraph(node("N1", "Print", [exec("execute", "in", ["N2/then"]), exec("then", "out", ["N2/execute"]), input("Extra", "0", ["N2/Value"])]),
+    node("N2", "Next", [exec("execute", "in", ["N1/then"]), exec("then", "out", ["N1/execute"]), output("Value", ["N1/Extra"])]));
+  assert.deepEqual(lines(a, b), ["Node added: Next (F, 3 links)", "Pin added: Print.Extra (float) (F)"]);
+});
+
+test("a linked pin names only what the data shows: reroutes followed, sources bounded, an unreadable one never guessed", () => {
+  const a = inGraph(node("N1", "Set Max", [input("Max", "10")]));
+  const to = (links: string[], ...others: GraphNode[]) => lines(a, inGraph(node("N1", "Set Max", [input("Max", "0", links)]), ...others)).filter(l => l.startsWith("Pin"));
+  // Reroute nodes only lay out the wire: the value is that of the node behind them.
+  assert.deepEqual(to(["R2/OutputPin"], reroute("R2", ["R1/OutputPin"], ["N1/Max"]), reroute("R1", ["N2/Value"], ["R2/InputPin"]), node("N2", "Multiply", [output("Value", ["R1/InputPin"])])),
+    ['Pin connected: Set Max.Max "10" → from Multiply (through 2 reroutes) (F)']);
+  assert.deepEqual(to(["R1/OutputPin"], reroute("R1", [], ["N1/Max"])), ['Pin connected: Set Max.Max "10" → from Reroute (F)'], "linked to nothing itself");
+  assert.deepEqual(to(["R1/OutputPin"], reroute("R1", ["R2/OutputPin"], ["N1/Max", "R2/InputPin"]), reroute("R2", ["R1/OutputPin"], ["R1/InputPin"])).length, 1, "a loop ends");
+  const five = ["A", "B", "C", "D", "E", "G"].map(id => node(id, `Get ${id}`, [output("Value", ["N1/Max"])]));
+  assert.deepEqual(to(five.map(n => `${n.id}/Value`), ...five), ['Pin connected: Set Max.Max "10" → from Get A, Get B, Get C, Get D and 2 more (F)']);
+  // Two outputs of one name: the node was read, so it is named with the pin as saved.
+  assert.deepEqual(to(["N2/Value"], node("N2", "Break Hit", [output("Value", ["N1/Max"]), output("Value", [])])), ['Pin connected: Set Max.Max "10" → from Break Hit.Value (F)']);
+  // Linked for certain, to a node that is missing, failed to decode or shares its id: no name.
+  const unread = 'Pin connected: Set Max.Max "10" → from a node that could not be read (F)';
+  assert.deepEqual(to(["N9/Value"]), [unread]);
+  assert.deepEqual(to(["N2/Value"], { ...node("N2", "Get Limit", [output("Value", ["N1/Max"])]), props: { $error: "bad" } }), [unread]);
+  assert.deepEqual(to(["N2/Value"], node("N2", "Get Limit", [output("Value", ["N1/Max"])]), node("N2", "Get Other", [output("Value", [])])), [unread]);
+});
+
+test("a default neither side uses is still reported, and said not to be in use", () => {
+  const src = node("N2", "Get Limit", [output("Limit", ["N1/Max"])]);
+  const at = (value: string) => inGraph(node("N1", "Set Max", [input("Max", value, ["N2/Limit"])]), src);
+  const [change] = diffSnapshots(at("10"), at("0"));
+  assert.equal(change!.text, 'Pin default changed, not in use: Set Max.Max "10" → "0" (F)');
+  assert.deepEqual([ofKind(change!, "pin").unused, eventRecord(change!).field], [true, ["Max", "unused default"]]);
+  // A struct pin split into its members gives no value either: losing its link is not "back to the default".
+  const whole = inGraph(node("N1", "Move", [input("Location", "0, 0, 0", ["N2/Limit"], { type: "Vector" })]), node("N2", "Get Limit", [output("Limit", ["N1/Location"])]));
+  const split = inGraph(node("N1", "Move", [input("Location", "0, 0, 0", [], { type: "Vector", split: true }), input("Location_X", "1.0")]), node("N2", "Get Limit", [output("Limit", [])]));
+  assert.deepEqual(lines(whole, split), ["Pin added: Move.Location_X (float) (F)", "Link removed: Get Limit.Limit → Move.Location (F)"]);
 });
 
 // ── The catch-all: properties no rule covers ──────────────────────────────

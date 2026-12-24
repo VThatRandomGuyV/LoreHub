@@ -138,8 +138,11 @@ The shared fields (`docs/design/engine-support-proposal.md`, section 3):
 
 - **`uasset-diff`** is validated as before: the result status equals the
   output's, every change is an event (`op`, `kind`, `name`, `text`, optional
-  `graph`), and `omittedChanges` is a count. Its changes are also sent as
-  `events`, with `graphIds` and `eventsNotStored`.
+  `graph`), and `omittedChanges` is a count. From version 14 `omittedByKind`
+  may say what that count is made of (`{ op, kind, class?, count }`, at most 50
+  entries); counts that don't add up to it make the output malformed. Its
+  changes are also sent as `events`, with `graphIds`, `eventsNotStored` and
+  `notStoredByKind`.
 - **`godot-diff` and `unity-diff`** are validated strictly (no reports existed before
   these rules):
   - every change is a JSON object;
@@ -201,7 +204,9 @@ How they are stored and sent:
   empty after the colon) and `setting:`; `unreal-config-diff` (version 9): `section:` with the
   section name, ASCII letters in lower case, possibly empty after the colon; `uasset-diff`: `asset`, `blueprint`, `blackboard`,
   `defaults`, `package`, `object:`, `graph:`, `node:`, `variable:`, `component:`, `key:`,
-  `interface:`), the bounds (8 segments, id 1,024 and label 200 characters, 16 field segments of
+  `interface:`, and from version 14 `widget:` and `animation:` with the name, and `compiled`,
+  the compiled copy of a Widget Blueprint's widgets, above the widget it is about), the bounds
+  (8 segments, id 1,024 and label 200 characters, 16 field segments of
   200, 1,024 in all, values 200, 4 KiB a record, 1 MiB a file), the closed value types, and
   `exact` never with `cut`.
 - **Sent last.** Records are added after all display text, and only if it all fitted: record i
@@ -267,7 +272,9 @@ included; the repository id comes from a fresh listing, as for the report.
   node; a semantic mark wins.
 - wires `[from node, from pin, to node, to pin, mark]` as indexes into that side's stored nodes
   and pins: an added link is `added` on the after side, a removed one `removed` on the before
-  side; a rewired link is both (the new wire added, the old one removed).
+  side; a rewired link is both (the new wire added, the old one removed). An input pin that gained
+  or lost its connection (`uasset-diff` pin event, field `value`, from version 14) marks the wires
+  into it on the side that has them.
 - `located` per event: `located` (every target stored), `partial`, `not_stored` (outside a
   focused view), `graph_level` (about the graph itself), `ambiguous` (a pin name that names more
   than one pin, or that a pin's cut name (`nameCut`) might be: the node is marked, the wire is
@@ -328,6 +335,9 @@ order. Once a piece doesn't fit, nothing more is added, and `limited` is true.
 (its own per-file limit, e.g. the generic comparison's 1,000; 0 when it stored
 all or did not say), so found = `eventCount` + `eventsNotStored`. It is identity:
 never cut. The page shows the three counts apart whenever one is short.
+`notStoredByKind` is what `eventsNotStored` counts, by kind of change and class of
+object, when the report says so (`omittedByKind`). It is display text: long names
+are cut, and it is sent whole or not at all, so its counts add up.
 `graphIds` lists every graph id of a file, also those whose events were cut.
 
 ## Configuration

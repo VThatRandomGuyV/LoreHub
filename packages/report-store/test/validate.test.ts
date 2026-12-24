@@ -103,6 +103,17 @@ test("F092: the differ's omitted-change count is a count when present; anything 
   for (const v of [-1, 1.5, "3", null, Number.NaN, 2 ** 53]) assert.deepEqual(validateCommitReport(omitted(v), KEY), { ok: true, malformed: ["b.uasset"] }, String(v));
 });
 
+test("what was left out by kind (version 14) is bounded and adds up to the omitted count, or the output is malformed", () => {
+  const kinds = (omittedByKind: unknown, omitted: object = { omittedChanges: 5 }) => withFile(1, f => { Object.assign(f.processing.output!.result as object, { omittedByKind, ...omitted }); });
+  const added = { op: "added", kind: "object", class: "Light", count: 3 }, edits = { op: "changed", kind: "property", count: 2 };
+  assert.deepEqual(validateCommitReport(kinds([added, edits]), KEY), { ok: true, malformed: [] });
+  const bad: Array<[unknown, object?]> = [
+    [[added]], [[added, { ...edits, count: 0 }], { omittedChanges: 3 }], [[added, { ...edits, count: "2" }]], [[{ ...added, class: 7 }, edits]], [[{ ...added, class: "L".repeat(201) }, edits]], ["x"],
+    [[added, edits], {}], [Array(51).fill({ ...edits, count: 1 }), { omittedChanges: 51 }],
+  ];
+  for (const [value, omitted] of bad) assert.deepEqual(validateCommitReport(kinds(value, omitted), KEY), { ok: true, malformed: ["b.uasset"] }, JSON.stringify([value, omitted]).slice(0, 80));
+});
+
 test("status ok with malformed output: refused by default (the generator), only listed for a reader", () => {
   const files = good().slice(0, 2);
   files[1].processing.output!.summary = "x" as never;
@@ -202,6 +213,43 @@ test("engine-neutral contract: godot-diff and unity-diff results are checked for
   }
   // An id that is not allow-listed: its result is never read, so never checked.
   assert.deepEqual(validateCommitReport(withOutput("other", { status: "ok", summary: ["s"], warnings: [], result: "anything" }), KEY), { ok: true, malformed: [] });
+});
+
+test("an input pin's connection change (version 14) is a default on one side and bounded, typed sources on the other; a link's source is typed", () => {
+  const source = { node: "N2", nodeName: "Get Limit", pin: "Limit", only: true };
+  const linked = { links: 1, from: [source], default: "0.0" };
+  const pinEvent = (over: Record<string, unknown>) => validateCommitReport(withFile(1, f => {
+    (f.processing.output!.result as { changes: unknown[] }).changes = [{ op: "changed", kind: "pin", name: "Max", text: "t", graph: { id: "g", name: "G" }, ...over }];
+  }), KEY);
+  const good = [
+    { field: "value", before: "10", after: linked }, { field: "value", before: linked, after: "" },
+    { field: "value", before: "10", after: { links: 7, from: [source, source, source, { ...source, only: undefined, reroutes: 2 }], default: "" } },
+    { field: "value", before: "10", after: { links: 1, from: [], default: "" } },
+    { field: "default", before: "1", after: "2", unused: true }, { field: "default", before: "1", after: "2" },
+  ];
+  for (const e of good) assert.deepEqual(pinEvent(e), { ok: true, malformed: [] }, JSON.stringify(e));
+  const bad = [
+    { field: "value", before: "10", after: "0" }, { field: "value", before: linked, after: linked }, { field: "value", before: "10" },
+    { field: "value", before: "10", after: { ...linked, from: Array(5).fill(source) } }, { field: "value", before: "10", after: { ...linked, links: -1 } },
+    { field: "value", before: "10", after: { ...linked, from: [{ ...source, nodeName: 5 }] } }, { field: "value", before: "10", after: { links: 1, from: [source] } },
+    { field: "default", before: "1", after: "2", unused: "yes" },
+  ];
+  for (const e of bad) assert.deepEqual(pinEvent(e), { ok: true, malformed: ["b.uasset"] }, JSON.stringify(e));
+  const link = (over: object) => pinEvent({ op: "rewired", kind: "link", ...over });
+  for (const e of [{}, { source: { ...source, reroutes: 2 } }, { source, sourceBefore: source }]) assert.deepEqual(link(e), { ok: true, malformed: [] }, JSON.stringify(e));
+  for (const e of [{ source: "Get Limit" }, { sourceBefore: { ...source, reroutes: -1 } }]) assert.deepEqual(link(e), { ok: true, malformed: ["b.uasset"] }, JSON.stringify(e));
+});
+
+test("a Widget Blueprint's compiled copy (version 14): a count that adds up, and marks that are only true", () => {
+  const stored = (event: Record<string, unknown>) => validateCommitReport(withFile(1, f => {
+    (f.processing.output!.result as { changes: unknown[] }).changes = [{ op: "changed", name: "Compiled copy", text: "t", ...event }];
+  }), KEY);
+  for (const e of [{ kind: "compiled", same: 3, of: 3 }, { kind: "compiled", same: 1, of: 3 }, { kind: "widget", compiled: true }, { kind: "widget", compiled: true, differs: true }, { kind: "widget" }, { kind: "widget", previous: null }, { kind: "widget", previous: "Title" }]) {
+    assert.deepEqual(stored(e), { ok: true, malformed: [] }, JSON.stringify(e));
+  }
+  for (const e of [{ kind: "compiled" }, { kind: "compiled", same: 4, of: 3 }, { kind: "compiled", same: 0, of: 3 }, { kind: "compiled", same: "3", of: 3 }, { kind: "widget", compiled: false }, { kind: "widget", compiled: true, differs: "x" }, { kind: "widget", previous: 3 }]) {
+    assert.deepEqual(stored(e), { ok: true, malformed: ["b.uasset"] }, JSON.stringify(e));
+  }
 });
 
 test("F107: godot-diff and unity-diff results that say identical bytes and list changes are malformed; uasset-diff is unchanged", () => {

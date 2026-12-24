@@ -9,7 +9,7 @@ import { ApiFailure, createApi } from "../src/lib/api.ts";
 import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "../src/lib/identity.ts";
 import { createQueryClient, forgetRepository, queries } from "../src/lib/query-core.ts";
 import {
-  coverageIncomplete, coverageParts, entryKey, eventCountsNotice, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, opMarker, outcome, reconcile,
+  coverageIncomplete, coverageParts, entryKey, eventCountsNotice, generateCommand, graphsNotSent, groupEvents, INVALID_WORDING, limitsText, notStoredLines, opMarker, outcome, reconcile,
   reportWarnings, textDiffSides, usedChanges, withoutFolderNotes, type Reconciled,
 } from "../src/lib/report.ts";
 import { available, changeOf, coded, diffed, event, gen, report, semantic } from "./report-data.ts";
@@ -350,13 +350,43 @@ test("F092: found, stored and received changes are said apart, whether or not th
   const events = Array.from({ length: 3 }, (_, n) => event(n));
   // As the Niagara pilot file: the reader's limit cut it, and the page received all it stored.
   assert.equal(eventCountsNotice(semantic({ status: "partial", events, eventCount: 3, eventsNotStored: 10_666, summary: ["hidden while events exist"] })),
-    "The reader found 10,669 changes and the stored report keeps only the first 3. The rest are not listed anywhere.");
+    "The reader found 10,669 changes and the stored report keeps only 3 of them. The rest are not listed anywhere.");
   // Both limits at once.
   assert.equal(eventCountsNotice(semantic({ status: "partial", events, eventCount: 1000, eventsNotStored: 10_669 })),
-    "The reader found 11,669 changes and the stored report keeps only the first 1,000; this page received 3 of them. The rest are not listed anywhere.");
+    "The reader found 11,669 changes and the stored report keeps only 1,000 of them; this page received 3. The rest are not listed anywhere.");
   // Only the response budget: the wording as before.
   assert.equal(eventCountsNotice(semantic({ events, eventCount: 9 })), "The page received 3 of 9 events; the stored report has 9.");
   assert.equal(eventCountsNotice(semantic({ events })), null);
+});
+
+test("issue #74: a cut file says which kinds of change are not listed, when its report does", () => {
+  const events = [event(0)];
+  const cut = (notStoredByKind: NonNullable<ReturnType<typeof semantic>["notStoredByKind"]>) =>
+    semantic({ status: "partial", events, eventCount: 1000, eventsShown: 1000, eventsNotStored: notStoredByKind.reduce((n, k) => n + k.count, 0), notStoredByKind });
+  const added = (cls: string | undefined, count: number, op = "added") => ({ op, kind: "object", ...(cls !== undefined && { class: cls }), count });
+  const s = cut([added("StaticMeshComponent", 984), { op: "changed", kind: "property", count: 890 }, added("BoxComponent", 270), added("StaticMeshComponent", 111, "removed"), { op: "added", kind: "property", count: 98 },
+    added("Bush", 43), added("Rock", 33), added("Tree", 14), added("Pond", 2), added(undefined, 5), { op: "changed", kind: "object", count: 1 }]);
+  assert.equal(eventCountsNotice(s), "The reader found 3,451 changes and the stored report keeps 1,000 of them, edits to existing objects first. Not listed anywhere:");
+  assert.deepEqual(notStoredLines(s), [
+    "989 more edits to existing objects",
+    "1,351 objects added: 984 StaticMeshComponent, 270 BoxComponent, 43 Bush, 33 Rock, 14 Tree, and 7 of other types",
+    "111 objects removed: 111 StaticMeshComponent",
+  ]);
+  assert.deepEqual(notStoredLines(cut([added(undefined, 2), { op: "changed", kind: "property", count: 1 }])), ["1 more edit to existing objects", "2 objects added"]);
+  assert.equal(eventCountsNotice({ ...s, eventsShown: 0 }), "The reader found 3,451 changes and the stored report keeps 1,000 of them, edits to existing objects first; this page received 0. Not listed anywhere:");
+  // A report that doesn't say (older, or another engine), or a response without room for it: only the counts.
+  assert.deepEqual(notStoredLines(semantic({ status: "partial", events, eventsNotStored: 5 })), []);
+});
+
+test("issue #74: the kinds not listed are read only when they add up to the count", async () => {
+  const at = async (notStoredByKind: unknown) => {
+    const file = diffed("Level.umap", { status: "partial", events: [event(1)], eventsNotStored: 5, notStoredByKind: notStoredByKind as never });
+    const answer = await client(() => ({ state: "available", repositoryId: ID, revision: REV, report: report(BASE, [file]) })).api.report("s", "g", REV);
+    return answer.state === "available" ? answer.report.files[0]!.semantic!.notStoredByKind : null;
+  };
+  const light = { op: "added", kind: "object", class: "Light", count: 5 };
+  assert.deepEqual(await at([light]), [light]);
+  for (const bad of [[{ ...light, count: 4 }], [{ ...light, count: "5" }], [{ ...light, class: 5 }], "x"]) assert.equal(await at(bad), undefined, JSON.stringify(bad));
 });
 
 test("engine-neutral handlers: the API client accepts change lines without events, and still checks the counts", async () => {

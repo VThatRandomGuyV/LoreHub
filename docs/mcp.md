@@ -201,7 +201,7 @@ filters are tested on each row of a selected file.
 |---|---|
 | `query` | Case-insensitive substring of a row's text, operation, kind, object labels and ids, property path, before/after values or graph name, **or** of the row's file path (see below). |
 | `path` | Case-insensitive substring of the file's path or previous path. |
-| `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. A renamed object matches by either name, and a link by each node its row names. |
+| `object` | Case-insensitive substring of an object, node, component, actor, section or graph name or id. A renamed object matches by either name, and a link, or an Unreal input that was linked or unlinked, by each node its row names. |
 | `property` | Case-insensitive substring of the property path (fields joined with `.`). A list position can be written `items[2]`, as rows show it, or `items.[2]`. |
 | `operation` | Exact operation: `added`, `removed`, `changed`, `renamed`, `rewired`, … |
 | `kind` | Exact change kind: `property`, `node`, `connection`, `variable`, `setting`, … |

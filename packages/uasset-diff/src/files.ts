@@ -7,7 +7,7 @@ import { loadPackage, UnsupportedPackageError } from "./uasset/package.ts";
 import { buildSnapshot, identityIssueList, isSupported, type Snapshot } from "./snapshot.ts";
 import { diffProps, diffSnapshots } from "./diff.ts";
 import { describe } from "./format.ts";
-import { compareGeneric, VERIFIED_GENERIC_CLASSES, type SideCoverage } from "./generic.ts";
+import { compareGeneric, VERIFIED_GENERIC_CLASSES, type OmittedKind, type SideCoverage } from "./generic.ts";
 import type { Change, ChangeEvent } from "./events.ts";
 import type { Props } from "./uasset/props.ts";
 import type { Limitation } from "@lorehub/core";
@@ -53,6 +53,8 @@ export interface DiffResult {
   coverage?: { before: SideCoverage; after: SideCoverage };
   /** Generic comparison: changes found but not listed (MAX_GENERIC_EVENTS). */
   omittedChanges?: number;
+  /** What `omittedChanges` counts, by kind, the most first; the counts add up to it. */
+  omittedByKind?: OmittedKind[];
 }
 
 export interface DiffOptions {
@@ -182,7 +184,7 @@ function compareGenericSnapshots(a: Snapshot, b: Snapshot, identical: boolean, o
     changes: c.events.map(e => ({ ...e, text: describe(e) })),
     warnings: c.warnings,
     ...(c.partial.length && { partialReasons: c.partial, limitations: c.limitations }),
-    ...(c.found > c.events.length && { omittedChanges: c.found - c.events.length }),
+    ...(c.found > c.events.length && { omittedChanges: c.found - c.events.length, omittedByKind: c.omitted }),
     coverage: { before: ga.coverage, after: gb.coverage },
   };
 }

@@ -165,7 +165,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const ID_GRAMMAR: Record<EngineHandler, RegExp> = {
   "unity-diff": /^-?[0-9]{1,20}$/,
   "godot-diff": /^(?:file|resource|section:[^]*|node:[^]+|sub:[^]+|ext:uid:[^]+|ext:path:[^]+|conn:[^]+|setting:[^]+)$/,
-  "uasset-diff": /^(?:asset|blueprint|blackboard|defaults|package|(?:object|graph|node|variable|component|key|interface):[^]+)$/,
+  "uasset-diff": /^(?:asset|blueprint|blackboard|defaults|package|compiled|(?:object|graph|node|variable|component|widget|animation|key|interface):[^]+)$/,
   "unreal-config-diff": /^section:[^]*$/,
 };
 
@@ -246,9 +246,9 @@ export function foldKey(category: string, r: ProjectedRecord): string | null {
 // ---------------------------------------------------------------- Blueprint rows (uasset-diff)
 
 /** Event kinds only the Blueprint and Blackboard comparison emits; the generic one emits object, package and property. */
-const BLUEPRINT_KINDS: ReadonlySet<string> = new Set(["blueprint", "blackboard", "asset", "default", "variable", "component", "interface", "key", "graph", "node", "link", "pin"]);
+const BLUEPRINT_KINDS: ReadonlySet<string> = new Set(["blueprint", "blackboard", "asset", "default", "variable", "component", "widget", "animation", "compiled", "interface", "key", "graph", "node", "link", "pin"]);
 /** Record sections of Blueprint and Blackboard owners (uasset-diff records.ts ownerSection). */
-const BLUEPRINT_SECTION = /^(?:blueprint|blackboard|asset|defaults|(?:graph|node|variable|component|key|interface):[^]+)$/;
+const BLUEPRINT_SECTION = /^(?:blueprint|blackboard|asset|defaults|compiled|(?:graph|node|variable|component|widget|animation|key|interface):[^]+)$/;
 
 /** Whether a file's events come from the Blueprint or Blackboard comparison: one of its kinds, or an event in a graph. */
 export const blueprintEvents = (s: SemanticDiff): boolean => s.events.some(e => BLUEPRINT_KINDS.has(e.kind) || e.graph !== null);
@@ -649,15 +649,17 @@ function byteSize(v: RecordValue | undefined): string | null {
  *   of its section, or a key of an input action; a changed header attribute of a node, an external
  *   resource or the file (`GODOT_ATTRIBUTES`);
  * - uasset-diff `property`: a decoded property of the export in its object section, or of a
- *   Blueprint component; `default`: a class default; `pin`: a pin's default value or type;
- *   `package`: undecoded package data (a note);
+ *   Blueprint component, widget or animation; `default`: a class default; `pin`: a pin's default
+ *   value or type, or what an input uses when it was linked or unlinked; `widget`, `animation`: a
+ *   new name, the panel a widget is in, the order of its children; `package`: undecoded package
+ *   data (a note);
  * - unreal-config-diff `setting`: a key of one plain line in its section (array commands keep their
  *   original text, which names the command).
  */
 const TEMPLATE_KINDS: Record<EngineHandler, ReadonlySet<string>> = {
   "unity-diff": new Set(["property", "override", "key"]),
   "godot-diff": new Set(["node", "sub_resource", "resource", "group", "setting", "ext_resource", "file"]),
-  "uasset-diff": new Set(["property", "default", "pin", "package"]),
+  "uasset-diff": new Set(["property", "default", "pin", "widget", "animation", "package"]),
   "unreal-config-diff": new Set(["setting"]),
 };
 
@@ -671,6 +673,17 @@ const GODOT_ATTRIBUTES: ReadonlyMap<string, ReadonlyMap<string, string>> = new M
   ["ext_resource", new Map([["@path", "Path"]])],
   ["file", new Map([["@uid", "UID"]])],
 ]);
+
+/** What changed on a Blueprint pin (uasset-diff records, second field segment), as the note after its value. */
+const PIN_NOTES: ReadonlyMap<string, string> = new Map([
+  ["default", "pin default"],
+  ["unused default", "pin default, not in use"],
+  ["value", "pin value"],
+  ["type", "pin type"],
+]);
+
+/** Named fields of a widget (uasset-diff) and their labels. A class change keeps its text, which shortens the paths. */
+const WIDGET_FIELDS: ReadonlyMap<string, string> = new Map([["parent", "Parent"], ["order of children", "Order of children"]]);
 
 /**
  * The plain wording of a row, or null when its original text is shown instead. A template needs a
@@ -726,9 +739,13 @@ export function wording(handler: EngineHandler, r: ProjectedRecord | null): Word
     title = `${f[0]} ${f[1] || "(root)"} ${f[2]} key at ${f[6]} s`;
   }
   if (handler === "uasset-diff" && r.kind === "pin") {
-    if (r.field.length !== 2 || (r.field[1] !== "default" && r.field[1] !== "type")) return null;
+    note = r.field.length === 2 ? PIN_NOTES.get(r.field[1]!) : undefined;
+    if (note === undefined) return null;
     label = r.field[0]!;
-    note = r.field[1] === "default" ? "pin default" : "pin type";
+  }
+  if (handler === "uasset-diff" && (r.kind === "widget" || r.kind === "animation") && r.op === "changed") {
+    label = WIDGET_FIELDS.get(title) ?? null;
+    if (label === null) return null;
   }
   // Package data is only ever a note: its payloads are not decoded.
   if (handler === "uasset-diff" && r.kind === "package") {
@@ -819,6 +836,9 @@ export type PlanLine =
   /** Readable only: a level's undecoded engine data, one note; it opens to every row with its sizes. */
   | { t: "undecoded"; key: string; members: Array<{ row: Row; where: string[]; cut: boolean; words: Worded }> };
 
+/** Owners whose name alone doesn't say what they are. */
+const NAMED_OWNER: ReadonlyMap<string, string> = new Map([["component", "Component"], ["widget", "Widget"], ["animation", "Animation"]]);
+
 /**
  * One row of a nest's tree. `shown`: the part of its original text (from, to) that its place in the
  * tree does not already say; the whole text when that is not certain. `thing`: Unity only.
@@ -845,13 +865,17 @@ function shownPart(handler: EngineHandler, row: Row, inside: Row, depth: number)
 
 /**
  * What a Blueprint event's record says it belongs to, below its graph (the group heading names the
- * graph): a node, a component, the class defaults. Empty when a segment has no id or a cut label,
- * so a worded event never loses its object (F174). A component reads as such.
+ * graph): a node, a component, a widget, the class defaults. Empty when a segment has no id or a cut
+ * label, so a worded event never loses its object (F174). A component, a widget and an animation
+ * read as such.
  */
 export function eventPath(r: ProjectedRecord | null): string[] {
   if (!r || r.section.length === 0 || r.section.some(s => s.id === undefined || s.cut)) return [];
   const below = r.section.filter(s => !s.id!.startsWith("graph:"));
-  return below.map(s => (s.id!.startsWith("component:") ? `Component ${s.label}` : s.label));
+  return below.map(s => {
+    const what = NAMED_OWNER.get(s.id!.slice(0, s.id!.indexOf(":")));
+    return what === undefined ? s.label : `${what} ${s.label}`;
+  });
 }
 
 /** A uasset-diff record about the package itself (section `package`), which names no object. */
@@ -939,7 +963,7 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
   }
   if (view.blueprint.length > 0) {
     const byEvent = new Map(view.blueprint.map(r => [r.event!, r]));
-    for (const g of groupEventList(semantic, view.blueprint.map(r => r.event!))) {
+    for (const g of groupEventList(semantic, view.blueprint.map(r => r.event!), e => byEvent.get(e)?.record?.section[0]?.id)) {
       out.push({ t: "heading", key: `bp:${g.key}`, text: g.title, count: g.events.length, depth: 0, strong: true, ...(g.graphId !== null && { title: `Graph id ${g.graphId}` }) });
       for (const e of g.events) {
         const row = byEvent.get(e)!;
