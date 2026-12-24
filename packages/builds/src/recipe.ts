@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 export const RECIPE_VERSION = 1;
 
 /** The build targets, by the name the operator writes. */
-export const PLATFORMS = ["windows-x86_64", "linux-x86_64"] as const;
+export const PLATFORMS = ["windows-x86_64", "linux-x86_64", "web"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
 export class RecipeError extends Error {

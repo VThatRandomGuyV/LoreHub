@@ -7,12 +7,12 @@ Builds are **off** until the API's configuration has a `builds` section, and not
 | | Now | Later |
 |---|---|---|
 | Engines | Godot 4.3 and later (checked with 4.8 and 4.4.1), standard edition | Unity |
-| Targets | Windows x86-64, Linux x86-64, both from a Linux builder | |
+| Targets | Windows x86-64, Linux x86-64 and the [Web](#godot-for-the-web), all from a Linux builder | |
 | Started by | the operator, for a branch's head or a given revision; a new head of a trusted branch, once the operator turns that on; a repository's owner, for a revision of the trusted branch | |
 | Seen in | `lorehub-admin`, the revision page and the repository's Builds page | |
 | Configured in | `lorehub-admin` | |
 
-LoreHub does not run or test the finished game. A build succeeds when the engine finished and produced the expected files.
+LoreHub does not run, test or host the finished game. A build succeeds when the engine finished and produced the expected files.
 
 **Building a game runs the project's own code** (editor plugins, tool scripts, import scripts). Opting a repository in means: everyone who can push to it may run code in the engine process. [Security](#security) says what that process can and cannot reach.
 
@@ -30,6 +30,7 @@ LoreHub does not run or test the finished game. A build succeeds when the engine
 - [Engine process](#engine-process)
 - [Engines](#engines)
 - [Godot](#godot)
+- [Godot for the Web](#godot-for-the-web)
 - [Builder](#builder)
 - [Builder configuration](#builder-configuration)
 - [Builder protocol](#builder-protocol)
@@ -70,12 +71,12 @@ For an installation made as in [operations-compose.md](operations-compose.md), a
 . ./.env; R=$LOREHUB_ROOT
 ```
 
-1. **Engines.** Put each Godot version in its own directory under `$R/engines`: the Linux x86-64 editor and the unpacked export templates of the same version, both from godotengine.org (the `.tpz` is a ZIP; its `templates` folder is the one meant). Only `version.txt`, `windows_release_x86_64.exe` and `linux_release.x86_64` are used of the templates. LoreHub ships no engine.
+1. **Engines.** Put each Godot version in its own directory under `$R/engines`: the Linux x86-64 editor and the unpacked export templates of the same version, both from godotengine.org (the `.tpz` is a ZIP; its `templates` folder is the one meant). Of the templates, `version.txt` and one file per target are used: `windows_release_x86_64.exe`, `linux_release.x86_64`, and for the Web `web_nothreads_release.zip` ([others](#godot-for-the-web) for games with threads or extensions). LoreHub ships no engine.
 
    ```text
    $R/engines/engines.json
    $R/engines/godot-4.8/godot
-   $R/engines/godot-4.8/templates/version.txt, windows_release_x86_64.exe, linux_release.x86_64
+   $R/engines/godot-4.8/templates/version.txt, windows_release_x86_64.exe, linux_release.x86_64, web_nothreads_release.zip
    ```
 
    `engines.json` ([Engines](#engines)), readable by everyone, like the rest of the directory (`chmod -R a+rX "$R/engines"`):
@@ -119,7 +120,7 @@ For an installation made as in [operations-compose.md](operations-compose.md), a
 
 `LOREHUB_BUILD_MEMORY` (default `4g`) and `LOREHUB_BUILD_CPUS` (default `4`) in `.env` limit the engine container.
 
-- **After an upgrade** of the LoreHub image: `docker compose -f compose.builds.yaml up -d`.
+- **After an upgrade** of the LoreHub image: `docker compose -f compose.builds.yaml up -d`. Do this before you configure a target that the older version didn't have: a builder still running it can't read such a build, which then ends as `builder_lost`.
 - **After `net` was recreated** (a Lore image change), or whenever the builder can't reach the API although it runs: `docker compose -f compose.builds.yaml up -d --force-recreate builder`. It joins the network namespace of the `net` container that existed when it was made.
 - **After changing the engines**: `docker compose -f compose.builds.yaml restart engine`.
 - **A builder that needs an operator** (a refused token, for example) stays up, unhealthy and doing nothing, like the API and the runner ([held services](operations-compose.md#the-entry-point-wrapper-and-held-services)). Its log says why. Restart the container once that is fixed.
@@ -140,6 +141,7 @@ All commands go through `lorehub-admin` (`npm run admin --`, or `./lorehub admin
 ```sh
 lorehub-admin build configure main orbit --engine godot --engine-version 4.8 --project-dir game
 lorehub-admin build configure main orbit --engine godot --engine-version 4.8 --project-dir game --platform linux-x86_64
+lorehub-admin build configure main orbit --engine godot --engine-version 4.8 --project-dir game --platform web
 lorehub-admin build automatic 1 on              # build new heads of the trusted branch; off by default
 lorehub-admin build run 1                       # the head of the trusted branch
 lorehub-admin build run 1 --revision <hash>     # one immutable revision
@@ -157,7 +159,7 @@ lorehub-admin build remove 1
 | Flag | Default | |
 |---|---|---|
 | `--engine`, `--engine-version` | required | An exact release as the engine names it (`4.8`, `4.4.1`). It must be installed on the builder. |
-| `--platform` | `windows-x86_64` | or `linux-x86_64` |
+| `--platform` | `windows-x86_64` | or `linux-x86_64`, or `web` |
 | `--project-dir` | the repository's root | The engine project's directory. |
 | `--preset` | see [Godot](#godot) | A Godot export preset, by name. |
 | `--branch` | the repository's default branch | The branch the operator trusts. `build run` without `--revision` takes its head. |
@@ -203,6 +205,8 @@ A build that [lost its builder](#builder) is queued again once, as always. An au
 **Turning it off** ends the checks. A build that waits already stays in the queue; `build cancel` removes it.
 
 **Existing installations.** The first start with this version changes the job store (migration 9), and older versions can't open it afterwards: [back it up](operations.md#backup-and-restore) first. Every configuration stays manual, and keeps the package it had protected.
+
+**The first Web target** needs a backup of the job store too. LoreHub versions without Web builds refuse to start with a store that has one ("the platform must be one of …"), also after `build remove`, because its builds stay in the list. To go back to such a version, restore that backup.
 
 ### Configurations that share builds
 
@@ -298,7 +302,7 @@ A failure has a code, one sentence that explains it, and `summary`: the lines th
 | `project_not_found`, `preset_not_found` | The project directory or the export preset isn't in this revision. `summary` says what is. |
 | `engine_version_mismatch`, `unsupported_project` | A project saved by a newer Godot minor version; a C# or Godot 3 project. |
 | `engine_not_installed` | The version or its export templates are missing on the builder. |
-| `engine_failed`, `output_missing` | The engine stopped with an error (also: killed for using too much memory), or ended without the game. |
+| `engine_failed`, `output_missing` | The engine stopped with an error (also: killed for using too much memory), or ended without a game that can start. |
 | `revision_not_found`, `checkout_failed`, `checkout_too_large`, `unsupported_content` | The [checkout](#checkout). |
 | `timeout`, `disk_full`, `output_too_large`, `storage_full` | Limits. |
 | `sandbox_failed` | The engine process ended before the build did. |
@@ -354,6 +358,55 @@ godot --headless --path <project> --export-release <preset> <output>/<game>.exe
 - **Other engine errors** (a missing texture, a broken import) don't fail a build that still produced a game. They are counted (`warnings`) and are in the log.
 - **Versions.** A project last saved by a newer Godot minor version is refused, because Godot opens it without complaint and may lose data. An older project is built and a line in its log says so.
 - **Not supported:** C# projects (Godot's .NET edition), encrypted packs (Godot keeps their key outside the project), code signing, and 32-bit or ARM targets.
+
+## Godot for the Web
+
+```text
+godot --headless --path <project> --export-release <preset> <output>/index.html
+```
+
+The package is a ZIP with `index.html` at its root and everything the game needs beside it, ready to be unpacked on a web server or uploaded to a site such as itch.io. Godot names the other files after the page, so don't rename them. LoreHub doesn't host or show the game: opening `index.html` from the disk doesn't start it either, it must come from a web server.
+
+**Preset.** As for the desktop: `--preset`, else the project's first Web preset, else a plain one with Godot's defaults, which is without threads. The preset's options apply (threads, extensions, PWA, icons, texture formats, HTML shell and head). Its own export path is not used: the page is always `index.html`.
+
+**Templates.** The preset's options decide which file the builder needs from the export templates. A build that lacks it fails with `engine_not_installed` and names it.
+
+| Thread Support | Extensions Support | Template |
+|---|---|---|
+| off (Godot's default) | off | `web_nothreads_release.zip` |
+| on | off | `web_release.zip` |
+| off | on | `web_dlink_nothreads_release.zip` |
+| on | on | `web_dlink_release.zip` |
+
+A project can bring its own (`custom_template/release` with a `res://` path); one outside the project isn't there on the builder.
+
+**What is checked** before a package is stored, because Godot's exit code doesn't cover it:
+
+- `index.html`, `index.js`, `index.wasm`, `index.pck` and `index.audio.worklet.js` are there and not empty, `index.side.wasm` with Extensions Support, and the manifest, service worker and offline page with the PWA option;
+- the `.wasm` and `.pck` files start as such files do;
+- `index.html` loads the game. A custom HTML shell without Godot's [placeholders](https://docs.godotengine.org/en/stable/tutorials/platform/web/customizing_html5_shell.html) `$GODOT_URL` and `$GODOT_CONFIG`, or one copied from an earlier export, fails here. Godot itself exports such a page without a word.
+
+The rest is as for every target: scripts that don't compile fail the build. No browser is started, so an error that only happens in one is not found.
+
+### Hosting a Web build
+
+A line near the end of the build's log, "Hosting: …", says which of these two the game is.
+
+| | Without threads | With threads |
+|---|---|---|
+| Web server | any | must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` |
+| HTTPS | not needed to start; some browser features ask for it | required, except on `localhost` |
+| itch.io | works as it is | turn on [SharedArrayBuffer support](https://itch.io/t/2025776/experimental-sharedarraybuffer-support) in the project's embed options |
+| If that is missing | | the page stays on "The following features required to run Godot projects on the Web are missing" |
+
+- **Prefer no threads** unless the game needs them. That is Godot's [advice](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_web.html) too, as such a game runs in more places. Sound then has limits, such as no audio effects.
+- **Extensions Support**: Godot's documentation asks for the same two headers, and LoreHub's log repeats that. Each GDExtension also needs a library built for the Web.
+- **PWA with threads**: Godot's service worker can add the headers itself on a server that doesn't send them. When we checked with Chrome, the game started only after the first visit's page was reloaded once. Real headers avoid that.
+- **File types**: `.wasm` should be sent as `application/wasm`. Compressing `.wasm` and `.pck` makes the download much smaller.
+- **Browsers** need WebGL 2. Godot uses its Compatibility renderer on the Web, whatever the project uses on the desktop.
+- **itch.io** [limits](https://itch.io/docs/creators/html5) an uploaded ZIP to 1,000 files, 500 MB unpacked, and 200 MB for one file. LoreHub doesn't check that; the log says how large the package is unpacked.
+
+To try a package on your own computer, unpack it and run Godot's test server ([`serve.py`](https://raw.githubusercontent.com/godotengine/godot/master/platform/web/serve.py)) in its directory: `python serve.py --root .`. It sends both headers.
 
 ## Builder
 
@@ -470,6 +523,16 @@ One machine (16 threads, WSL 2, Docker 29.1.3, cgroup v1), 2026-12-23. The proje
 | Godot 4.8, Windows | 11 s | 722 MiB | 142 MiB | 37.5 MiB |
 | Godot 4.8, Linux | 14 s | 715 MiB | 108 MiB | 30.5 MiB |
 
+The Web was measured without the containers, on Windows 11 with the same kind of project:
+
+| Build | Time | Unpacked | Package |
+|---|---|---|---|
+| Godot 4.8, Web | 9 s | 31.7 MiB | 10.2 MiB |
+| Godot 4.8, Web with threads | 8 s | 31.5 MiB | 10.2 MiB |
+| Godot 4.4.1, Web | 12 s | 42.9 MiB | 10.0 MiB |
+
+Their packages were downloaded, unpacked, served from `127.0.0.1` and played in Chrome 159, where the game started and answered the mouse and the keyboard: without threads from a server that sends no special headers, with threads from one that sends both. The same was done with packages that the builder's engine step made on Linux with Godot 4.8's Linux editor.
+
 Almost all of the package is Godot's own program. Both games started without the editor or the project, the Windows one on Windows 11 and the Linux one in a bare container. While another build used up its 4 GiB of memory, LoreHub answered in 2 ms (median) and 59 ms (slowest).
 
 A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory from a local Lore server; 2,359 files (89 MB) took 3 to 5 s.
@@ -479,6 +542,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 - Every build starts from nothing: Godot's import cache is not kept between builds.
 - One build at a time per builder.
 - New heads are found by asking once a minute, not by a message from Lore.
+- Web builds were not run in the containers yet, and their games only in Chrome. A game that uses a GDExtension was not tried.
 - The isolated setup was checked on cgroup v1 (WSL 2). There is no systemd unit for it yet.
 - Bind mounts have no size limit of their own: the free-space checks bound a build's disk use.
 - Real game projects have not been built yet, only synthetic ones.
@@ -496,7 +560,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; automatic builds without report discovery, a replaced repository, which package stays; real listeners, no engine. |
 | `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation. |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
-| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, packaging, messages. |
+| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates and checks, packaging, messages. |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
 
 No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).

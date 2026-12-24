@@ -51,15 +51,24 @@ export interface EngineAdapter<I extends Installation> {
   build(run: EngineRun, installation: I): Promise<{ warnings: number }>;
 }
 
-/** Whether a file starts as an x86-64 program for the platform. */
-export function isProgram(path: string, platform: Platform): boolean {
-  const head = Buffer.alloc(4096);
+/** The first `length` bytes of a file; zeros where it is shorter. */
+export function headOf(path: string, length: number): Buffer {
+  const head = Buffer.alloc(length);
   const file = openSync(path, "r");
   try {
     readSync(file, head, 0, head.length, 0);
   } finally {
     closeSync(file);
   }
+  return head;
+}
+
+/** The targets whose game is a program of its own. */
+export type ProgramPlatform = Exclude<Platform, "web">;
+
+/** Whether a file starts as an x86-64 program for the platform. */
+export function isProgram(path: string, platform: ProgramPlatform): boolean {
+  const head = headOf(path, 4096);
   if (platform === "linux-x86_64") return head.toString("latin1", 0, 4) === "\x7fELF" && head[4] === 2 && head.readUInt16LE(18) === 0x3e;
   const pe = head.readUInt32LE(0x3c);
   return head.toString("latin1", 0, 2) === "MZ" && pe <= head.length - 6 && head.toString("latin1", pe, pe + 4) === "PE\0\0" && head.readUInt16LE(pe + 4) === 0x8664;

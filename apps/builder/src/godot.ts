@@ -4,6 +4,9 @@
  *   godot --headless --path <project> --import
  *   godot --headless --path <project> --export-release <preset> <output>/<game>.exe
  *
+ * The Web is exported to `index.html`: Godot names every other file after it, and web servers show
+ * a file of that name for the directory it is in.
+ *
  * Godot's exit code alone does not tell whether the game works. It exports a game whose scripts
  * don't compile, prints the script errors and exits 0 (checked with 4.4.1 and 4.8). A build with
  * such errors fails here. Only the export step's errors count: the export reports the scripts the
@@ -14,13 +17,76 @@ import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import type { Platform, Recipe } from "@lorehub/builds";
 import { parseConfig, type ConfigEntry, type Value } from "@lorehub/godot-diff";
-import { BuildError, isProgram, type EngineAdapter, type EngineRun, type Installation, type OnLine } from "./adapter.ts";
+import { BuildError, headOf, isProgram, type EngineAdapter, type EngineRun, type Installation, type OnLine, type ProgramPlatform } from "./adapter.ts";
 import { environment, POSIX } from "./processes.ts";
 
-const PLATFORMS: { readonly [P in Platform]: { presets: readonly string[]; template: string; extension: string } } = {
-  "windows-x86_64": { presets: ["Windows Desktop"], template: "windows_release_x86_64.exe", extension: ".exe" },
+/** One export preset. `option` reads its options; what the file leaves out has Godot's default. */
+interface Preset { name: string; platform: string; architecture: string; option(key: string): Value | undefined }
+
+/** Whether an option is on. Every option read here is off by default in Godot. */
+const on = (preset: Preset, key: string): boolean => {
+  const v = preset.option(key);
+  return v?.t === "id" && v.name === "true";
+};
+
+interface Target {
+  /** What Godot calls the platform in a preset. */
+  presets: readonly string[];
+  /** The presets' architecture; "" for a platform without a choice. */
+  architecture: string;
+  /** The options of the plain preset for a project that has none. */
+  options: readonly string[];
+  /** The export template a preset needs from the builder, or null if the project has its own. */
+  template(preset: Preset): string | null;
+  /** The file Godot is told to export to. */
+  file(game: string): string;
+  /** What is wrong with a finished export, after "Godot exited normally, but"; null if nothing is. */
+  wrong(output: string, file: string, preset: Preset): string | null;
+}
+
+const program = (platform: ProgramPlatform, presets: readonly string[], template: string, extension: string, options: readonly string[] = []): Target => ({
+  presets, architecture: "x86_64", options: ["binary_format/embed_pck=false", `binary_format/architecture="x86_64"`, ...options],
+  template: () => template,
+  file: game => `${game}${extension}`,
+  wrong(output, file, preset) {
+    if (!existsSync(join(output, file)) || !isProgram(join(output, file), platform)) return `made no ${platform} program`;
+    const data = `${file.slice(0, -extension.length)}.pck`;
+    return on(preset, "binary_format/embed_pck") || existsSync(join(output, data)) ? null : `the game's data (${data}) is missing`;
+  },
+});
+
+const THREADS = "variant/thread_support", EXTENSIONS = "variant/extensions_support";
+
+/**
+ * What a browser needs: the page, the engine, the game, and the files of the options the preset has
+ * on. Godot also exits normally when the project's own HTML shell never loads the game.
+ */
+function wrongOnTheWeb(output: string, page: string, preset: Preset): string | null {
+  const files = [page, "index.js", "index.wasm", "index.pck", "index.audio.worklet.js"];
+  if (on(preset, EXTENSIONS)) files.push("index.side.wasm");
+  if (on(preset, "progressive_web_app/enabled")) files.push("index.manifest.json", "index.service.worker.js", "index.offline.html");
+  const missing = files.filter(f => !statSync(join(output, f), { throwIfNoEntry: false })?.size);
+  if (missing.length) return `the Web export has no ${missing.join(", no ")}`;
+  const starts = (file: string, magic: string) => headOf(join(output, file), 4).toString("latin1") === magic;
+  const broken = files.filter(f => (f.endsWith(".wasm") && !starts(f, "\0asm")) || (f.endsWith(".pck") && !starts(f, "GDPC")));
+  if (broken.length) return `${broken.join(" and ")} can't be read by a browser`;
+  // Godot's page names the script; a shell can also take the name from the settings Godot puts in it.
+  if (!/index\.js|"executable":\s*"index"/.test(readFileSync(join(output, page), "utf8"))) {
+    return `${page} does not load the game (index.js). The preset's custom HTML shell needs Godot's placeholders $GODOT_URL and $GODOT_CONFIG`;
+  }
+  return null;
+}
+
+const TARGETS: { readonly [P in Platform]: Target } = {
+  "windows-x86_64": program("windows-x86_64", ["Windows Desktop"], "windows_release_x86_64.exe", ".exe", ["application/modify_resources=false"]),
   // Godot 4.3 renamed the platform; a project saved before that still has the old name.
-  "linux-x86_64": { presets: ["Linux", "Linux/X11"], template: "linux_release.x86_64", extension: ".x86_64" },
+  "linux-x86_64": program("linux-x86_64", ["Linux", "Linux/X11"], "linux_release.x86_64", ".x86_64"),
+  web: {
+    presets: ["Web"], architecture: "", options: [`${THREADS}=false`],
+    template: preset => (string(preset.option("custom_template/release"))?.trim() ? null : `web${on(preset, EXTENSIONS) ? "_dlink" : ""}${on(preset, THREADS) ? "" : "_nothreads"}_release.zip`),
+    file: () => "index.html",
+    wrong: wrongOnTheWeb,
+  },
 };
 
 interface GodotInstallation extends Installation { version: string; editor: string; templates: string }
@@ -110,8 +176,6 @@ function checkProject(run: EngineRun, version: string): string {
   return (string(setting(all, "application", "config/name")) ?? "").replace(/[<>:"/\\|?*\0-\x1f\x7f]+/g, "").slice(0, 100).replace(/^[. ]+|[. ]+$/g, "") || "game";
 }
 
-interface Preset { name: string; platform: string; architecture: string; embedded: boolean }
-
 /** The project's export presets, as Godot reads them: `preset.0`, `preset.1` and so on, to the first gap. */
 function presets(file: string): Preset[] {
   if (!existsSync(file)) return [];
@@ -119,12 +183,11 @@ function presets(file: string): Preset[] {
   const list: Preset[] = [];
   for (let i = 0; all.some(e => e.section === `preset.${i}`); i++) {
     const options = `preset.${i}.options`;
-    const embedded = setting(all, options, "binary_format/embed_pck");
+    const platform = string(setting(all, `preset.${i}`, "platform")) ?? "";
     list.push({
-      name: string(setting(all, `preset.${i}`, "name")) ?? "",
-      platform: string(setting(all, `preset.${i}`, "platform")) ?? "",
-      architecture: string(setting(all, options, "binary_format/architecture")) ?? "x86_64",
-      embedded: embedded?.t === "id" && embedded.name === "true",
+      name: string(setting(all, `preset.${i}`, "name")) ?? "", platform,
+      architecture: TARGETS.web.presets.includes(platform) ? "" : string(setting(all, options, "binary_format/architecture")) ?? "x86_64",
+      option: key => setting(all, options, key),
     });
   }
   return list;
@@ -134,13 +197,13 @@ function presets(file: string): Preset[] {
 function choosePreset(run: EngineRun, recipe: Recipe): Preset {
   const file = join(run.project, "export_presets.cfg");
   const list = presets(file);
-  const { presets: names } = PLATFORMS[recipe.platform];
-  const fits = (p: Preset) => names.includes(p.platform) && p.architecture === "x86_64";
+  const { presets: names, architecture, options } = TARGETS[recipe.platform];
+  const fits = (p: Preset) => names.includes(p.platform) && p.architecture === architecture;
   const wanted = recipe.options.preset;
   if (wanted !== undefined) {
     const found = list.find(p => p.name === wanted);
     if (!found) throw new BuildError("preset_not_found", `The project has no export preset "${wanted}". It has: ${list.map(p => `"${p.name}" (${p.platform})`).join(", ") || "none"}.`);
-    if (!fits(found)) throw new BuildError("preset_not_found", `The export preset "${wanted}" is for ${found.platform} ${found.architecture}; this configuration builds ${recipe.platform}.`);
+    if (!fits(found)) throw new BuildError("preset_not_found", `The export preset "${wanted}" is for ${`${found.platform} ${found.architecture}`.trim()}; this configuration builds ${recipe.platform}.`);
     return found;
   }
   const first = list.find(fits);
@@ -148,11 +211,11 @@ function choosePreset(run: EngineRun, recipe: Recipe): Preset {
     run.log(`Export preset: "${first.name}".`);
     return first;
   }
-  const preset: Preset = { name: "LoreHub default", platform: names[0]!, architecture: "x86_64", embedded: false };
+  const preset: Preset = { name: "LoreHub default", platform: names[0]!, architecture, option: () => undefined };
   run.log(`The project has no export preset for ${recipe.platform}: exporting every resource with Godot's default options.`);
   appendFileSync(file, [
     "", `[preset.${list.length}]`, "", `name="${preset.name}"`, `platform="${preset.platform}"`, "runnable=true", `export_filter="all_resources"`, `include_filter=""`, `exclude_filter=""`, `export_path=""`,
-    "", `[preset.${list.length}.options]`, "", "binary_format/embed_pck=false", `binary_format/architecture="x86_64"`, ...(recipe.platform === "windows-x86_64" ? ["application/modify_resources=false"] : []), "",
+    "", `[preset.${list.length}.options]`, "", ...options, "",
   ].join("\n"));
   return preset;
 }
@@ -196,12 +259,21 @@ export class GodotErrors {
   }
 }
 
+/** What the game needs from the web server it is put on, for the log. */
+const hosting = (preset: Preset): string => {
+  const needs = [...(on(preset, THREADS) ? ["thread support"] : []), ...(on(preset, EXTENSIONS) ? ["extension support"] : [])].join(" and ");
+  return needs
+    ? `Hosting: this export has ${needs}. Its web server must use HTTPS and send "Cross-Origin-Opener-Policy: same-origin" and "Cross-Origin-Embedder-Policy: require-corp".`
+    : "Hosting: this export has no thread support, so it needs no special headers from its web server.";
+};
+
 async function build(run: EngineRun, installation: GodotInstallation): Promise<{ warnings: number }> {
   const { version, editor, templates } = installation;
-  const { template, extension } = PLATFORMS[run.recipe.platform];
-  if (!existsSync(join(templates, template))) throw new BuildError("engine_not_installed", `The export templates of Godot ${version} on this builder have no ${template}.`);
-  const game = checkProject(run, version);
+  const target = TARGETS[run.recipe.platform];
+  const file = target.file(checkProject(run, version));
   const preset = choosePreset(run, run.recipe);
+  const template = target.template(preset);
+  if (template !== null && !existsSync(join(templates, template))) throw new BuildError("engine_not_installed", `The export templates of Godot ${version} on this builder have no ${template}.`);
 
   // Godot looks for templates only in its data directory, which is this build's own.
   const link = join(run.home, ...(POSIX ? ["data", "godot"] : ["AppData", "Roaming", "Godot"]), "export_templates", `${version}.stable`);
@@ -215,12 +287,12 @@ async function build(run: EngineRun, installation: GodotInstallation): Promise<{
   if (importCode !== 0) throw new BuildError("engine_failed", `Godot could not import the project (exit code ${importCode}).\n${imported.last()}`);
 
   run.phase("export");
-  const program = join(run.output, `${game}${extension}`);
-  const exportCode = await run.run(editor, [...godot, "--export-release", preset.name, program], exported.line);
+  const exportCode = await run.run(editor, [...godot, "--export-release", preset.name, join(run.output, file)], exported.line);
   if (exported.scripts.size) throw new BuildError("script_errors", [...exported.scripts].join("\n"));
   if (exportCode !== 0) throw new BuildError("engine_failed", `Godot could not export the project (exit code ${exportCode}).\n${exported.last()}`);
-  if (!existsSync(program) || !isProgram(program, run.recipe.platform)) throw new BuildError("output_missing", `Godot exited normally, but made no ${run.recipe.platform} program.\n${exported.last()}`);
-  if (!preset.embedded && !existsSync(join(run.output, `${game}.pck`))) throw new BuildError("output_missing", `Godot exited normally, but the game's data (${game}.pck) is missing.\n${exported.last()}`);
+  const wrong = target.wrong(run.output, file, preset);
+  if (wrong !== null) throw new BuildError("output_missing", `Godot exited normally, but ${wrong}.\n${exported.last()}`);
+  if (run.recipe.platform === "web") run.log(hosting(preset));
   return { warnings: new Set([...imported.messages, ...exported.messages]).size };
 }
 

@@ -8,8 +8,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseRecipe, type Platform } from "@lorehub/builds";
-import { BuildError, type EngineRun } from "../src/adapter.ts";
+import { parseRecipe } from "@lorehub/builds";
+import { BuildError, type EngineRun, type ProgramPlatform } from "../src/adapter.ts";
 import { loadInstallations, runBuild } from "../src/engine.ts";
 import { engineFrame, FrameReader, MAX_FRAME_BYTES, type EngineFrame } from "../src/frames.ts";
 import { godot, GodotErrors } from "../src/godot.ts";
@@ -30,7 +30,7 @@ function write(dir: string, files: Record<string, string | Buffer>): void {
   }
 }
 /** The start of an x86-64 program, as far as the adapter looks. */
-function program(platform: Platform): Buffer {
+function program(platform: ProgramPlatform): Buffer {
   const b = Buffer.alloc(128);
   if (platform === "linux-x86_64") {
     b.write("\x7fELF\x02", "latin1");
@@ -48,22 +48,32 @@ const PROJECT = `config_version=5\n[application]\nconfig/name="Orbit: Courier"\n
 const preset = (i: number, name: string, platform: string, options = "") => `[preset.${i}]\nname="${name}"\nplatform="${platform}"\n[preset.${i}.options]\nbinary_format/architecture="x86_64"\n${options}\n`;
 const PRESETS = preset(0, "Web", "Web") + preset(1, "Steam", "Windows Desktop") + preset(2, "Itch", "Windows Desktop", "binary_format/embed_pck=true") + preset(3, "Tux", "Linux");
 
+/** What Godot 4.8 exports for the Web with a preset's defaults (its icons left out), as far as the adapter looks. */
+const WEB = {
+  "index.html": `<script src="index.js"></script><script>const GODOT_CONFIG = {"executable":"index"};</script>`,
+  "index.js": "js", "index.wasm": "\0asm\x01", "index.pck": "GDPC\x03", "index.audio.worklet.js": "js", "index.audio.position.worklet.js": "js", "index.png": "png",
+};
+
 /** Builds a project with a Godot that prints `lines`, exits with `code` and writes `outputs` in the export step. */
-async function export_(t: T, files: Record<string, string>, recipe: object = {}, says: { import?: string; export?: string; code?: number; outputs?: string[] } = {}) {
+async function export_(t: T, files: Record<string, string>, recipe: object = {}, says: { import?: string; export?: string; code?: number; outputs?: string[]; web?: Record<string, string>; templates?: string[] } = {}) {
   const dir = tempDir(t), source = join(dir, "source"), output = join(dir, "output"), templates = join(dir, "templates");
   write(source, { ".keep": "", ...files });
-  write(templates, { "windows_release_x86_64.exe": "", "linux_release.x86_64": "" });
+  for (const name of says.templates ?? ["windows_release_x86_64.exe", "linux_release.x86_64", "web_nothreads_release.zip"]) write(templates, { [name]: "" });
   mkdirSync(output);
   const r = parseRecipe({ engine: "godot", engineVersion: "4.8", platform: "windows-x86_64", ...recipe });
-  const commands: string[][] = [], phases: string[] = [];
+  const commands: string[][] = [], phases: string[] = [], logged: string[] = [];
   const run: EngineRun = {
     source, project: join(source, r.projectDir), output, home: join(dir, "home"), recipe: r,
-    phase: name => void phases.push(name), log: () => {},
+    phase: name => void phases.push(name), log: line => void logged.push(line),
     async run(_program, args, onLine) {
       commands.push(args.map(a => a.replace(source, "<source>").replace(output, "<output>").replaceAll("\\", "/")));
       const exporting = args.includes("--export-release"), target = args.at(-1)!;
       for (const line of ((exporting ? says.export : says.import) ?? "").split("\n")) onLine?.(line, "stderr");
       if (!exporting) return 0;
+      if (r.platform === "web") {
+        write(output, says.web ?? WEB);
+        return says.code ?? 0;
+      }
       if (says.outputs?.includes("program") ?? true) writeFileSync(target, program(r.platform));
       if (says.outputs?.includes("pck") ?? true) writeFileSync(target.replace(/\.(exe|x86_64)$/, ".pck"), "data");
       return says.code ?? 0;
@@ -71,7 +81,7 @@ async function export_(t: T, files: Record<string, string>, recipe: object = {},
   };
   const installation = { engineBuild: "4.8.stable.official", version: "4.8", editor: "godot", templates };
   const done = await godot.build(run, installation).catch((e: unknown) => e as BuildError);
-  return { done, commands, phases, output: readdirSync(output).sort(), presets: () => readFileSync(join(run.project, "export_presets.cfg"), "utf8") };
+  return { done, commands, phases, logged, output: readdirSync(output).sort(), presets: () => readFileSync(join(run.project, "export_presets.cfg"), "utf8") };
 }
 
 describe("Godot", () => {
@@ -97,6 +107,40 @@ describe("Godot", () => {
     const added = await export_(t, { "project.godot": PROJECT, "export_presets.cfg": preset(0, "Web", "Web") });
     assert.equal(added.commands[1]![4], "LoreHub default");
     assert.match(added.presets(), /\[preset\.1\]\n\nname="LoreHub default"\nplatform="Windows Desktop"/);
+  });
+
+  test("the Web is exported to index.html, with the template that the preset's options need", async t => {
+    const web = (options: string, says: Parameters<typeof export_>[3] = {}) =>
+      export_(t, { "project.godot": PROJECT, "export_presets.cfg": `${preset(0, "Steam", "Windows Desktop")}[preset.1]\nname="Browser"\nplatform="Web"\n[preset.1.options]\n${options}\n` }, { platform: "web" }, says);
+    const built = await web("variant/thread_support=false");
+    assert.deepEqual([built.done, built.commands[1]!.slice(3), built.output], [{ warnings: 0 }, ["--export-release", "Browser", "<output>/index.html"], Object.keys(WEB).sort()]);
+    assert.match(built.logged.at(-1)!, /no thread support, so it needs no special headers/);
+
+    const needed = async (options: string) => ((await web(options, { templates: [] })).done as BuildError).detail.split(" ").at(-1);
+    assert.deepEqual(await Promise.all(["", "variant/thread_support=true", "variant/extensions_support=true", "variant/thread_support=true\nvariant/extensions_support=true"].map(needed)),
+      ["web_nothreads_release.zip.", "web_release.zip.", "web_dlink_nothreads_release.zip.", "web_dlink_release.zip."]);
+    assert.deepEqual((await web(`custom_template/release="res://web.zip"`, { templates: [] })).done, { warnings: 0 }, "the project brings its own template");
+    const threaded = await web("variant/thread_support=true", { templates: ["web_release.zip"] });
+    assert.match(threaded.logged.at(-1)!, /thread support\. Its web server must .*Cross-Origin-Opener-Policy: same-origin.*Cross-Origin-Embedder-Policy: require-corp/);
+
+    const added = await export_(t, { "project.godot": PROJECT }, { platform: "web" });
+    assert.deepEqual([added.done, added.commands[1]![4]], [{ warnings: 0 }, "LoreHub default"]);
+    assert.match(added.presets(), /platform="Web"[^]*\[preset\.0\.options\]\n\nvariant\/thread_support=false\n$/);
+    const wrongPreset = (await export_(t, { "project.godot": PROJECT, "export_presets.cfg": PRESETS }, { options: { preset: "Web" } })).done as BuildError;
+    assert.match(wrongPreset.detail, /"Web" is for Web; this configuration builds windows-x86_64/);
+  });
+
+  test("a Web export that no browser could run fails, although Godot exits 0", async t => {
+    const failed = async (web: Record<string, string>, options = "") => {
+      const { done } = await export_(t, { "project.godot": PROJECT, "export_presets.cfg": `[preset.0]\nname="Web"\nplatform="Web"\n[preset.0.options]\n${options}\n` }, { platform: "web" }, { web, templates: ["web_nothreads_release.zip", "web_dlink_nothreads_release.zip"] });
+      return done instanceof BuildError ? `${done.code}: ${done.detail.trim()}` : done;
+    };
+    const { "index.html": page, "index.pck": _, ...rest } = WEB;
+    assert.equal(await failed({ ...rest, "index.js": "" }), "output_missing: Godot exited normally, but the Web export has no index.html, no index.js, no index.pck.");
+    assert.equal(await failed({ ...WEB, "index.wasm": "<html>" }), "output_missing: Godot exited normally, but index.wasm can't be read by a browser.");
+    assert.match(String(await failed({ ...WEB, "index.html": page.replaceAll("index", "mygame") })), /index\.html does not load the game \(index\.js\)/, "a shell copied from an earlier export");
+    assert.match(String(await failed(WEB, "variant/extensions_support=true")), /no index\.side\.wasm/);
+    assert.match(String(await failed(WEB, "progressive_web_app/enabled=true")), /no index\.manifest\.json, no index\.service\.worker\.js, no index\.offline\.html/);
   });
 
   test("a game whose scripts don't compile fails, although Godot exports it and exits 0", async t => {

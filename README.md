@@ -156,9 +156,9 @@ changes across history; see [docs/mcp.md](docs/mcp.md).
 
 ## Game builds
 
-LoreHub can build a Godot game from a Lore revision, on your own machine, and keep the package
-with its log. Builds are off by default; you turn them on, supply the engine, and choose which
-repository and branch may be built, with `lorehub-admin`. People who can read the repository see its
-builds in the browser and, if you allow it, download the packages. Its owners can start builds of the
-branch you chose. See
+LoreHub can build a Godot game for Windows, Linux or the Web from a Lore revision, on your own
+machine, and keep the package with its log. Builds are off by default; you turn them on, supply the
+engine, and choose which repository and branch may be built, with `lorehub-admin`. People who can read
+the repository see its builds in the browser and, if you allow it, download the packages. Its owners
+can start builds of the branch you chose. See
 [docs/builds.md](docs/builds.md).
