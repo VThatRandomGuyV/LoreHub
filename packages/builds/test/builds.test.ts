@@ -26,6 +26,25 @@ describe("recipes", () => {
     refused({ options: { args: "--script" } }, /unknown Godot option "args"/);
   });
 
+  test("Unity: exact releases, desktop targets only, and a profile that can only be a file under Assets", () => {
+    const UNITY = { engine: "unity", engineVersion: "6000.3.19f1", platform: "windows-x86_64" };
+    const refused = (change: object, reason: RegExp) => assert.throws(() => parseRecipe({ ...UNITY, ...change }), (e: Error) => e instanceof RecipeError && reason.test(e.message), JSON.stringify(change));
+    for (const engineVersion of ["6000", "6000.3", "6000.3.19", "6000.3.19f1c1", "6000.4.0b2", "6000.03.19f1", "2022.3.62f1", "7000.0.1f1", "latest", " 6000.3.19f1"]) refused({ engineVersion }, /exact Unity 6 release/);
+    refused({ platform: "web" }, /Unity builds are for windows-x86_64 and linux-x86_64, not for web/);
+    refused({ platform: "macos" }, /platform must be one of/);
+    refused({ options: { preset: "Steam" } }, /unknown Unity option "preset"/);
+    assert.throws(() => parseRecipe({ ...GODOT, options: { profile: "Assets/a.asset" } }), /unknown Godot option "profile"/);
+
+    const profile = "Assets/Settings/Build Profiles/Löwe & Co (v1.2).asset";
+    assert.deepEqual(parseRecipe(parseRecipe({ ...UNITY, options: { profile } })).options, { profile });
+    for (const wrong of [
+      "", "Assets", "Assets/", "Assets/Windows", "Assets/Windows.unity", "Assets/Windows.asset/", "Windows.asset", "assets/Windows.asset", "ProjectSettings/x.asset", "Packages/kit/x.asset",
+      "../Assets/x.asset", "Assets/../x.asset", "Assets/../../x.asset", "Assets/./x.asset", "Assets//x.asset", "Assets/.. /x.asset", "Assets/a./x.asset", "Assets/.asset", "Assets/.hidden/x.asset",
+      "/Assets/x.asset", "/etc/x.asset", "C:/Assets/x.asset", "C:\\Assets\\x.asset", "\\\\host\\Assets\\x.asset", "Assets\\x.asset", "Assets/a\\..\\x.asset", "Assets/x.asset:stream.asset", "Assets/a\nb.asset", "Assets/a\0.asset", "Assets/*.asset", `Assets/${"a".repeat(260)}.asset`,
+    ]) refused({ options: { profile: wrong } }, /the build profile/);
+    refused({ options: { profile: 7 } }, /the build profile/);
+  });
+
   test("the key covers everything the recipe fixes, and stays the same between releases", () => {
     const key = recipeKey(parseRecipe(GODOT));
     // Changing this value makes every finished build unknown: raise RECIPE_VERSION on purpose instead.

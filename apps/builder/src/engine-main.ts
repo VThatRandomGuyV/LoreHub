@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   if (!engines || !exchange || !listens === !stdio) throw new Error("usage: engine-main.ts --engines <engines.json> --exchange <directory> (--socket | --stdio)");
   // A container's first process gets no signal that it doesn't ask for, not even the one that `docker stop` sends.
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => process.exit(0));
-  const installations = await loadInstallations(engines, log);
+  const installations = await loadInstallations(engines, log, stdio === true);
   if (installations.size === 0) log(`engine: no engine can be used; add one to ${engines} and start again`);
   if (stdio) return serve(process.stdin, process.stdout, exchange, installations);
 

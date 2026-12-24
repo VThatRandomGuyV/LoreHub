@@ -218,6 +218,13 @@ test("lorehub-admin build: opting a repository in, a build and its log, a builde
   assert.deepEqual([configuration.name, configuration.branch, configuration.timeoutMs, configuration.recipe], [
     "steam", "main", 1_800_000, { engine: "godot", engineVersion: "4.8", projectDir: "client", platform: "linux-x86_64", options: { preset: "Steam Deck" } },
   ]);
+  const unity = ["build", "configure", "local", "game", "--engine", "unity", "--engine-version", "6000.3.19f1", "--name", "unity"], profile = "Assets/Settings/Build Profiles/Windows.asset";
+  const web = await run(...unity, "--platform", "web"), outside = await run(...unity, "--profile", "../Windows.asset");
+  assert.deepEqual([web, outside].map(r => [r.code, r.json().code]), [[EXIT.refused, "bad_request"], [EXIT.refused, "bad_request"]], "before any build");
+  const accepted = await run(...unity, "--profile", profile);
+  assert.deepEqual([accepted.code, accepted.json().configuration.recipe.options], [EXIT.ok, { profile }]);
+  assert.match(accepted.err, /Unity builds are experimental\. Only a builder in development mode runs them/);
+  assert.equal((await run("build", "remove", accepted.json().configuration.id)).code, EXIT.ok);
   assert.equal((await run("build", "configurations")).json().configurations.length, 1);
 
   const { build } = (await run("build", "run", configuration.id)).json();

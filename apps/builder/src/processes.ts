@@ -1,17 +1,28 @@
 /** Child processes of the builder and of the engine process: what they inherit, what their output may show, and how they end. */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmod, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 export const POSIX = process.platform !== "win32";
 
 /** What a program needs to run at all, and nothing that could carry a secret or preload code. */
-const INHERITED = POSIX ? ["PATH", "LANG", "TZ"] : ["PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES"];
+const INHERITED = POSIX ? ["PATH", "LANG", "TZ"] : ["PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "ALLUSERSPROFILE", "PROGRAMDATA", "PROGRAMFILES"];
 
 export function environment(extra: Readonly<Record<string, string>>, parent: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(parent)) if (value !== undefined && INHERITED.includes(POSIX ? name : name.toUpperCase())) env[name] = value;
   return { ...env, ...extra };
+}
+
+/** The last line an engine's editor prints when asked for its version, such as `4.8.stable.official.6b1d9928d`. */
+export function printedVersion(editor: string, flag: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(editor, [flag], { env: environment({}), timeout: 30_000, windowsHide: true }, (error, stdout) => {
+      const line = stdout.trim().split("\n").at(-1)?.trim() ?? "";
+      if (line) resolve(line);
+      else reject(error ?? new Error("it printed no version"));
+    });
+  });
 }
 
 /**

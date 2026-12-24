@@ -12,13 +12,12 @@
  * such errors fails here. Only the export step's errors count: the export reports the scripts the
  * game uses, while the import step of some versions also reports scripts nothing uses.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Platform, Recipe } from "@lorehub/builds";
 import { parseConfig, type ConfigEntry, type Value } from "@lorehub/godot-diff";
-import { BuildError, headOf, isProgram, type EngineAdapter, type EngineRun, type Installation, type OnLine, type ProgramPlatform } from "./adapter.ts";
-import { environment, POSIX } from "./processes.ts";
+import { BuildError, gameName, headOf, isProgram, otherProjects, type EngineAdapter, type EngineRun, type Installation, type OnLine, type ProgramPlatform } from "./adapter.ts";
+import { POSIX, printedVersion } from "./processes.ts";
 import { wrongPage } from "./web-page.ts";
 
 /** One export preset. `option` reads its options; what the file leaves out has Godot's default. */
@@ -91,17 +90,6 @@ interface GodotInstallation extends Installation { version: string; editor: stri
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** The one line `godot --version` prints, such as `4.8.stable.official.6b1d9928d`. */
-function printedVersion(editor: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(editor, ["--version"], { env: environment({}), timeout: 30_000, windowsHide: true }, (error, stdout) => {
-      const line = stdout.trim().split("\n").at(-1)?.trim() ?? "";
-      if (line) resolve(line);
-      else reject(error ?? new Error("it printed no version"));
-    });
-  });
-}
-
 /** An entry of the engines file: `{ "editor": <the editor program>, "templates": <the unpacked export templates> }`. */
 async function install(version: string, entry: unknown, path: (relative: string) => string): Promise<GodotInstallation | string> {
   if (!isObject(entry) || typeof entry.editor !== "string" || typeof entry.templates !== "string") return `it needs "editor" and "templates"`;
@@ -109,7 +97,7 @@ async function install(version: string, entry: unknown, path: (relative: string)
   if (!statSync(editor, { throwIfNoEntry: false })?.isFile()) return `there is no editor at ${editor}`;
   let printed: string;
   try {
-    printed = await printedVersion(editor);
+    printed = await printedVersion(editor, "--version");
   } catch (e) {
     return `${editor} does not run here: ${(e as Error).message.trim()}`;
   }
@@ -135,27 +123,10 @@ function settings(file: string): ConfigEntry[] {
 const setting = (all: ConfigEntry[], section: string, key: string): Value | undefined => all.filter(e => e.section === section && e.key === key).at(-1)?.value;
 const string = (v: Value | undefined): string | undefined => (v?.t === "str" ? v.v : undefined);
 
-/** Where the revision has Godot projects, for whoever set the wrong directory. */
-function projectsIn(source: string): string[] {
-  const found: string[] = [];
-  let level = [""];
-  for (let depth = 0; depth < 4 && level.length > 0 && level.length < 1000; depth++) {
-    level = level.flatMap(dir => {
-      const entries = readdirSync(join(source, dir), { withFileTypes: true });
-      if (entries.some(e => e.name === "project.godot")) found.push(dir || "the repository root");
-      return entries.filter(e => e.isDirectory()).map(e => (dir ? `${dir}/${e.name}` : e.name));
-    });
-  }
-  return found.slice(0, 5);
-}
-
 /** Refuses what this editor can't build, and returns the game's name as a file name. */
 function checkProject(run: EngineRun, version: string): string {
   const file = join(run.project, "project.godot");
-  if (!existsSync(file)) {
-    const others = projectsIn(run.source);
-    throw new BuildError("project_not_found", `There is no project.godot in ${run.recipe.projectDir || "the repository root"}.${others.length ? ` This revision has one in: ${others.join(", ")}.` : ""}`);
-  }
+  if (!existsSync(file)) throw new BuildError("project_not_found", `There is no project.godot in ${run.recipe.projectDir || "the repository root"}.${otherProjects(run.source, "project.godot")}`);
   const all = settings(file);
   const format = setting(all, "", "config_version");
   if (format?.t !== "num" || format.text !== "5") throw new BuildError("unsupported_project", "This is not a Godot 4 project (its config_version is not 5).");
@@ -171,7 +142,7 @@ function checkProject(run: EngineRun, version: string): string {
     }
     if (saved !== `${major}.${minor}`) run.log(`The project was last saved with Godot ${saved}; building it with ${version}.`);
   }
-  return (string(setting(all, "application", "config/name")) ?? "").replace(/[<>:"/\\|?*\0-\x1f\x7f]+/g, "").slice(0, 100).replace(/^[. ]+|[. ]+$/g, "") || "game";
+  return gameName(string(setting(all, "application", "config/name")));
 }
 
 /** The project's export presets, as Godot reads them: `preset.0`, `preset.1` and so on, to the first gap. */

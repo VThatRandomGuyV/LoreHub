@@ -2,7 +2,8 @@
  * What an engine adapter gets and gives (docs/builds.md, "Engines"). The commands LoreHub runs
  * for an engine are written in its adapter: a configuration only chooses among them.
  */
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
+import { join } from "node:path";
 import type { BuildFailure, Platform, Recipe } from "@lorehub/builds";
 
 /** Why a build failed, for the person who pushed. `detail` is the engine's or adapter's own words. */
@@ -43,12 +44,39 @@ export interface Installation {
 }
 
 export interface EngineAdapter<I extends Installation> {
+  /**
+   * LoreHub has no isolated setup for this engine yet: only a builder in development mode
+   * (`sandbox: none`) may offer it, and the isolated engine process never does.
+   */
+  developmentOnly?: true;
   /** Checks one entry of the engines file. A string says why this version can't be used. */
   install(version: string, entry: unknown, path: (relative: string) => string): Promise<I | string>;
   /** Where it is installed, each path with the name a build's log and summary show instead of it. */
   paths(installation: I): ReadonlyArray<readonly [path: string, name: string]>;
+  /**
+   * For an engine whose own output says more about the operator than the repository's readers should
+   * know: tells of each line, in order, whether the build's log leaves it out. New for each program.
+   */
+  hides?(): (line: string) => boolean;
   /** Builds the game into `run.output`. `warnings` counts engine errors that did not stop it. */
   build(run: EngineRun, installation: I): Promise<{ warnings: number }>;
+}
+
+/** A project's own name for its game as a file name. */
+export const gameName = (name: string | undefined): string =>
+  (name ?? "").replace(/[<>:"/\\|?*\0-\x1f\x7f]+/g, "").slice(0, 100).replace(/^[. ]+|[. ]+$/g, "") || "game";
+
+/** Where the revision has projects of the engine, by a file each one has, for whoever set the wrong directory. */
+export function otherProjects(source: string, file: string): string {
+  const found: string[] = [];
+  let level = [""];
+  for (let depth = 0; depth < 4 && level.length > 0 && level.length < 1000; depth++) {
+    level = level.flatMap(dir => {
+      if (existsSync(join(source, dir, file))) found.push(dir || "the repository root");
+      return readdirSync(join(source, dir), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => (dir ? `${dir}/${e.name}` : e.name));
+    });
+  }
+  return found.length ? ` This revision has one in: ${found.slice(0, 5).join(", ")}.` : "";
 }
 
 /** The first `length` bytes of a file; zeros where it is shorter. */
