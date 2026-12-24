@@ -4,11 +4,11 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 23, 2026 · [main at 981ed6e](https://github.com/VThatRandomGuyV/LoreHub/commit/981ed6e8c5c939a17bb9e71143108320f5240b2a). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
+December 24, 2026 · Main through #94 at [ec80247](https://github.com/VThatRandomGuyV/LoreHub/commit/ec80247fc772f6c43fda3a33502e13e8634afb4e). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
 
 ### PR 94 — Owner setup of Godot build targets
 
-**December 24, 2026 · Re-review · Recommend merge** on [#94](https://github.com/VThatRandomGuyV/LoreHub/pull/94) at [202878f](https://github.com/VThatRandomGuyV/LoreHub/commit/202878fc810e8e2de592b78c862f9b4888a44a4b) against 981ed6e. [Original review](https://github.com/VThatRandomGuyV/LoreHub/blob/2f9d6c6964b8305379c2201491c31805dce2ee11/planning/reviews.md#pr-94--owner-setup-of-godot-build-targets).
+**December 24, 2026 · Re-review · Recommend merge** on [#94](https://github.com/VThatRandomGuyV/LoreHub/pull/94) at [202878f](https://github.com/VThatRandomGuyV/LoreHub/commit/202878fc810e8e2de592b78c862f9b4888a44a4b) against 981ed6e. Merged at [ec80247](https://github.com/VThatRandomGuyV/LoreHub/commit/ec80247fc772f6c43fda3a33502e13e8634afb4e). [Original review](https://github.com/VThatRandomGuyV/LoreHub/blob/2f9d6c6964b8305379c2201491c31805dce2ee11/planning/reviews.md#pr-94--owner-setup-of-godot-build-targets).
 
 - **F1 resolved.** The connected builder list now checks current registration. With real SQLite and the build services, a stub Lore listing and an owner callback, I confirmed a revoked builder immediately loses eligibility. Adds and edits returned `engine_unavailable` without changing configurations. A second eligible builder allowed a save. A revoked busy builder stayed ineligible after reopening the store with its build still running.
 - **UI observation addressed.** Reviewed the refresh button and draft preservation test. The original setup version stays pinned for stale saves.
