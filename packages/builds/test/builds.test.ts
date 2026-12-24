@@ -30,8 +30,8 @@ describe("recipes", () => {
     const key = recipeKey(parseRecipe(GODOT));
     // Changing this value makes every finished build unknown: raise RECIPE_VERSION on purpose instead.
     assert.equal(key, "172d5e8304f018254738f56f67a1082e62c8eb9d86575e26bc3584c64bd62a69");
-    const others = [{ engineVersion: "4.8.1" }, { projectDir: "game" }, { platform: "linux-x86_64" }, { options: { preset: "Demo" } }].map(c => recipeKey(parseRecipe({ ...GODOT, ...c })));
-    assert.equal(new Set([key, ...others]).size, 5);
+    const others = [{ engineVersion: "4.8.1" }, { projectDir: "game" }, { platform: "linux-x86_64" }, { platform: "web" }, { options: { preset: "Demo" } }].map(c => recipeKey(parseRecipe({ ...GODOT, ...c })));
+    assert.equal(new Set([key, ...others]).size, 6);
   });
 });
 

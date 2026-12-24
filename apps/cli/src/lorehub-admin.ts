@@ -17,7 +17,7 @@
  *   runner list
  *   runner revoke <name>
  *   build configure <server id> <repository> --engine godot --engine-version <version>
- *       [--name <name>] [--platform windows-x86_64|linux-x86_64] [--project-dir <directory>]
+ *       [--name <name>] [--platform windows-x86_64|linux-x86_64|web] [--project-dir <directory>]
  *       [--preset <export preset>] [--branch <branch>] [--timeout-minutes <n>]
  *   build automatic <configuration id> on|off
  *   build configurations | build remove <configuration id>
@@ -93,7 +93,7 @@ const USAGE = `usage: lorehub-admin [--url <admin url>] [--token-file <path>] <c
   runner add <name> --servers <id or key,...> [--repositories <id,...>] [--kind reports|builds]
   runner list | runner revoke <name>
   build configure <server id> <repository> --engine godot --engine-version <version> [--name <name>]
-      [--platform windows-x86_64|linux-x86_64] [--project-dir <directory>] [--preset <export preset>]
+      [--platform windows-x86_64|linux-x86_64|web] [--project-dir <directory>] [--preset <export preset>]
       [--branch <branch>] [--timeout-minutes <n>]
   build automatic <configuration id> on|off
   build configurations | build remove <configuration id>
