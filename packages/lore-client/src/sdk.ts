@@ -51,6 +51,8 @@ export const LoreErrorCodes = {
   FILE_NOT_FOUND: 82,
   /** Branch not found. */
   BRANCH_NOT_FOUND: 87,
+  /** No revision at the place an expression names, e.g. `<hash>~<count>` past the first revision (seen with Lore 0.16.0). */
+  REVISION_NOT_FOUND: 88,
   /** Repository not found. */
   REPOSITORY_NOT_FOUND: 89,
 } as const;

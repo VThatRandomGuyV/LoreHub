@@ -181,7 +181,8 @@ identity part, which is never cut:
   `items` are `ProjectedRecord`s: record i annotates change row i (summary line i, or event i
   for `uasset-diff`), with its section (segments outermost first, each with the exact `id` the
   handler matched on when there is one), field path and before/after values (absent: not saved
-  on that side; `exact`: complete and canonical). `shown` = `items.length`. A whole Unity object
+  on that side; `exact`: complete and canonical; `cut`: shortened, and from processor version 15 the
+  two sides of a change around their first difference, #73). `shown` = `items.length`. A whole Unity object
   added or removed can carry `parent` (processor version 13): the `id` of the object that directly
   holds it. A component never does, because its section already names its GameObject. On any other
   whole object, no `parent` means that it is at the top of the scene, that nothing can hold it (a
@@ -230,6 +231,20 @@ How they are stored and sent:
 | `unsupported` | No handler, or a type the handler can't read |
 | `limited` | `file_limit`, `size_limit`, `download_limit` (PD-10) |
 | `error` | Every other error, including `size_unknown` and `malformed_output` |
+
+### Why a file was not compared
+
+`semantic.unreadable` on an `unsupported` entry says why its handler could not read the file (#77):
+`{ before?, after? }`, one typed code for each side that was not read. The codes are `unity_binary`,
+`unity_old_prefab`, `godot_3`, `unreal_before_5_4`, and `other` for every other reason
+(`UnreadableCode` in `packages/api-types`). The page's words for them are in
+[revision-report.md](revision-report.md#why-a-file-was-not-compared).
+
+From processor version 15 the handlers store the codes in their result. An older report holds only
+the handler's own fixed sentence (`reason`). The API compares it, whole and per side, with the
+handlers' four known sentences (`unreadableOf`, `apps/api/src/report-projection.ts`), so such a
+report gives the same answer without being regenerated. The sentence itself is never sent. The field
+is absent when neither is stored.
 
 ## Graph views
 

@@ -25,12 +25,13 @@ import { ClockIcon, FileIcon, FolderIcon, LinkIcon } from "../components/Icons.t
 import { Button, LinkButton } from "@primer/react";
 import { Box, Breadcrumbs, PinNotice, RepoHeader } from "../components/Layout.tsx";
 import { RefBar } from "../components/RefBar.tsx";
-import { ErrorView, invalidAddress, Loading } from "../components/States.tsx";
+import { ErrorView, invalidAddress, Loading, REVISION_FORM } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import { IdentityMismatchError } from "../lib/identity.ts";
-import { formatSize } from "../lib/format.ts";
-import { isValidPath, routes } from "../lib/routes.ts";
+import { formatSize, shortHash } from "../lib/format.ts";
+import { baseName, isValidPath, routes } from "../lib/routes.ts";
 import { decodeText, visibleName } from "../lib/text.ts";
+import { atTitle } from "../lib/title.ts";
 import { useBlob, useBranches, useTree, useVisit } from "../queries.ts";
 
 /** A README larger than this is linked rather than shown inline. */
@@ -77,7 +78,7 @@ export function FilesAtRevision() {
     return (
       <>
         <RepoHeader server={server} repo={repo} active="files" branch={branch} />
-        <ErrorView error={invalidAddress(!isRevisionHash(rev) ? "A revision must be a full 64-character lower-case hash." : `"${visibleName(path)}" is not a valid folder path.`)} />
+        <ErrorView error={invalidAddress(!isRevisionHash(rev) ? REVISION_FORM : `"${visibleName(path)}" is not a valid folder path.`)} />
       </>
     );
   }
@@ -100,7 +101,8 @@ function FilesView({ server, repo, rev, path, branch, latest, refreshing, onRefr
 
   return (
     <>
-      <RepoHeader server={server} repo={repo} active="files" rev={rev} branch={branch} repositoryId={tree.data?.repositoryId} />
+      <RepoHeader server={server} repo={repo} active="files" rev={rev} branch={branch} repositoryId={tree.data?.repositoryId}
+        title={[atTitle(visibleName(baseName(path)), latest && branch !== null ? visibleName(branch) : shortHash(rev))]} />
       {description && <p className="mb-4 text-base text-fg break-words">{visibleName(description)}</p>}
       <RefBar server={server} repo={repo} rev={rev} branch={branch} following={latest} area="code">
         <div className="grow"><Breadcrumbs server={server} repo={repo} rev={rev} path={path} branch={branch} /></div>
@@ -113,7 +115,15 @@ function FilesView({ server, repo, rev, path, branch, latest, refreshing, onRefr
 
       <Box
         header={<PinNotice server={server} repo={repo} rev={rev} branch={branch} latest={latest} />}
-        actions={<Link to={routes.history(server, repo, rev, null, branch)} className="flex items-center gap-1.5 text-sm font-semibold text-fg hover:text-link"><ClockIcon className="text-muted" />History</Link>}
+        actions={(
+          <Link
+            to={path === "" ? routes.history(server, repo, rev, null, branch) : routes.fileHistory(server, repo, rev, path, branch)}
+            aria-label={path === "" ? undefined : `History of ${visibleName(baseName(path))}`}
+            className="flex items-center gap-1.5 text-sm font-semibold text-fg hover:text-link"
+          >
+            <ClockIcon className="text-muted" />History
+          </Link>
+        )}
       >
         {tree.isPending ? (
           <div className="px-4"><Loading label="Listing the folder…" /></div>

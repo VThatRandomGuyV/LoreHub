@@ -22,7 +22,8 @@
  *   different events with one label are numbered where a row lists them.
  * - `[autoload]` entries, `"*res://path"` strings: the path, the global-variable flag (`*`), and
  *   for an added one where it loads; the load order of the others is one reordered row.
- * Anything else, or an action or autoload of another shape, is one changed value. Nothing is
+ * - `_global_script_classes`, Godot 3's list of script classes: per class, by its name (#73).
+ * Anything else, or an action, autoload or class list of another shape, is one changed value. Nothing is
  * left out, so a comparison is partial only when the change limit is reached.
  */
 import type { ChangeRecord, Limitation, RecordSegment } from "@lorehub/core";
@@ -30,8 +31,8 @@ import type { GodotChange } from "./diff.ts";
 import { JOY_AXES, JOY_BUTTONS, keyName, MOUSE_BUTTONS } from "./keys.ts";
 import { parseConfig, type Value } from "./parse.ts";
 import { ModelError } from "./model.ts";
-import { fieldOf, godotValue, segment, shownValue } from "./records.ts";
-import { cut, equal, identityText, MAX_VALUE_TEXT, render, type Resolver, type Side } from "./values.ts";
+import { changedValue, fieldOf, godotValue, segment, shownValue } from "./records.ts";
+import { cut, equal, identityText, MAX_COMPARED_TOTAL, MAX_VALUE_TEXT, render, type Resolver, type Side } from "./values.ts";
 
 /** Whether a path is a Godot project settings file. */
 export const acceptsProjectPath = (path: string): boolean => /(?:^|\/)project\.godot$/i.test(path);
@@ -134,8 +135,8 @@ const sectionSegment = (section: string): RecordSegment => segment(`section:${se
 const shownText = (v: Value) => render(v, NO_REFS, MAX_VALUE_TEXT);
 const str = (v: Value | undefined): string | undefined => (v?.t === "str" && v.p === "" ? v.v : undefined);
 
-/** An `[input]` action as the engine saves it: a dictionary with string keys whose `events` (if any) is an array. */
-function actionEntries(v: Value): Map<string, Value> | null {
+/** A dictionary with string keys, each once. */
+function stringKeys(v: Value): Map<string, Value> | null {
   if (v.t !== "dict") return null;
   const m = new Map<string, Value>();
   for (const [k, x] of v.entries) {
@@ -143,8 +144,25 @@ function actionEntries(v: Value): Map<string, Value> | null {
     if (key === undefined || m.has(key)) return null;
     m.set(key, x);
   }
-  const events = m.get("events");
+  return m;
+}
+
+/** An `[input]` action as the engine saves it: a dictionary with string keys whose `events` (if any) is an array. */
+function actionEntries(v: Value): Map<string, Value> | null {
+  const m = stringKeys(v), events = m?.get("events");
   return events === undefined || events.t === "arr" ? m : null;
+}
+
+/** Godot 3's `_global_script_classes`: a list of dictionaries, each with its own `class` name. By name, in order. */
+function scriptClasses(v: Value | undefined): Map<string, Value> | null {
+  if (v?.t !== "arr") return null;
+  const m = new Map<string, Value>();
+  for (const x of v.items) {
+    const name = stringKeys(x)?.get("class");
+    if (name?.t !== "str" || m.has(name.v)) return null;
+    m.set(name.v, x);
+  }
+  return m;
 }
 
 /** An autoload value, `"*res://path"` (a global variable) or `"res://path"`. */
@@ -230,6 +248,7 @@ class ProjectComparer {
   readonly changes: GodotChange[] = [];
   readonly records: ChangeRecord[] = [];
   omitted = 0;
+  private readonly compared = { left: MAX_COMPARED_TOTAL };
   private readonly max: number;
 
   constructor(max: number) {
@@ -268,9 +287,10 @@ class ProjectComparer {
    */
   value(target: string, lead: string, section: RecordSegment[], field: string[], before: Value | undefined, after: Value | undefined): void {
     if (this.full) return void this.omitted++;
-    const rec = { section, ...fieldOf(field), ...(before && { before: godotValue(before, NO_REFS) }), ...(after && { after: godotValue(after, NO_REFS) }) };
+    const both = before && after && changedValue(before, NO_REFS, after, NO_REFS, this.compared);
+    const rec = { section, ...fieldOf(field), ...(both ? both.values : { ...(before && { before: godotValue(before, NO_REFS) }), ...(after && { after: godotValue(after, NO_REFS) }) }) };
     const name = cut(field.join("/"), 200);
-    const b = before && shownText(before), a = after && shownText(after);
+    const b = both ? both.before : before && shownText(before), a = both ? both.after : after && shownText(after);
     if (b !== undefined && a !== undefined) this.add({ op: "changed", kind: "setting", target, field: name, before: b, after: a, text: `${lead}${b} → ${a}` }, rec);
     else if (a !== undefined) this.add({ op: "added", kind: "setting", target, field: name, after: a, text: `${lead}set to ${a}` }, rec);
     else if (b !== undefined) this.add({ op: "removed", kind: "setting", target, field: name, before: b, text: `${lead}unset (was ${b})` }, rec);
@@ -313,6 +333,7 @@ export function compareProjects(a: ProjectDocument, b: ProjectDocument, max: num
     const { section, key } = sectionOf(name);
     if (section === "input" && compareAction(c, key, x, y)) continue;
     if (section === "autoload" && compareAutoload(c, key, x, y, loadedAfter)) continue;
+    if (name === "_global_script_classes" && compareScriptClasses(c, name, x, y)) continue;
     const shownKey = cut(key, 200);
     const head = section ? `[${cut(section, 200)}]` : shownKey;
     c.value(head, section ? `${head} ${shownKey}: ` : `${shownKey}: `, [sectionSegment(section)], [key], x, y);
@@ -368,6 +389,25 @@ function compareAction(c: ProjectComparer, action: string, x: Value | undefined,
   const ea = ma.get("events"), eb = mb.get("events");
   if (ea?.t === "arr" && eb?.t === "arr") compareEvents(c, target, section, ea.items, eb.items);
   else if (ea || eb) c.value(target, `${target}: events `, section, ["events"], ea, eb); // one side has no events list
+  return true;
+}
+
+/**
+ * The list of script classes Godot 3 keeps in the project file, sorted by name: a row per class
+ * added, removed or changed. False, so that the list is one changed value: not a list of classes on
+ * both sides, or the classes of both are in another order (which rows per class would not say).
+ */
+function compareScriptClasses(c: ProjectComparer, setting: string, x: Value | undefined, y: Value | undefined): boolean {
+  const ma = scriptClasses(x), mb = scriptClasses(y);
+  if (!ma || !mb) return false;
+  const kept = [...mb.keys()].filter(k => ma.has(k));
+  if ([...ma.keys()].filter(k => mb.has(k)).some((k, i) => k !== kept[i])) return false;
+  const row = (name: string, w: Value | undefined, v: Value | undefined) => c.value(setting, `${setting} ${cut(name, 200)}: `, [sectionSegment("")], [setting, name], w, v);
+  for (const [name, v] of mb) {
+    const w = ma.get(name);
+    if (!w || !equal(w, v, PLAIN)) row(name, w, v);
+  }
+  for (const [name, w] of ma) if (!mb.has(name)) row(name, w, undefined);
   return true;
 }
 

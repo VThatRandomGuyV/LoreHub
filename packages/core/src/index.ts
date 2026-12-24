@@ -92,6 +92,19 @@ export type LimitationCode =
 export interface Limitation { code: LimitationCode; count: number }
 
 /**
+ * Why a version of a file could not be read, as a typed code (#77). A semantic handler says it in
+ * an `unsupported` result as `unreadable`, set where its reader gives up, never by reading the
+ * reason's text. A side left out was read; `other` is any reason without a code of its own.
+ *
+ * - unity_binary: a Unity file saved as binary instead of text
+ * - unity_old_prefab: Unity's prefab format from before 2018.3
+ * - godot_3: a Godot 3 text scene or resource
+ * - unreal_before_5_4: an Unreal package saved by an engine version before 5.4
+ */
+export type UnreadableCode = "unity_binary" | "unity_old_prefab" | "godot_3" | "unreal_before_5_4" | "other";
+export interface Unreadable { before?: UnreadableCode; after?: UnreadableCode }
+
+/**
  * One segment of a record's section, outermost first (docs/design/replay-findings-bulk-plan.md,
  * section 7.1). `id` is the exact identity the handler matched on, in its handler's grammar; it
  * is left out when it would be cut or when the handler's matching found it ambiguous, and such a

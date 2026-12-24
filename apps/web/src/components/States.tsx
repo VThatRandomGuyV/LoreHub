@@ -33,6 +33,7 @@ const TITLES: Record<FailureCode, string> = {
   branch_not_found: "Branch not found",
   branch_empty: "This branch has no revisions yet",
   revision_not_found: "Revision not found",
+  ambiguous_revision: "This short id fits more than one revision",
   path_not_found: "Path not found in this revision",
   not_a_directory: "This path is a file, not a folder",
   not_a_file: "This path is a folder, not a file",
@@ -64,7 +65,7 @@ const HINTS: Partial<Record<FailureCode, string>> = {
   forbidden_host: "Open LoreHub at http://127.0.0.1 or http://localhost on the port it listens on.",
   unauthenticated: "Open LoreHub through its sign-in address and sign in again.",
   repository_not_found: "It may not exist, or you may not have access to it. Ask a LoreHub administrator for access.",
-  too_large: "LoreHub limits how many folder entries and how many file bytes it reads at once.",
+  too_large: "LoreHub limits how many folder entries and how many file bytes it reads at once. An administrator can change the limits.",
   busy: "Too many Lore operations are waiting. Try again in a moment.",
   name_taken: "Names are shared by everyone on the server. Choose another name.",
   quota_exceeded: "Try again later, or ask your LoreHub administrator.",
@@ -77,6 +78,9 @@ const HINTS: Partial<Record<FailureCode, string>> = {
 };
 
 const RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>(["identity_unavailable", "busy", "timeout", "lore_unavailable", "lore_error", "network", "internal_error", "invalid_response"]);
+
+/** What the revision in an address may be: also said for one too short to look up (FullRevision). */
+export const REVISION_FORM = "A revision is written as its full id (64 characters, 0–9 and a–f), or at least the first 12 of them.";
 
 /** A failure detected before any request, e.g. an invalid hash or path in the address. */
 export function invalidAddress(message: string): ApiFailure {

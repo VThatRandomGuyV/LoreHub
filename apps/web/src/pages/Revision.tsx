@@ -20,7 +20,7 @@ import { MergeOrigin } from "../components/MergeOrigin.tsx";
 import { ChangeView, type ViewMode } from "../components/ChangeView.tsx";
 import { useReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
-import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading } from "../components/States.tsx";
+import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading, REVISION_FORM } from "../components/States.tsx";
 import { AutoTextDiff, TextDiffToggle, type TextTotals } from "../components/TextDiff.tsx";
 import { FileTypeIcon, STATUS, StatusMark, typeTitle } from "../components/FileType.tsx";
 import { isRevisionHash } from "../lib/api.ts";
@@ -64,15 +64,19 @@ export function RevisionPage() {
   // Two repositories under one name: nothing of either is shown (design 4.2).
   if (conflict) return <><RepoHeader server={server} repo={repo} active="files" /><IdentityMismatch error={conflict} /></>;
 
-  const header = <RepoHeader server={server} repo={repo} active="revision" rev={valid ? rev : undefined} branch={branch} repositoryId={detail.data?.repositoryId} />;
-  if (!valid) return <>{header}<ErrorView error={invalidAddress("A revision must be a full 64-character lower-case hash.")} /></>;
+  const merged = detail.data && mergedCommits.of(detail.data), ownTitle = detail.data ? mergeTitle(detail.data, merged) : null;
+  const name = ownTitle ?? visibleMessage(firstLine(detail.data?.message ?? ""));
+  const header = (
+    <RepoHeader server={server} repo={repo} active="revision" rev={valid ? rev : undefined} branch={branch} repositoryId={detail.data?.repositoryId}
+      title={valid ? (name === "" ? [`Revision ${shortHash(rev)}`] : [name, shortHash(rev)]) : []} />
+  );
+  if (!valid) return <>{header}<ErrorView error={invalidAddress(REVISION_FORM)} /></>;
   if (detail.isPending) return <>{header}<Loading label="Loading the revision…" /></>;
   if (detail.isError) return <>{header}<ErrorView error={detail.error} onRetry={() => detail.refetch()} /></>;
 
   const d = detail.data;
   const message = d.message === null ? null : visibleMessage(d.message);
   const title = message === null ? null : firstLine(message);
-  const merged = mergedCommits.of(d), ownTitle = mergeTitle(d, merged);
   const rest = message === null ? "" : message.slice(firstLine(message).length).trim();
   const counts = ORDER.map(kind => ({ kind, n: d.changes.filter(c => c.kind === kind).length })).filter(c => c.n > 0);
 

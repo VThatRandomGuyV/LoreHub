@@ -40,7 +40,7 @@ const TONES: Record<Tone, string> = {
 };
 
 export function OutcomeLabel({ value }: { value: Outcome }) {
-  return <span data-tone={value.tone} className={`inline-block rounded-full border px-2 py-px font-sans text-xs font-medium break-words ${TONES[value.tone]}`}>{visibleName(value.text)}</span>;
+  return <span data-tone={value.tone} className={`inline-block rounded-xl border px-2 py-px font-sans text-xs font-medium break-words ${TONES[value.tone]}`}>{visibleName(value.text)}</span>;
 }
 
 /**

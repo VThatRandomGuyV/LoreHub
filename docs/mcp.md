@@ -134,7 +134,8 @@ lists the merged commits, and says when the merge left the files as they were
 The stored semantic rows of a revision, file by file in report order. Each row has `op`, `kind`,
 `object` (section labels, outermost first), `ids` (the exact ids the engine matched on),
 `property` (field path joined with `.`), `before`, `after`, `text` (the row as the page shows it)
-and, for Unreal graphs, `graph`. Long values are cut and the row says which fields in `cut`.
+and, for Unreal graphs, `graph`. Long values are cut and the row says which fields in `cut`; the two
+sides of a change are cut around their first difference, and may differ in more places (#73).
 
 | Argument | |
 |---|---|
@@ -146,7 +147,9 @@ and, for Unreal graphs, `graph`. Long values are cut and the row says which fiel
 The evidence for one changed file: its semantic rows, and/or a bounded line diff of its text (the
 same diff the revision page shows, in hunks of `+`, `-` and ` ` lines). `semantic.state` says
 whether rows are `available`, `incomplete` (partial comparison), `unsupported`, `not_compared` or
-`unavailable`.
+`unavailable`. An `unsupported` file says why in `unreadable`, here and wherever a file is listed: a
+typed code for each version that could not be read, such as `unity_binary` or `godot_3` (#77,
+[report-api.md](report-api.md#why-a-file-was-not-compared)).
 
 | Argument | |
 |---|---|

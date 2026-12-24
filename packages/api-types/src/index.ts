@@ -60,6 +60,14 @@ export interface BranchList { repositoryId: string; branches: BranchSummary[] }
  */
 export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
 
+/**
+ * `GET /api/repos/{server}/{repo}/resolve?revision=`: the full id of the one revision whose id
+ * starts with the 12 to 63 characters given, among the revisions the server's branches lead to.
+ * `complete` is false when the search stopped at its limit (the newest 5,000): an older revision
+ * may then start with the same characters, so a client asks before it goes on.
+ */
+export interface ResolvedRevision { repositoryId: string; revision: string; complete: boolean }
+
 /** One revision with its Lore metadata. `author` is null: Lore returned no author (docs/lore-sdk-browsing.md). */
 export interface RevisionSummary {
   /** Full hash: the identifier. */
@@ -175,7 +183,15 @@ export interface MergeDetail {
  * A cursor is not checked to be an ancestor of the anchor: the page is the history of
  * whatever revision the cursor names, and `anchor` is only echoed back.
  */
-export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null }
+export interface HistoryPage {
+  repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null;
+  /**
+   * With `cursor` only: where the page before this one starts (`limit` revisions newer), or the
+   * anchor when that is the first page. Null: not known, because the cursor isn't in the anchor's
+   * line of history or is more than 2,000 revisions back.
+   */
+  previousCursor?: string | null;
+}
 
 /**
  * `GET /api/repos/{server}/{repo}/merges/{rev}?limit=&commits=`: what the merges made in Lore
@@ -207,8 +223,11 @@ export interface FileHistoryEntry { revision: RevisionSummary; path: string; pre
 
 /**
  * `GET /api/repos/{server}/{repo}/file-history/{rev}?path=&limit=`: the revisions that changed one
- * file, newest first, up to `revision`. `revision` and `path` are the request's, echoed.
+ * file, or anything in one folder, newest first, up to `revision`. `revision` and `path` are the
+ * request's, echoed. What is said of a file below holds for a folder too.
  *
+ * - `pathKind`: what the path is at the newest entry (or was, right before its removal); null when
+ *   that can't be told.
  * - Moves recorded in Lore are followed. An `added` entry that isn't the last one (or is followed
  *   by `next`) means an earlier, separate file had the same path: the older entries are that file's.
  * - A Lore merge that changed the file is one entry, and the merged branch's own revisions of it are
@@ -226,6 +245,7 @@ export interface FileHistoryPage {
   repositoryId: string;
   revision: string;
   path: string;
+  pathKind: EntryKind | null;
   entries: FileHistoryEntry[];
   next: { revision: string; path: string } | null;
   end: "added" | "search_limit" | "copied" | "unknown" | null;
@@ -370,21 +390,24 @@ export interface ApiError {
   error: {
     code: ErrorCode;
     message: string;
-    /** graph_view_missing: GraphViewMissingReason; report_invalid: InvalidReason; too_large: "too_large_to_show". */
+    /**
+     * graph_view_missing: GraphViewMissingReason; report_invalid: InvalidReason; too_large:
+     * "too_large_to_show" (a graph view), or "downloadable" (a file that `/download/{rev}` still gives).
+     */
     reason?: string;
   };
 }
 
 export type ErrorCode =
   | "bad_request" | "unauthenticated" | "forbidden_host" | "not_found" | "unknown_server" | "repository_not_found" | "branch_not_found" | "branch_empty"
-  | "revision_not_found" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
+  | "revision_not_found" | "ambiguous_revision" | "path_not_found" | "not_a_directory" | "not_a_file" | "too_large"
   | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error"
   | "forbidden_origin" | "principal_not_found" | "ambiguous_email" | "grant_not_found" | "owner_change_admin_only"
   | "forbidden" | "invalid_name" | "name_taken" | "provisioning_pending" | "quota_exceeded"
   /** Graph routes (docs/report-api.md, "Graph views"). */
   | "report_missing" | "report_invalid" | "report_replaced" | "graph_view_missing";
 
-/** The response header on `/blob/{rev}` that carries the Lore repository id the bytes were read from. */
+/** The response header on `/blob/{rev}` and `/download/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";
 
 // ---------------------------------------------------------------- semantic reports
@@ -568,6 +591,11 @@ export interface SemanticDiff {
    */
   limitations?: Limitation[] | null;
   /**
+   * `unsupported` only: why each version of the file could not be read, as typed codes (#77). Never
+   * cut. A side left out was read. Absent when the handler gave no reason.
+   */
+  unreadable?: { before?: UnreadableCode; after?: UnreadableCode };
+  /**
    * Structured change records (processor version 7). `state` and `shown` are never cut:
    * - legacy: a report before version 7; stored: valid records; invalid: the stored records failed
    *   validation; unavailable: version 7, but none were stored for this file.
@@ -588,6 +616,9 @@ export type LimitationCode =
   | "tile_data_not_decoded" | "compared_as_whole" | "identity_unresolved";
 
 export interface Limitation { code: LimitationCode; count: number }
+
+/** The closed list of reasons a version of a file could not be read (docs/report-api.md, "Engine handlers"). */
+export type UnreadableCode = "unity_binary" | "unity_old_prefab" | "godot_3" | "unreal_before_5_4" | "other";
 
 /**
  * One section segment, outermost first. `id` is the exact identity the handler matched on (absent

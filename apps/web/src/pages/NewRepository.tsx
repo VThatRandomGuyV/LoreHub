@@ -11,7 +11,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Banner, Button, FormControl, Select, Textarea, TextInput } from "@primer/react";
 import type { AutomaticReports, ProvisioningSummary } from "@lorehub/api-types";
-import { Box, linkText } from "../components/Layout.tsx";
+import { Box, linkText, useTitle } from "../components/Layout.tsx";
 import { Empty, ErrorView, Loading } from "../components/States.tsx";
 import { PRIVACY_NOTICE } from "../lib/access.ts";
 import { MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, automaticReportsMessage, nameProblem, provisioningMessage } from "../lib/provisioning.ts";
@@ -24,6 +24,7 @@ const POLL_MS = 3000;
 type Outcome = { kind: "created"; server: string; name: string; automaticReports: AutomaticReports } | { kind: "request"; request: ProvisioningSummary };
 
 export function NewRepositoryPage() {
+  useTitle("New repository");
   const servers = useServers();
   const [params] = useSearchParams();
   if (servers.isPending) return <Loading label="Loading servers…" />;

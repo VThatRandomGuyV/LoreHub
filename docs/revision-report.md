@@ -323,6 +323,27 @@ support them, otherwise its count ("3 changes"); see
 comparison with no change reads "0 changes listed", never "No changes".
 Completeness is a separate signal (see [The change view](#the-change-view-g15)).
 
+### Why a file was not compared
+
+A file its handler could not read says why (#77), from the typed reason the report stores for each
+side (`semantic.unreadable`, [report-api.md](report-api.md#why-a-file-was-not-compared)), and what
+helps where something does (`UNREADABLE_WORDING` in `src/lib/report.ts`):
+
+| Reason | On the page, after "Not compared:" |
+|---|---|
+| `unity_binary` | this Unity file is saved as binary. With Force Text, later changes can be compared. |
+| `unity_old_prefab` | this file uses Unity's prefab format from before 2018.3. Saved again in a newer Unity version, later changes can be compared. |
+| `godot_3` | this file is in the Godot 3 format. LoreHub compares scenes and resources saved by Godot 4. |
+| `unreal_before_5_4` | this asset was saved by an Unreal Engine version before 5.4. Saved again in 5.4 or newer, later changes can be compared. |
+| `other`, or none stored | LoreHub does not support this file's format or type |
+
+For a Unity `.asset` file the first one says "can usually be compared": Unity keeps some of them,
+such as lighting data and navigation meshes, binary whatever the setting. When only the previous
+version could not be read, the text is about that one: "the previous version is in the Godot 3
+format. Later changes can be compared." The "Incomplete" line counts the files by the same reasons.
+
+### Changes by handler
+
 Unity, Godot and Unreal files are shown by the change view below. For other
 handlers, the first three changes and warnings are on the page right away. "Show
 details" adds the rest, 200 events at first. Blueprint and Blackboard changes are
@@ -411,6 +432,13 @@ box ("Show source text diff").
 - A value the reader marks as display-only (not `exact`), or that the handler
   shortened, is still a pair, shown as sent: its tooltip says it is not exact,
   and a shortened one says "(shortened)".
+- **What a pair leaves unsaid** is a remark after the new value (`pairRemark`, #73), in Raw too.
+  The two sides of a long value are cut around their first difference, which need not be the only
+  one: "(shortened; there may be more differences)". Two different values that read the same say so:
+  "they differ in a part that is not shown" (past the part that is searched for a difference), "a
+  different object with the same name" (references), "the same path with another id" (Godot's
+  `ExtResource`) or "the values differ, but read the same here".
+  A row in its original text gets the same remark after it.
 - **Undecoded data** (Unreal native serialization, `$native`; values the reader
   marks "(undecoded)"; package payloads) is one amber note line with each
   side's size, as in "Engine data: changed, in a form LoreHub does not decode
@@ -468,7 +496,9 @@ field path is the label's tooltip and is in Raw.
 A row keeps its original text when:
 - it is not drawn in its section (Other changes, editor-only), so only its text
   names its object (package data, which names no object, is the exception);
-- its record is missing, its text or field is cut, or it has no field;
+- its record is missing, its text or field is cut, or it has no field (a changed row whose text is
+  cut because of a long value is worded all the same: its record has both values, cut where they
+  differ);
 - an addition or removal has a value that is not exact (a prefab override's may
   be: what it sets is often a reference, shown by its object's name), or a value
   is untyped display text (`other`, such as "(3 elements)" or a tilemap summary);

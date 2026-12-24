@@ -141,6 +141,40 @@ export function cut(s: string, limit: number): string {
   return s.slice(0, end) + "…";
 }
 
+/** How much of two long values is compared to find where they differ; past it, each is cut from its start. */
+export const MAX_COMPARED_TEXT = 1024 * 1024;
+/**
+ * How much text is written out for that in one file, all its values together; past it, each value is
+ * cut from its start. A reference is written as its resource's whole path, so a small file can hold
+ * a thousand values that each take up MAX_COMPARED_TEXT.
+ */
+export const MAX_COMPARED_TOTAL = 16 * MAX_COMPARED_TEXT;
+/** A first difference this near the start shows when each side is cut from its start; otherwise this many characters lead up to it. */
+const NEAR_START = 100, LEAD = 60;
+
+/**
+ * Two texts that differ, each cut to `limit` characters around the first difference (#73): both
+ * start at the same place shortly before it and, when all that differs fits, end at the same place
+ * after it, with "…" at every cut end and no half of a surrogate pair. Undefined when neither is too
+ * long, cutting each from its start shows the difference as well, or the texts are the same.
+ * Each differ has this function: they share no code (apps/cli/test/long-values.test.ts keeps them equal).
+ */
+export function cutPair(a: string, b: string, limit: number): [string, string] | undefined {
+  if (a.length <= limit && b.length <= limit) return undefined;
+  const short = Math.min(a.length, b.length);
+  let p = 0, q = 0; // what both have in common at the start and at the end
+  while (p < short && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  if (p <= NEAR_START || a === b) return undefined;
+  while (q < short - p && a.charCodeAt(a.length - 1 - q) === b.charCodeAt(b.length - 1 - q)) q++;
+  const start = p - LEAD, last = start + limit - 2;
+  const rest = last - (Math.max(a.length, b.length) - q); // room after all that differs
+  const side = (s: string) => {
+    const end = rest >= 0 ? s.length - q + Math.min(q, rest) : last;
+    return `…${s.slice(start, end).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "")}${end < s.length ? "…" : ""}`;
+  };
+  return [side(a), side(b)];
+}
+
 /**
  * A value as Godot-style text, at most `limit` characters (cut with "…"). With a side,
  * resource references show what they point to: `ExtResource("res://enemy.tscn")`,
@@ -158,6 +192,8 @@ export function renderBounded(v: Value, side: Side | null, limit: number): { tex
   const out: string[] = [];
   let length = 0;
   let full = false;
+  // Nothing past the limit is shown, so nothing past it is quoted: a string or a path can be megabytes long.
+  const quoted = (s: string) => quote(s.length > limit ? s.slice(0, limit + 1) : s);
   const put = (s: string) => {
     if (full) return;
     out.push(s);
@@ -168,13 +204,13 @@ export function renderBounded(v: Value, side: Side | null, limit: number): { tex
     if (full) return;
     if (side) {
       const ext = refId(v, "ExtResource");
-      if (ext !== undefined) return put(`ExtResource(${quote(side.extLabel(ext) ?? ext)})`);
+      if (ext !== undefined) return put(`ExtResource(${quoted(side.extLabel(ext) ?? ext)})`);
       const sub = refId(v, "SubResource");
-      if (sub !== undefined) return put(`SubResource(${quote(side.subLabel(sub) ?? sub)})`);
+      if (sub !== undefined) return put(`SubResource(${quoted(side.subLabel(sub) ?? sub)})`);
     }
     switch (v.t) {
       case "num": return put(v.text);
-      case "str": return put(v.p + quote(v.v));
+      case "str": return put(v.p + quoted(v.v));
       case "id": return put(v.name);
       case "pair": walk(v.k); put(": "); return walk(v.v);
       case "arr": put("["); list(v.items); return put("]");

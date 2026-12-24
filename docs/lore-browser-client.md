@@ -38,12 +38,14 @@ problem.
 | `repository(server, name)` | `repositoryInfo` on the clone |
 | `branches(server, name)` → `{ repositoryId, branches }` | Enumeration: `repositoryInfo` (default branch name, local) and `branchList` with the global `remote` flag, keeping server entries (location 1) only, archived excluded. Heads not authoritative (a 0.15 server may answer from a read up to about 1 s old) |
 | `resolveBranch(server, name, branch)` → `{ repositoryId, branch, revision }` | Resolution: storage handle on the clone (with the server as remote), `revisionGraphBranchResolve` with `remote` (one branch, current, read-only), storage close. Name compared regardless of case; the answer has the branch's own spelling. 87 → the repository name is looked up again, and the lookup retried once if it now maps to another id, else `branch_not_found`; archived → `branch_not_found`; zero head → `branch_empty` |
-| `history(server, name, anchor, { cursor, limit })` | `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })` |
+| `history(server, name, anchor, { cursor, limit, newer })` | `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })`. With `newer` and a cursor also `previousCursor`: a few `revisionInfo` calls on `<anchor>~<count>` (a binary search, at most 2,000 revisions back; `newerPage`) |
 | `merges(server, name, revision, { limit, commits })` | The same line of history as `history`, then for each merge on it more `revisionHistory` calls from its parents (4 revisions, doubling to 100 along a line) until the merged side has nothing of its own left, within `MERGE_LIMITS` ([browser-api.md](browser-api.md#merges)). All in one operation, two of them at a time (`MAX_CONCURRENT_MERGE_LOOKUPS`): the others wait without a place among the running operations. |
-| `fileHistory(server, name, hash, path, { limit })` | `fileHistory({ path, revision, length: limit + 1, depth: 500 })`. When the list ends at an addition: once more from the addition's first parent at the same path, for an earlier file there (82 → none) |
+| `resolveRevision(server, name, short)` → `{ repositoryId, revision, complete }` | `repositoryInfo`, `branchList`, then `revisionHistory` along the default branch, every other branch and merged line, 2 to 256 at a time, at most 5,000 different revisions and 5 seconds in all (`revisionsStartingWith`); the shortened id is compared here and never passed to Lore. At most two at once (`MAX_CONCURRENT_ID_LOOKUPS`); the others wait outside the limiter's places |
+| `fileHistory(server, name, hash, path, { limit })` | `fileHistory({ path, revision, length: limit + 1, depth: 500 })`, for a file or a folder. When the list ends at an addition: once more from the addition's first parent at the same path, for an earlier file there (82 → none). Then one tree lookup, as for `tree`, for `pathKind` |
 | `revision(server, name, hash)` | `revisionInfo` with metadata, then `revisionDiff` against the first parent (`revisionInfo` with delta for a first revision). When a folder changed only its letter case, also the revision's tree, as in `tree`, for the files in it ([lore-sdk-browsing.md](lore-sdk-browsing.md#folder-case)). For a merge without any listed change, both revisions' trees, folder by folder, to prove that they are the same (`sameAsBase`). No content. |
 | `tree(server, name, hash, path)` | storage handle (with the server as remote), tree load, `revisionTreeResolvePath`, `revisionTreeNodeInfo` (not for the root), `revisionTreeListChildren` |
 | `blob(server, name, hash, path)` | the same up to `revisionTreeNodeInfo`, then, after the tree is closed, `fileWrite` by the node's content address into the data directory's temp folder |
+| `download(server, name, hash, path)` → `{ repositoryId, size, stream }` | the same calls, up to `maxDownloadBytes`; the answer is a stream of the temp file, whose name is removed before the first byte is read. The caller reads the stream to its end or destroys it |
 
 Any call may first make the clone (`repositoryClone`, bare, own store, then
 `repositoryInfo` to check its id), and look up the name (`repositoryList`) when
@@ -149,7 +151,11 @@ operation runs once on that repository; otherwise it fails with
 | `requestTimeoutMs` | 30,000, counted from arrival |
 | `maxTreeEntries` | 5,000 entries per listing (counted after Lore returns them) |
 | `maxBlobBytes` | 5 MiB, checked against the node's size before reading and again on the written file |
+| `maxDownloadBytes` | 1 GiB for `download`, checked the same way. The bytes are on disk while they are sent, never in memory as a whole |
+| `maxConcurrentDownloads` | 4, each counted from its request until its stream closes; one more fails at once with `busy`. With `maxDownloadBytes` it bounds the disk space |
 | `repositoryMapTtlMs` | 30,000 |
+
+A download is an operation until Lore has written the file; sending it isn't.
 
 The limiter counts operations, each a short sequence of Lore calls, not single
 calls. Native calls can't be cancelled. When an operation's deadline passes:
@@ -191,6 +197,9 @@ returns the same promise.
 4. Any clone creation still running completes.
 5. Only then is the data directory lock released.
 
+A download's stream is its reader's to close, not `close()`'s: the API ends those it still sends
+before it calls `close()`.
+
 A shutdown therefore takes as long as the slowest outstanding native call.
 Nothing bounds that wait: native calls can't be cancelled, and process
 isolation is out of scope for this milestone.
@@ -208,9 +217,10 @@ logs and never put in `message`.
 | Code 79 for a revision (history, revision info, tree load) | `revision_not_found` |
 | Code 87 from the branch lookup (after the name re-check), or an archived branch | `branch_not_found` |
 | A branch whose head is the zero hash (no revisions yet) | `branch_empty` |
-| Path does not resolve (Lore code 3 from resolve), or no file had it (code 82 from the file history) | `path_not_found` |
+| A shortened revision id that fits more than one revision, or none | `ambiguous_revision`, `revision_not_found` |
+| Path does not resolve (Lore code 3 from resolve), or nothing had it (code 82 from the file history) | `path_not_found` |
 | Wrong node kind | `not_a_directory` / `not_a_file` |
-| Limits, or shutting down | `too_large`, `busy`, `timeout` |
+| Limits, or shutting down | `too_large` (`reason: "downloadable"` when `download` gives the file), `busy`, `timeout` |
 | Invalid input; unknown server id | `bad_request`; `unknown_server` |
 | Anything else | `lore_error` (Lore's code in `loreCode`) |
 
@@ -243,8 +253,9 @@ LOREHUB_LORE_URL=... npm test              # plus the freshness test: PUSHES one
     for operations and creations, and creation under requester timeouts.
   - `browse.test.ts`: parsers fed with event shapes recorded live, paging,
     validation before any Lore call, error mapping without paths, name
-    remapping, map TTL, timeout cleanup through a fake session, shutdown with a
-    timed-out operation still running, configuration validated before the data
+    remapping, map TTL, the page before a cursor, shortened ids, folder histories, downloads
+    (size, places, clean-up after a failure or timeout), timeout cleanup through a
+    fake session, shutdown with a timed-out operation still running, configuration validated before the data
     directory is touched, and a clone creation that outlives its requester.
 - **Live tests** (`browse-live.test.ts`):
   - On the seeded repository: list, details, branches, resolve, history pages,

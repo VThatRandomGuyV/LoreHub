@@ -17,7 +17,7 @@
  */
 import type { ChangeRecord, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Value } from "./parse.ts";
-import { hasReference, refId, renderBounded, type Side } from "./values.ts";
+import { cutPair, hasReference, MAX_COMPARED_TEXT, refId, render, renderBounded, type Side } from "./values.ts";
 
 const RECORD_TEXT = 200;
 const MAX_ID = 1024;
@@ -87,6 +87,24 @@ export function godotValue(v: Value, side: Side): RecordValue {
   const { text, cut } = renderBounded(v, side, RECORD_TEXT - 1);
   if (cut) return { type, text, cut: true };
   return hasReference(v) ? { type, text } : { type, text, exact: true };
+}
+
+/**
+ * A changed value's two sides, as the change and its record show them. Values too long to show
+ * whole are cut around their first difference (cutPair), never both before it (#73), as long as
+ * the file's `compared` has any of MAX_COMPARED_TOTAL left.
+ */
+export function changedValue(a: Value, sideA: Side, b: Value, sideB: Side, compared: { left: number }): { before: string; after: string; values: { before: RecordValue; after: RecordValue } } {
+  const x = godotValue(a, sideA), y = godotValue(b, sideB);
+  const whole = (v: Value, side: Side) => {
+    const text = render(v, side, MAX_COMPARED_TEXT);
+    compared.left -= text.length;
+    return text;
+  };
+  const pair = (x.cut || y.cut) && compared.left > 0 ? cutPair(whole(a, sideA), whole(b, sideB), RECORD_TEXT - 1) : undefined;
+  if (!pair) return { before: render(a, sideA), after: render(b, sideB), values: { before: x, after: y } };
+  const [before, after] = pair;
+  return { before, after, values: { before: { type: x.type, text: before, cut: true }, after: { type: y.type, text: after, cut: true } } };
 }
 
 /** A text the source wrote as it is (a name, a type, a uid): exact unless over the limit. */

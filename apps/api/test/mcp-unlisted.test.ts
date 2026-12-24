@@ -167,7 +167,8 @@ test("an Unreal struct written as text never says no to its fields, and a plain 
   const pad = "x".repeat(300);
   const structs: [Row, string][] = [
     [await config(`(Name="A",CollisionEnabled=NoCollision)`, `(Name="A",CollisionEnabled=QueryOnly)`), "not_itemized"],
-    [await config(`(Pad="${pad}",CollisionEnabled=NoCollision)`, `(Pad="${pad}",CollisionEnabled=QueryOnly)`), "cut"],
+    // Cut around its difference (processor version 15), which is after the setting asked for.
+    [await config(`(CollisionEnabled=No,Pad="${pad}",Z=1)`, `(CollisionEnabled=No,Pad="${pad}",Z=2)`), "cut"],
     // As the engine writes a vector (FVector::ToString), and a setting only one version has.
     [await config("CollisionEnabled=0 Y=1", "CollisionEnabled=1 Y=1"), "not_itemized"],
     [(await textRows("Config/DefaultEngine.ini")(setting("1").replace("ProfileA", "B"), setting("(CollisionEnabled=QueryOnly)").replace("ProfileA", "B=1\nProfileA")))[0]!, "not_itemized"],
@@ -224,6 +225,28 @@ test("the object filter reads every name a row has for its object, and a shorten
   assert.equal(value.record!.after!.cut, true);
   assert.equal(answer(value, { object: "end" }), "no");
   assert.equal(answer({ ...value, record: { ...value.record!, fieldCut: true } }, { object: "end" }), "no");
+});
+
+test("a long value is cut around its difference: what is left out at its start or its end is never ruled out", async () => {
+  const pad = "x".repeat(700);
+  const godotNode = (name: string) => `[gd_scene format=3]\n\n[node name="Main" type="Node2D"]\n\n[node name="${name}" type="Node2D" parent="." unique_id=7]\n`;
+  const godotText = (text: string) => `[gd_scene format=3]\n\n[node name="Main" type="Label"]\ntext = "${text}"\n`;
+  const unityObject = (name: string) => yaml(`--- !u!1 &5\nGameObject:\n  m_Name: ${name}\n  m_IsActive: 1\n`);
+  const unityText = (text: string) => yaml(`--- !u!1 &5\nGameObject:\n  m_Name: Sign\n  m_TagString: ${text}\n`);
+  const both = (make: (v: string) => string, path: string) => (at: "start" | "end") => textRows(path)(make(at === "start" ? `Old${pad}Tail` : `Head${pad}Old`), make(at === "start" ? `New${pad}Tail` : `Head${pad}New`));
+  const pinned = (at: "start" | "end") => snapshotRows(withPin(pin("Text", at === "start" ? `Old${pad}Tail` : `Head${pad}Old`)), withPin(pin("Text", at === "start" ? `New${pad}Tail` : `Head${pad}New`)));
+  for (const [name, rows, filter] of [
+    ["a renamed Godot node", both(godotNode, "a.tscn"), "object"], ["a renamed Unity object", both(unityObject, "a.unity"), "object"],
+    ["a Godot value", both(godotText, "a.tscn"), "query"], ["a Unity value", both(unityText, "a.unity"), "query"], ["an Unreal default", pinned, "query"],
+  ] as const) {
+    for (const [at, hidden] of [["start", "tail"], ["end", "head"]] as const) {
+      const [row, ...more] = await rows(at);
+      assert.deepEqual([more.length, row!.record!.before!.cut, row!.record!.after!.cut], [0, true, true], `${name}, ${at}: ${row!.text}`);
+      assert.equal(answer(row!, { query: "new" }), "match", `${name}: the difference is shown`);
+      const said = answer(row!, { [filter]: hidden });
+      assert.ok(said === "cut" || said === "match", `${name}, the difference at the ${at}: "${hidden}" → ${said}`);
+    }
+  }
 });
 
 test("a link is found by each node its text names, also the one it was linked to before", async () => {

@@ -6,6 +6,7 @@
  * ./props.ts. Native data after the properties is decoded for graph nodes
  * (their pins); for every other object only a hash of it is kept.
  */
+import type { UnreadableCode } from "@lorehub/core";
 import { parsePackageTables } from "../../vendor/uassets/src/parser/parser.ts";
 import { Cursor, hashBytes } from "./cursor.ts";
 import { readSoftPathInline, readTaggedProps, textHasDevNotes, type DecodeContext, type Props } from "./props.ts";
@@ -70,6 +71,8 @@ const PKG_FILTER_EDITOR_ONLY = 0x80000000;
 export class UnsupportedPackageError extends Error {
   /** The asset as the package tables describe it, when they could be read. */
   asset: { path: string; class: string; engine: string } | null = null;
+  /** The reason as a typed code (#77). */
+  code: UnreadableCode = "other";
 }
 
 /**
@@ -86,7 +89,9 @@ export function checkFormat(header: { fileVersionUE5: number; packageFlags: numb
   }
   const saved = header.savedEngineVersionStr ? ` (UE ${header.savedEngineVersionStr.split(" ")[0]})` : "";
   if (v < SUPPORTED_UE5_VERSIONS.min) {
-    throw new UnsupportedPackageError(`package format UE5 ${v}${saved} is older than UE 5.4 (${SUPPORTED_UE5_VERSIONS.min}) and not supported`);
+    const e = new UnsupportedPackageError(`package format UE5 ${v}${saved} is older than UE 5.4 (${SUPPORTED_UE5_VERSIONS.min}) and not supported`);
+    e.code = "unreal_before_5_4";
+    throw e;
   }
   if (v > SUPPORTED_UE5_VERSIONS.max) {
     throw new UnsupportedPackageError(`package format UE5 ${v}${saved} is newer than the newest verified format (${SUPPORTED_UE5_VERSIONS.max}, UE 5.8.4)`);

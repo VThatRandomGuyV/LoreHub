@@ -112,7 +112,7 @@ test("tiles: a cell change is a record on the layer's tile_map_data, by cell; da
   assert.deepEqual([failed.status, failed.limitations], ["partial", [{ code: "tile_data_not_decoded", count: 1 }]]);
 });
 
-test("F169: cut is tracked, never inferred from length: distinct values with one cut text are never exact", async () => {
+test("F169: cut is tracked, never inferred from length: a cut value is never exact", async () => {
   const resource = (s: string) => text(`[gd_resource type="Resource" format=3]\n\n[resource]\nv = "${s}"\n`);
   const recordOf = async (a: string, b: string) => {
     const o = await run(resource(a), resource(b));
@@ -122,14 +122,17 @@ test("F169: cut is tracked, never inferred from length: distinct values with one
   // Rendered: the quote, then the string. A surrogate pair straddling the cut point makes the cut
   // back up one character, so the cut text is one character shorter than an ordinary cut.
   for (const head of [197, 198, 199]) {
-    const r = await recordOf(`${"a".repeat(head)}😀x`, `${"a".repeat(head)}😀y`);
-    assert.equal(r.before!.text, r.after!.text, `${head}: both sides cut to the same text`);
+    const r = await recordOf(`x${"a".repeat(head - 1)}😀z`, `y${"a".repeat(head - 1)}😀z`);
     assert.deepEqual([r.before!.cut, r.before!.exact, r.after!.cut, r.after!.exact], [true, undefined, true, undefined], `${head}`);
     assert.ok(r.before!.text.length <= 200 && r.before!.text.endsWith("…"), `${head}`);
   }
-  // Plain characters: two values equal for their first 300 characters.
+  // Values equal up to where they used to be cut are cut around their difference (#73), and are not exact either.
+  for (const head of [197, 198, 199]) {
+    const r = await recordOf(`${"a".repeat(head)}😀x`, `${"a".repeat(head)}😀y`);
+    assert.deepEqual([r.before, r.after].map(v => [v!.cut, v!.exact, v!.text.slice(-4)]), [[true, undefined, "😀x\""], [true, undefined, "😀y\""]], `${head}`);
+  }
   const plain = await recordOf(`${"b".repeat(300)}1`, `${"b".repeat(300)}2`);
-  assert.deepEqual([plain.before!.cut, plain.before!.exact, plain.before!.text.length], [true, undefined, 200]);
+  assert.deepEqual([plain.before, plain.after], ["1", "2"].map(x => ({ type: "string", text: `…${"b".repeat(60)}${x}"`, cut: true })));
   // The longest value kept whole (quotes included: 199 characters) is exact; one more is cut.
   const whole = await recordOf("c".repeat(197), "d".repeat(197));
   assert.deepEqual([whole.before!.exact, whole.before!.cut, whole.before!.text.length], [true, undefined, 199]);

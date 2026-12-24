@@ -18,6 +18,7 @@
  * head (F080): its address keeps reading that hash after the branch moves, so it never
  * presents itself as following the branch.
  */
+import type { HistoryPage } from "@lorehub/api-types";
 import { shortHash } from "./format.ts";
 import { routes } from "./routes.ts";
 
@@ -85,10 +86,17 @@ export function commitsTab(server: string, repo: string, rev: string | undefined
  * History page links. A page is identified by its anchor (the revision the history started
  * from, the head resolved on a branch route) and cursor; Newer and Older keep that anchor, so
  * a push to the branch can't shift the pages being read. Never a branch route.
+ *
+ * The API says where the page before this one starts, so Newer works from any address, shared or
+ * reloaded. Where it can't (`previousCursor` null, or no page), the way back is the first page,
+ * labelled as that.
  */
-export function historyPager(server: string, repo: string, anchor: string, cursor: string | null, nextCursor: string | null | undefined, branch: string | null): { newer: string | null; older: string | null } {
+export function historyPager(server: string, repo: string, anchor: string, cursor: string | null, page: Pick<HistoryPage, "nextCursor" | "previousCursor"> | undefined, branch: string | null):
+  { newer: { to: string; label: "Newer" | "Newest" } | null; older: string | null } {
+  const previous = page?.previousCursor ?? null;
   return {
-    newer: cursor ? routes.history(server, repo, anchor, null, branch) : null,
-    older: nextCursor ? routes.history(server, repo, anchor, nextCursor, branch) : null,
+    newer: cursor === null || cursor === anchor ? null
+      : { to: routes.history(server, repo, anchor, previous === anchor ? null : previous, branch), label: previous === null ? "Newest" : "Newer" },
+    older: page?.nextCursor ? routes.history(server, repo, anchor, page.nextCursor, branch) : null,
   };
 }

@@ -15,11 +15,11 @@
 import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
-  ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
-  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeAuthor, MergeDetail, MergeSummary, MergesPage,
+  ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeAuthor, MergeDetail, MergeSummary, MergesPage, UnreadableCode,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
-import { entryKey, validLimitations } from "./report.ts";
+import { entryKey, UNREADABLE_WORDING, validLimitations } from "./report.ts";
 
 /** API error codes, plus the client's own: the API unreachable, a malformed response. */
 export type FailureCode = ErrorCode | "network" | "invalid_response";
@@ -43,10 +43,12 @@ export type AppError = ApiFailure | IdentityMismatchError | SupersededError;
 
 export const REVISION_HASH = /^[0-9a-f]{64}$/;
 export const isRevisionHash = (value: string): boolean => REVISION_HASH.test(value);
+/** The start of a revision's id, long enough to look it up: LoreHub shows the first 12 characters. */
+export const isShortRevision = (value: string): boolean => /^[0-9a-f]{12,63}$/.test(value);
 
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "bad_request", "unauthenticated", "forbidden_host", "not_found", "unknown_server", "repository_not_found", "branch_not_found", "branch_empty",
-  "revision_not_found", "path_not_found", "not_a_directory", "not_a_file", "too_large",
+  "revision_not_found", "ambiguous_revision", "path_not_found", "not_a_directory", "not_a_file", "too_large",
   "busy", "identity_unavailable", "lore_unavailable", "lore_error", "timeout", "internal_error",
   "forbidden_origin", "principal_not_found", "ambiguous_email", "grant_not_found", "owner_change_admin_only",
   "forbidden", "invalid_name", "name_taken", "provisioning_pending", "quota_exceeded",
@@ -75,6 +77,7 @@ export const apiPaths = {
   repository: (server: string, repo: string) => `/api/repos/${seg(server)}/${seg(repo)}`,
   branches: (server: string, repo: string) => `${apiPaths.repository(server, repo)}/branches`,
   resolve: (server: string, repo: string, branch: string) => withQuery(`${apiPaths.repository(server, repo)}/resolve`, { branch }),
+  resolveRevision: (server: string, repo: string, short: string) => withQuery(`${apiPaths.repository(server, repo)}/resolve`, { revision: short }),
   history: (server: string, repo: string, rev: string, cursor: string | null, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
   merges: (server: string, repo: string, rev: string, limit: number, commits: number) =>
@@ -94,6 +97,9 @@ export const apiPaths = {
     withQuery(`${apiPaths.repository(server, repo)}/tree/${seg(rev)}`, { path: path || undefined }),
   blob: (server: string, repo: string, rev: string, path: string) =>
     withQuery(`${apiPaths.repository(server, repo)}/blob/${seg(rev)}`, { path }),
+  /** For a link, not `request`: the browser saves the answer to disk as it arrives. */
+  download: (server: string, repo: string, rev: string, path: string) =>
+    withQuery(`${apiPaths.repository(server, repo)}/download/${seg(rev)}`, { path }),
   /** Self-service S1: addressed by the repository id, never the name. */
   collaborators: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/collaborators`,
   /** Self-service S2: one of the person's own creation requests. */
@@ -362,6 +368,12 @@ function semanticDiff(v: unknown, handler: string | null): SemanticDiff {
   // records of the wrong shape as `invalid`.
   if (o.limitations !== undefined) s.limitations = o.limitations === null ? null : validLimitations(o.limitations, s.status);
   if (o.records !== undefined) s.records = lenient(() => records(o.records)) ?? { state: "invalid", shown: 0, items: [] };
+  // Why a version could not be read (#77). A reason this page doesn't know is `other`.
+  if (o.unreadable !== undefined) {
+    const { before, after } = obj(o.unreadable, "unreadable");
+    const code = (v: unknown) => (typeof v === "string" && Object.hasOwn(UNREADABLE_WORDING, v) ? v as UnreadableCode : "other");
+    s.unreadable = { ...(before !== undefined && { before: code(before) }), ...(after !== undefined && { after: code(after) }) };
+  }
   const shownFits = handler === "uasset-diff" || s.events.length > 0
     ? s.eventsShown === s.events.length
     : s.eventsShown <= s.summary.length;
@@ -852,6 +864,18 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       return r;
     },
 
+    /** The full id of the one revision whose id starts with `short` (12 to 63 characters). */
+    resolveRevision: async (server: string, repo: string, short: string, signal?: AbortSignal): Promise<ResolvedRevision> => {
+      const ticket = identities.ticket(server);
+      const r = await json(apiPaths.resolveRevision(server, repo, short), signal, v => {
+        const o = obj(v, "resolved revision");
+        return { repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision"), complete: bool(o.complete, "complete") };
+      });
+      if (!r.revision.startsWith(short)) throw mismatch("revision");
+      identities.check(server, repo, r.repositoryId, ticket);
+      return r;
+    },
+
     history: async (server: string, repo: string, rev: string, cursor: string | null, limit: number, signal?: AbortSignal): Promise<HistoryPage> => {
       const ticket = identities.ticket(server);
       const page = await json(apiPaths.history(server, repo, rev, cursor, limit), signal, v => {
@@ -860,6 +884,7 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
           repositoryId: repoId(o.repositoryId, "repository id"), anchor: hash(o.anchor, "anchor"),
           revisions: arr(o.revisions, "revisions").map(revisionSummary),
           nextCursor: o.nextCursor === null ? null : hash(o.nextCursor, "next cursor"),
+          ...(o.previousCursor !== undefined && { previousCursor: o.previousCursor === null ? null : hash(o.previousCursor, "previous cursor") }),
         };
       });
       if (page.anchor !== rev) throw mismatch("revision");
@@ -895,6 +920,7 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
         const next = o.next === null ? null : obj(o.next, "next page");
         return {
           repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision"), path: str(o.path, "path"),
+          pathKind: o.pathKind === null ? null : oneOf(o.pathKind, ENTRY_KINDS, "path kind"),
           entries: arr(o.entries, "entries").map((e): FileHistoryEntry => {
             const x = obj(e, "entry");
             return {

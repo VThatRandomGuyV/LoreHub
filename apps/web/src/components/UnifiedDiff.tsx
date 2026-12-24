@@ -54,9 +54,17 @@ function Swatch({ value }: { value: ShownValue }) {
   if (!value.rgba) return null;
   return (
     <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" className="mr-1 inline-block align-[-1px]">
+      {/* A see-through colour lies on its own chequered ground, so that it looks the same on a light and a dark page. */}
+      {value.rgba[3] < 1 && <><rect x="1" y="1" width="10" height="10" fill="#fff" /><path d="M1 1h5v10h5V6H1z" fill="#ccc" /></>}
       <rect x="0.5" y="0.5" width="11" height="11" rx="2" fill={swatchFill(value.rgba)} stroke="currentColor" strokeOpacity="0.3" />
     </svg>
   );
+}
+
+/** What a line leaves out or unsaid, after it: `(shortened; there may be more differences)`. */
+function Remarks({ of }: { of: Array<string | false | null | undefined> }) {
+  const said = of.filter(Boolean);
+  return said.length > 0 && <span className="ml-1 font-sans text-xs text-muted">({said.join("; ")})</span>;
 }
 
 /** A value line: `− Label: previous` or `+ Label: new`, the differing part marked. */
@@ -79,7 +87,7 @@ export function ValueRow({ line, paired, trailing }: { line: ValueLine; paired: 
                 : <span key={i}>{showSpaces(visibleName(p.text))}</span>)}
             </span>
           )}
-        {line.value.cut && !line.placeholder && <span className="ml-1 font-sans text-xs text-muted">(shortened)</span>}
+        <Remarks of={[line.value.cut && !line.placeholder && "shortened", line.remark]} />
         {line.note !== undefined && <span className="ml-2 font-sans text-xs text-muted">({line.note})</span>}
         {trailing}
       </div>
@@ -90,10 +98,10 @@ export function ValueRow({ line, paired, trailing }: { line: ValueLine; paired: 
 /**
  * A row in its original wording, as sent: coloured by its op (added, removed, otherwise neutral). In
  * a tree, `indent` is its step's padding class and `shown` the part of the text (from, to) that is
- * drawn; the whole text is then its title.
+ * drawn; the whole text is then its title. `remark`: what its values leave unsaid.
  */
-export function TextRow({ op, text, cut, trailing, below, indent = "", shown = [0, text.length] }: {
-  op: string; text: string; cut: boolean; trailing?: ReactNode; below?: ReactNode; indent?: string; shown?: [number, number];
+export function TextRow({ op, text, cut, remark = null, trailing, below, indent = "", shown = [0, text.length] }: {
+  op: string; text: string; cut: boolean; remark?: string | null; trailing?: ReactNode; below?: ReactNode; indent?: string; shown?: [number, number];
 }) {
   const tone = toneOf(op);
   const { marker, word } = opMarker(op);
@@ -106,7 +114,7 @@ export function TextRow({ op, text, cut, trailing, below, indent = "", shown = [
         <Implied text={text.slice(0, from)} />
         <span title={whole ? undefined : visibleMessage(text)}>{showSpaces(visibleMessage(text.slice(from, to)))}</span>
         <Implied text={text.slice(to)} />
-        {cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
+        <Remarks of={[cut && "text shortened", remark]} />
         {trailing}
         {below}
       </div>

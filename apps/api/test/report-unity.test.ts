@@ -151,8 +151,8 @@ describe("unity-diff in commit reports", () => {
 
 describe("processor versions 6, 7 and 8: older reports", () => {
   test("versions 5, 4, 3 and 2 are served unless they left a file a newer handler now compares", async t => {
-    assert.equal(PROCESSOR_VERSION, "14");
-    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["13", "12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2"]);
+    assert.equal(PROCESSOR_VERSION, "15");
+    assert.deepEqual(COMPATIBLE_PROCESSOR_VERSIONS, ["14", "13", "12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2"]);
     const sorted = (files: ReturnType<typeof outcome>[]) => files.sort((a, b) => (a.path < b.path ? -1 : 1)); // stored reports list files in path order
     const unreal = [outcome("Content/BP.uasset", "unchanged"), outcome("scripts/main.gd", "no_handler")];
 

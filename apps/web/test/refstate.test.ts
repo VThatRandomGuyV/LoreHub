@@ -10,6 +10,7 @@ const r3 = "3a".repeat(32);
 const r5 = "5b".repeat(32);
 const cursor = "c0".repeat(32);
 const next = "d1".repeat(32);
+const last = "e2".repeat(32);
 
 test("a branch route follows its branch: the head it just resolved, no second lookup", () => {
   assert.deepEqual(refState(r5, "main", {}, true), { kind: "branch", branch: "main", revision: r5 });
@@ -63,16 +64,23 @@ test("the Commits tab follows branch context, even from an older snapshot; other
 
 test("history pages stay anchored to the resolved head and cursor, so a push can't shift them", () => {
   // First page of the branch route: anchored to the head resolved on this visit (r5).
-  const first = historyPager("local", "g", r5, null, cursor, "main");
+  const first = historyPager("local", "g", r5, null, { nextCursor: cursor }, "main");
   assert.deepEqual(first, { newer: null, older: `/local/g/history/${r5}?cursor=${cursor}&branch=main` });
-  // Older from there: same anchor, the API's next cursor. Newer returns to the anchor's first page.
-  assert.deepEqual(historyPager("local", "g", r5, cursor, next, "main"), {
-    newer: `/local/g/history/${r5}?branch=main`,
+  // Older from there: same anchor, the API's next cursor. Newer is the page before, here the anchor's first one.
+  assert.deepEqual(historyPager("local", "g", r5, cursor, { nextCursor: next, previousCursor: r5 }, "main"), {
+    newer: { to: `/local/g/history/${r5}?branch=main`, label: "Newer" },
     older: `/local/g/history/${r5}?cursor=${next}&branch=main`,
   });
-  // The last page: no Older. Pagination never goes back through the branch route.
-  assert.deepEqual(historyPager("local", "g", r5, next, null, "main"), { newer: `/local/g/history/${r5}?branch=main`, older: null });
-  for (const link of [first.older, first.newer]) assert.ok(link === null || link.includes(`/history/${r5}`));
+  // The last page: no Older, and Newer goes back one page, not to the first (#83).
+  assert.deepEqual(historyPager("local", "g", r5, last, { nextCursor: null, previousCursor: next }, "main"),
+    { newer: { to: `/local/g/history/${r5}?cursor=${next}&branch=main`, label: "Newer" }, older: null });
   // A deliberate pinned history keeps its own anchor (r3), whatever the branch's head is now.
-  assert.equal(historyPager("local", "g", r3, null, cursor, null).older, `/local/g/history/${r3}?cursor=${cursor}`);
+  assert.equal(historyPager("local", "g", r3, null, { nextCursor: cursor }, null).older, `/local/g/history/${r3}?cursor=${cursor}`);
+});
+
+test("where the page before isn't known, the way back is the first page and is called that", () => {
+  const newest = { to: `/local/g/history/${r5}?branch=main`, label: "Newest" };
+  assert.deepEqual(historyPager("local", "g", r5, cursor, { nextCursor: next, previousCursor: null }, "main").newer, newest);
+  assert.deepEqual(historyPager("local", "g", r5, cursor, undefined, "main"), { newer: newest, older: null }, "a page that couldn't be read");
+  assert.equal(historyPager("local", "g", r5, r5, { nextCursor: next, previousCursor: null }, "main").newer, null, "a cursor at the anchor is the first page");
 });

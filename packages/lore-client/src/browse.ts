@@ -17,8 +17,9 @@
  * a repository apart from another one later created under the same name.
  */
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createReadStream, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import type { FileChangeKind } from "@lorehub/core";
 import { LoreFileAction } from "./classify.ts";
 import { BrowseError, OperationAbandoned } from "./errors.ts";
@@ -37,6 +38,10 @@ import { filesBelow, sameFiles, withRevisionTree } from "./tree.ts";
 export interface BrowseLimits {
   /** Largest file the blob operation returns, checked before reading. */
   maxBlobBytes: number;
+  /** Largest file the download operation gives as a stream, checked before reading. Never held in memory; on disk (tmp/) while it is sent. */
+  maxDownloadBytes: number;
+  /** Downloads at once, each counted until its last byte is sent; one more is refused with `busy`. */
+  maxConcurrentDownloads: number;
   /** Most entries a folder listing returns. */
   maxTreeEntries: number;
   /** Lore operations running at once. */
@@ -52,6 +57,8 @@ export interface BrowseLimits {
 /** Provisional defaults from the proposal; not benchmarks. */
 export const DEFAULT_LIMITS: BrowseLimits = {
   maxBlobBytes: 5 * 1024 * 1024,
+  maxDownloadBytes: 1024 * 1024 * 1024,
+  maxConcurrentDownloads: 4,
   maxTreeEntries: 5000,
   maxConcurrentLoreCalls: 8,
   maxQueuedLoreCalls: 32,
@@ -72,6 +79,19 @@ export const MAX_CONCURRENT_MERGE_LOOKUPS = 2;
  * 1 ms on a local server), and looks back only 10 unless told otherwise.
  */
 export const FILE_SEARCH_REVISIONS = 500;
+/** How far from its anchor a history page may start for the page before it to be looked up (HistoryPage.previousCursor). */
+export const NEWER_SEARCH_REVISIONS = 2000;
+/** The fewest characters of a revision id that are looked up: what LoreHub's pages show. */
+export const SHORT_REVISION_LENGTH = 12;
+/**
+ * How many different revisions the lookup of a shortened id reads, over all branches, and for how
+ * long. Lore has no such lookup, so LoreHub reads histories, at least one for each branch whose head
+ * no other branch has.
+ */
+export const REVISION_SEARCH_LIMIT = 5000;
+export const REVISION_SEARCH_MS = 5000;
+/** Lookups of shortened ids that run at once. One holds one of `maxConcurrentLoreCalls` for up to REVISION_SEARCH_MS; the others wait without one. */
+export const MAX_CONCURRENT_ID_LOOKUPS = 2;
 
 export interface BrowserOptions {
   /** The server-owned data directory (clones, lock, temp files). Only one process may use it. */
@@ -139,6 +159,9 @@ export interface BranchList { repositoryId: string; branches: Branch[] }
 
 export interface ResolvedBranch { repositoryId: string; branch: string; revision: string }
 
+/** See @lorehub/api-types ResolvedRevision: the full id of the revision a shortened one names. */
+export interface ResolvedRevision { repositoryId: string; revision: string; complete: boolean }
+
 /**
  * A time as Git recorded it: seconds since the epoch and the original UTC offset (`+0100`).
  * Read from the importer's `git.author-date` / `git.committer-date` metadata.
@@ -186,8 +209,9 @@ export interface MergeDetail { commits: MergedCommit[]; paths: MergedPath[]; pat
  * the page itself starts at the cursor (or the anchor) and includes it. The cursor alone
  * determines the page: it is the hash of the next revision to show, not checked to be an
  * ancestor of the anchor. Any cursor still yields the true history of that revision.
+ * `previousCursor`: see @lorehub/api-types HistoryPage; only when asked for (`newer`).
  */
-export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null }
+export interface HistoryPage { repositoryId: string; anchor: string; revisions: RevisionSummary[]; nextCursor: string | null; previousCursor?: string | null }
 
 /** See @lorehub/api-types MergedRevisions: what one merge brought in. */
 export interface MergedRevisions {
@@ -209,6 +233,7 @@ export interface FileHistoryPage {
   repositoryId: string;
   revision: string;
   path: string;
+  pathKind: EntryKind | null;
   entries: FileHistoryEntry[];
   next: { revision: string; path: string } | null;
   end: "added" | "search_limit" | "copied" | "unknown" | null;
@@ -239,6 +264,9 @@ export interface TreeEntry { name: string; path: string; kind: EntryKind; size: 
 export interface TreeListing { repositoryId: string; revision: string; path: string; entries: TreeEntry[] }
 
 export interface Blob { repositoryId: string; revision: string; path: string; size: number; bytes: Uint8Array }
+
+/** A file to send as it is read from disk. Whoever gets one reads `stream` to its end or destroys it: either frees its disk space and its place. */
+export interface Download { repositoryId: string; revision: string; path: string; size: number; stream: Readable }
 
 export interface BrowserStats extends LimiterStats {
   clones: Record<string, { state: string; inFlight: number }>;
@@ -286,6 +314,12 @@ function requireName(value: unknown, what: string): string {
 // ---------------------------------------------------------------- mapping (pure)
 
 const nonZero = (hashes: readonly string[]) => hashes.filter(h => !ZERO_HASH.test(h));
+
+/** A size for a message, e.g. "5 MiB" or "1.3 GiB". Rounded up, so that a file just over a limit doesn't read as within it. */
+function inUnits(bytes: number): string {
+  const [unit, size] = bytes >= 1024 ** 3 ? ["GiB", 1024 ** 3] as const : bytes >= 1024 ** 2 ? ["MiB", 1024 ** 2] as const : ["KiB", 1024] as const;
+  return `${Math.ceil((bytes / size) * 10) / 10} ${unit}`;
+}
 const timeOrNull = (t: number) => (t > 0 ? t : null);
 
 // C0 and C1 controls; bidi embeddings, overrides and isolates.
@@ -495,6 +529,71 @@ function repositoryGone(e: unknown): boolean {
   return e.code === LoreErrorCodes.REPOSITORY_NOT_FOUND || (e.code === LoreErrorCodes.NOT_FOUND && e.operation === "repository clone");
 }
 
+// ---------------------------------------------------------------- lookups in a line of history
+
+/**
+ * Where the history page before the one starting at `first` starts: `limit` revisions nearer to
+ * `anchor`, or the anchor itself. Null when `first` isn't in the anchor's line of history, or is
+ * more than NEWER_SEARCH_REVISIONS back.
+ *
+ * Lore knows a revision's parents, not its children, so the place of `first` is found from the
+ * anchor: `<anchor>~<count>` steps back along first parents. Each step lowers the revision number,
+ * by one, or by more past a merge whose branch was longer. So the difference of the two numbers is
+ * the place itself in most histories and at least a bound in all, and the rest is a binary search.
+ */
+async function newerPage(session: BrowseSession, anchor: string, first: RevisionWithMetadata, limit: number): Promise<string | null> {
+  const back = async (count: number) => {
+    try {
+      return await session.revisionWithMetadata(`${anchor}~${count}`);
+    } catch (e) {
+      if (e instanceof LoreCallError) return null; // before the first revision, or Lore can't tell: the page itself was read
+      throw e;
+    }
+  };
+  let low = 1, high = ((await back(0))?.revisionNumber ?? 0) - first.revisionNumber;
+  if (high > NEWER_SEARCH_REVISIONS) return null;
+  for (let count = high; low <= high; count = (low + high) >> 1) {
+    const at = await back(count);
+    if (at?.revision === first.revision) return count <= limit ? anchor : (await back(count - limit))?.revision ?? null;
+    if (at !== null && at.revisionNumber > first.revisionNumber) low = count + 1;
+    else high = count - 1;
+  }
+  return null;
+}
+
+/**
+ * The revisions whose id starts with `short`, among those the branch `heads` lead to: their own
+ * lines of history and, at a merge, the merged one's. The first head's line, the default branch's, is
+ * read first, up to half of REVISION_SEARCH_LIMIT: the others mostly start in it, and end where they
+ * meet a revision read before. The rest is read in turn, newest first, so a limit that cuts the
+ * search short leaves out the oldest revisions rather than a whole branch. `searched`: how many
+ * different revisions were read; `complete`: these were all.
+ */
+async function revisionsStartingWith(session: BrowseSession, heads: string[], short: string): Promise<{ found: string[]; searched: number; complete: boolean }> {
+  const seen = new Set<string>(), found: string[] = [], until = performance.now() + REVISION_SEARCH_MS;
+  const lines = heads.map((at, i) => ({ at, length: i === 0 ? 64 : 2, first: i === 0 }));
+  for (let line = lines.shift(); line !== undefined; line = lines.shift()) {
+    if (seen.has(line.at)) continue;
+    if (seen.size >= REVISION_SEARCH_LIMIT || performance.now() >= until) return { found, searched: seen.size, complete: false };
+    const page = await session.history(line.at, Math.min(line.length, REVISION_SEARCH_LIMIT - seen.size));
+    let next: string | undefined;
+    for (const { revision, parents } of page) {
+      next = undefined;
+      if (seen.has(revision)) break; // from here on, another line has it
+      seen.add(revision);
+      if (revision.startsWith(short)) found.push(revision);
+      const [parent, ...merged] = nonZero(parents);
+      next = parent;
+      lines.push(...merged.map(at => ({ at, length: 2, first: false })));
+    }
+    if (next === undefined) continue;
+    const rest = { ...line, at: next, length: Math.min(line.length * 2, 256) };
+    if (line.first && seen.size < REVISION_SEARCH_LIMIT / 2) lines.unshift(rest);
+    else lines.push(rest);
+  }
+  return { found, searched: seen.size, complete: true };
+}
+
 // ---------------------------------------------------------------- the browser
 
 interface RepositoryMap { byName: Map<string, string>; fetchedAt: number }
@@ -508,11 +607,15 @@ export class LoreBrowser {
   private readonly limiter: Limiter;
   /** In front of `limiter`, for merge lookups. */
   private readonly mergeLookups: Limiter;
+  /** In front of `limiter`, for lookups of shortened ids. */
+  private readonly idLookups: Limiter;
   private readonly maps = new Map<string, RepositoryMap>();
   private readonly log: (message: string) => void;
   private readonly lister: NonNullable<BrowserOptions["lister"]>;
   private readonly session: NonNullable<BrowserOptions["session"]>;
   private readonly creator: NonNullable<BrowserOptions["creator"]>;
+  /** Downloads being written or sent. */
+  private downloads = 0;
 
   private closing: Promise<void> | null = null;
 
@@ -520,6 +623,7 @@ export class LoreBrowser {
     this.limits = limits;
     this.limiter = limiter;
     this.mergeLookups = new Limiter({ maxConcurrent: MAX_CONCURRENT_MERGE_LOOKUPS, maxQueued: limits.maxQueuedLoreCalls });
+    this.idLookups = new Limiter({ maxConcurrent: MAX_CONCURRENT_ID_LOOKUPS, maxQueued: limits.maxQueuedLoreCalls });
     this.mirrors = mirrors;
     this.log = options.log ?? (() => {});
     this.lister = options.lister ?? listRepositories;
@@ -554,7 +658,7 @@ export class LoreBrowser {
     if (!this.closing) {
       this.closing = (async () => {
         try {
-          await Promise.all([this.mergeLookups.close(), this.limiter.close()]);
+          await Promise.all([this.mergeLookups.close(), this.idLookups.close(), this.limiter.close()]);
         } finally {
           await this.mirrors.close();
         }
@@ -565,7 +669,8 @@ export class LoreBrowser {
 
   stats(): BrowserStats {
     const calls = this.limiter.stats();
-    return { ...calls, queued: calls.queued + this.mergeLookups.stats().queued, clones: this.mirrors.usage() };
+    const queued = calls.queued + this.mergeLookups.stats().queued + this.idLookups.stats().queued;
+    return { ...calls, queued, clones: this.mirrors.usage() };
   }
 
   serverIds(): string[] {
@@ -686,8 +791,39 @@ export class LoreBrowser {
     }));
   }
 
-  /** `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })`. See HistoryPage for the cursor's meaning. */
-  async history(serverId: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number } = {}, guard?: RepositoryGuard): Promise<HistoryPage> {
+  /**
+   * The full id of the revision whose id starts with `short` (12 to 63 characters), among the
+   * revisions the server's branches lead to (revisionsStartingWith). Never guessed: two such
+   * revisions are `ambiguous_revision`, none is `revision_not_found`, and one found by a search that
+   * a limit cut short is not `complete`. The text goes to no Lore call, which would read one of
+   * digits only as a revision number. The list of branches may be a second old (`branches`), so a
+   * revision pushed just now may need another try. At most MAX_CONCURRENT_ID_LOOKUPS at once; the
+   * request's time limit counts from the call, waiting included.
+   */
+  async resolveRevision(serverId: string, name: string, short: string, guard?: RepositoryGuard): Promise<ResolvedRevision> {
+    if (typeof short !== "string" || !/^[0-9a-f]*$/.test(short) || short.length < SHORT_REVISION_LENGTH || short.length > 63) {
+      throw new BrowseError("bad_request", `a shortened revision id has ${SHORT_REVISION_LENGTH} to 63 lower-case hex characters`);
+    }
+    const label = "revision lookup", deadline = performance.now() + this.limits.requestTimeoutMs;
+    return this.idLookups.run(() => this.run(label, op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+      const main = (await session.repository()).defaultBranchName;
+      const branches = (await session.branches()).filter(b => b.location === BranchLocation.REMOTE && !b.archived);
+      const heads = [...branches.filter(b => b.name === main), ...branches.filter(b => b.name !== main)].map(b => b.latest);
+      const { found, searched, complete } = await revisionsStartingWith(session, nonZero(heads), short);
+      if (found.length > 1) throw new BrowseError("ambiguous_revision", `more than one revision id starts with ${short}`);
+      if (found.length === 0) {
+        throw new BrowseError("revision_not_found", complete ? `no revision on this repository's branches has an id that starts with ${short}`
+          : `none of the ${searched} revisions searched has an id that starts with ${short}; this repository has more, which were not searched`);
+      }
+      return { repositoryId, revision: found[0]!, complete };
+    }), deadline - performance.now()), this.limits.requestTimeoutMs, label);
+  }
+
+  /**
+   * `revisionHistory({ revision: cursor ?? anchor, length: limit + 1 })`. See HistoryPage for the
+   * cursor's meaning. `newer`: also look up where the page before it starts (newerPage).
+   */
+  async history(serverId: string, name: string, anchor: string, page: { cursor?: string | null; limit?: number; newer?: boolean } = {}, guard?: RepositoryGuard): Promise<HistoryPage> {
     requireHash(anchor, "revision");
     const cursor = page.cursor == null ? null : requireHash(page.cursor, "cursor");
     const limit = page.limit ?? DEFAULT_HISTORY_LIMIT;
@@ -695,7 +831,7 @@ export class LoreBrowser {
     return this.run("revision history", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
       const entries = await session.history(cursor ?? anchor, limit + 1);
       if (entries.length === 0) throw new BrowseError("revision_not_found", "revision not found");
-      return toHistoryPage(repositoryId, anchor, entries, limit);
+      return { ...toHistoryPage(repositoryId, anchor, entries, limit), ...(page.newer && cursor !== null && { previousCursor: await newerPage(session, anchor, entries[0]!, limit) }) };
     }));
   }
 
@@ -730,8 +866,8 @@ export class LoreBrowser {
   }
 
   /**
-   * The revisions that changed one file, newest first, up to `revision` (included): `fileHistory`.
-   * `path` is the file's path at `revision`, or one it had before (Lore follows moves).
+   * The revisions that changed one file, or anything in one folder, newest first, up to `revision`
+   * (included): `fileHistory`. `path` is its path at `revision`, or one it had before (Lore follows moves).
    *
    * Lore's answer ends at the file's latest addition. When an earlier file had the same path, the
    * page goes on with that one's history, read from the addition's first parent, so a file that was
@@ -745,17 +881,19 @@ export class LoreBrowser {
     validatePath(path, false);
     const limit = options.limit ?? DEFAULT_HISTORY_LIMIT;
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HISTORY_LIMIT) throw new BrowseError("bad_request", `limit must be an integer from 1 to ${MAX_HISTORY_LIMIT}`);
-    return this.run("file history", op => this.withRepository(op, serverId, name, guard, async ({ session, repositoryId }) => {
+    return this.run("file history", op => this.withRepository(op, serverId, name, guard, async repo => {
+      const { session, repositoryId } = repo;
       const read = async (at: string, where: string, length: number) => {
         try {
-          return await session.fileHistory(where, at, length, FILE_SEARCH_REVISIONS);
+          // Lore gives no path for a folder that was moved away: it is the one asked for.
+          return (await session.fileHistory(where, at, length, FILE_SEARCH_REVISIONS)).map(e => (e.path === "" ? { ...e, path: where } : e));
         } catch (e) {
           if (e instanceof LoreCallError && e.code === LoreErrorCodes.FILE_NOT_FOUND) return [];
           throw e;
         }
       };
       const found = await read(revision, path, limit + 1);
-      if (found.length === 0) throw new BrowseError("path_not_found", `no file has this path at this revision or in the ${FILE_SEARCH_REVISIONS} before it`);
+      if (found.length === 0) throw new BrowseError("path_not_found", `nothing has this path at this revision or in the ${FILE_SEARCH_REVISIONS} before it`);
       // One read per earlier file at the path, each adding at least one entry: at most `limit` reads.
       let end: FileHistoryPage["end"] = null;
       while (found.length <= limit) {
@@ -767,9 +905,14 @@ export class LoreBrowser {
         if (earlier.length === 0) { end = last.revisionNumber <= FILE_SEARCH_REVISIONS ? "added" : "search_limit"; break; }
         found.push(...earlier);
       }
+      // Lore's history doesn't say whether this is a file or a folder. The newest revision that has it
+      // does, which is the one before its removal.
+      const newest = found[0]!;
+      const holder = newest.action === LoreFileAction.DELETE ? nonZero(newest.parents)[0] : newest.revision;
+      const node = holder === undefined ? null : await this.nodeAt(repo, holder, newest.path);
       const extra = found[limit];
       return {
-        repositoryId, revision, path, entries: found.slice(0, limit).map(toFileHistoryEntry),
+        repositoryId, revision, path, pathKind: node && (ENTRY_KINDS[node.kind] ?? null), entries: found.slice(0, limit).map(toFileHistoryEntry),
         next: extra === undefined ? null : { revision: extra.revision, path: extra.path }, end,
       };
     }));
@@ -822,34 +965,40 @@ export class LoreBrowser {
       }, detail => mirror.markSuspect(detail))));
   }
 
-  /**
-   * One file of `revision`: resolve the path and check it is a file within the size limit
-   * (before reading), close the tree, then `fileWrite` by the node's content address into
-   * a temp file in the data directory, which is removed before returning.
-   */
+  /** One file of `revision`, up to `maxBlobBytes` (withFile). */
   async blob(serverId: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<Blob> {
     requireHash(revision, "revision");
     validatePath(path, false);
-    const max = this.limits.maxBlobBytes;
-    return this.run("file content", op => this.withRepository(op, serverId, name, guard, async ({ session, mirror, repositoryId, serverUrl }) => {
-      const node = await withRevisionTree(session, { serverUrl, repositoryId, revision }, async tree => {
-        const id = await session.treeResolve(tree, path);
-        if (id === null) throw new BrowseError("path_not_found", "path not found in this revision");
-        return session.treeNodeInfo(tree, id);
-      }, detail => mirror.markSuspect(detail));
-      if (node.kind !== 1) throw new BrowseError("not_a_file", "path is not a file");
-      if (node.size > max) throw new BrowseError("too_large", `the file is ${node.size} bytes, more than the limit of ${max}`);
-      const out = join(this.mirrors.tempDir, `blob-${randomBytes(8).toString("hex")}`);
+    return this.run("file content", op => this.withRepository(op, serverId, name, guard, repo => this.withFile(op, repo, revision, path, this.limits.maxBlobBytes, out => {
+      const bytes = new Uint8Array(readFileSync(out));
+      return { repositoryId: repo.repositoryId, revision, path, size: bytes.length, bytes };
+    })));
+  }
+
+  /**
+   * One file of `revision`, up to `maxDownloadBytes`, for files too large for `blob`. Lore writes it
+   * to the temp file in pieces and the caller streams it from there, so its bytes are never in
+   * memory as a whole (writing 300 MiB took about 40 MiB). The Lore part is an operation like any
+   * other. Sending can take far longer, so a download counts against `maxConcurrentDownloads` until
+   * its stream closes. That also bounds the disk space: the temp file has no name any more by then,
+   * and the system frees it with the stream, or with the process.
+   */
+  async download(serverId: string, name: string, revision: string, path: string, guard?: RepositoryGuard): Promise<Download> {
+    requireHash(revision, "revision");
+    validatePath(path, false);
+    return this.run("file download", async op => {
+      if (this.downloads >= this.limits.maxConcurrentDownloads) throw new BrowseError("busy", "too many large files are being downloaded; try again shortly");
+      this.downloads++;
       try {
-        await session.writeContent(`${node.address.hash}-${node.address.context}`, out);
-        const size = statSync(out).size;
-        if (size > max) throw new BrowseError("too_large", `the file is ${size} bytes, more than the limit of ${max}`);
-        const bytes = new Uint8Array(readFileSync(out));
-        return { repositoryId, revision, path, size: bytes.length, bytes };
-      } finally {
-        rmSync(out, { force: true });
+        return await this.withRepository(op, serverId, name, guard, repo => this.withFile(op, repo, revision, path, this.limits.maxDownloadBytes, (out, size) => {
+          const stream = createReadStream(out, { fd: openSync(out, "r") }).once("close", () => { this.downloads--; });
+          return { repositoryId: repo.repositoryId, revision, path, size, stream };
+        }));
+      } catch (e) {
+        this.downloads--;
+        throw e;
       }
-    }));
+    });
   }
 
   // ------------------------------------------------------------ internals
@@ -863,6 +1012,48 @@ export class LoreBrowser {
       this.log(`revision detail: a merge could not be compared with its first parent (${e instanceof Error ? e.message : String(e)})`);
       return false;
     }
+  }
+
+  /** The node at `path` in `revision`, or null. The tree is released before this returns. */
+  private nodeAt({ session, mirror, repositoryId, serverUrl }: RepoContext, revision: string, path: string): Promise<TreeNode | null> {
+    return withRevisionTree(session, { serverUrl, repositoryId, revision }, async tree => {
+      const id = await session.treeResolve(tree, path);
+      return id === null ? null : session.treeNodeInfo(tree, id);
+    }, detail => mirror.markSuspect(detail));
+  }
+
+  /**
+   * One file of `revision`, on disk: resolve the path and check it is a file of at most `max` bytes
+   * (before reading), close the tree, then `fileWrite` by the node's content address into a temp file
+   * in the data directory, for `use`. The temp file is removed as soon as `use` returns; one that
+   * `use` left open keeps its content until it is closed. `use` is not called once the caller has
+   * timed out, so nothing it opens is left without a reader.
+   */
+  private async withFile<T>(op: Operation, repo: RepoContext, revision: string, path: string, max: number, use: (out: string, size: number) => T): Promise<T> {
+    const node = await this.nodeAt(repo, revision, path);
+    if (node === null) throw new BrowseError("path_not_found", "path not found in this revision");
+    if (node.kind !== 1) throw new BrowseError("not_a_file", "path is not a file");
+    const check = (size: number) => { if (size > max) throw this.tooLarge(size); };
+    check(node.size);
+    const out = join(this.mirrors.tempDir, `blob-${randomBytes(8).toString("hex")}`);
+    try {
+      await repo.session.writeContent(`${node.address.hash}-${node.address.context}`, out);
+      const { size } = statSync(out);
+      check(size);
+      op.check();
+      return use(out, size);
+    } finally {
+      rmSync(out, { force: true });
+    }
+  }
+
+  private tooLarge(size: number): BrowseError {
+    const { maxBlobBytes, maxDownloadBytes } = this.limits;
+    const downloadable = size <= maxDownloadBytes;
+    // An operator turns downloads off with a limit no file here can meet: nothing to say of it then.
+    const downloads = downloadable || maxDownloadBytes <= maxBlobBytes ? "" : ` and downloads files up to ${inUnits(maxDownloadBytes)}`;
+    return new BrowseError("too_large", `This file is ${inUnits(size)}. LoreHub shows files up to ${inUnits(maxBlobBytes)}${downloads}.`,
+      { ...(downloadable && { reason: "downloadable" }) });
   }
 
   private server(id: string): ServerTarget {

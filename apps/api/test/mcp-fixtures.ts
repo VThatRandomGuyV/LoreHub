@@ -190,7 +190,9 @@ export async function mcpWorld(dir: string): Promise<McpWorld> {
       return { repositoryId: id, anchor, revisions, nextCursor: next ? hashIn(id, next) : null };
     },
     merges: async () => { throw new Error("unused"); },
+    resolveRevision: async () => { throw new Error("unused"); },
     fileHistory: async () => { throw new Error("unused"); },
+    download: async () => { throw new Error("unused"); },
     revision: async (_s, name, revision, guard) => {
       const { id, chain } = open("revision", name, guard);
       const i = find(id, chain, revision);

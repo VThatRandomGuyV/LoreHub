@@ -38,7 +38,7 @@ find which call is slow (T002) rather than to raise timeouts.
 | `reportsDir`, `reportLimits` | `.lorehub-reports`, the approved limits | The semantic report store and its limits ([report-api.md](report-api.md)). |
 | `processing` | absent: browse only | Durable report processing (stage 4a): `{ "runner": { "host"?, "port"?, "supervise"? }, "admin": { "host"?, "port"? }, "discovery"? }`, ports 4301 and 4302 by default, loopback hosts only, three different ports ([processing.md](processing.md#turning-it-on), [runner.md](runner.md), [discovery.md](discovery.md); a complete example is in the [README](../README.md#turn-on-reports)). |
 | `builds` | absent: no builds | Game builds, with `processing` only: `{ "dir"?, "listen"?: { "host"?, "port"? }, "limits"? }`; the builder listener is on port 4303 by default, loopback only ([builds.md](builds.md#builder-configuration)). |
-| `limits` | the lore-client defaults | `maxBlobBytes`, `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. |
+| `limits` | the lore-client defaults | `maxBlobBytes` (5 MiB: the largest file shown), `maxDownloadBytes` (1 GiB: the largest file that can be downloaded), `maxConcurrentDownloads` (4), `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. See [Large files](#large-files). |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.
 An explicit `null` is refused too; only a key that is left out takes the default.
@@ -52,7 +52,8 @@ blocked.
 ### Shutdown
 
 On SIGINT, SIGTERM or SIGHUP (its terminal or SSH session closed), the server
-stops accepting connections and finishes in-flight HTTP requests. It then closes
+stops accepting connections, ends downloads (`/download/{rev}`) that are still
+being sent and finishes the other in-flight HTTP requests. It then closes
 the `LoreBrowser`, which waits for every Lore operation, including timed-out ones
 whose native calls are still running, before it releases the data directory lock.
 A signal during startup is acted on once startup has finished. A second signal
@@ -92,7 +93,7 @@ The graceful path (`startApi().stop()`) is covered by tests.
   such route (404).
 - **Clients never supply URLs or local paths:** they name a configured server
   id. `/api/servers` returns ids and labels only.
-- **File content is untrusted:** `/blob` always sends
+- **File content is untrusted:** `/blob` and `/download` always send
   `application/octet-stream`, `X-Content-Type-Options: nosniff`,
   `Content-Security-Policy: default-src 'none'; sandbox` and
   `Content-Disposition: attachment` with the file name encoded per RFC 8187
@@ -112,8 +113,8 @@ The graceful path (`startApi().stop()`) is covered by tests.
 
 All under `/api`, read only except the collaborator routes (S1) and repository creation (S2),
 which take LoreHub's same-origin marks. `rev` and `cursor` are full 64-character
-lower-case hashes. Branch names and paths go in query parameters. Each
-parameter may be given once.
+lower-case hashes; `/resolve?revision=` gives the full one for a shortened one. Branch names and
+paths go in query parameters. Each parameter may be given once.
 
 | Endpoint | Response (`@lorehub/api-types`) |
 |---|---|
@@ -130,14 +131,16 @@ parameter may be given once.
 | `GET /repos/{server}/{repo}` | `RepositoryDetail` |
 | `GET /repos/{server}/{repo}/branches` | `BranchList`: `{ repositoryId, branches }`, default branch first. Enumeration: heads may be about a second old (below) |
 | `GET /repos/{server}/{repo}/resolve?branch=` | `ResolvedBranch`: the branch's head now (authoritative); name compared regardless of case, answered in the branch's own spelling |
+| `GET /repos/{server}/{repo}/resolve?revision=` | `ResolvedRevision`: the full id of the one revision that starts with these 12 to 63 characters ([below](#shortened-revision-ids)) |
 | `GET /repos/{server}/{repo}/history/{rev}?cursor=&limit=` | `HistoryPage` (limit 1 to 100, default 30) |
 | `GET /repos/{server}/{repo}/merges/{rev}?limit=&commits=` | `MergesPage`: what the merges on that page of history brought in ([Merges](#merges)) |
-| `GET /repos/{server}/{repo}/file-history/{rev}?path=&limit=` | `FileHistoryPage`: the revisions up to `{rev}` that changed one file (W6, below; limit 1 to 100, default 30) |
+| `GET /repos/{server}/{repo}/file-history/{rev}?path=&limit=` | `FileHistoryPage`: the revisions up to `{rev}` that changed one file, or anything in one folder (W6, below; limit 1 to 100, default 30) |
 | `GET /repos/{server}/{repo}/revisions/{rev}` | `RevisionDetail` |
 | `GET /repos/{server}/{repo}/revisions/{rev}/report` | `ReportLookup`: the stored semantic report, if any, and with processing on its job's state ([report-api.md](report-api.md)) |
 | `GET /repos/{server}/{repo}/revisions/{rev}/processing?repositoryId=` | `ProcessingLookup`: the job state of the report's key, from the job store only (stage 5; only with processing on; [report-api.md](report-api.md#processing-stage-5)) |
 | `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) |
-| `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes; header `X-LoreHub-Repository-Id` |
+| `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes, up to `maxBlobBytes`; header `X-LoreHub-Repository-Id` |
+| `GET /repos/{server}/{repo}/download/{rev}?path=` | the same for a file up to `maxDownloadBytes`, streamed ([below](#large-files)) |
 
 `automaticReports` (`AutomaticReports`, S3) tells an owner whether discovery makes the
 repository's reports automatically ([discovery.md](discovery.md#enrolled-repositories)):
@@ -178,8 +181,39 @@ revision's true history, not the anchor's; it can't show anything that isn't
 in the repository. A branch's history is
 `/resolve?branch=` followed by `/history/{revision}`.
 
-**File history (W6):** newest first, from Lore's own history of the file; nothing is indexed or
-stored. An entry's `path` is the file's path as of that revision, and `previousPath` is set for a
+With a `cursor`, `previousCursor` is where the page before this one starts (`limit` revisions
+newer), or `{rev}` when that is the first page (#83), so a page opened from a shared link has a way
+back too. Lore knows a revision's parents, not its children. So LoreHub finds the cursor's place in
+`{rev}`'s line of history by a few single lookups (`<hash>~<count>`), guided by the revision
+numbers. `previousCursor` is null when the cursor isn't in that line, or is more than 2,000
+revisions back.
+
+### Shortened revision ids
+
+LoreHub shows the first 12 characters of a revision's id. `/resolve?revision=` gives the full id for
+12 to 63 lower-case characters (#83), never a guess:
+
+- It looks among the revisions the server's branches lead to, on both sides of a merge. A revision
+  only an archived branch has is not found, and one pushed within the last second may not be yet (the
+  branch list's age, above).
+- Two such revisions are 409 `ambiguous_revision`; none is 404 `revision_not_found`.
+- Lore has no such lookup, so LoreHub reads the histories: the default branch first, then the others
+  up to where they meet a revision already read. It stops after 5,000 different revisions or 5 seconds.
+  Then `revision_not_found` says that there are more revisions, which were not searched, and a
+  revision that was found comes with `complete: false`: another one could start the same way, so a
+  client asks before it goes on.
+- Every branch with revisions of its own costs a call to Lore. On a local server, 1,300 revisions on
+  one branch took 1.1 s, and 330 branches with one revision each 1.6 to 2.4 s. At most two lookups run
+  at once. More of them wait, and take no place that other pages need.
+- Permission is checked as for every other repository route. The text itself is never passed to Lore,
+  which would read one of digits only as a revision number.
+
+### File history
+
+Newest first, from Lore's own history of the file or folder (W6; folders #83); nothing is indexed or
+stored. What is said of a file here holds for a folder too, whose history has every revision that
+changed something below it. `pathKind` is `file` or `directory`, or null when that can't be told.
+An entry's `path` is the file's path as of that revision, and `previousPath` is set for a
 move or copy recorded in Lore. For an older page, ask again with `next.revision` as `{rev}` and
 `next.path` as `path`. When `next` is null, `end` says why the list stops:
 
@@ -190,16 +224,44 @@ move or copy recorded in Lore. For an older page, ask again with `next.revision`
 | `copied` | The last entry copied the file; the original's history is not followed. |
 | `unknown` | Lore's list stopped without an addition: older changes may be missing. |
 
-An `added` entry followed by older ones means that an earlier, separate file had the same path.
+An `added` entry followed by older ones means that an earlier, separate file or folder had the same
+path. The list doesn't say which of the two it was; `pathKind` is about the newest entry. Lore itself
+can list a folder in a revision in which nothing below it changed: seen in the first commit made with
+the Lore command line after a Git import.
 What a merge entry leaves out, and why a Git import's renames are not followed, is in
-[lore-sdk-browsing.md](lore-sdk-browsing.md#per-path-history). A path with no file at `{rev}` or
+[lore-sdk-browsing.md](lore-sdk-browsing.md#per-path-history). A path with nothing at `{rev}` or
 in the 500 revisions before it is 404 `path_not_found`.
 
-**Repository identity:** every response about one repository carries its Lore
-repository id: `id` in `RepositorySummary` and `RepositoryDetail`;
-`repositoryId` in `BranchList`, `ResolvedBranch`, `HistoryPage`, `MergesPage`,
-`RevisionDetail`, `TreeListing` and `ReportLookup`; and the `X-LoreHub-Repository-Id` header on
-blobs. A client can check that consecutive responses came from the same
+### Large files
+
+`/blob` reads a file into memory, so it refuses one over `maxBlobBytes`: 413 `too_large`, with
+`reason: "downloadable"` when the file is within `maxDownloadBytes`. `/download` gives such a file
+(#83) with the same permission checks and the same headers as `/blob`, and a `Content-Length`:
+
+- **Memory.** The file is never in memory as a whole. Lore writes it to a file in the data directory's
+  `tmp/` in pieces, and the API sends it from there. Its size is checked before it is read and again
+  once it is written. With the memory limits of the systemd unit in `deploy/systemd`, four downloads
+  of 1 GiB at once took up to 460 MiB for the whole process (Lore 0.16, a server on the same host).
+- **Disk.** At most `maxConcurrentDownloads` × `maxDownloadBytes`, 4 GiB with the defaults. The file
+  loses its name before the first byte is sent, so the system frees its space when the download ends,
+  however it ends, or with the process. Lore keeps no copy in the repository's clone.
+- **Lore.** Fetching the file is one Lore operation like any other: it takes one of the
+  `maxConcurrentLoreCalls` places and must finish within `requestTimeoutMs`. Over a slow link to the
+  Lore server, that limits the size before `maxDownloadBytes` does.
+- **Sending** holds one of `maxConcurrentDownloads` places until the last byte is sent; one more
+  download is 503 `busy`. It has no time limit, but it ends when the reader goes away, takes nothing
+  for a minute, or the server shuts down.
+- No ranges, so an interrupted download starts again, and no HEAD.
+
+`maxDownloadBytes: 1` turns downloads off: the page then only says that the file is too large to show.
+
+### Repository identity
+
+Every response about one repository carries its Lore repository id: `id` in
+`RepositorySummary` and `RepositoryDetail`; `repositoryId` in `BranchList`,
+`ResolvedBranch`, `ResolvedRevision`, `HistoryPage`, `MergesPage`, `RevisionDetail`,
+`TreeListing` and `ReportLookup`; and the `X-LoreHub-Repository-Id` header on
+blobs and downloads. A client can check that consecutive responses came from the same
 repository.
 
 ### Merges
@@ -241,12 +303,12 @@ and nothing is claimed.
 | 401 | `unauthenticated`: no valid Access token (cloudflare-access mode) |
 | 403 | `forbidden`: may not create repositories on this server (S2); `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured) |
 | 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found`, `principal_not_found` (nobody has signed in with that identity), `grant_not_found` |
-| 409 | `not_a_directory`, `not_a_file`, `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner), `name_taken` (the server has a repository with this name), `provisioning_pending` (a request for this name is in progress) |
+| 409 | `not_a_directory`, `not_a_file`, `ambiguous_revision` (a shortened id that fits more than one revision), `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner), `name_taken` (the server has a repository with this name), `provisioning_pending` (a request for this name is in progress) |
 | 429 | `quota_exceeded`: a creation limit (S2); the hourly rate with `Retry-After` |
-| 413 | `too_large` (folder entries or file size over the limits) |
+| 413 | `too_large` (folder entries or file size over the limits; `reason: "downloadable"` for a file `/download` gives) |
 | 500 | `internal_error`: a bug, logged with details |
 | 502 | `lore_unavailable` (Lore code 28), `lore_error` (any other Lore failure) |
-| 503 | `busy`, with `Retry-After: 1`: the Lore queue or the report-read queue is full, or the server is shutting down; `identity_unavailable`, with `Retry-After: 1`: the Access signing keys could not be fetched |
+| 503 | `busy`, with `Retry-After: 1`: the Lore queue or the report-read queue is full, too many downloads are running, or the server is shutting down; `identity_unavailable`, with `Retry-After: 1`: the Access signing keys could not be fetched |
 | 504 | `timeout` |
 
 `not_found` and `internal_error` were added to the proposal's list. The
@@ -281,6 +343,8 @@ lore-client.
     with a foreign Host header;
   - each endpoint's call, and `no-store` on every response;
   - blob headers, and RFC 8187 file name encoding;
+  - downloads: headers, a file larger than what sockets buffer, a reader that leaves or stalls,
+    shutdown, and a repository that may no longer be read;
   - 400 before any browser call;
   - every error code's status, `no-store` and `Retry-After`;
   - 500 and 404 handling.

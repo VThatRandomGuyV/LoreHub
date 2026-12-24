@@ -216,7 +216,7 @@ describe("per-file summaries (criterion 21)", () => {
       ["04", "partial", "1 change · incomplete"],
       ["05", "partial", "0 changes · incomplete"],
       ["06", "not-compared", "Not compared: no semantic diff for this file type"],
-      ["07", "not-compared", "Not supported: Material (the bytes differ)"],
+      ["07", "not-compared", "Not compared: LoreHub does not support this file's format or type"],
       ["08", "not-compared", "Not compared: over this report's file limit"],
       ["09", "not-compared", "Not compared: larger than this report's size limit"],
       ["10", "not-compared", "Not compared: the file's size could not be determined, so it was not read"],
@@ -385,7 +385,7 @@ describe("events (criterion 24)", () => {
     for (const s of ["class", "warning", "op", "text", "graph"]) expect(r.textContent).toContain(s + visible);
     expect((await panel()).textContent).toContain("report warning" + visible);
     expect((await panel()).textContent).toContain("processor vv" + visible);
-    expect(row("u.uasset").textContent).toContain("unsupported" + visible);
+    expect(row("u.uasset").textContent).toContain("LoreHub does not support this file's format or type"); // #77: no text of the repository's
     expect(row("m.uasset").textContent).toContain("old" + visible);
     expect(document.querySelector("img")).toBeNull();
     expect(document.body.textContent).not.toMatch(new RegExp(`[${rlo}${zw}]`));

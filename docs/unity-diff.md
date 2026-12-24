@@ -30,6 +30,9 @@ scene list scene by scene; see "Build scene list". Processor version 13 (#78, #8
 fields Unity writes on a stripped `MonoBehaviour`, shows the reference that an added or removed
 override sets, and records which object holds one that was added or removed; see "Identity and
 matching" and "Result shape".
+Processor version 15 (#73) compares the project's
+quality levels one by one (see "Quality levels") and cuts the two sides of a long value where they
+differ (see "Limits").
 
 **Engine versions.** Only files saved by Unity 6000.3.19f1 were verified (the committed
 fixtures). Other Unity 6 and 2022.3 files use the same format as far as the research could
@@ -53,7 +56,10 @@ its two sides' outcomes):
 - `ok`: everything was compared.
 - `partial`: something was left out or compared generically, and `partialReasons` says what,
   one reason per cause, with a count and up to three examples.
-- `unsupported`: binary, not Unity text, or the legacy prefab format.
+- `unsupported`: binary, not Unity text, or the legacy prefab format. `unreadable` gives the
+  reason for each side that was not read, as a typed code (processor version 15, #77): `unity_binary`
+  (a NUL in the first 8 KiB), `unity_old_prefab` (the legacy prefab format) or `other`. The page's
+  words for each are in [revision-report.md](revision-report.md#why-a-file-was-not-compared).
 - `error`: malformed text, or a reader limit exceeded, with the side, the line and a fixed
   reason. It never throws, and never echoes input text.
 
@@ -482,6 +488,21 @@ their own and are compared as any other `.asset`; whether a listed scene exists 
 README), made by [`scripts/unity-build-scenes/generator`](../scripts/unity-build-scenes/generator/Assets/LoreHubScenes/Editor/LoreHubScenesGenerator.cs).
 Tests: `packages/unity-diff/test/build-scenes.test.ts`, `apps/api/test/report-unity-build-scenes.test.ts`.
 
+## Quality levels
+
+Processor version 15 (#73) compares `m_QualitySettings` of `QualitySettings` (class 47), which Unity
+keeps in `ProjectSettings/QualitySettings.asset`, level by level. Before, a changed level was one row
+with both whole lists, cut at 200 characters, so both sides showed the start of the first level.
+
+Unity addresses levels by position, as it does animator layers, so they are compared the same way
+("Positional lists" above): field by field under the level's `name` when every position has the same
+name on both sides (and no name repeats when the lengths differ), such as
+`QualitySettings: m_QualitySettings[1] (PC) vSyncCount 0 → 1`; otherwise each position that differs is
+shown whole. The rows have kind `entry`, and the record's field is
+`["m_QualitySettings", "[1]", "vSyncCount"]`. The other fields of the class, such as
+`m_CurrentQuality` and `m_PerPlatformDefaultQuality`, are ordinary properties. Tests:
+`apps/cli/test/long-values.test.ts`.
+
 ## Result shape
 
 `UnityDiffResult` follows the shared engine-handler contract
@@ -489,7 +510,8 @@ Tests: `packages/unity-diff/test/build-scenes.test.ts`, `apps/api/test/report-un
 `identical` (byte identity), `before.class` / `after.class` (`Scene`, `Prefab`,
 `Prefab variant`, `Material`, or the main object's class for an `.asset`), `changes` (one per
 leading summary line: `op`, `kind`, `target`, `field`, `before`, `after`, `text`),
-`omittedChanges`, `warnings`, `partialReasons`, `reason` and `coverage` (documents matched,
+`omittedChanges`, `warnings`, `partialReasons`, `reason`, `unreadable` (unsupported only: the typed
+reason per side, see "What is read") and `coverage` (documents matched,
 added, removed and left out; placeholders; prefab instances, and the current version's overrides
 actually compared, so entries left out for a repeated key are not counted). Changes are
 in ascending signed fileID order, then by property in the current version's key order.
@@ -544,7 +566,23 @@ is cut when the change is kept, whatever built it; matching uses the exact keys.
 | Nested-sequence rows | 50 per field, fewer near the change limit | One line counts the rest; not partial (rows the change limit leaves out are `omittedChanges`) |
 | Nested-sequence comparison | 10,000 leaf elements per side | Field not compared, `partial` |
 | `field not compared` reasons | 10 per file | One more reason counts the rest |
+| Two sides of a changed value | 200 characters each | Cut around their first difference (below) |
 | Text | 200 characters per label or value, 40 per key, 300 per change `field` (a property path, an override's path and target), 1,000 per line, 10 named members per list line, 3 examples of 500 characters per reason | Cut with "…" (surrogate-safe); a cut record value or segment is at most 200 characters with its "…" |
+
+**Long changed values** (processor version 15, #73). Two sides that differ, at least one of them too
+long to show, are cut at the same place: 60 characters before their first difference, each cut end
+marked "…", never through a surrogate pair. When they differ within the first 100 characters, each is
+cut from its start, as before and as a value on one side only always is; there the record of a list, a
+map or a reference has `cut` but may lack the "…". When all that differs fits, the end of the window is
+the same on both sides too; otherwise there may be more differences than the row shows, and the page
+says so. When only one side needs quotes, both are quoted.
+
+To find the first difference, a value is written out up to 1 Mi characters (`MAX_COMPARED_TEXT`), and a
+value kept as plain text to its end. All the values of a file together are written out up to 16 Mi
+characters (`MAX_COMPARED_TOTAL`), because a short reference can stand for a long name; past that, each
+is cut from its start, and two that read the same then are marked on the page as differing in a part
+that is not shown. Two values that read the same because they refer to other objects of the same names
+are shown with the objects' ids.
 
 ### Measurements
 
@@ -676,9 +714,11 @@ steps. Malformed and adversarial inputs are derived in the tests.
   and large real scenes were not exercised.
 - No cross-file resolution: override targets, script guids and prefab sources stay as written,
   and the effective contents of an instance or variant are never shown.
-- Arrays and binary blobs inside documents (mesh data) are compared whole: one line, values
-  cut at 200 characters. Animation curves, keys and events are the exception (see "Animation
-  clips and animator controllers"), and so is the build's scene list (see "Build scene list"). Nested sequences are the exception (see "Nested sequences").
+- Arrays and binary blobs inside documents (mesh data) are compared whole: one line, its two values
+  cut at 200 characters around the first difference (see "Limits"). The exceptions are animation
+  curves, keys and events (see "Animation clips and animator controllers"), the build's scene list
+  (see "Build scene list"), the quality levels (see "Quality levels") and nested sequences (see
+  "Nested sequences").
 - Nested sequences are compared by position, so inserting a point early in a path shows every
   later point as changed. Matching points by value was not attempted.
 - Override controllers, avatar masks, Timeline assets and other formats, binary assets and

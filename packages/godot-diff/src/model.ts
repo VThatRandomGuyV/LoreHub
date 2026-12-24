@@ -6,7 +6,7 @@
  * comparison partial; they never throw. Only a file that is not a Godot text resource at all
  * is refused (ModelError), as unsupported or malformed.
  */
-import type { LimitationCode } from "@lorehub/core";
+import type { LimitationCode, UnreadableCode } from "@lorehub/core";
 import { parseDocument, type Prop, type Section, type Value } from "./parse.ts";
 
 /** Text formats this reader takes: 3 (Godot 4.x) and 4 (4.3+, for base64 PackedByteArray values). */
@@ -15,10 +15,13 @@ export const SUPPORTED_FORMATS: readonly string[] = ["3", "4"];
 export class ModelError extends Error {
   /** unsupported: a real Godot file this reader does not take (binary, Godot 3 format); malformed: not readable as a Godot text resource. */
   readonly kind: "unsupported" | "malformed";
-  constructor(kind: "unsupported" | "malformed", message: string) {
+  /** For unsupported: why, as a typed code (#77). */
+  readonly code: UnreadableCode;
+  constructor(kind: "unsupported" | "malformed", message: string, code: UnreadableCode = "other") {
     super(message);
     this.name = "ModelError";
     this.kind = kind;
+    this.code = code;
   }
 }
 
@@ -126,7 +129,8 @@ export function buildDocument(sections: Section[]): GodotDocument {
   const formatValue = head.attrs.get("format");
   const format = formatValue?.t === "num" ? formatValue.text : "";
   if (!SUPPORTED_FORMATS.includes(format)) {
-    throw new ModelError("unsupported", format === "1" || format === "2" ? `Godot 3 text format ${format}` : `unknown text format ${format || "(none)"}`);
+    const godot3 = format === "1" || format === "2";
+    throw new ModelError("unsupported", godot3 ? `Godot 3 text format ${format}` : `unknown text format ${format || "(none)"}`, godot3 ? "godot_3" : "other");
   }
   const doc: GodotDocument = {
     kind: head.tag === "gd_scene" ? "scene" : "resource",

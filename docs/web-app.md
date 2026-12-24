@@ -57,9 +57,9 @@ There is no authentication, so both servers serve this machine only:
 | `/new?server=` | Create a repository (S2, [repository-provisioning.md](repository-provisioning.md)): name, optional description; while it is still being created, polls every 3 s. Once created, says whether reports are automatic (S3: a warning when discovery is at its limit or turned off) | `/servers`, `POST /servers/{s}/repositories`, `/provisioning/{id}` |
 | `/{server}/{repo}?branch=&path=` | Files of a branch (default branch when none) | `/repos/…`, `/branches`, `/tree/{hash}`, the README's `/blob/{hash}` at the root |
 | `/{server}/{repo}/tree/{rev}?path=&branch=` | Files pinned to a revision | `/branches` (for the selector), `/tree/{rev}`, the root README; with `branch`, `/resolve` (ref state) and `/history/{rev}` (revision number) |
-| `/{server}/{repo}/blob/{rev}?path=&branch=` | One file | `/blob/{rev}`, `/branches`; with `branch`, as above |
+| `/{server}/{repo}/blob/{rev}?path=&branch=` | One file; one too large to show has a download (#83) | `/blob/{rev}`, `/branches`; with `branch`, as above; `/download/{rev}` on a click |
 | `/{server}/{repo}/history?branch=` | Commits of a branch (default branch when none), from its current head | `/repos/…`, `/resolve`, `/branches`, `/history/{hash}`; `/merges/{hash}` when a merge made in Lore is listed |
-| `/{server}/{repo}/file-history/{rev}?path=&from=&at=&branch=` | The revisions up to `rev` that changed one file (W6) | `/file-history/{rev}?path=`, `/branches`; with `branch`, `/resolve` and `/history/{rev}` |
+| `/{server}/{repo}/file-history/{rev}?path=&from=&at=&branch=` | The revisions up to `rev` that changed one file (W6), or anything in one folder (#83) | `/file-history/{rev}?path=`, `/branches`; with `branch`, `/resolve` and `/history/{rev}` |
 | `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve`; `/merges/{hash}` as above |
 | `/{server}/{repo}/revision/{rev}?branch=&file=` | A revision, its changed paths and its semantic report; `file` opens that changed path (W6) | `/revisions/{rev}`, `/revisions/{rev}/report`; `/merges/{rev}` for a merge made in Lore; `/blob` twice per opened text diff |
 | `/{server}/{repo}/revision/{rev}/graph?entry=&path=&graph=&branch=` | Stage 3: the stored Blueprint graph views of one report entry, drawn read-only before and after (see "Graph views") | `/revisions/{rev}/report`, then `/report/graphs?generation=&entry=` and `/report/graphs/{graphId}?generation=&entry=` |
@@ -68,6 +68,18 @@ There is no authentication, so both servers serve this machine only:
 The `/tree/{rev}` route is an addition to the design's table. It keeps folder
 navigation pinned: without it, a link to a subfolder would have to name the
 branch again.
+
+**Shortened ids (#83).** The pages show the first 12 characters of a revision's id, so an address may
+have these in place of `{rev}`. `FullRevision` (`src/components/FullRevision.tsx`) stands around
+every `{rev}` route: it asks `/resolve?revision=` and goes on to the same address with the full id,
+which every page reads by. An id that fits two revisions or none is said to, with a link to the
+commits. When LoreHub couldn't search all revisions (more than 5,000, or many branches), the reader is
+asked first, since another one could start the same way
+([browser-api.md](browser-api.md#shortened-revision-ids)).
+
+**Titles (#83).** The browser tab names what the page shows, the most specific part first, as a tab
+cuts the end: `big.bin at 9a52571cb14e · lab · LoreHub` (`src/lib/title.ts`; every page passes its
+parts to `RepoHeader` or `useTitle`). Names are shown as on the page, invisible characters included.
 
 ## Immutable revision navigation and branch freshness
 
@@ -111,8 +123,8 @@ What this means for navigation:
   current head on arrival, even when the page shows an older snapshot (item 3a).
   Without branch context it opens the pinned revision's history.
 - **Pinned pages.** Every other page is addressed by a full 64-character
-  hash. A `branch` parameter on those pages is only context ("reached from
-  branch main", "latest on main"); nothing is read by it. Pinned Code and
+  hash (a shortened one leads there, above). A `branch` parameter on those pages is only
+  context ("reached from branch main", "latest on main"); nothing is read by it. Pinned Code and
   Commits pages fetch the branch list for the selector only.
 - **Ref state (item 3a, `src/lib/refstate.ts`, `src/components/RefBar.tsx`).**
   The selector button on Code and Commits pages says what the page shows. Only
@@ -134,6 +146,9 @@ What this means for navigation:
   stable address. On the branch Commits route the first page is read at the
   head resolved on that visit, and Newer/Older link to the pinned
   `/history/{head}?cursor=` route, so a push can't shift the pages being read.
+  "Newer" goes back one page, also on a page opened from a link: its address is the API's
+  `previousCursor` (#83, `historyPager`). Where the API can't tell it (more than 2,000 revisions
+  back, or a cursor of another line of history), the button reads "Newest" and goes to the first page.
 - **Merges (issue #79).** The Commits list follows first parents. Under each merge made in Lore it
   says how many commits the merge brought in and whose, with links to three of them, and a note
   under the list says that these are not entries of their own. This is a second request
@@ -142,13 +157,18 @@ What this means for navigation:
   limit reads "at least N". A merge without a message gets a title from LoreHub ("Merge of 1
   commit") in the style of "No message", because nobody wrote it; a message is never replaced.
 - **File history (W6).** `/file-history/{hash}?path=` lists the revisions up to that hash that
-  changed one file. It opens from **History** on a file's page and on each file of a revision. An
-  entry opens its revision with `?file=`: that file is opened, scrolled to and kept in place while
-  the page loads, until the reader scrolls, clicks or types. If the revision doesn't list the path,
-  a note says so and nothing is opened. "Older" puts the API's `next` in the URL (`from`, `at`).
+  changed one file, or anything in one folder (#83). It opens from **History** on a file's page, on a
+  folder below the root and on each file of a revision. The page's words follow what the path is
+  (`pathKind`). A folder's entry opens its revision; a file's opens it with `?file=`: that file is
+  opened, scrolled to and kept in place while the page loads, until the reader scrolls, clicks or
+  types. If the revision doesn't list the path, a note says so and nothing is opened. "Older" puts the API's `next` in the URL (`from`, `at`).
   The page states each gap where it occurs: an earlier file at the same path, what a merge leaves
   out (different for Lore merges and imported Git merges), and why the list ends
-  ([browser-api.md](browser-api.md)). "View file" shows on every page only when the first page's
+  ([browser-api.md](browser-api.md)). The earlier one may have been a folder where the later one is a
+  file, or the other way round, so its entries say "file or folder" and have no link of their own to
+  it, only to the revision. A folder can also be listed in a revision in which nothing below it
+  changed: Lore itself does that, seen in the first commit made with the Lore command line after a
+  Git import. "View file" shows on every page only when the first page's
   newest entry says that the path is a file at `{hash}`; for a removed or moved file the page says
   so instead. It doesn't detect reverts or
   infer authors.
@@ -240,7 +260,7 @@ repository and are handled as untrusted data:
 - **Text or binary.** A file is shown as text only if it has no NUL byte and
   decodes as strict UTF-8. Otherwise the page shows its size and a download
   link.
-- **Downloads.** A download uses a `blob:` URL made from the bytes already
+- **Downloads.** The download of a file the page shows uses a `blob:` URL made from the bytes already
   fetched and identity-checked, with `application/octet-stream`
   (`src/lib/download.ts`, F013).
   - A link records the exact bytes and file name it was made for, and is
@@ -249,7 +269,10 @@ repository and are handled as untrusted data:
   - The component is also keyed by revision and path.
   - A link is revoked when replaced or unmounted.
 - **Size limits.** The API refuses files over `maxBlobBytes` (5 MiB) before
-  reading them. A README over 512 KiB is linked rather than fetched.
+  reading them. The page then says so and links to the API's `/download/{rev}` for a file within
+  `maxDownloadBytes` (1 GiB, #83): the browser itself saves it, as an attachment, so the bytes never
+  pass through the page. An error there (too many downloads at once, for example) shows as a failed
+  download in the browser. A README over 512 KiB is linked rather than fetched.
 - **Strict CSP.** The API serves the app's HTML under a strict Content
   Security Policy: `default-src 'none'`, with scripts, styles and fetches from
   its own origin only. It also sends `frame-ancestors 'none'`,
@@ -301,8 +324,10 @@ configured `webDir`.
 | `src/lib/text.ts` | UTF-8 or binary decisions, line splitting, invisible-character display, bidi detection. |
 | `src/lib/routes.ts` | The app's URLs and the API's path rules. |
 | `src/lib/refstate.ts` | Branch-following versus pinned ref state, the historical banner text, the Commits tab and history page links (item 3a). |
-| `src/lib/filehistory.ts` | W6: what the file history page says about gaps and the end of its list; which changed file a `?file=` link opens. |
+| `src/lib/filehistory.ts` | W6: what the file history page says about gaps and the end of its list, for a file or a folder; which changed file a `?file=` link opens. |
 | `src/lib/merge.ts` | What the pages say about merges, made in Lore or imported from Git: titles, counts, authors. |
+| `src/lib/title.ts` | The browser tab's title. |
+| `src/components/FullRevision.tsx` | Shortened revision ids in an address. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
 | `src/lib/filetree.ts` | The changed-files tree of the revision page. |
 | `src/lib/changeview.ts`, `src/lib/valueformat.ts`, `src/lib/sidecars.ts`, `src/lib/authors.ts` | G1.5: the change view's sections, folds, wording and values; sidecars and text diff headlines; recorded names and times ([revision-report.md](revision-report.md)). |
@@ -329,16 +354,27 @@ Primer notes:
 - **CSS layers.** Primer's CSS is unlayered, so Tailwind's utilities are
   imported unlayered too (theme and preflight stay layered). Otherwise
   Primer's BaseStyles would beat every utility, colouring every link blue.
-- **Tokens live on ThemeProvider's element**, not `:root`, so the Tailwind
-  theme is `@theme inline`. A plain `@theme` would resolve the tokens on
-  `:root`, where they don't exist.
+- **Tokens live on the elements with `data-color-mode`** (`<html>` and
+  ThemeProvider's own), not on `:root` as such, so the Tailwind theme is
+  `@theme inline`: a utility reads Primer's token where it applies.
+- **Light and dark (#83)** follow the reader's system setting; there is no switch
+  in LoreHub. Primer's own dark theme (`dark.css`) applies through the media
+  query `prefers-color-scheme`, by attributes that `index.html` already has, so
+  the first paint has the right colours without a script, and an open page
+  follows a change of the setting. Rules for new work: use Primer's components and
+  the colour names of `src/index.css`, never a fixed colour. `test/theme.test.ts`
+  fails for a Tailwind palette colour that isn't mapped to a token there. Two
+  places keep their own colours: the graph canvas is dark in both modes, like
+  Unreal's editor (vendored renderer), and a see-through colour swatch stands on a
+  chequered ground, so that it reads the same in both.
 - **Content Security Policy.** The build still has no inline style or script,
   and the app ran under the API's CSP (`style-src 'self'`) with no violation
   on every page. Primer sets inline styles only through the DOM, which the
   CSP allows. Its popover polyfill adds a `<style>` element only in browsers
   without native popovers, where the CSP would block it.
-- **Bundle size.** About 900 KB of JS (217 KB gzipped) and 260 KB of CSS, up
-  from 390 KB of JS: Primer and the full token set. Well within the API's
+- **Bundle size** (2026-12-06). About 900 KB of JS (217 KB gzipped) and 260 KB of CSS, up
+  from 390 KB of JS: Primer and the full token set. The dark theme (#83) brings
+  the CSS to 395 KB (60 KB gzipped). Well within the API's
   20 MiB build bound; code splitting can come later if it matters.
 
 The revision page lists its changed files in a folder tree beside the file

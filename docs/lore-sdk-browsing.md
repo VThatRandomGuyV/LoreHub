@@ -85,6 +85,10 @@ From `history` on the scratch repository:
 - **Errors:** an unknown revision hash gives code 79 ("Not found"); an unknown
   branch name gives code 87 ("branch not found").
 - **A merge's second parent is not followed** ([Merges](#merges)).
+- **`<hash>~<count>`** names the revision `count` steps back along first parents. `revisionInfo` took
+  6 ms for the next revision and 47 ms for one 1,300 back. Past the first revision: code 88.
+- **No lookup by the start of an id:** code 9, "partial revision hash signature". A text of digits
+  only is read as a revision number, and an empty one as the head.
 
 ## Merges
 
@@ -96,7 +100,8 @@ on a disposable server and a test server (issue #79).
 - **Which one is first:** `lore sync` makes the server's revision the first parent and the person's
   own commits the second; `lore branch merge` makes the current branch's revision the first.
 - **Numbers:** a revision's number is one more than the highest number among its parents. A parent's
-  number is therefore always lower, and numbers along a line of first parents can skip.
+  number is therefore always lower, and numbers along a line of first parents can skip: the
+  difference of two is at least the distance between the revisions, not always equal to it.
 - **No message:** `lore sync` stores an empty `message`. The title that `lore history` prints
   ("Merge main into main") is made up by the command line.
 - **A branch without commits of its own** still gives a merge, whose second parent is an ancestor of
@@ -133,6 +138,10 @@ on a disposable server and a test server (issue #79).
   commits aren't in Lore.
 - **Asked by a path the file was moved away from**, the list starts at that move; changes after it
   are only in the new path's history.
+- **Folders** (0.16.0, 2026-12-23). The path may be a folder's: every revision that changed something
+  below it is listed. In 112 folders of two imported public repositories the list was the same as
+  `git log --first-parent`'s. Nothing says that the path is a folder. The entry in which a folder is
+  moved away has an empty path. A folder that a merged branch added is listed as added by the merge.
 - **Errors:** 82 no file found, 79 unknown revision, 4 an absolute Windows path.
 
 ## Folder case

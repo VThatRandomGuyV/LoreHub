@@ -259,6 +259,20 @@ Nothing regenerates them automatically.
   one. Such a report stays on disk, is not served, and the page shows that a report of another version
   exists. Regenerate only the revisions you choose; the job and runner steps below apply: stop every
   runner of an older version and drain or cancel its jobs first.
+- **Version 15 (long values and typed reasons, #73 and #77).** The two sides of a changed value that
+  is too long to show whole are cut around their first difference; before, each was cut from its
+  start, where two different values can read the same. The removed and the added row of an edited
+  Unreal config entry are cut in the same way. `unity-diff` compares quality levels
+  ([unity-diff.md](unity-diff.md#quality-levels)) and `godot-diff` Godot 3's script classes
+  ([godot-diff.md](godot-diff.md#project-settings-projectgodot)) entry by entry instead of as one such
+  value. Why a file was not compared is stored as a typed code; the API reads the same from the fixed
+  sentence in an older report, so that needs no regeneration. Nothing else changes. Every version-11
+  report is served as current unless one of its changed values is cut elsewhere now, or is one of
+  those two lists: read from the two stored values, never from a row's text. Versions 10 to 2 keep the
+  rules above, plus the same one. Of 685 version-11 reports of 13 public game projects, 34 are not
+  served. Such a report stays on disk, and the page shows that a report of another version exists.
+  Regenerate only the revisions you choose; the job and runner steps below apply: stop every
+  version-11 runner and drain or cancel version-11 jobs first.
 
 A job's key holds the processor version too, and a runner claims only jobs of its own version.
 Jobs left unfinished by the older version are therefore never claimed after the upgrade:
@@ -378,6 +392,7 @@ one job at a time beside interactive browsing.
 | API memory | `MemoryHigh=768M`, `MemoryMax=1G` | cgroup (`lorehub-api.service`) |
 | Tasks, open files | 256 tasks, 4096 files per unit | systemd |
 | Concurrency | 1 runner × 1 job; browser: 8 Lore calls running, 32 queued; report reads: 4 queued | runner loop, `limits`, `reportLimits` |
+| File downloads from the browser | 1 GiB per file, 4 at once, so up to 4 GiB in `data/tmp` while they are sent (`limits.maxDownloadBytes`, `limits.maxConcurrentDownloads`) | API ([browser-api.md](browser-api.md#large-files)) |
 | Free disk to claim | 2 GiB (`minFreeMiB`) | runner, statfs |
 | Stored report | 16 MiB | worker, runner, API |
 

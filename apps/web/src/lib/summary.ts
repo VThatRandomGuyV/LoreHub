@@ -69,7 +69,7 @@ export const GAP_WORDING: Record<GapReason, string> = {
   incomplete: "compared incompletely",
   failed: "could not be read",
   not_compared: "not compared",
-  unsupported: "asset type not supported",
+  unsupported: "format or type not supported",
   not_in_report: "not in the report",
   contradicts: "the report contradicts this revision's details",
 };

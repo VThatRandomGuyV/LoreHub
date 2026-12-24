@@ -17,7 +17,7 @@
  * classification, report shape or outcome codes. Limits are not part of it (they are
  * recorded in the envelope).
  */
-export const PROCESSOR_VERSION = "14";
+export const PROCESSOR_VERSION = "15";
 
 /**
  * Older processor versions whose stored reports the API may serve while no report of
@@ -80,8 +80,15 @@ export const PROCESSOR_VERSION = "14";
  *   what it has differently; a generic result over its change limit keeps edits to existing objects
  *   first and says what kinds it left out. Everything else is unchanged, so `servableAsCurrent`
  *   leaves out only the reports with a file one of these may concern (`unrealToldDifferently`).
+ * - Version 15 (#73, #77) cuts the two sides of a changed value that is too long to show whole
+ *   around their first difference, and the two rows of an edited Unreal config entry likewise;
+ *   version 11 cut each from its start, where two different values can read the same. It compares Unity's quality levels and Godot 3's script classes entry by
+ *   entry instead of as one such value. And it stores why a file was not compared as a typed code
+ *   (`result.unreadable`), which the API also reads from an older report's fixed sentence.
+ *   Everything else is unchanged, so `servableAsCurrent` leaves out only the reports with such a
+ *   value or list (`longValuesCompared`).
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["13", "12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["14", "13", "12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -221,14 +228,65 @@ function unrealToldDifferently(f: CompatibleFile): boolean {
   });
 }
 
+/** The lists version 15 compares entry by entry, by the field of the one change each was before. */
+const LISTS_BY_ENTRY: Readonly<Record<string, string>> = { "unity-diff": "m_QualitySettings", "godot-diff": "_global_script_classes" };
+
+/** Version 15 still cuts two long values from their start when they first differ at most this far in (NEAR_START in each differ). */
+const CUT_FROM_START = 100;
+
+/** The shortest value in a change that may be a cut one; a record says so itself (`cut`). */
+const CUT_TEXT = 199;
+
+/** The value in a config entry's stored text, `+Key=value`. */
+const entryValue = (text: unknown): string => String(text).slice(String(text).indexOf("=") + 1);
+
+/**
+ * Whether version 15 shows one of the file's changed values otherwise: one of the lists above, or
+ * two sides, at least one of them shortened, whose stored texts have more than their first 100
+ * characters in common, once both are quoted if one is. The two sides can also be an Unreal config
+ * entry that was removed and the one added right after it. Read from the stored values only: the
+ * ones of the changes, but for uasset-diff, which keeps them there as decoded, and the ones of the
+ * records.
+ */
+function longValuesCompared(f: CompatibleFile): boolean {
+  const output = isRecord(f.processing.output) ? f.processing.output : undefined;
+  const result = output && isRecord(output.result) ? output.result : undefined;
+  const list = f.processing.handler === undefined ? undefined : LISTS_BY_ENTRY[f.processing.handler];
+  const alike = (a: string, b: string): boolean => {
+    let same = 0;
+    while (same <= CUT_FROM_START && same < a.length && a[same] === b[same]) same++;
+    return same > CUT_FROM_START;
+  };
+  const cutElsewhere = (a: string, b: string): boolean => alike(a, b) || alike(JSON.stringify(a), b) || alike(a, JSON.stringify(b));
+  const long = (a: string, b: string): boolean => Math.max(a.length, b.length) >= CUT_TEXT && cutElsewhere(a, b);
+  if (f.processing.handler !== "uasset-diff" && Array.isArray(result?.changes)) {
+    let removed: Record<string, unknown> | undefined; // the config entry the row before says was removed
+    for (const c of result.changes as unknown[]) {
+      if (!isRecord(c)) continue;
+      if (c.op === "added" && removed && c.field === removed.field && c.target === removed.target && long(entryValue(removed.before), entryValue(c.after))) return true;
+      removed = f.processing.handler === "unreal-config-diff" && c.kind === "entry" && c.op === "removed" ? c : undefined;
+      if (typeof c.before !== "string" || typeof c.after !== "string") continue;
+      if (list !== undefined && c.field === list) return true;
+      if (long(c.before, c.after)) return true;
+    }
+    // The change limit left out what followed: perhaps the entry this one became.
+    if (removed && output?.status === "partial" && entryValue(removed.before).length >= CUT_TEXT) return true;
+  }
+  return Array.isArray(f.records) && (f.records as unknown[]).some(r => isRecord(r) && isRecord(r.before) && isRecord(r.after)
+    && (r.before.cut === true || r.after.cut === true) && cutElsewhere(String(r.before.text), String(r.after.text)));
+}
+
 /** A stored file, as far as `servableAsCurrent` reads it. */
 export interface CompatibleFile {
   path: string;
   processing: { code?: string; handler?: string; output?: unknown };
+  records?: unknown;
 }
 
 /**
  * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. None
+ * does with a long value or list that version 15 shows otherwise (`longValuesCompared`); besides
+ * that, a version-14 report does. No older one
  * does with an Unreal file that version 14 may tell differently (`unrealToldDifferently`); besides
  * that, a version-13 report does. No older one does with a file whose placeholders or overrides
  * version 13 reports differently (`prefabPartsReworded`); besides that, a version-12 report does. No
@@ -259,6 +317,8 @@ export interface CompatibleFile {
  * automatically.
  */
 export function servableAsCurrent(report: { files: CompatibleFile[]; warnings?: readonly string[] }, version: string): boolean {
+  if (report.files.some(longValuesCompared)) return false;
+  if (version === "14") return true;
   if (report.files.some(unrealToldDifferently)) return false;
   if (version === "13") return true;
   if (report.files.some(prefabPartsReworded)) return false;

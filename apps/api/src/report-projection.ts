@@ -20,9 +20,9 @@
  * in file order, stopping (and setting `limited`) at the first that doesn't fit.
  */
 import type {
-  ProcessingCode, ProjectedRecord, RecordSegment, RecordValue, ReportCoverage, ReportFile, ReportLookup, RevisionReport, SemanticDiff, SemanticEvent,
+  ProcessingCode, ProjectedRecord, RecordSegment, RecordValue, ReportCoverage, ReportFile, ReportLookup, RevisionReport, SemanticDiff, SemanticEvent, UnreadableCode,
 } from "@lorehub/api-types";
-import type { ChangeRecord, FileReport, HandlerOutput, ProcessingCode as StoredCode } from "@lorehub/core";
+import type { ChangeRecord, FileReport, HandlerOutput, ProcessingCode as StoredCode, UnreadableCode as StoredUnreadable } from "@lorehub/core";
 import {
   carriesRecords, handlerErrorSummary, isSemanticHandler, mayCarryGraphViews, mayCarryRecords, validateGraphViewSection, validateLimitations, validateRecords,
   type SemanticResult, type StoredGraphViewSection, type StoredReport,
@@ -40,7 +40,37 @@ export interface ProjectionLimits {
 
 // Every stored code is an API code; fails to compile if they drift apart.
 const _codes: (code: StoredCode) => ProcessingCode = code => code;
-void _codes;
+const _unreadable: (code: StoredUnreadable) => UnreadableCode = code => code;
+void _codes, _unreadable;
+
+/**
+ * Every reason a version of a file could not be read (#77), with the handler's own fixed sentence
+ * for it: reports before processor version 15 hold only the sentence.
+ */
+const UNREADABLE: Record<UnreadableCode, RegExp | null> = {
+  unity_binary: /^binary file \(a NUL byte in the first 8 KiB\)$/,
+  unity_old_prefab: /^legacy prefab format, before Unity 2018\.3$/,
+  godot_3: /^Godot 3 text format [12]$/,
+  unreal_before_5_4: /^package format UE5 \d+(?: \(UE [^()]*\))? is older than UE 5\.4 \(1012\) and not supported$/,
+  other: null,
+};
+
+/**
+ * The reasons of an unsupported result, for each side that was not read: its typed codes or, in an
+ * older report, its `reason` ("<side>: <sentence>; <side>: <sentence>", or one sentence for two
+ * equal files) matched whole. Only codes are sent, never the sentence; one not known is `other`,
+ * and one with a ";" of its own makes both sides `other`.
+ */
+export function unreadableOf(result: { unreadable?: unknown; reason?: unknown }): SemanticDiff["unreadable"] {
+  const sides = (before: unknown, after: unknown, code: (v: unknown) => UnreadableCode) =>
+    ({ ...(before !== undefined && { before: code(before) }), ...(after !== undefined && { after: code(after) }) });
+  const typed = result.unreadable as Record<string, unknown> | null | undefined;
+  if (typed && typeof typed === "object") return sides(typed.before, typed.after, v => (typeof v === "string" && Object.hasOwn(UNREADABLE, v) ? v as UnreadableCode : "other"));
+  if (typeof result.reason !== "string") return undefined;
+  const said = /^(?:(?:before|previous version): ([^;]*))?(?:(?:^|; )(?:after|current version): ([^;]*))?$/.exec(result.reason);
+  return sides(said ? said[1] : result.reason, said ? said[2] : result.reason,
+    v => (Object.keys(UNREADABLE) as UnreadableCode[]).find(c => UNREADABLE[c]?.test(v as string)) ?? "other");
+}
 
 /** The uasset-diff result fields the API uses. Validation has checked exactly these. */
 type UassetResult = Pick<DiffResult, "changes" | "identical" | "omittedChanges"> & { before?: { class?: string } | null; after?: { class?: string } | null };
@@ -138,6 +168,8 @@ function identityOf(file: FileReport, malformed: boolean, limits: ProjectionLimi
     };
     const views = graphViewCounts(file);
     if (views) entry.semantic.graphViews = views;
+    const unreadable = result && p.output.status === "unsupported" ? unreadableOf(result as object) : undefined;
+    if (unreadable) entry.semantic.unreadable = unreadable;
     if (result) {
       entry.semantic.limitations = carriesRecords(processorVersion) ? validateLimitations(p.output.limitations, p.output.status) : null;
       const state = recordsState(file, processorVersion);

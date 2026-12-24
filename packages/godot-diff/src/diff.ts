@@ -22,9 +22,9 @@
 import type { ChangeRecord, Limitation, LimitationCode, RecordSegment, RecordValue } from "@lorehub/core";
 import type { Connection, ExtResource, GodotDocument, SceneNode, SubResource } from "./model.ts";
 import type { Prop, Value } from "./parse.ts";
-import { fieldOf, godotValue, labelSection, segment, shownValue, textValue } from "./records.ts";
+import { changedValue, fieldOf, godotValue, labelSection, segment, shownValue, textValue } from "./records.ts";
 import { cellBox, decodeTiles, diffTiles, MAX_TILE_REASONS, showBox, showCell, type TileDecode } from "./tiles.ts";
-import { cut, equal, hasReference, identityText, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
+import { cut, equal, hasReference, identityText, MAX_COMPARED_TOTAL, MAX_LABEL_TEXT, MAX_VALUE_TEXT, refId, render, quote, type Resolver, type Side } from "./values.ts";
 
 export type ChangeOp = "added" | "removed" | "changed" | "renamed" | "moved" | "reordered";
 /** project.godot (project.ts) adds `setting`, `input_action`, `input_event` and `autoload`. */
@@ -137,6 +137,7 @@ class Comparer {
   private readonly codes = new Map<LimitationCode, number>();
   private readonly max: number;
   private omitted = 0;
+  private readonly compared = { left: MAX_COMPARED_TOTAL };
   private unresolvedKeys = 0;
   private readonly warnings: string[] = [];
   private readonly partial: string[] = [];
@@ -298,6 +299,16 @@ class Comparer {
         ...(after !== undefined && { after: info.after ?? shownValue(after) }),
       },
     });
+  }
+
+  /** A field line of two values; absent: that side did not store one. Rendered only when the line is kept. */
+  private valueField(kind: ChangeKind, target: string, field: string, a: Value | undefined, b: Value | undefined, info: FieldInfo): void {
+    if (this.full) return void this.omitted++;
+    const [A, B] = this.sides;
+    if (a && b) {
+      const { before, after, values } = changedValue(a, A, b, B, this.compared);
+      this.field(kind, target, field, before, after, { ...info, ...values });
+    } else this.field(kind, target, field, a && render(a, A), b && render(b, B), { ...info, ...(a && { before: godotValue(a, A) }), ...(b && { after: godotValue(b, B) }) });
   }
 
   // ---- File header ------------------------------------------------------------------------
@@ -641,10 +652,7 @@ class Comparer {
       this.field("node", target, "type", a.type, b.type, { section, segs: ["@type"], ...(a.type !== undefined && { before: textValue(a.type) }), ...(b.type !== undefined && { after: textValue(b.type) }) });
     }
     if ((a.instance || b.instance) && !(a.instance && b.instance && equal(a.instance, b.instance, this.resolver))) {
-      this.field("node", target, "instance", a.instance && render(a.instance, this.sides[0]), b.instance && render(b.instance, this.sides[1]), {
-        section, segs: ["@instance"],
-        ...(a.instance && { before: godotValue(a.instance, this.sides[0]) }), ...(b.instance && { after: godotValue(b.instance, this.sides[1]) }),
-      });
+      this.valueField("node", target, "instance", a.instance, b.instance, { section, segs: ["@instance"] });
     }
     this.groups(a, b, target, label, section);
     this.attrs(a.attrs, b.attrs, "node", target, undefined, section, "@");
@@ -752,18 +760,12 @@ class Comparer {
       const w = a.get(k);
       if (w && equal(w, v, this.resolver)) continue;
       if (special?.(k, w, v)) continue;
-      if (this.full) this.omitted++; // counted without rendering
-      else {
-        this.field(kind, target, k, w && render(w, this.sides[0]), render(v, this.sides[1]), {
-          ...(section && { section }), segs: [prefix + k], ...(w && { before: godotValue(w, this.sides[0]) }), after: godotValue(v, this.sides[1]),
-        });
-      }
+      this.valueField(kind, target, k, w, v, { ...(section && { section }), segs: [prefix + k] });
     }
     for (const [k, w] of a) {
       if (b.has(k)) continue;
       if (special?.(k, w, undefined)) continue;
-      if (this.full) this.omitted++;
-      else this.field(kind, target, k, render(w, this.sides[0]), undefined, { ...(section && { section }), segs: [prefix + k], before: godotValue(w, this.sides[0]) });
+      this.valueField(kind, target, k, w, undefined, { ...(section && { section }), segs: [prefix + k] });
     }
   }
 

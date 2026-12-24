@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { InjectOptions } from "fastify";
 import { FakeClock } from "@lorehub/jobs";
 import { SqliteJobStore } from "@lorehub/jobs-sqlite";
@@ -29,7 +30,7 @@ const BOB = { issuer: TEAM_DOMAIN, subject: "bob" };
  */
 function fakeLore() {
   const names = new Map([["game", ID], ["secret", OTHER_ID]]);
-  const state = { names, reads: [] as string[], answerId: null as string | null };
+  const state = { names, reads: [] as string[], answerId: null as string | null, stream: null as Readable | null };
   const idFor = (name: string) => {
     const id = names.get(name);
     if (!id) throw new BrowseError("repository_not_found", "repository not found");
@@ -46,14 +47,20 @@ function fakeLore() {
     repository: async (server, name, guard) => ({ server, name, id: read("repository", name, guard), description: "", defaultBranch: "main", createdAt: null }),
     branches: async (_s, name, guard) => ({ repositoryId: read("branches", name, guard), branches: [] }),
     resolveBranch: async (_s, name, branch, guard) => ({ repositoryId: read("resolve", name, guard), branch, revision: REV }),
+    resolveRevision: async (_s, name, _short, guard) => ({ repositoryId: read("resolve revision", name, guard), revision: REV, complete: true }),
     history: async (_s, name, anchor, _page, guard) => ({ repositoryId: read("history", name, guard), anchor, revisions: [], nextCursor: null }),
     merges: async (_s, name, revision, _o, guard) => ({ repositoryId: read("merges", name, guard), revision, merges: [] }),
-    fileHistory: async (_s, name, revision, path, _o, guard) => ({ repositoryId: read("file history", name, guard), revision, path, entries: [], next: null, end: "added" }),
+    fileHistory: async (_s, name, revision, path, _o, guard) => ({ repositoryId: read("file history", name, guard), revision, path, pathKind: "file", entries: [], next: null, end: "added" }),
     revision: async (_s, name, revision, guard) => ({
       revision, number: 1, parents: [], message: "m", timestamp: 0, author: null, repositoryId: read("revision", name, guard), base: null, changes: [], warnings: [], incomplete: false,
     }),
     tree: async (_s, name, revision, path, guard) => ({ repositoryId: read("tree", name, guard), revision, path, entries: [] }),
     blob: async (_s, name, _r, _p, guard) => ({ repositoryId: read("blob", name, guard), size: 6, bytes: Buffer.from("SECRET") }),
+    download: async (_s, name, _r, _p, guard) => {
+      const repositoryId = read("download", name, guard);
+      state.stream = Readable.from([Buffer.from("SECRET")]);
+      return { repositoryId, size: 6, stream: state.stream };
+    },
   };
   return { browser, state };
 }
@@ -77,9 +84,9 @@ async function world(t: { after(fn: () => unknown): void }, auth: Partial<Extrac
 
 /** Every route that reads a repository, for repository `repo`. */
 const repositoryRoutes = (repo: string) => [
-  `/api/repos/local/${repo}`, `/api/repos/local/${repo}/branches`, `/api/repos/local/${repo}/resolve?branch=main`,
+  `/api/repos/local/${repo}`, `/api/repos/local/${repo}/branches`, `/api/repos/local/${repo}/resolve?branch=main`, `/api/repos/local/${repo}/resolve?revision=${REV.slice(0, 12)}`,
   `/api/repos/local/${repo}/history/${REV}`, `/api/repos/local/${repo}/merges/${REV}`, `/api/repos/local/${repo}/file-history/${REV}?path=a.txt`, `/api/repos/local/${repo}/revisions/${REV}`, `/api/repos/local/${repo}/revisions/${REV}/report`,
-  `/api/repos/local/${repo}/tree/${REV}`, `/api/repos/local/${repo}/blob/${REV}?path=a.txt`,
+  `/api/repos/local/${repo}/tree/${REV}`, `/api/repos/local/${repo}/blob/${REV}?path=a.txt`, `/api/repos/local/${repo}/download/${REV}?path=a.txt`,
 ];
 
 test("a missing or invalid identity token is refused before anything is read, on every path", async t => {
@@ -177,6 +184,7 @@ test("grants follow the repository id: a rename keeps them; a name now naming an
     assert.equal(r.statusCode, 404, url);
     assert.ok(!r.body.includes("SECRET"), `${url}: the other repository's bytes are not sent`);
   }
+  assert.equal(w.lore.state.stream?.destroyed, true, "a download opened for the wrong repository is closed");
 });
 
 test("community repositories: readable by any signed-in principal only when enabled; never without a valid token", async t => {

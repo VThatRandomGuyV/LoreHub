@@ -21,7 +21,9 @@ limits.
 The range lives in `SUPPORTED_UE5_VERSIONS` (`packages/uasset-diff/src/uasset/package.ts`) and is
 checked before anything is decoded. A refused format is a known limit, not a failure: the result is
 `unsupported` with `reason` (e.g. "before: package format UE5 1004 (UE 5.0.2) is older than UE 5.4
-(1012) and not supported"), and `before`/`after` name the asset where the package tables do. Status
+(1012) and not supported"), `unreadable` gives it as a typed code for each side that was not read
+(`unreal_before_5_4` for this one, `other` for the rest; processor version 15, #77), and
+`before`/`after` name the asset where the package tables do. Status
 `error` is kept for files that cannot be read at all (not a package, truncated, corrupt), or whose
 asset object fails to decode.
 
@@ -344,7 +346,8 @@ an asset class change → `class_changed`; Blueprint and Blackboard: objects tha
 `undecoded_properties`. It also passes one record per event (`src/records.ts`): an export as its
 outer chain (`object:<path>` per level, Level → actor → component), a Blueprint graph and node
 (`graph:<GUID>`, `node:<GUID>`), a variable, component, key or interface by its id, and the
-decoded values as JSON (exact unless cut or undecoded).
+decoded values as JSON (exact unless cut or undecoded; a change's two long values are cut around their
+first difference from processor version 15, #73, as in [unity-diff.md](unity-diff.md#limits)).
 
 ### Known limitations of the generic comparison
 

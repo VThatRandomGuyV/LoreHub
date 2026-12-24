@@ -22,9 +22,11 @@ import {
   breadcrumb, coveragePartial, coverageText, defaultDrawn, eventsNotice, firstChange, layoutOf, LISTED_KINDS, LOCATED_TEXT, MARK_WORDS, navigate,
   omittedText, RENDER_CAP, rowTargets, sideHighlights, SIDES, type FocusWindow, type Side, type SideHighlights,
 } from "../lib/graph.ts";
+import { shortHash } from "../lib/format.ts";
 import { opMarker, plural } from "../lib/report.ts";
-import { routes } from "../lib/routes.ts";
+import { baseName, routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
+import { atTitle } from "../lib/title.ts";
 import { useEntry, useGraphIndex, useGraphView, useReport } from "../queries.ts";
 import type { DrawnSide, MountedSide } from "../graph/renderer.ts";
 
@@ -77,7 +79,11 @@ export default function GraphPage() {
   }, [replaced, generation, replacedFrom, report]);
 
   const back = routes.revision(server, repo, rev, branch);
-  const header = <RepoHeader server={server} repo={repo} active="revision" rev={isRevisionHash(rev) ? rev : undefined} branch={branch} repositoryId={lookup?.repositoryId} />;
+  const shown = index.data?.views.find(v => v.id === graphId);
+  const header = (
+    <RepoHeader server={server} repo={repo} active="revision" rev={isRevisionHash(rev) ? rev : undefined} branch={branch} repositoryId={lookup?.repositoryId}
+      title={valid ? [shown ? visibleName(shown.label ?? shown.name) : "Blueprint graphs", atTitle(visibleName(baseName(path)), shortHash(rev))] : []} />
+  );
   const title = (
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
       <h1 className="min-w-0 text-lg font-semibold break-all">

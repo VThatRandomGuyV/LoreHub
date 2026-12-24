@@ -109,13 +109,13 @@ test("a response must answer the request: revision, folder, anchor and start of 
 
 test("a file's history must answer the request and either go on or say why it stops", async () => {
   const revision = { revision: h(1), number: 1, parents: [], message: "m", timestamp: 1, author: null, committer: null, gitDates: null, git: null };
-  const page = { repositoryId: ID, revision: h(2), path: "a.txt", entries: [{ revision, path: "a.txt", kind: "added" }], next: null, end: "added" };
+  const page = { repositoryId: ID, revision: h(2), path: "a.txt", pathKind: "file", entries: [{ revision, path: "a.txt", kind: "added" }], next: null, end: "added" };
   const url = apiPaths.fileHistory("local", "g", h(2), "a.txt", 30);
   assert.equal(url, `/api/repos/local/g/file-history/${h(2)}?path=a.txt&limit=30`);
   const ask = (body: object) => fakeApi({ [url]: { body } }).api.fileHistory("local", "g", h(2), "a.txt", 30);
   assert.deepEqual(await ask(page), page);
   assert.deepEqual((await ask({ ...page, end: null, next: { revision: h(1), path: "old.txt" } })).next, { revision: h(1), path: "old.txt" });
-  for (const wrong of [{ revision: h(3) }, { path: "b.txt" }, { end: null }, { next: { revision: h(1), path: "a.txt" } }, { end: "complete" }]) {
+  for (const wrong of [{ revision: h(3) }, { path: "b.txt" }, { end: null }, { next: { revision: h(1), path: "a.txt" } }, { end: "complete" }, { pathKind: "submodule" }]) {
     await assert.rejects(ask({ ...page, ...wrong }), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", JSON.stringify(wrong));
   }
 });
@@ -141,6 +141,27 @@ test("a merge's files are the first parent's only when the API says exactly that
   const detail = { repositoryId: ID, revision: h(3), number: 3, parents: [h(2), h(1)], message: "", timestamp: 1, author: null, base: h(2), changes: [], warnings: [], incomplete: false };
   const ask = async (body: object) => (await fakeApi({ [apiPaths.revision("local", "g", h(3))]: { body: { ...detail, ...body } } }).api.revision("local", "g", h(3))).sameAsBase;
   assert.deepEqual([await ask({ sameAsBase: true }), await ask({}), await ask({ sameAsBase: false }), await ask({ sameAsBase: "true" })], [true, undefined, undefined, undefined]);
+});
+
+test("a shortened revision id's answer must start with it; a page of history may know the one before it", async () => {
+  const full = "0123456789ab".padEnd(64, "c");
+  let answer: object = { repositoryId: ID, revision: full, complete: false };
+  const { api } = fakeApi({ [apiPaths.resolveRevision("local", "g", "0123456789ab")]: () => ({ body: answer }) });
+  assert.equal(apiPaths.resolveRevision("local", "my g", "0123456789ab"), "/api/repos/local/my%20g/resolve?revision=0123456789ab");
+  assert.deepEqual(await api.resolveRevision("local", "g", "0123456789ab"), answer);
+  for (const wrong of [{ revision: h(1) }, { revision: "0123456789ab" }, { complete: undefined }]) {
+    answer = { repositoryId: ID, revision: full, complete: true, ...wrong };
+    await assert.rejects(api.resolveRevision("local", "g", "0123456789ab"), (e: unknown) => e instanceof ApiFailure && e.code === "invalid_response", JSON.stringify(wrong));
+  }
+  answer = { repositoryId: OTHER, revision: full, complete: true };
+  await assert.rejects(api.resolveRevision("local", "g", "0123456789ab"), IdentityMismatchError);
+
+  const revision = { revision: h(2), number: 1, parents: [], message: "m", timestamp: 1, author: null, committer: null, gitDates: null, git: null };
+  const page = { repositoryId: ID, anchor: h(1), revisions: [revision], nextCursor: null };
+  for (const extra of [{}, { previousCursor: null }, { previousCursor: h(1) }]) {
+    const url = apiPaths.history("local", "g", h(1), h(2), 30);
+    assert.deepEqual(await fakeApi({ [url]: { body: { ...page, ...extra } } }).api.history("local", "g", h(1), h(2), 30), { ...page, ...extra });
+  }
 });
 
 test("F051: /resolve is checked: its branch must be the one asked for (regardless of case), its head a revision hash, its id the repository's", async () => {

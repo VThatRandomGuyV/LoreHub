@@ -24,6 +24,8 @@ export const EDITOR_BUILD_SETTINGS = "1045";
 export const ANIMATION_CLIP = "74";
 export const ANIMATOR_CONTROLLER = "91";
 export const BLEND_TREE = "206";
+/** The quality levels: the one object of ProjectSettings/QualitySettings.asset. */
+export const QUALITY_SETTINGS = "47";
 export const ANIMATOR_STATE_TRANSITION = "1101";
 export const ANIMATOR_STATE = "1102";
 export const ANIMATOR_STATE_MACHINE = "1107";

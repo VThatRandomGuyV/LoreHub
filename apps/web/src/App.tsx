@@ -14,12 +14,14 @@
  *   /:server/:repo/revision/:rev?file=   one revision and its changed paths
  *   /:server/:repo/revision/:rev/graph?entry=&path=&graph=   Blueprint graph views of one report entry (Stage 3; loaded on first use)
  *   /:server/:repo/collaborators         who can view it in LoreHub (its owners only; self-service S1)
- * `branch` on a pinned route is context only. Every repository route is wrapped in RepoGuard,
- * which replaces it with the identity conflict once one is recorded (F012).
+ * `branch` on a pinned route is context only. `:rev` is a full revision id; one shortened to 12 or
+ * more characters is looked up and replaced by the full one (FullRevision, #83). Every repository route is
+ * wrapped in RepoGuard, which replaces it with the identity conflict once one is recorded (F012).
  */
 import { Component, lazy, Suspense, type ReactNode } from "react";
 import { Link, Route, Routes } from "react-router";
-import { Layout } from "./components/Layout.tsx";
+import { FullRevision } from "./components/FullRevision.tsx";
+import { Layout, useTitle } from "./components/Layout.tsx";
 import { RepoGuard } from "./components/RepoGuard.tsx";
 import { Loading } from "./components/States.tsx";
 import { BlobPage } from "./pages/Blob.tsx";
@@ -49,6 +51,7 @@ class ChunkBoundary extends Component<{ children: ReactNode }, { failed: boolean
 }
 
 function NotFound() {
+  useTitle("No such page");
   return (
     <div className="text-sm">
       <p className="font-medium">No such page.</p>
@@ -65,13 +68,15 @@ export function AppRoutes() {
         <Route path="/new" element={<NewRepositoryPage />} />
         <Route path="/:server/:repo" element={<RepoGuard />}>
           <Route index element={<FilesAtBranch />} />
-          <Route path="tree/:rev" element={<FilesAtRevision />} />
-          <Route path="blob/:rev" element={<BlobPage />} />
           <Route path="history" element={<HistoryAtBranch />} />
-          <Route path="history/:rev" element={<HistoryPage />} />
-          <Route path="file-history/:rev" element={<FileHistoryPage />} />
-          <Route path="revision/:rev" element={<RevisionPage />} />
-          <Route path="revision/:rev/graph" element={<ChunkBoundary><Suspense fallback={<Loading label="Loading the graph viewer…" />}><GraphPage /></Suspense></ChunkBoundary>} />
+          <Route element={<FullRevision />}>
+            <Route path="tree/:rev" element={<FilesAtRevision />} />
+            <Route path="blob/:rev" element={<BlobPage />} />
+            <Route path="history/:rev" element={<HistoryPage />} />
+            <Route path="file-history/:rev" element={<FileHistoryPage />} />
+            <Route path="revision/:rev" element={<RevisionPage />} />
+            <Route path="revision/:rev/graph" element={<ChunkBoundary><Suspense fallback={<Loading label="Loading the graph viewer…" />}><GraphPage /></Suspense></ChunkBoundary>} />
+          </Route>
           <Route path="collaborators" element={<CollaboratorsPage />} />
         </Route>
         <Route path="*" element={<NotFound />} />

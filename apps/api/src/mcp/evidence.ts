@@ -292,6 +292,8 @@ export interface FileOut {
   code?: string;
   /** Typed reasons a partial comparison is incomplete, with counts. */
   limitations?: { code: string; count: number }[] | "unknown";
+  /** Typed reasons a version could not be read (coverage `unsupported`); a side left out was read. */
+  unreadable?: { before?: string; after?: string };
   /** Rows the report stores for this file. */
   rows: number;
   /** Rows the report stores that its projection (the web page's response limit) leaves out: not searched or sent. */
@@ -351,6 +353,7 @@ export function fileOut(file: ReportFile, entry: number): FileOut {
   if (s?.assetClass) out.assetClass = cut(s.assetClass, 100);
   if (file.code !== null) out.code = file.code;
   if (s?.status === "partial") out.limitations = s.limitations == null ? "unknown" : s.limitations.map(l => ({ code: l.code, count: l.count }));
+  if (s?.unreadable) out.unreadable = s.unreadable;
   if (s) {
     const sent = file.handler === "uasset-diff" ? s.events.length : s.eventsShown;
     if (s.eventCount > sent) out.rowsNotSent = s.eventCount - sent;
