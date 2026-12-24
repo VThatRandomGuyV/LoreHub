@@ -181,6 +181,21 @@ describe("Unity", () => {
     assert.match(await without(game => ({ [`${game}.exe`]: program("linux-x86_64") })), /made no windows-x86_64 program/);
     assert.match(await without(game => ({ [`${game}.exe`]: exe })), /no UnityPlayer\.dll, no .*_Data\/boot\.config, no .*_Data\/globalgamemanagers/);
     assert.deepEqual(await without(game => ({ [`${game}.exe`]: exe, "UnityPlayer.dll": "x", [`${game}_Data/boot.config`]: "x", [`${game}_Data/data.unity3d`]: "x" })), { warnings: 0 }, "a profile's compression packs the data into one file");
+
+    // A directory has a size too, on Linux.
+    const whole = (game: string) => ({ [`${game}.exe`]: exe, "UnityPlayer.dll": "x", [`${game}_Data/boot.config`]: "x", [`${game}_Data/globalgamemanagers`]: "x" });
+    const spoiled = (file: string, how: (path: string) => object) => without(game => {
+      const path = file.replace("*", game), { [path]: _, ...rest } = whole(game);
+      return { ...rest, ...how(path) };
+    });
+    const packed = "*_Data/data.unity3d", player = /^output_missing: .*made no windows-x86_64 program/, data = /^output_missing: .*the game has no [^,]*_Data\/globalgamemanagers\.\n/;
+    for (const how of [(path: string) => ({ [`${path}/placeholder`]: "x" }), (path: string) => ({ [path]: "" })]) {
+      assert.match(await spoiled("UnityPlayer.dll", how), /^output_missing: .*the game has no UnityPlayer\.dll\.\n/);
+      assert.match(await spoiled("*.exe", how), player);
+      assert.match(await spoiled("*_Data/boot.config", how), /^output_missing: .*the game has no [^,]*_Data\/boot\.config\.\n/);
+      assert.match(await spoiled("*_Data/globalgamemanagers", how), data);
+      assert.match(await spoiled("*_Data/globalgamemanagers", path => how(packed.replace("*", path.split("_Data")[0]!))), data, "nor is the packed form a file");
+    }
   });
 
   test("the log has nothing about the license, the machine or its user", () => {
@@ -231,10 +246,10 @@ describe("where Unity may run", () => {
   });
 
   const skip = !POSIX && "a stand-in for Unity needs a shell script";
-  /** Stands in for the editor: says its version, and otherwise prints about the license and makes a game. */
-  const standIn = (dir: string, version: string) => {
+  /** Stands in for the editor: says its version, and otherwise does what `acts` says, or prints about the license and makes a game. */
+  const standIn = (dir: string, version: string, acts = `echo '[Licensing::Module] License group:'\necho '  Id: 1234567890123-UnityPersXXXX'\necho "Building in $5"\ncp -r '${dir}/game/.' "$(dirname "$9")"`) => {
     write(dir, {
-      "Editor/Unity": `#!/bin/sh\n[ "$1" = -version ] && echo ${version} && exit\necho '[Licensing::Module] License group:'\necho '  Id: 1234567890123-UnityPersXXXX'\necho "Building in $5"\ncp -r '${dir}/game/.' "$(dirname "$9")"\n`,
+      "Editor/Unity": `#!/bin/sh\n[ "$1" = -version ] && echo ${version} && exit\n${acts}\n`,
       "Editor/Data/PlaybackEngines/LinuxStandaloneSupport/Variations/linux64_player_nondevelopment_mono/x": "",
       "game/Tiny.x86_64": program("linux-x86_64"), "game/UnityPlayer.so": "x", "game/Tiny_Data/globalgamemanagers": "x", "game/Tiny_Data/boot.config": "x",
     });
@@ -249,9 +264,10 @@ describe("where Unity may run", () => {
     assert.match(said, /unity 6000\.3\.2f1 can't be used: .* is version 6000\.3\.19f1/);
   });
 
-  test("the development engine process builds with it, the isolated one doesn't know it", { skip }, async t => {
+  /** One build in the development engine process, with such an editor. */
+  const develop = async (t: T, acts?: string) => {
     const dir = tempDir(t), exchange = join(dir, "exchange"), engines = join(dir, "engines.json");
-    standIn(dir, VERSION);
+    standIn(dir, VERSION, acts);
     writeFileSync(engines, JSON.stringify({ unity: { [VERSION]: { editor: "Editor/Unity", experimental: true } } }));
     write(join(exchange, "source"), { ...PROJECT, "ProjectSettings/ProjectSettings.asset": player("Tiny") });
     const engine = await EngineProcess.start(engines, exchange, () => {});
@@ -259,6 +275,11 @@ describe("where Unity may run", () => {
     assert.deepEqual(engine.engines, { unity: [VERSION] });
     let log = "";
     const done = await engine.build({ type: "build", recipe: parseRecipe({ engine: "unity", engineVersion: VERSION, platform: "linux-x86_64" }), maxPackageBytes: 1e6 }, f => { if (f.type === "log") log += f.text; });
+    return { dir, engines, done, log };
+  };
+
+  test("the development engine process builds with it, the isolated one doesn't know it", { skip }, async t => {
+    const { dir, engines, done, log } = await develop(t);
     assert.deepEqual(done, { type: "done", ok: true, engineBuild: VERSION, warnings: 0 }, log);
     assert.match(log, /Building in <project>\n/);
     assert.doesNotMatch(log, /Licens|UnityPers/);
@@ -268,5 +289,28 @@ describe("where Unity may run", () => {
     const main = fileURLToPath(new URL("../src/engine-main.ts", import.meta.url));
     const { stderr } = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", main, "--engines", engines, "--exchange", socket, "--socket"], { env: environment({}), timeout: 3000, encoding: "utf8" });
     assert.match(stderr, /unity is not offered.*\n.*no engine can be used/);
+  });
+
+  test("what the log leaves out is not in a failure's summary either, and the cause is still found", { skip }, async t => {
+    const fails = async (acts: string, code: string, summary: string | RegExp) => {
+      const { done, log } = await develop(t, acts);
+      assert.ok(!done.ok, log);
+      assert.equal(done.code, code);
+      if (typeof summary === "string") assert.equal(done.summary, summary);
+      else assert.match(done.summary, summary);
+      for (const text of [done.summary, log]) assert.doesNotMatch(text, /Licensing::|LicenseClient|somebody|UnityPers/);
+      return log;
+    };
+    const says = (...lines: string[]) => `cat <<'END'\n${lines.join("\n")}\nEND\n`;
+    const aborting = "Aborting batchmode due to fatal error:", about = "[Licensing::Client] LicenseClient-somebody", id = "  Id: 1234567890123-UnityPersXXXX", failed = "Unity could not build the project (exit code 1).";
+
+    const log = await fails(`${says(aborting, about, id, "No space on the build's disk")}exit 1`, "engine_failed", `${failed}\nNo space on the build's disk`);
+    assert.match(log, /Aborting batchmode due to fatal error:\nNo space on the build's disk\n/);
+    await fails(`${says(aborting, about)}exit 1`, "engine_failed", failed);
+    await fails(`${says(aborting, about, "No valid Unity Editor license found. Please activate your license.")}exit 1`, "engine_not_licensed", /^Unity found no valid license on this builder\./);
+    await fails(says("Error building Player: LicenseClient-somebody"), "output_missing", "Unity exited normally, but made no linux-x86_64 program.");
+    // A message about the license goes on after a line of the other stream.
+    const mixed = await fails(`echo '${about}'; sleep 0.3; echo 'a warning' >&2; sleep 0.3; echo '${id}'; exit 1`, "engine_failed", failed);
+    assert.match(mixed, /a warning\n/);
   });
 });

@@ -11,7 +11,7 @@
  * What Unity doesn't say, or says too late, is checked before it runs. Above all: it leaves an
  * enabled scene whose file is missing out of the game and reports success (6000.3.19f1).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { readUnityBytes, ReadError, type Mapping, type Node } from "@lorehub/unity-diff";
 import { BuildError, gameName, isProgram, otherProjects, type EngineAdapter, type EngineRun, type Installation, type OnLine, type ProgramPlatform } from "./adapter.ts";
@@ -182,7 +182,8 @@ export class UnityErrors {
 
 /**
  * Unity prints the machine's name and addresses, the user's account name and the license's and the
- * machine's identifiers. Everyone who can read the repository can read the log, so it has none of these.
+ * machine's identifiers. Everyone who can read the repository can read the log and the summary of a
+ * failure, so they have none of these. `UnityErrors` never sees such a line, and needs none.
  */
 function hides(): (line: string) => boolean {
   let licensing = false;
@@ -201,7 +202,10 @@ const NOT_SHIPPED = /_(?:BurstDebugInformation_DoNotShip|BackUpThisFolder_ButDon
 /** What a finished build lacks, or null. A profile's compression puts the game's data into one file. */
 function wrong(output: string, game: string, platform: ProgramPlatform): string | null {
   const { extension, runtime } = TARGETS[platform], data = `${game}_Data`;
-  const there = (file: string) => !!statSync(join(output, file), { throwIfNoEntry: false })?.size;
+  const there = (file: string) => {
+    const found = lstatSync(join(output, file), { throwIfNoEntry: false });
+    return !!found?.isFile() && found.size > 0; // a directory has a size, too
+  };
   if (!there(`${game}${extension}`) || !isProgram(join(output, `${game}${extension}`), platform)) return `made no ${platform} program`;
   const missing = [runtime, `${data}/boot.config`].filter(file => !there(file));
   if (!there(`${data}/globalgamemanagers`) && !there(`${data}/data.unity3d`)) missing.push(`${data}/globalgamemanagers`);

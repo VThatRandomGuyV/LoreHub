@@ -92,16 +92,8 @@ export async function runBuild(request: BuildFrame, exchange: string, installati
     if (!existsSync(project)) throw new BuildError("project_not_found", `This revision has no directory "${recipe.projectDir}".`);
     for (const dir of [output, join(home, "tmp"), ...(POSIX ? [] : WINDOWS_FOLDERS.map(f => join(home, f)))]) await mkdir(dir, { recursive: true });
     const adapter = ADAPTERS[recipe.engine], options = { cwd: project, env: environment(homeVariables(home)), signal };
-    const runProgram = (program: string, args: string[], onLine?: OnLine) => {
-      const hidden = adapter.hides?.() ?? (() => false);
-      return run(program, args, {
-        ...options, onLine,
-        async onOutput(lines) {
-          const kept = lines.filter(line => !hidden(line));
-          if (kept.length) await send({ type: "log", text: `${kept.map(shown).join("\n")}\n` });
-        },
-      });
-    };
+    const runProgram = (program: string, args: string[], onLine?: OnLine) =>
+      run(program, args, { ...options, hides: adapter.hides, onLine, onOutput: lines => send({ type: "log", text: `${lines.map(shown).join("\n")}\n` }) });
     const { warnings } = await adapter.build({ source, project, output, home, recipe, phase, log, run: runProgram }, installation);
     phase("package");
     const { files, unpacked, bytes } = await writePackage(output, join(exchange, PACKAGE), request.maxPackageBytes);
@@ -131,9 +123,11 @@ interface RunOptions {
   cwd: string;
   env: Record<string, string>;
   signal: AbortSignal;
+  /** The adapter's: what it hides reaches neither `onLine`, whose lines can end in a summary, nor `onOutput`. */
+  hides?: EngineAdapter<Installation>["hides"];
+  onLine?: OnLine;
   /** Gets the lines as they come; the program waits while this takes. */
   onOutput(lines: string[]): Promise<void>;
-  onLine?: OnLine;
 }
 
 /** Runs one program to its end and returns its exit code. A signal that ended it is an error. */
@@ -163,13 +157,13 @@ async function run(program: string, args: string[], options: RunOptions): Promis
 }
 
 async function read(stream: Readable, from: "stdout" | "stderr", options: RunOptions): Promise<void> {
-  const decoder = new StringDecoder("utf8");
+  const decoder = new StringDecoder("utf8"), hidden = options.hides?.() ?? (() => false);
   let rest = "";
   const take = async (text: string, end: boolean) => {
     const lines = (rest + text).split("\n");
     rest = end ? "" : lines.pop()!;
     if (rest.length > MAX_LINE) lines.push(rest), rest = ""; // a line without an end is not kept in memory
-    const plain = lines.map(l => plainText(l).trimEnd()).filter(l => l !== "");
+    const plain = lines.map(l => plainText(l).trimEnd()).filter(l => l !== "" && !hidden(l));
     for (const line of plain) options.onLine?.(line, from);
     if (plain.length) await options.onOutput(plain);
   };

@@ -557,13 +557,13 @@ Before Unity starts, the build fails if:
 - **a scene is missing** (`scenes_missing`): none is enabled, or an enabled one isn't in the revision. Unity itself leaves such a scene out of the game and reports success;
 - **the settings are saved as binary** (`unsupported_project`). Unity 6 projects save them as text unless that was changed.
 
-If Unity then fails, the first cause counts: no license (`engine_not_licensed`), packages that can't be had (`packages_unavailable`), scripts that don't compile (`script_errors`), or its last words (`engine_failed`). An export that ends without a complete game is `output_missing`.
+If Unity then fails, the first cause counts: no license (`engine_not_licensed`), packages that can't be had (`packages_unavailable`), scripts that don't compile (`script_errors`), or its last words (`engine_failed`). An export that ends without a complete game is `output_missing`: the program, `UnityPlayer.dll` or `UnityPlayer.so`, `boot.config`, and `globalgamemanagers` or `data.unity3d` must each be a file with something in it.
 
 `Library` and `Temp` directories in the repository are not used, and the folders that Unity names `…_DoNotShip` and `…_BackUpThisFolder_ButDontShipItWithYourGame` don't go into the package.
 
 **Packages.** Unity's package manager fetches what the project needs from the internet in every build. A Git package needs `git` on the builder's `PATH`; packages from private registries were not tried.
 
-**The log** leaves out Unity's lines about the license and its lines with your computer's name and addresses, because everyone who can read the repository can read the log. What the project's own code prints is not filtered beyond the [usual](#logs).
+**The log and the reason of a failure** leave out Unity's lines about the license and its lines with your computer's name and addresses, because everyone who can read the repository can read both. What the project's own code prints is not filtered beyond the [usual](#logs).
 
 **Unity writes outside the build's directories**, for example a lighting cache under `AppData/LocalLow/Unity` of your user. Builds therefore share it with each other and with your own editor.
 
@@ -638,7 +638,7 @@ At its start the API removes files without a record. A package whose file is mis
 
 ## Logs
 
-The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>`, `<output>`, `<editor>` and `<templates>` instead of the builder's paths. Lines in which [Unity](#what-is-checked-first) names the license or the computer are left out. The browser gets it as plain text that it may not interpret, also while the build runs. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
+The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>`, `<output>`, `<editor>` and `<templates>` instead of the builder's paths. Lines in which [Unity](#what-is-checked-first) names the license or the computer are left out, also of a failure's summary. The browser gets it as plain text that it may not interpret, also while the build runs. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
 
 **Paths in the browser.** The builder only replaces the directories it knows, and builders from before the browser showed logs replaced fewer of them. So the API also hides every absolute path in what it sends to the browser, in logs and in failure summaries: `<hidden path>` stands for the path and the rest of its line. This covers records from before an upgrade and builders that were not upgraded, and doesn't depend on `builds.downloads`. Nothing stored is changed: `build log`, `build show` and the files give the operator everything.
 
@@ -732,7 +732,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `apps/web/test/ui/build-setup.test.tsx` | Refreshing the versions in an owner's form keeps the draft (`npm run test:web`). |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages. |
-| `apps/builder/test/unity.test.ts` | The Unity adapter with Unity's real settings files and output: commands, build profiles, everything refused before Unity runs, the order of causes, the license link, the hidden log lines, and that only a development builder offers it. With a stand-in for the editor from end to end (not on Windows). |
+| `apps/builder/test/unity.test.ts` | The Unity adapter with Unity's real settings files and output: commands, build profiles, everything refused before Unity runs, the order of causes, the license link, the lines that neither the log nor a failure's summary has, what a complete game needs, and that only a development builder offers it. With a stand-in for the editor from end to end (not on Windows). |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
 
 No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).

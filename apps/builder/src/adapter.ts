@@ -18,7 +18,7 @@ export class BuildError extends Error {
   }
 }
 
-/** Sees each line of a program's output, already plain text; `from` keeps stdout and stderr apart. */
+/** Sees each line of a program's output that the log has, already plain text; `from` keeps stdout and stderr apart. */
 export type OnLine = (line: string, from: "stdout" | "stderr") => void;
 
 export interface EngineRun {
@@ -55,7 +55,8 @@ export interface EngineAdapter<I extends Installation> {
   paths(installation: I): ReadonlyArray<readonly [path: string, name: string]>;
   /**
    * For an engine whose own output says more about the operator than the repository's readers should
-   * know: tells of each line, in order, whether the build's log leaves it out. New for each program.
+   * know: tells of each line, in order, whether to leave it out. Neither the build's log nor the
+   * adapter's own `onLine` gets such a line, so no summary can repeat it. New for each output stream.
    */
   hides?(): (line: string) => boolean;
   /** Builds the game into `run.output`. `warnings` counts engine errors that did not stop it. */
