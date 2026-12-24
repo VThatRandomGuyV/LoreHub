@@ -9,12 +9,13 @@
  * the whole browser configuration before it touches the data directory.
  */
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { DEFAULT_PROVISIONING_LIMITS, type ProvisioningLimits } from "@lorehub/jobs-sqlite";
 import type { BrowseLimits, ServerTarget } from "@lorehub/lore-client";
 import { checkTokenServers } from "@lorehub/lore-client/credentials";
 import { MIN_REPORT_LIMITS, REPORT_LIMITS, type ReportLimits } from "./reports.ts";
 import { MCP_LIMITS, MIN_MCP_LIMITS, type McpLimits } from "./mcp/limits.ts";
+import type { BuildLimits } from "./builds/service.ts";
 
 /** The only hosts the API may listen on: people reach it through the managed ingress (docs/access-control.md) or SSH. */
 export const LOOPBACK_LISTEN_HOSTS = ["127.0.0.1", "::1", "localhost"] as const;
@@ -62,7 +63,26 @@ export interface ApiConfig {
    * enabled false): off, and /api/mcp does not exist.
    */
   mcp: { limits: Partial<McpLimits> } | null;
+  /**
+   * Game builds (docs/builds.md): the builder listener, where logs and packages are kept, and the
+   * limits. Null (the key absent): off. On, nothing is built until the operator configures a
+   * repository's builds (`lorehub-admin build configure`). Needs `processing`.
+   */
+  builds: BuildsConfig | null;
 }
+
+export interface BuildsConfig {
+  /** Absolute; outside the report store. */
+  dir: string;
+  listen: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number };
+  limits: BuildLimits;
+}
+
+const MIB = 1024 * 1024;
+/** Each limit's default, lowest and highest value, as the file writes them. */
+export const BUILD_LIMITS = {
+  concurrent: [1, 1, 8], maxPackageMiB: [2048, 1, 65_536], maxStoredMiB: [20_480, 1, 16_777_216], keepPackages: [5, 1, 1000],
+} as const;
 
 /**
  * The servers LoreHub may create repositories on, each with its own Lore token (a separate
@@ -149,6 +169,7 @@ export const DEFAULT_SUPERVISED_NAME = "supervised";
 
 export const DEFAULT_RUNNER_PORT = 4301;
 export const DEFAULT_ADMIN_PORT = 4302;
+export const DEFAULT_BUILDER_PORT = 4303;
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -193,7 +214,7 @@ export function loadConfig(path: string): ApiConfig {
 /** Validates parsed configuration. `baseDir` resolves a relative `dataDir`. */
 export function parseConfig(json: unknown, baseDir: string): ApiConfig {
   if (!isObject(json)) throw new ConfigError("the file must hold a JSON object");
-  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile", "auth", "provisioning", "mcp"], "the configuration");
+  onlyKeys(json, ["listen", "dataDir", "servers", "limits", "webDir", "reportsDir", "reportLimits", "processing", "loreAccessTokenFile", "auth", "provisioning", "mcp", "builds"], "the configuration");
 
   const listen = field(json, "listen", "") ?? {};
   if (!isObject(listen)) throw new ConfigError("listen must be an object");
@@ -274,7 +295,40 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
     auth,
     provisioning,
     mcp: parseMcp(field(json, "mcp", "")),
+    builds: parseBuilds(field(json, "builds", ""), baseDir, port as number, processing, resolve(baseDir, reportsDir)),
   };
+}
+
+function parseBuilds(value: unknown, baseDir: string, browserPort: number, processing: ProcessingConfig | null, reportsDir: string): BuildsConfig | null {
+  if (value === undefined) return null;
+  if (!isObject(value)) throw new ConfigError("builds must be an object");
+  onlyKeys(value, ["dir", "listen", "limits"], "builds");
+  if (!processing) throw new ConfigError("builds needs a processing section: builds are kept in the job store and managed through the admin listener");
+  const dirValue = field(value, "dir", "builds.") ?? ".lorehub-builds";
+  if (typeof dirValue !== "string" || dirValue.trim() === "") throw new ConfigError("builds.dir must be a non-empty path");
+  const dir = resolve(baseDir, dirValue);
+  const inside = (child: string, parent: string) => { const r = relative(parent, child); return r === "" || (r !== ".." && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
+  if (inside(dir, reportsDir) || inside(reportsDir, dir)) throw new ConfigError("builds.dir must be outside the report store (reportsDir), and the report store outside it");
+  const listen = field(value, "listen", "builds.") ?? {};
+  if (!isObject(listen)) throw new ConfigError("builds.listen must be an object");
+  onlyKeys(listen, ["host", "port"], "builds.listen");
+  const host = field(listen, "host", "builds.listen.") ?? "127.0.0.1";
+  if (!(LOOPBACK_LISTEN_HOSTS as readonly unknown[]).includes(host)) throw new ConfigError(`builds.listen.host must be one of ${LOOPBACK_LISTEN_HOSTS.join(", ")}: a builder on another machine reaches it through SSH forwarding`);
+  const port = field(listen, "port", "builds.listen.") ?? DEFAULT_BUILDER_PORT;
+  if (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) throw new ConfigError("builds.listen.port must be an integer from 1 to 65535");
+  if ([browserPort, processing.runner.port, processing.admin.port].includes(port as number)) throw new ConfigError("builds.listen.port must differ from the ports of listen and processing: each listener serves only its own routes");
+  const given = field(value, "limits", "builds.") ?? {};
+  if (!isObject(given)) throw new ConfigError("builds.limits must be an object");
+  onlyKeys(given, Object.keys(BUILD_LIMITS), "builds.limits");
+  const limit = (key: keyof typeof BUILD_LIMITS): number => {
+    const [standard, min, max] = BUILD_LIMITS[key];
+    const v = field(given, key, "builds.limits.") ?? standard;
+    if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) throw new ConfigError(`builds.limits.${key} must be an integer from ${min} to ${max}`);
+    return v as number;
+  };
+  const limits = { concurrent: limit("concurrent"), maxPackageBytes: limit("maxPackageMiB") * MIB, maxStoredBytes: limit("maxStoredMiB") * MIB, keepPackages: limit("keepPackages") };
+  if (limits.maxPackageBytes > limits.maxStoredBytes) throw new ConfigError("builds.limits.maxPackageMiB must not be more than builds.limits.maxStoredMiB");
+  return { dir, listen: { host: host as BuildsConfig["listen"]["host"], port: port as number }, limits };
 }
 
 /** The `mcp` section: off unless `enabled` is true; limits can be lowered, not raised. */

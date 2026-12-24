@@ -70,7 +70,7 @@ describe("Unity prefab parts (processor version 13, #78, #81)", () => {
     for (const [what, f, served] of cases) {
       assert.equal(servableAsCurrent({ files: [other, f] }, "11"), served, what);
       // Older versions have rules of their own; what version 13 changed rules a report out in all of them.
-      if (!served) for (const version of COMPATIBLE_PROCESSOR_VERSIONS) assert.equal(servableAsCurrent({ files: [other, f] }, version), false, `${what}, version ${version}`);
+      if (!served) for (const version of COMPATIBLE_PROCESSOR_VERSIONS.filter(v => Number(v) < 13)) assert.equal(servableAsCurrent({ files: [other, f] }, version), false, `${what}, version ${version}`);
     }
   });
 });

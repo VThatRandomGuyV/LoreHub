@@ -13,6 +13,7 @@
     "./testing": "./src/testing.ts"
   },
   "dependencies": {
+    "@lorehub/builds": "0.0.0",
     "@lorehub/jobs": "0.0.0"
   }
 }

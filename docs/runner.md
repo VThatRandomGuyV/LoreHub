@@ -26,7 +26,7 @@ Section numbers (§) refer to the design document. Decisions taken here without 
 | Started by | the API (`processing.runner.supervise`) | a service manager (systemd unit, Windows service) |
 | OS user | the API's | its own (`lorehub-runner`) |
 | API address and token | one line on stdin, written by the API | its configuration file and its own token file (0600) |
-| Stops when | stdin ends (the API stops or dies) | SIGTERM or SIGINT |
+| Stops when | stdin ends (the API stops or dies) | SIGTERM, SIGINT or SIGHUP (its terminal closed) |
 | For | development and the private sandbox only | single-host installs with real assets |
 
 **Profile A.** Add `supervise` to the API's runner listener. `config` is the runner's configuration file, relative to the API's configuration file; `name` is the runner record the API owns for it (default `supervised`).
@@ -94,7 +94,7 @@ claim (long poll, 25 s) → <generation>.owner.json, then <generation>/ in the w
 - **Before each claim**, the runner checks free disk on the work root.
 - **Progress** (stage 5). The worker writes `progress.json` in the attempt's work directory: `cloning`, then `comparing` with its file counts. At each heartbeat the runner reads it boundedly (a regular file, not a link, at most 256 bytes, exactly one of the two shapes, else nothing) and sends it as `progress`. The heartbeat cadence is unchanged, so the page's count is up to 15 s old. See [processing.md](processing.md#status-and-progress-for-the-page-stage-5).
 - **The download budget per job** (PD-10, `limits.maxDownloadMiB`, default 2048): the worker stops reading once the job's files would exceed it, file by file from metadata sizes; a file that does not fit is `download_limit` (operational readiness; [operations.md](operations.md#limits)).
-- **Graph views** (processor version 3). After the semantic envelope has passed every check, the producer adds the worker's graph views when the result passes the same checks again and fits `maxStoredBytes`; otherwise it publishes the semantic envelope alone. A view holding a forbidden string (a local directory, a server URL) is left out as `withheld`. A **supervised** runner gets the API's own forbidden strings (its data directory, store root, spool directory and every configured server URL) on stdin with its token, so it withholds every view the API's publisher would refuse. A **standalone** runner (profile B) knows only its own directories: if a view holds one of the API's directories, the API refuses the result (`forbidden_content`, nothing published). Keep the API's directories out of the asset content, or rerun that revision with `graphViews: false`.
+- **Graph views** (processor version 3). After the semantic envelope has passed every check, the producer adds the worker's graph views when the result passes the same checks again and fits `maxStoredBytes`; otherwise it publishes the semantic envelope alone. A view holding a forbidden string (a local directory, a server URL) is left out as `withheld`. A **supervised** runner gets the API's own forbidden strings (its directories and every configured server URL; [processing.md](processing.md#result-admission-and-capacity-104)) on stdin with its token, so it withholds every view the API's publisher would refuse. A **standalone** runner (profile B) knows only its own directories: if a view holds one of the API's directories, the API refuses the result (`forbidden_content`, nothing published). Keep the API's directories out of the asset content, or rerun that revision with `graphViews: false`.
 - **Lore access token** (`loreAccessTokenFile`, optional): read at start (a regular 0600 file of this user holding a JWT) and given to each worker in its IPC job message only. Allowed only when every server is `lores://` or a loopback `lore://` ([operations.md](operations.md#lore-authentication)).
 
 **Claim answers:**
@@ -331,7 +331,7 @@ The same file also covers these cases, plus `/proc` stat parsing and `descendant
 
 ## Limitations
 
-- **Loopback only.** No TLS or remote runner (stage 6), no discovery (stage 7).
+- **Loopback only.** No TLS or remote runner (stage 6).
 - **Windows runners have no memory bound** (PD-11). Only the JS heap limit applies.
 - **A stopped attempt is not reported.** Its job waits for the lease (60 s) or the API's next start.
 - **A runner killed outright** (SIGKILL, TerminateProcess, power loss) leaves `runner.lock`. Its next start is refused (exit 3) until an operator deletes it. Its leftovers are then judged as above.

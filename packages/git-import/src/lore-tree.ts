@@ -18,6 +18,19 @@ export interface TreeMaps {
   others: string[];
 }
 
+/**
+ * A name or path as Lore compares it: without letter case, in Unicode's lower-case mapping (`É` is
+ * `é`, but `ß` is not `SS`). Two entries of one directory can't have the same one (Lore 0.16).
+ */
+export const loreName = (path: string): string => path.toLowerCase();
+
+/** The directories that hold `files`: every ancestor, "" (the root) included. */
+export function foldersOf(files: Iterable<string>): Set<string> {
+  const folders = new Set<string>([""]);
+  for (const p of files) for (let i = p.indexOf("/"); i >= 0; i = p.indexOf("/", i + 1)) folders.add(p.slice(0, i));
+  return folders;
+}
+
 /** Walks the whole tree from its root. */
 export async function walkTree(session: LoreSession, tree: number): Promise<TreeMaps> {
   const root = await session.treeResolve(tree, "");

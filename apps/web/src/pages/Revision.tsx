@@ -37,9 +37,11 @@ import { navigationReady, revealPlan, type PendingTarget } from "../lib/reveal.t
 import { coverageGroup, filterCounts, filtersActive, hiddenBy, NO_FILTERS, tally, without, type CoverageGroup, type FilterCounts, type FilterRow, type Filters } from "../lib/filefilter.ts";
 import { FileFilters, type FilterNotice } from "../components/FileFilters.tsx";
 import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteReasons, incompleteText, outcome, plural, reconcile, textDiffSides, withoutFolderNotes, type Reconciled } from "../lib/report.ts";
+import { isMergeNote, mergeTitle } from "../lib/merge.ts";
+import { MERGED_ON_PAGE } from "../lib/query-core.ts";
 import { routes } from "../lib/routes.ts";
 import { firstLine, visibleMessage, visibleName } from "../lib/text.ts";
-import { useEntry, useIdentityAgreement, useReport, useRevision } from "../queries.ts";
+import { useEntry, useIdentityAgreement, useMerged, useReport, useRevision } from "../queries.ts";
 
 const ORDER: ChangeKind[] = ["added", "modified", "moved", "copied", "removed"];
 
@@ -57,6 +59,7 @@ export function RevisionPage() {
   const report = useReport(server, repo, rev, entry, valid);
   const conflict = useIdentityAgreement(server, repo, detail.data?.repositoryId, report.data?.repositoryId);
   const reconciled = useMemo(() => (detail.data && report.data ? reconcile(detail.data, report.data) : undefined), [detail.data, report.data]);
+  const mergedCommits = useMerged(server, repo, detail.data ? [detail.data] : [], MERGED_ON_PAGE);
 
   // Two repositories under one name: nothing of either is shown (design 4.2).
   if (conflict) return <><RepoHeader server={server} repo={repo} active="files" /><IdentityMismatch error={conflict} /></>;
@@ -69,6 +72,7 @@ export function RevisionPage() {
   const d = detail.data;
   const message = d.message === null ? null : visibleMessage(d.message);
   const title = message === null ? null : firstLine(message);
+  const merged = mergedCommits.of(d), ownTitle = mergeTitle(d, merged);
   const rest = message === null ? "" : message.slice(firstLine(message).length).trim();
   const counts = ORDER.map(kind => ({ kind, n: d.changes.filter(c => c.kind === kind).length })).filter(c => c.n > 0);
 
@@ -79,7 +83,8 @@ export function RevisionPage() {
         <div className="flex flex-wrap items-start justify-between gap-4 p-4">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold break-words">
-              {title === null ? <span className="font-normal text-muted italic">No message recorded.</span> : title || <span className="font-normal text-muted italic">Empty message</span>}
+              {ownTitle !== null ? <span className="font-normal text-muted italic" title="This merge has no message">{ownTitle}</span>
+                : title === null ? <span className="font-normal text-muted italic">No message recorded.</span> : title || <span className="font-normal text-muted italic">Empty message</span>}
             </h1>
             {rest && <pre className="mt-2 font-sans text-sm whitespace-pre-wrap break-words text-muted">{rest}</pre>}
           </div>
@@ -99,7 +104,7 @@ export function RevisionPage() {
         </div>
       </section>
 
-      <MergeOrigin detail={d} />
+      <MergeOrigin detail={d} merged={merged} onRetry={mergedCommits.retry} commitTo={r => routes.revision(server, repo, r, branch)} />
 
       {/* Keyed by entry: messages, opened files and the filters of one visit never appear on the next. */}
       <RevisionBody key={`body:${entry}`} server={server} repo={repo} branch={branch} detail={d} report={report} reconciled={reconciled} counts={counts} file={file} />
@@ -228,8 +233,8 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
   );
   const reasons = useMemo(() => (available ? incompleteReasons(available, d) : []), [available, d]);
   const { panel, control } = useReportPanel({ server, repo, detail: d, report, reconciled });
-  // Folders Lore lists beside their files say nothing the list doesn't (lib/report.ts isFolderNote).
-  const warnings = useMemo(() => withoutFolderNotes(d.warnings), [d.warnings]);
+  // Folders Lore lists beside their files say nothing the list doesn't (lib/report.ts withoutFolderNotes); that this is a merge, the panel above says.
+  const warnings = useMemo(() => withoutFolderNotes(d.warnings, d.changes).filter(w => !isMergeNote(w)), [d.warnings, d.changes]);
 
   return (
     <>

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hashToken, systemClock } from "@lorehub/jobs";
+import { machineDirectories } from "@lorehub/report-store";
 import { WINDOWS_SPAWN_ADDS, WORKER_ENVIRONMENT } from "../../../cli/src/report/worker-environment.ts";
 import { BoundedLines, MAX_LINE, RUNNER_ENVIRONMENT, RunnerSupervisor, SUPERVISED_TOKEN_FILE, parseProcStat, runnerEnvironment, type SupervisorOptions } from "../../src/processing/supervisor.ts";
 import { SERVERS } from "../report-fixtures.ts";
@@ -86,7 +87,7 @@ test("A36.1 and A36.2: the runner child gets only the allow-list (no NODE_OPTION
   // Graph views: the API's own forbidden strings (its directories, server URLs), so the runner's producer withholds
   // a view the publisher would refuse (design 5.4). On stdin like the token, never in argv or the environment.
   assert.deepEqual(seen.handshake.forbidden, [...h.api.processing!.forbiddenStrings]);
-  assert.ok(seen.handshake.forbidden!.includes(h.dataDir.replace(/[\\/]+$/, "")), "the data directory is in the list");
+  for (const dir of [h.dataDir, ...machineDirectories()]) assert.ok(seen.handshake.forbidden!.includes(dir.replace(/[\\/]+$/, "")), `${dir} is in the list`);
   for (const text of [...seen.argv, ...seen.execArgv, ...Object.values(seen.env)]) assert.ok(!text.includes(h.dataDir), "the list is not in argv or the environment");
   for (const text of [...seen.argv, ...seen.execArgv, ...Object.values(seen.env)]) assert.ok(!text.includes(token), "never in argv or the environment");
   assert.deepEqual(seen.argv.slice(2), ["--supervised"]);

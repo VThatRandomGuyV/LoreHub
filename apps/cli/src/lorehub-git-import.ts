@@ -84,6 +84,8 @@ export function describeInventory(inv: Inventory): string {
     ...(["symlink", "submodule", "undecodable_path"] as const).flatMap(r => inv.unsupported[r].length
       ? [`unsupported ${r}: ${inv.unsupported[r].length} path(s)`, ...inv.unsupported[r].slice(0, 10).map(u => `  ${u.path} (first in ${u.firstCommit.slice(0, 12)}, ${u.commits} commit(s))`)]
       : []),
+    inv.caseClashes.length ? `paths of one commit that differ only in letter case: ${inv.caseClashes.length} pair(s)` : "",
+    ...inv.caseClashes.slice(0, 10).map(c => `  ${c.paths.join(" and ")} (first in ${c.firstCommit.slice(0, 12)}, ${c.commits} commit(s))`),
     inv.messages.notUtf8OrLossy ? `messages not decodable exactly: ${inv.messages.notUtf8OrLossy} (their raw bytes are kept in git.message-raw-base64)` : "",
     inv.signaturesUnparsed ? `author/committer lines that do not parse: ${inv.signaturesUnparsed}` : "",
     Object.keys(inv.droppedHeaders).length ? `commit headers Lore does not keep: ${Object.entries(inv.droppedHeaders).map(([k, n]) => `${k} (${n})`).join(", ")}` : "",

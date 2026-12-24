@@ -1,0 +1,22 @@
+{
+  "name": "@lorehub/builder",
+  "version": "0.0.0",
+  "private": true,
+  "description": "LoreHub game builder: claims builds from the API and checks the revision out; a separate, disposable engine process without credentials exports and packages the game.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "bin": {
+    "lorehub-builder": "src/main.ts",
+    "lorehub-engine": "src/engine-main.ts"
+  },
+  "dependencies": {
+    "@lorehub/builds": "0.0.0",
+    "@lorehub/godot-diff": "0.0.0",
+    "@lorehub/lore-client": "0.0.0",
+    "@lorehub/runner": "0.0.0",
+    "yazl": "3.3.1"
+  },
+  "devDependencies": {
+    "@types/yazl": "3.3.1"
+  }
+}

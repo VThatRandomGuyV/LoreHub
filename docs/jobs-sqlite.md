@@ -21,7 +21,8 @@ disk (§10.3), upload admission and spool files, page status, discovery and rete
   older Node, opening a store throws `UnsupportedRuntimeError` saying why, instead of failing at
   import. The SQLite library must be 3.37 or newer (STRICT tables); every connection checks it.
 - **A local disk** (Q8). SQLite's locking and WAL are not reliable on network file systems.
-- No new npm dependency. `@lorehub/jobs` is the only dependency; the package imports
+- No new npm dependency. `@lorehub/jobs` and `@lorehub/builds` (the pure rules of game builds)
+  are the only dependencies; the package imports
   `node:crypto`, `node:fs`, `node:path` and `node:sqlite` (types; loaded lazily). A test checks it.
 
 ## Use
@@ -76,7 +77,7 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
   lock). The design's deployment still has one writer, the API; the multi-process tests check
   that nothing breaks if more connections exist.
 
-## Schema (version 6)
+## Schema (version 9)
 
 | Table | Holds | Notes |
 |---|---|---|
@@ -84,7 +85,7 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
 | `job_attempts` | one row per attempt (§6.7) | Never the token or its hash. `UNIQUE (job_id, attempt_id)`; a generation is unique across all attempts (it names the API's own files, §5). An attempt's identity (job, id, cycle, runner, generation, claim time) can't change (trigger). |
 | `job_events` | the history, one row per transition or stale call (§6.7) | Append-only (triggers refuse `UPDATE` and `DELETE`). Never a token or a hash. |
 | `schema_migrations` | applied migrations | Version, name, SHA-256 of the SQL, time. |
-| `runners` (migration 2, stage 4a) | one row per runner (§12) | A random 32-hex id, a unique name, the token's SHA-256 only (`UNIQUE`), the scope: `servers` (a JSON array of server keys) and `repositories` (a JSON array of repository ids, or null for all). Never deleted; a trigger allows only one change, setting `revoked_at` once. |
+| `runners` (migration 2, stage 4a) | one row per runner (§12) | A random 32-hex id, a unique name, the token's SHA-256 only (`UNIQUE`), the scope: `servers` (a JSON array of server keys) and `repositories` (a JSON array of repository ids, or null for all). Never deleted; a trigger allows only one change, setting `revoked_at` once. Migration 8 adds `kind`: `reports` (every older record) or `builds`; each works only on its own listener. |
 | `job_hints` (migration 2) | the repository name a job was last enqueued with | A hint the runner clones by (§5); never part of the identity. One row per job, written in the enqueue's transaction. |
 | `discovery_checkpoints` (migration 3, stage 7a) | per monitored branch, the newest revision discovery enqueued | Keyed by server key, repository id and branch ([discovery.md](discovery.md)). |
 | `principals` (migration 4, item 4) | verified identities | `UNIQUE (issuer, subject)`; `email` is display only; `last_seen_at` refreshed at most hourly. |
@@ -93,6 +94,9 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
 | `repository_creators` (migration 6, self-service S2) | who may create repositories on which server | Keyed by principal and server key. Allowing grants no read access; denying deletes the row and leaves admitted intents pending. |
 | `repository_provisioning` (migration 6) | one creation intent per LoreHub-chosen repository id | `pending`, `complete`, `failed` (with `failure`: `name_taken`, `invalid_name`, `refused`, `id_taken`, `retries_exhausted`) or `abandoned`; `listed_name` when complete; `creates` counts native create calls; `next_attempt_at` for backoff. Partial unique index on `(server, name)` while pending. Never deleted; the identity (id, server, name, description, requester, request time) never changes, and an ended intent never changes again (triggers). Completing writes the requester's owner grant in the same transaction. See [repository-provisioning.md](repository-provisioning.md). |
 | `discovery_enrollments` (migration 7, self-service S3) | whether discovery follows a repository | Keyed by server key and repository id, never the name (`repository_name` is the name when decided, for display). `state` `enrolled`, `not_enrolled` or `unenrolled`; `decided_by` `creation`, `backlog` or `admin` (only the administrator unenrolls, and never records `not_enrolled`); `first_sight` `all` (enrolled empty, at creation) or `head`. Completing an intent with discovery on decides in the same transaction; every decision that takes a slot checks the shared limit of 100 in its transaction. Never deleted. See [discovery.md](discovery.md#enrolled-repositories). |
+| `build_configurations` (migration 8, game builds) | the opt-in: one fixed recipe for one repository | Keyed by server key and repository id, never the name. A unique name per repository among the rows that aren't removed. `removed_at` is set once; the row stays, because its builds point at it. Migration 9 adds `automatic` (0 for every older row), `last_successful_id`, the build whose package is always kept (for an older row the one that finished last), and `last_successful_head`, its place among the observed heads. See [builds.md](builds.md). |
+| `builds` (migration 8) | one row per run of a build, with its own copy of the recipe | At most one queued or running row per identity (server key, repository id, revision, recipe key). The claim (`builder_id`, the lease token's hash, `lease_expires_at`) stays after the end, so a repeated result gets the same answer. An ended row never changes, except that `package_removed_at` is set once. Migration 9 adds `skippable`: only discovery asked for the build, so a newer head may skip it while it waits (0 for every older row); and `withdrawn`: stopped only because its configuration was removed. |
+| `build_heads` (migration 9, automatic builds) | one row each time discovery saw a configuration's trusted branch at another revision than before | The id is the order of observation; a branch that returns to a revision gets another row. `build_id` is the build that answers for the head, written in the same transaction; only a requeue changes it. Never deleted. |
 
 - All tables are `STRICT`. Constraints check formats (hex ids, the key patterns, states,
   booleans), non-negative counters and times, and that a `running` or `publishing` job has its
@@ -100,7 +104,7 @@ it closes); past the timeout, opening fails with SQLite's busy error and changes
 - No job data is deleted (triggers on `jobs` and `job_attempts` too); only a revoked grant, an
   unmarked community repository row (migration 4) or a denied creator (migration 6) is. Provisioning
   intents are never deleted. Retention (§17, stage 7) will
-  need a migration that drops those triggers.
+  need a migration that drops those triggers. Builds and build configurations are kept too.
 - Values read back are validated: an unknown state, code or outcome, or a malformed key, throws
   `CorruptRowError` instead of being guessed at.
 

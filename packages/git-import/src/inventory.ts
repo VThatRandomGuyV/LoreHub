@@ -4,7 +4,7 @@
  */
 import { firstParentChain, GitObjects, openRepository, resolveBranch, type GitRepository } from "./git.ts";
 import { readCommit, TreeReader } from "./history.ts";
-import { ContentResolver, planCommit, type OmitPolicy, type UnsupportedReason } from "./plan.ts";
+import { ContentResolver, planCommit, type CaseClash, type OmitPolicy, type UnsupportedReason } from "./plan.ts";
 
 export interface Inventory {
   source: { branch: string; head: string; objectFormat: string; shallow: boolean };
@@ -21,6 +21,8 @@ export interface Inventory {
   unsupported: Record<UnsupportedReason, Array<{ path: string; firstCommit: string; commits: number }>>;
   messages: { notUtf8OrLossy: number; declaredEncodings: string[] };
   signaturesUnparsed: number;
+  /** Paths of one commit that differ only in letter case: the first commit holding both, and how many do. */
+  caseClashes: Array<{ paths: CaseClash; firstCommit: string; commits: number }>;
   /** Header kinds Lore does not keep (gpgsig, mergetag, …), with commit counts. */
   droppedHeaders: Record<string, number>;
   /** What stops an import with the given policy. Empty: an import can start. */
@@ -54,12 +56,13 @@ export async function inventoryAt(repo: GitRepository, branch: string, head: str
       lfs: { distinctObjects: 0, presentBytes: 0, missing: [] },
       unsupported: { symlink: [], submodule: [], undecodable_path: [], lfs_extension: [], lfs_invalid: [], lfs_missing: [] },
       messages: { notUtf8OrLossy: 0, declaredEncodings: [] },
-      signaturesUnparsed: 0, droppedHeaders: {}, blockers: [],
+      signaturesUnparsed: 0, caseClashes: [], droppedHeaders: {}, blockers: [],
     };
     const contents = new Map<string, number>();
     const lfsSeen = new Set<string>();
     const missingSeen = new Set<string>();
     const unsupportedSeen = new Map<string, { path: string; firstCommit: string; commits: number }>();
+    const clashSeen = new Map<string, Inventory["caseClashes"][number]>();
     const encodings = new Set<string>();
     let previousTree: string | null = null;
     for (let i = 0; i < chain.length; i++) {
@@ -101,12 +104,18 @@ export async function inventoryAt(repo: GitRepository, branch: string, head: str
           inv.unsupported[u.reason].push(rec);
         }
       }
+      for (const paths of planned.caseClashes) {
+        const seen = clashSeen.get(paths.join("\0"));
+        if (seen) seen.commits++;
+        else clashSeen.set(paths.join("\0"), { paths, firstCommit: commit.oid, commits: 1 });
+      }
       progress?.(i + 1, chain.length);
     }
     inv.files.distinctContents = contents.size;
     inv.files.distinctBytes = [...contents.values()].reduce((a, b) => a + b, 0);
     inv.lfs.distinctObjects = lfsSeen.size + missingSeen.size;
     inv.messages.declaredEncodings = [...encodings];
+    inv.caseClashes = [...clashSeen.values()];
     if (repo.shallow) inv.blockers.push("the repository is a shallow clone: its history is cut off (run `git fetch --unshallow` in a copy first)");
     if (chain.length === 0) inv.blockers.push("the branch has no commits");
     if (!policy.missingLfs && inv.lfs.missing.length) {
@@ -115,6 +124,10 @@ export async function inventoryAt(repo: GitRepository, branch: string, head: str
     const kinds = (["symlink", "submodule", "undecodable_path", "lfs_extension", "lfs_invalid"] as const).filter(r => inv.unsupported[r].length);
     if (!policy.unsupported && kinds.length) {
       inv.blockers.push(`the history has entries Lore import does not support (${kinds.map(k => `${inv.unsupported[k].length} ${k}`).join(", ")}); pass --omit-unsupported to import without them, recorded as omitted`);
+    }
+    if (inv.caseClashes.length) {
+      const [c] = inv.caseClashes;
+      inv.blockers.push(`${inv.caseClashes.length} pair(s) of paths in one commit differ only in letter case, and Lore can hold only one of each (the first: ${c!.paths.join(" and ")} in ${c!.firstCommit.slice(0, 12)})`);
     }
     return inv;
   } finally {

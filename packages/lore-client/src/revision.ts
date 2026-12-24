@@ -7,6 +7,8 @@
  *   repositoryInfo  → repository id, name, server URL, default branch
  *   revisionInfo    → revision hash, number and parents
  *   revisionDiff    → the entries that differ from the first parent
+ *   storageOpen, revisionTreeLoad, revisionTreeResolvePath, revisionTreeListChildren
+ *                   → only when the diff lists a folder as moved: the files in it (listChanges)
  *   revisionInfo with delta → a first revision's entries (it has no parent to diff against)
  *   fileWrite       → a file's content, by content address (or by path and revision for a
  *                     first revision), when a handler reads it
@@ -21,8 +23,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ContentTooLargeError, type FileChange, type FileVersion, type ReadOptions, type RevisionChanges } from "@lorehub/core";
 import { LoreCallError, LoreErrorCodes, LoreSession } from "./sdk.ts";
-import { classify, classifyRootDelta, type ClassifiedFile } from "./classify.ts";
-import { revisionTrees, type RevisionTrees } from "./tree.ts";
+import { classify, classifyRootDelta, LoreFileAction, movedFolders, movedWithFolder, pathBefore, type ClassifiedFile } from "./classify.ts";
+import { filesBelow, revisionTrees, withRevisionTree, type RevisionTrees } from "./tree.ts";
 import { canonicalServerUrl } from "./server-url.ts";
 
 export interface LoreTarget {
@@ -102,7 +104,7 @@ export async function readWritten(
 export interface RootFile { type: "root"; path: string }
 
 export interface ListedChanges {
-  /** In Lore's order. */
+  /** In Lore's order, then the files of moved folders that Lore's diff leaves out. */
   changes: (ClassifiedFile | RootFile)[];
   /** Entries that are not file changes (directories, links) or could not be classified. */
   warnings: string[];
@@ -116,9 +118,17 @@ export interface ListedChanges {
  * added, because Lore's revision diff needs a source revision (the all-zero hash is
  * refused as "revision not found").
  *
+ * A folder that the diff lists as moved (only the case of its name changed; see classify.ts) moved
+ * with every file in it, but the diff lists only the files whose content differs. The rest come
+ * from `filesIn`: every file below the given folders of `revision`'s tree (filesBelow). Lore's
+ * delta would name them too, but not for a merge.
+ *
  * Lore calls: revisionDiff, or revisionInfo with delta for a first revision.
  */
-export async function listChanges(session: Pick<LoreSession, "delta" | "diff">, revision: string, base: string | null): Promise<ListedChanges> {
+export async function listChanges(
+  session: Pick<LoreSession, "delta" | "diff">, revision: string, base: string | null,
+  filesIn: (folders: string[]) => ReturnType<typeof filesBelow>,
+): Promise<ListedChanges> {
   const changes: (ClassifiedFile | RootFile)[] = [];
   const warnings: string[] = [];
   let incomplete = false;
@@ -134,13 +144,22 @@ export async function listChanges(session: Pick<LoreSession, "delta" | "diff">, 
     }
     return { changes, warnings, incomplete };
   }
-  for (const entry of await session.diff(base, revision)) {
-    const c = classify(entry);
+  const entries = await session.diff(base, revision);
+  const folders = movedFolders(entries);
+  for (const entry of entries) {
+    const c = classify(entry, folders);
     if (c.type === "other") {
       warnings.push(`${c.path}: ${c.note}`);
       incomplete ||= c.unaccounted;
     } else {
       changes.push(c);
+    }
+  }
+  if (folders.size > 0) {
+    const listed = new Set(entries.filter(e => e.action !== LoreFileAction.DELETE).map(e => e.path));
+    const outermost = [...folders.keys()].filter(path => pathBefore(folders, path) === null);
+    for (const { path, address } of await filesIn(outermost)) {
+      if (!listed.has(path)) changes.push(movedWithFolder(path, pathBefore(folders, path)!, address));
     }
   }
   return { changes, warnings, incomplete };
@@ -188,6 +207,7 @@ export async function openRevision(target: LoreTarget, options: OpenRevisionOpti
       // Nothing better to do with the message.
     }
   };
+  // Anything put in the temp directory starts with `lorehub`: report-store's forbidden.ts looks for that name in a shared /tmp.
   const dir = options.workDir ?? mkdtempSync(join(tmpdir(), "lorehub-lore-"));
   const instancePath = join(dir, "instance");
   // Best effort: Lore writes to the clone's index shortly after calls return, and on Windows
@@ -270,7 +290,9 @@ export async function openRevision(target: LoreTarget, options: OpenRevisionOpti
       ...(revision !== null && { size: sizeAt(revision, path, address.split("-")[0]) }),
     });
 
-    const listed = await listChanges(session, rev.revision, base);
+    const listed = await listChanges(session, rev.revision, base, folders =>
+      withRevisionTree(session, { serverUrl: remote, repositoryId: repo.id, revision: rev.revision }, tree => filesBelow(session, tree, folders),
+        detail => log(`revision tree release failed (${rev.revision}): ${detail}`)));
     warnings.push(...listed.warnings);
     const incomplete = listed.incomplete;
     const changes: FileChange[] = listed.changes.map(c => c.type === "root" ? {

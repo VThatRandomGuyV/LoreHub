@@ -63,7 +63,7 @@ switch (fixture.mode) {
   }
   case "service": {
     const worker = fileURLToPath(new URL("../../../cli/test/fixtures/fake-worker.ts", import.meta.url));
-    process.exitCode = await main([], process.env, { workerScript: worker, workerEnv: { LOREHUB_FAKE_WORKER: fixture.worker ?? "valid" }, heartbeatMs: 200 });
+    process.exitCode = await main([], process.env, { workerScript: worker, workerEnv: { LOREHUB_FAKE_WORKER: fixture.worker ?? "valid", ...(fixture.pids && { LOREHUB_FAKE_PIDS: join(dir, "pids.log") }) }, heartbeatMs: 200 });
     break;
   }
   case "inspect": {

@@ -14,7 +14,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, writeSync } from "node:fs";
-import { homedir, hostname, tmpdir } from "node:os";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import {
@@ -22,8 +22,8 @@ import {
   type Clock, type HostIdentity, type Job, type JobKey, type PublicationObservation, type ReportObservation, type ResultVerdict, type RunnerInfo,
   type TransitionResult, type Answer,
 } from "@lorehub/jobs";
-import { SqliteJobStore, type RunnerRecord } from "@lorehub/jobs-sqlite";
-import { PROCESSOR_VERSION, ReportStore, checkPublisher, defaultLockEnvironment, forbiddenStrings, registerPublisher, type ReportKey } from "@lorehub/report-store";
+import { SqliteJobStore, type RunnerKind, type RunnerRecord } from "@lorehub/jobs-sqlite";
+import { PROCESSOR_VERSION, ReportStore, checkPublisher, defaultLockEnvironment, forbiddenStrings, machineDirectories, registerPublisher, type ReportKey } from "@lorehub/report-store";
 import type { ConfiguredServer } from "../config.ts";
 import { Capacity, type CapacityLimits, type Reservation } from "./capacity.ts";
 import { hit, type Faults } from "./faults.ts";
@@ -257,7 +257,7 @@ export class Processing {
     // The API's own directories and server URLs must never appear in a published report (section 10.1).
     const strings = new Set<string>();
     for (const server of options.servers) {
-      for (const s of forbiddenStrings({ url: server.url, serverUrl: server.url, directories: [options.dataDir, store.root, spoolDir, homedir(), tmpdir()] })) strings.add(s);
+      for (const s of forbiddenStrings({ url: server.url, serverUrl: server.url, directories: [options.dataDir, store.root, spoolDir, ...machineDirectories()] })) strings.add(s);
     }
     this.#forbidden = [...strings];
     this.refreshRunners();
@@ -423,9 +423,10 @@ export class Processing {
     this.#runnersByHash = new Map(this.jobs.listRunners().filter(r => r.revokedAt === null).map(r => [r.tokenHash, r]));
   }
 
-  /** The runner a bearer token belongs to (not revoked), or null. */
-  runnerOf(token: string): RunnerRecord | null {
-    return this.#runnersByHash.get(hashToken(token)) ?? null;
+  /** The runner a bearer token belongs to (not revoked, and registered for this kind of work), or null. */
+  runnerOf(token: string, kind: RunnerKind = "reports"): RunnerRecord | null {
+    const runner = this.#runnersByHash.get(hashToken(token));
+    return runner?.kind === kind ? runner : null;
   }
 
   isAdminToken(token: string): boolean {
@@ -433,7 +434,7 @@ export class Processing {
   }
 
   /** Registers a runner; the token is returned once and only its hash is kept. */
-  addRunner(input: { name: string; servers: string[]; repositories?: string[] | null }): { runner: RunnerRecord; token: string } {
+  addRunner(input: { name: string; kind?: RunnerKind; servers: string[]; repositories?: string[] | null }): { runner: RunnerRecord; token: string } {
     const token = randomBytes(32).toString("hex");
     const runner = this.jobs.addRunner({ ...input, tokenHash: hashToken(token) });
     this.refreshRunners();

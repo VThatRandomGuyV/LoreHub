@@ -63,6 +63,10 @@ export const PROCESSOR_VERSION = "13";
  *   where version 10 gave one row with the whole list, cut at 200 characters. Everything else is
  *   unchanged, so `servableAsCurrent` leaves out only the reports with such a file
  *   (`buildScenesCompared`).
+ * - Version 12 (issue #80) lists every file of a folder whose name changed only in letter case as
+ *   moved, with its path before. Before, the files that had not changed otherwise were missing, and
+ *   the rest had no previous path. Everything else is unchanged, so `servableAsCurrent` leaves out
+ *   only the reports of revisions with such a folder (`folderMoved`).
  * - Version 13 (#78, #81) changes two outcomes of unity-diff: the six fields Unity writes on a
  *   stripped MonoBehaviour are compared instead of making the file partial, and an added or removed
  *   prefab override that sets a reference shows that reference as its value instead of an empty text.
@@ -71,7 +75,7 @@ export const PROCESSOR_VERSION = "13";
  *   (the page lists its new objects apart instead of as one tree). A stripped object's changed type
  *   line is a row now; Unity never changes one, so no report is left out for it.
  */
-export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
+export const COMPATIBLE_PROCESSOR_VERSIONS: readonly string[] = ["12", "11", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
 
 /**
  * Paths a handler added since the compatible versions takes: godot-diff's `.tscn` / `.tres`
@@ -153,6 +157,15 @@ function buildScenesCompared(f: CompatibleFile): boolean {
 }
 
 /**
+ * A report of a revision in which Lore lists a folder as moved: only the case of its name changed
+ * (packages/lore-client/src/classify.ts), and an older report misses files in it. The folder's own
+ * entry in the report's `warnings` is the one trace that the older versions kept. LoreHub writes
+ * it (never a handler or Lore), all versions in these words, and stored reports never cut it. A
+ * path that happens to contain the words only costs a new report.
+ */
+const folderMoved = (warnings: readonly string[] | undefined): boolean => warnings?.some(w => w.includes(": directory moved from ")) ?? false;
+
+/**
  * A unity-diff file that version 13 reports differently, by its stored fields alone:
  * - partial because of a placeholder's fields (a stripped MonoBehaviour's are compared now), or
  *   partial without the typed limitations that would tell (before version 7); or
@@ -176,7 +189,8 @@ export interface CompatibleFile {
 /**
  * Whether a report of compatible older version `version` says what PROCESSOR_VERSION would. None
  * does with a file whose placeholders or overrides version 13 reports differently
- * (`prefabPartsReworded`); besides that, a version-11 report does. No older one
+ * (`prefabPartsReworded`); besides that, a version-12 report does. No older one does with a folder
+ * that moved (version 12, `folderMoved`); besides that, a version-11 report does. No older one
  * does with a compared build scene list (version 11); besides that, a version-10 report does. No
  * report of version 9 or older does when it left a changed `.anim` / `.controller` file
  * `no_handler`, or has a unity-diff file that its stored fields cannot show to be free of
@@ -191,7 +205,8 @@ export interface CompatibleFile {
  * - unity-diff compared as partial with no change: version 6 words that line differently;
  * - godot-diff reported a change to `tile_map_data`, or did not keep every change it found
  *   (`omittedChanges`), so one may be among those not kept: version 6 decodes it into cells.
- * These are read from stored fields (handler, code, status, change fields), never from text.
+ * These are read from stored fields (handler, code, status, change fields), never from text; the
+ * moved folder is the exception that `folderMoved` explains.
  * A unity-diff result that version 5 did produce is otherwise what version 6 produces: version 6
  * compares by position only nested sequences in the compact form, which failed whole files in
  * version 5 (`handler_error` above); flow and indented nested sequences are compared whole, as
@@ -200,8 +215,10 @@ export interface CompatibleFile {
  * that a report of another version exists (regeneration needed, ES-6); nothing is regenerated
  * automatically.
  */
-export function servableAsCurrent(report: { files: CompatibleFile[] }, version: string): boolean {
+export function servableAsCurrent(report: { files: CompatibleFile[]; warnings?: readonly string[] }, version: string): boolean {
   if (report.files.some(prefabPartsReworded)) return false;
+  if (version === "12") return true;
+  if (folderMoved(report.warnings)) return false;
   if (version === "11") return true;
   if (report.files.some(buildScenesCompared)) return false;
   if (version === "10") return true;

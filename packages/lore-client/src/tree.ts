@@ -18,7 +18,7 @@
  * handle and tree per revision for the life of one opened revision (openRevision's size
  * lookups, stage P), and releases them on close with the same checks.
  */
-import type { LoreSession, TreeNode } from "./sdk.ts";
+import type { Address, LoreSession, TreeNode } from "./sdk.ts";
 
 /** The part of LoreSession withRevisionTree uses; tests pass a fake. */
 export type TreeSession = Pick<LoreSession, "storageOpen" | "storageClose" | "treeLoad" | "treeClose">;
@@ -57,6 +57,66 @@ export async function withRevisionTree<T>(
     }
     if (failures.length) onReleaseFailure(failures.join("; "));
   }
+}
+
+/**
+ * Every file below `folders` of a loaded tree, with its content address: one treeChildren call for
+ * each folder. A linked repository, there or among `folders`, holds none of this repository's files.
+ */
+export async function filesBelow(
+  session: Pick<LoreSession, "treeResolve" | "treeNodeInfo" | "treeChildren">, tree: number, folders: readonly string[],
+): Promise<Array<{ path: string; address: Address }>> {
+  const files: Array<{ path: string; address: Address }> = [];
+  for (const folder of folders) {
+    const root = await session.treeResolve(tree, folder);
+    if (root === null) throw new Error("a folder of the revision's changes is not in its tree");
+    if ((await session.treeNodeInfo(tree, root)).kind !== 0) continue;
+    const open = [{ path: folder, node: root }];
+    for (let dir = open.pop(); dir; dir = open.pop()) {
+      for (const child of await session.treeChildren(tree, dir.node)) {
+        const path = `${dir.path}/${child.name}`;
+        if (child.kind === 0) open.push({ path, node: child.nodeId });
+        else if (child.kind === 1) files.push({ path, address: child.address });
+      }
+    }
+  }
+  return files;
+}
+
+/** How far sameFiles looks: the revision page waits for it. */
+const COMPARE_LIMITS = { folders: 1000, timeMs: 2000 };
+
+/**
+ * Whether two loaded trees hold the same files: the same names, contents and modes in every folder.
+ * null: not established within `limits`.
+ *
+ * Lore has no hash to compare for a whole tree: a root folder's address is always zero. Every other
+ * folder's covers all that is below it, so a folder with the same address on both sides isn't
+ * opened. A different address doesn't mean that files differ (it also changes when a file is removed
+ * and the same one added again), so that folder's entries are compared.
+ */
+export async function sameFiles(
+  session: Pick<LoreSession, "treeResolve" | "treeEntries">, first: number, second: number, limits = COMPARE_LIMITS, now: () => number = () => performance.now(),
+): Promise<boolean | null> {
+  const deadline = now() + limits.timeMs;
+  const roots = [await session.treeResolve(first, ""), await session.treeResolve(second, "")];
+  if (roots[0] === null || roots[1] === null) return null;
+  const open: Array<[number, number]> = [[roots[0]!, roots[1]!]];
+  for (let folders = 1, pair = open.pop(); pair; folders++, pair = open.pop()) {
+    if (folders > limits.folders || now() >= deadline) return null;
+    const ones = await session.treeEntries(first, pair[0]);
+    const others = new Map((await session.treeEntries(second, pair[1])).map(e => [e.name, e]));
+    if (ones.length !== others.size) return false;
+    for (const one of ones) {
+      const other = others.get(one.name);
+      if (other === undefined || other.kind !== one.kind || other.mode !== one.mode) return false;
+      const sameHash = one.address.hash === other.address.hash, sameAddress = sameHash && one.address.context === other.address.context;
+      if (one.kind === 0) {
+        if (!sameAddress || /^0*$/.test(one.address.hash)) open.push([one.nodeId, other.nodeId]);
+      } else if (one.kind === 1 ? !sameHash || one.size !== other.size : !sameAddress) return false;
+    }
+  }
+  return true;
 }
 
 /** The part of LoreSession revisionTrees uses; tests pass a fake. */

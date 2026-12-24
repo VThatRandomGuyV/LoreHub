@@ -4,13 +4,15 @@
 // (operator_required: the work directory is kept and the runner refuses to claim).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { harness } from "../../api/test/processing/harness.ts";
+import { fileURLToPath } from "node:url";
+import { NO_TERMINAL, harness, hasEnded, inTerminal } from "../../api/test/processing/harness.ts";
 import { RunnerClient } from "../src/client.ts";
 import { Runner, RUNNER_EXIT } from "../src/runner.ts";
 import { WorkRoot } from "../src/work-root.ts";
-import { FAKE_WORKER, alive, killNow, runnerFor, until } from "./helpers.ts";
+import { FAKE_WORKER, POSIX, RUNNER_MAIN, alive, killNow, runnerFor, tempDir, until, writeRunnerFiles } from "./helpers.ts";
 
 const rows = (job: { history: Array<{ row: string }> }) => job.history.map(e => e.row).filter(r => r !== "T4");
 
@@ -104,6 +106,39 @@ test("a graceful stop while the worker runs: worker killed, work directory remov
   assert.deepEqual(readdirSync(r.config.workRoot), []);
   assert.equal(r.events.filter(e => e.kind === "failure" || e.kind === "result").length, 0);
   assert.equal((await h.admin.job(job.id)).job.state, "running", "its lease expires (or the next API start ends it)");
+});
+
+test("SIGHUP (its terminal closed) stops the runner like SIGTERM: exit 0, work root released (#84)", { skip: !POSIX && "Windows ends the process on this signal" }, async t => {
+  const dir = tempDir(t);
+  const config = writeRunnerFiles(dir, "http://127.0.0.1:9", "a".repeat(64)); // no API there: the runner keeps trying
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", RUNNER_MAIN, "--config", config], { stdio: ["ignore", "ignore", "pipe"] });
+  t.after(() => { child.kill("SIGKILL"); });
+  let output = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  const exited = new Promise(resolve => child.once("exit", (code, signal) => resolve(code ?? signal)));
+  await until(() => output.includes("runner: started"), "the runner to start");
+  assert.equal(existsSync(join(dir, "work", "runner.lock")), true);
+  child.kill("SIGHUP");
+  assert.equal(await exited, RUNNER_EXIT.stopped, output);
+  assert.equal(existsSync(join(dir, "work", "runner.lock")), false);
+});
+
+test("closing the terminal while a worker runs stops the runner cleanly: worker killed, work root left empty (#84)", { skip: NO_TERMINAL, timeout: 60_000 }, async t => {
+  const h = await harness(t, { processing: { claimWaitMs: 500 } });
+  const dir = tempDir(t);
+  const added = await h.admin.call("POST", "/admin/v1/runners", { name: "in-a-terminal", servers: ["local"] });
+  const config = writeRunnerFiles(dir, h.api.runnerUrl!, added.body.token);
+  writeFileSync(join(dir, "fixture.json"), JSON.stringify({ mode: "service", worker: "hang", pids: true }));
+  const terminal = inTerminal(t, fileURLToPath(new URL("./fixtures/supervised.ts", import.meta.url)), { LOREHUB_RUNNER_CONFIG: config });
+  await h.admin.enqueue();
+  await until(() => existsSync(join(dir, "pids.log")), "the worker to start", 30_000);
+  const [runner, worker] = ["starts.log", "pids.log"].map(name => Number(readFileSync(join(dir, name), "utf8").trim())) as [number, number];
+  t.after(() => { for (const pid of [worker, runner]) if (!hasEnded(pid)) killNow(pid); });
+
+  terminal.kill("SIGKILL");
+  await until(() => hasEnded(runner), "the runner to exit", 30_000);
+  assert.equal(hasEnded(worker), true, "the worker was killed");
+  assert.deepEqual(readdirSync(join(dir, "work")), []);
 });
 
 test("a worker that survives its kill: operator_required reported, work directory kept, exit 4; a restart refuses to claim until it is gone", { timeout: 60_000 }, async t => {

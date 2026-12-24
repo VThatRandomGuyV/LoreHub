@@ -1,16 +1,25 @@
 /**
- * An imported Git merge on the revision page (docs/git-import.md, "Merges"; owner walkthrough
- * W1): who made the merge, the commits it brought in and their authors, and for each changed file
- * whether the merge kept the merged branch's version or has a combined version none of its parents
- * had. These are facts about whole file versions, never about who wrote a line, and a combined
- * version is never attributed to anyone. Names are recorded claims, not verified accounts. When
- * the import did not record the merged commits, the panel says so.
+ * A merge on the revision page: who made it, the commits it brought in and their authors.
+ *
+ * For an imported Git merge (docs/git-import.md, "Merges"; owner walkthrough W1) that is the
+ * importer's record, which also says for each changed file whether the merge kept the merged
+ * branch's version or has a combined version none of its parents had. These are facts about whole
+ * file versions, never about who wrote a line, and a combined version is never attributed to anyone.
+ * When the import did not record the merged commits, the panel says so.
+ *
+ * The commits of a merge made in Lore (issue #79) are revisions of the repository, and links.
+ *
+ * Names are recorded claims, not verified accounts.
  */
-import type { MergeDetail, MergedCommit, MergedPath, RevisionDetail } from "@lorehub/api-types";
+import type { ReactNode } from "react";
+import { Link } from "react-router";
+import type { MergeDetail, MergedCommit, MergedPath, RevisionDetail, RevisionSummary } from "@lorehub/api-types";
 import { Label } from "@primer/react";
-import { AUTHOR_UNKNOWN, gitTime, NAME_NOTE, peopleOf, recordedName } from "../lib/authors.ts";
-import { mergeLead } from "../lib/merge.ts";
+import { AUTHOR_UNKNOWN, gitTime, NAME_NOTE, peopleOf, recordedName, timesOf } from "../lib/authors.ts";
+import { formatTime, shortHash } from "../lib/format.ts";
+import { isLoreMerge, loreMergeLead, mergeLead, type Merged } from "../lib/merge.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
+import { RevisionTitle } from "./RevisionTitle.tsx";
 
 /** Rows shown in each list before the rest are counted. */
 const MAX_ROWS = 300;
@@ -30,6 +39,20 @@ function CommitLine({ c }: { c: MergedCommit }) {
       {t && <time className="text-xs text-muted" dateTime={new Date(t.ms).toISOString()} title={`${t.original} (in Git)`}>{t.local}</time>}
       <span className="min-w-0 break-words">{visibleMessage(c.subject) || <span className="italic text-muted">Empty message</span>}</span>
       {c.merge && <Label size="small" variant="secondary">merge on the branch</Label>}
+    </li>
+  );
+}
+
+function RevisionLine({ r, to }: { r: RevisionSummary; to: string }) {
+  const t = timesOf(r);
+  const ms = t.kind === "git" ? t.authored.ms : t.dated;
+  return (
+    <li className="flex flex-wrap items-baseline gap-x-2 py-0.5">
+      <Link to={to} className="font-mono text-xs text-link hover:underline" title={r.revision}>{shortHash(r.revision)}</Link>
+      <Who name={r.author} />
+      <span className="text-xs text-muted">{formatTime(ms)}</span>
+      <Link to={to} className="min-w-0 break-words text-fg hover:text-link hover:underline"><RevisionTitle revision={r} /></Link>
+      {isLoreMerge(r) && <Label size="small" variant="secondary">merge</Label>}
     </li>
   );
 }
@@ -83,14 +106,35 @@ function Files({ detail }: { detail: MergeDetail }) {
   );
 }
 
-export function MergeOrigin({ detail: d }: { detail: RevisionDetail }) {
+const Panel = ({ label, lead, children }: { label: string; lead: string; children?: ReactNode }) => (
+  <section className="mb-6 rounded-md border border-line bg-subtle px-4 py-3 text-sm text-muted" aria-label={label}>
+    <p className="text-fg">{lead}</p>
+    {children}
+  </section>
+);
+
+/** `merged`: what a merge made in Lore brought in; `commitTo`: the page of one of those commits. */
+export function MergeOrigin({ detail: d, merged, onRetry, commitTo }: { detail: RevisionDetail; merged: Merged; onRetry: () => void; commitTo: (revision: string) => string }) {
+  if (isLoreMerge(d)) {
+    return (
+      <Panel label="Merge" lead={loreMergeLead(merged, d, peopleOf(d).author)}>
+        {merged === null && <button type="button" onClick={onRetry} className="mt-1 text-link hover:underline">Try again</button>}
+        {merged && merged.listed.length > 0 && (
+          <details className="mt-2" open={merged.listed.length <= 10}>
+            <summary className="cursor-pointer text-link">Merged commits ({merged.complete ? merged.commits : `at least ${merged.commits}`})</summary>
+            <ol className="mt-1">{merged.listed.map(r => <RevisionLine key={r.revision} r={r} to={commitTo(r.revision)} />)}</ol>
+            {merged.listed.length < merged.commits && <p className="mt-1 text-xs italic">Only the newest {merged.listed.length} are listed.</p>}
+          </details>
+        )}
+      </Panel>
+    );
+  }
   const merge = d.git?.merge;
   if (!merge) return null;
-  const lead = mergeLead(merge, peopleOf(d).author, d.git!.parents.length);
+  const lead = mergeLead(merge, peopleOf(d).author, d.git!.parents.length, d.sameAsBase);
   const record = merge.state === "recorded" ? d.mergeDetail ?? null : null;
   return (
-    <section className="mb-6 rounded-md border border-line bg-subtle px-4 py-3 text-sm text-muted" aria-label="Git merge">
-      <p className="text-fg">{lead}</p>
+    <Panel label="Git merge" lead={lead}>
       {record && merge.state === "recorded" && (
         <>
           <details className="mt-2" open={record.commits.length <= 10}>
@@ -101,6 +145,6 @@ export function MergeOrigin({ detail: d }: { detail: RevisionDetail }) {
           {record.pathsTotal > 0 && <Files detail={record} />}
         </>
       )}
-    </section>
+    </Panel>
   );
 }

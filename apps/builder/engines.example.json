@@ -1,0 +1,5 @@
+{
+  "godot": {
+    "4.8": { "editor": "godot-4.8/godot", "templates": "godot-4.8/templates" }
+  }
+}

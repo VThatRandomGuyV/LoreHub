@@ -57,7 +57,7 @@ Profile A (the API supervising a runner as its own user) stays a development and
 |---|---|---|
 | `lore-issuer.service` | [scripts/ops/lore-issuer.ts](../scripts/ops/lore-issuer.ts): serves the issuer's public keys to the Lore server | 127.0.0.1:41340 |
 | `loreserver.service` | the Lore server (Epic's; configured as below) | 41337 (QUIC and gRPC, TLS), 41339 (HTTP health) |
-| `lorehub-api.service` | `apps/api/src/main.ts` | 127.0.0.1:4300 (browser/API), 4301 (runner), 4302 (admin) |
+| `lorehub-api.service` | `apps/api/src/main.ts` | 127.0.0.1:4300 (browser/API), 4301 (runner), 4302 (admin); 4303 (builder) only with [game builds](builds.md) |
 | `lorehub-runner.service` | `apps/runner/src/main.ts` | none (calls 4301) |
 | `cloudflared.service` (with Cloudflare Access only) | Cloudflare's tunnel connector, installed by the command the dashboard gives ([access-control.md](access-control.md#setting-up-cloudflare)) | none: outbound to Cloudflare, forwards to 127.0.0.1:4300 only |
 
@@ -98,6 +98,7 @@ the journal, fix the cause, then start the unit again.
 | Lore calls fail with code 28 over `lores://` | TLS: the CA in `SSL_CERT_FILE` does not sign the server's certificate, or the certificate lacks the host/IP you connect to. |
 | Disk short | The runner claims nothing below `minFreeMiB` (2 GiB). Free space; the browser's clones in `/var/lib/lorehub/data` can be deleted with the API stopped (rebuilt on demand). |
 | A job stuck or failing | `lorehub-admin status`, `jobs`, `cancel <id>`, `replace <id>` (docs/processing.md). |
+| Reports refused with `forbidden_content` before the fix for #72 | The check also refused ordinary paths such as `TMP Settings.asset`. On the fixed version: `lorehub-admin jobs --state failed`, then `lorehub-admin retry <id>` for each. For the same reason, a report stored before the fix can lack a Blueprint graph ("withheld: they contain text the server does not publish") or a file's details: `lorehub-admin replace <id>` makes it again. |
 
 ## Deploying a new version
 
@@ -223,6 +224,15 @@ Nothing regenerates them automatically.
   plus the same one. Such a report stays on disk, is not served, and the page shows that a report of
   another version exists. Regenerate only the revisions you choose; the job and runner steps below
   apply: stop every version-10 runner and drain or cancel version-10 jobs first.
+- **Version 12 (folders renamed only in letter case, issue #80).** When only the letter case of a
+  folder's name changed (`props` to `Props`), the report now lists every file in it as moved
+  ([lore-sdk-browsing.md](lore-sdk-browsing.md#folder-case)). Before, it listed only the files whose
+  content changed too, and those without their previous path. Nothing else changes. Every version-11
+  report is served as current unless its warnings hold the entry of such a folder
+  (`…: directory moved from …`); versions 10 to 2 keep the rules above, plus the same one. Such a
+  report stays on disk, is not served, and the page shows that a report of another version exists.
+  Regenerate only the revisions you choose; the job and runner steps below apply: stop every
+  version-11 runner and drain or cancel version-11 jobs first.
 - **Version 13 (Unity prefab parts, #78 and #81).** `unity-diff`
   ([unity-diff.md](unity-diff.md#identity-and-matching)) compares the fields Unity writes on a stripped
   `MonoBehaviour` instead of calling the file incomplete, and an added or removed prefab override that

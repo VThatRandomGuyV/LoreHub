@@ -1,0 +1,240 @@
+/**
+ * The engine process's parts (docs/builds.md, "Engine process", "Godot") without Godot: its
+ * output here is what Godot 4.8 and 4.4.1 printed for real projects.
+ */
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseRecipe, type Platform } from "@lorehub/builds";
+import { BuildError, type EngineRun } from "../src/adapter.ts";
+import { loadInstallations, runBuild } from "../src/engine.ts";
+import { engineFrame, FrameReader, MAX_FRAME_BYTES, type EngineFrame } from "../src/frames.ts";
+import { godot, GodotErrors } from "../src/godot.ts";
+import { writePackage } from "../src/package.ts";
+import { pathNames, POSIX } from "../src/processes.ts";
+import { EngineProcess } from "../src/sandbox.ts";
+
+type T = { after(fn: () => unknown): void };
+function tempDir(t: T): string {
+  const dir = mkdtempSync(join(tmpdir(), "lorehub-engine-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  return dir;
+}
+function write(dir: string, files: Record<string, string | Buffer>): void {
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  }
+}
+/** The start of an x86-64 program, as far as the adapter looks. */
+function program(platform: Platform): Buffer {
+  const b = Buffer.alloc(128);
+  if (platform === "linux-x86_64") {
+    b.write("\x7fELF\x02", "latin1");
+    b.writeUInt16LE(0x3e, 18);
+  } else {
+    b.write("MZ", "latin1");
+    b.writeUInt32LE(0x40, 0x3c);
+    b.write("PE\0\0", 0x40, "latin1");
+    b.writeUInt16LE(0x8664, 0x44);
+  }
+  return b;
+}
+
+const PROJECT = `config_version=5\n[application]\nconfig/name="Orbit: Courier"\nconfig/features=PackedStringArray("4.8", "Forward Plus")\n`;
+const preset = (i: number, name: string, platform: string, options = "") => `[preset.${i}]\nname="${name}"\nplatform="${platform}"\n[preset.${i}.options]\nbinary_format/architecture="x86_64"\n${options}\n`;
+const PRESETS = preset(0, "Web", "Web") + preset(1, "Steam", "Windows Desktop") + preset(2, "Itch", "Windows Desktop", "binary_format/embed_pck=true") + preset(3, "Tux", "Linux");
+
+/** Builds a project with a Godot that prints `lines`, exits with `code` and writes `outputs` in the export step. */
+async function export_(t: T, files: Record<string, string>, recipe: object = {}, says: { import?: string; export?: string; code?: number; outputs?: string[] } = {}) {
+  const dir = tempDir(t), source = join(dir, "source"), output = join(dir, "output"), templates = join(dir, "templates");
+  write(source, { ".keep": "", ...files });
+  write(templates, { "windows_release_x86_64.exe": "", "linux_release.x86_64": "" });
+  mkdirSync(output);
+  const r = parseRecipe({ engine: "godot", engineVersion: "4.8", platform: "windows-x86_64", ...recipe });
+  const commands: string[][] = [], phases: string[] = [];
+  const run: EngineRun = {
+    source, project: join(source, r.projectDir), output, home: join(dir, "home"), recipe: r,
+    phase: name => void phases.push(name), log: () => {},
+    async run(_program, args, onLine) {
+      commands.push(args.map(a => a.replace(source, "<source>").replace(output, "<output>").replaceAll("\\", "/")));
+      const exporting = args.includes("--export-release"), target = args.at(-1)!;
+      for (const line of ((exporting ? says.export : says.import) ?? "").split("\n")) onLine?.(line, "stderr");
+      if (!exporting) return 0;
+      if (says.outputs?.includes("program") ?? true) writeFileSync(target, program(r.platform));
+      if (says.outputs?.includes("pck") ?? true) writeFileSync(target.replace(/\.(exe|x86_64)$/, ".pck"), "data");
+      return says.code ?? 0;
+    },
+  };
+  const installation = { engineBuild: "4.8.stable.official", version: "4.8", editor: "godot", templates };
+  const done = await godot.build(run, installation).catch((e: unknown) => e as BuildError);
+  return { done, commands, phases, output: readdirSync(output).sort(), presets: () => readFileSync(join(run.project, "export_presets.cfg"), "utf8") };
+}
+
+describe("Godot", () => {
+  test("imports, then exports with the project's first preset for the platform", async t => {
+    const built = await export_(t, { "game/project.godot": PROJECT, "game/export_presets.cfg": PRESETS }, { projectDir: "game" });
+    assert.deepEqual(built, { ...built, done: { warnings: 0 }, phases: ["import", "export"], output: ["Orbit Courier.exe", "Orbit Courier.pck"] });
+    assert.deepEqual(built.commands, [
+      ["--headless", "--path", "<source>/game", "--import"],
+      ["--headless", "--path", "<source>/game", "--export-release", "Steam", "<output>/Orbit Courier.exe"],
+    ]);
+  });
+
+  test("a preset by name, an embedded data file, and a default preset for a project without one", async t => {
+    const files = { "project.godot": PROJECT, "export_presets.cfg": PRESETS };
+    const named = await export_(t, files, { options: { preset: "Itch" } }, { outputs: ["program"] });
+    assert.deepEqual([named.done, named.commands[1]![4]], [{ warnings: 0 }, "Itch"], "no separate .pck is expected");
+    assert.deepEqual((await export_(t, files, { platform: "linux-x86_64" })).commands[1]!.slice(4), ["Tux", "<output>/Orbit Courier.x86_64"]);
+
+    const missing = (await export_(t, files, { options: { preset: "Nope" } })).done as BuildError;
+    assert.deepEqual([missing.code, missing.detail], ["preset_not_found", `The project has no export preset "Nope". It has: "Web" (Web), "Steam" (Windows Desktop), "Itch" (Windows Desktop), "Tux" (Linux).`]);
+    assert.match(((await export_(t, files, { options: { preset: "Tux" } })).done as BuildError).detail, /is for Linux x86_64; this configuration builds windows-x86_64/);
+
+    const added = await export_(t, { "project.godot": PROJECT, "export_presets.cfg": preset(0, "Web", "Web") });
+    assert.equal(added.commands[1]![4], "LoreHub default");
+    assert.match(added.presets(), /\[preset\.1\]\n\nname="LoreHub default"\nplatform="Windows Desktop"/);
+  });
+
+  test("a game whose scripts don't compile fails, although Godot exports it and exits 0", async t => {
+    const files = { "project.godot": PROJECT, "export_presets.cfg": PRESETS };
+    const output = [
+      "[  82% ] savepack | Storing File: res://audio/hum.wav.import",
+      `SCRIPT ERROR: Parse Error: Cannot assign a value of type "String" as "int".`, "   at: GDScript::reload (res://scripts/main.gd:4)",
+      `ERROR: Failed to load script "res://scripts/main.gd" with error "Parse error".`, "   at: load (modules/gdscript/gdscript_resource_format.cpp:50)",
+    ].join("\n");
+    const failed = (await export_(t, files, {}, { export: output })).done as BuildError;
+    assert.deepEqual([failed.code, failed.detail], ["script_errors", `scripts/main.gd:4: Cannot assign a value of type "String" as "int".`]);
+    assert.deepEqual((await export_(t, files, {}, { import: output })).done, { warnings: 2 }, "the import step also reports scripts the game doesn't use");
+    const harmless = "ERROR: Plugin is not attached to debugger.\n   at: get_session (editor/debugger/editor_debugger_node.cpp:1)\nWARNING: x\n   at: f (a.cpp:1)\nERROR: Unable to load fontconfig, system font support is disabled.\n   at: get_system_font_path (platform/linuxbsd/os_linuxbsd.cpp:837)";
+    assert.deepEqual((await export_(t, files, {}, { export: harmless })).done, { warnings: 0 });
+  });
+
+  test("an export that ends without a game fails with Godot's last words", async t => {
+    const files = { "project.godot": PROJECT, "export_presets.cfg": PRESETS };
+    const words = "ERROR: Cannot export project with preset \"Steam\" due to configuration errors:\nNo export template found at the expected path:\n   at: _fs_changed (editor/editor_node.cpp:1500)";
+    const failed = (await export_(t, files, {}, { export: words, code: 1, outputs: [] })).done as BuildError;
+    assert.deepEqual([failed.code, failed.detail], ["engine_failed", "Godot could not export the project (exit code 1).\nCannot export project with preset \"Steam\" due to configuration errors:\nNo export template found at the expected path:"]);
+    for (const outputs of [[], ["program"]]) assert.equal(((await export_(t, files, {}, { outputs })).done as BuildError).code, "output_missing");
+  });
+
+  test("projects this editor can't build are refused before it runs", async t => {
+    const refused = async (code: string, detail: RegExp, files: Record<string, string>) => {
+      const { done, commands } = await export_(t, files);
+      assert.ok(done instanceof BuildError && done.code === code && detail.test(done.detail), String((done as BuildError).detail));
+      assert.deepEqual(commands, []);
+    };
+    await refused("project_not_found", /no project\.godot in the repository root\. This revision has one in: client\/game\./, { "client/game/project.godot": PROJECT });
+    await refused("engine_version_mismatch", /last saved with Godot 4\.10; this configuration builds with 4\.8/, { "project.godot": PROJECT.replace("4.8", "4.10") });
+    await refused("unsupported_project", /C# project/, { "project.godot": PROJECT.replace("Forward Plus", "C#") });
+    await refused("unsupported_project", /not a Godot 4 project/, { "project.godot": PROJECT.replace("version=5", "version=4") });
+  });
+
+  test("errors are read per stream, so mixed output doesn't mix messages", () => {
+    const errors = new GodotErrors();
+    errors.line("ERROR: Invalid export preset name: Nope.", "stderr");
+    errors.line("[  85% ] savepack | Storing File: res://a", "stdout");
+    errors.line("The following presets were detected:", "stderr");
+    errors.line("   at: _fs_changed (editor/editor_node.cpp:1487)", "stderr");
+    errors.line("ERROR: cut off", "stderr"); // no location follows: not counted as whole
+    assert.deepEqual([...errors.messages], ["Invalid export preset name: Nope.\nThe following presets were detected:"]);
+  });
+});
+
+test("a program is run in the project, its output is logged without the machine's paths, and its failure is the build's", async t => {
+  const exchange = tempDir(t), templates = tempDir(t);
+  write(exchange, { "source/project.godot": PROJECT, "source/export_presets.cfg": PRESETS });
+  write(templates, { "windows_release_x86_64.exe": "" });
+  const frames: EngineFrame[] = [];
+  // Node.js stands in for the editor: it doesn't know --headless, says so and exits with 9.
+  const installations = new Map([["godot" as const, new Map([["4.8", { engineBuild: "4.8.stable.test", version: "4.8", editor: process.execPath, templates }]])]]);
+  const request = { type: "build" as const, recipe: parseRecipe({ engine: "godot", engineVersion: "4.8", platform: "windows-x86_64" }), maxPackageBytes: 1e6 };
+  await runBuild(request, exchange, installations, async f => void frames.push(f), new AbortController().signal);
+  assert.deepEqual(frames.at(-1), { type: "done", ok: false, code: "engine_failed", summary: "Godot could not import the project (exit code 9).", engineBuild: "4.8.stable.test" });
+  const log = frames.flatMap(f => (f.type === "log" ? [f.text] : [])).join("");
+  assert.match(log, /bad option: --headless/);
+
+  frames.length = 0;
+  rmSync(join(exchange, "work"), { recursive: true });
+  await runBuild({ ...request, recipe: { ...request.recipe, engineVersion: "4.7" } }, exchange, installations, async f => void frames.push(f), new AbortController().signal);
+  assert.equal((frames.at(-1) as { code?: string }).code, "engine_not_installed");
+});
+
+test("ending an engine process that runs as a child ends the engine too", { skip: !POSIX && "process groups; on Windows taskkill ends the whole tree" }, async t => {
+  const dir = tempDir(t), exchange = join(dir, "exchange"), pidFile = join(dir, "godot.pid");
+  // Stands in for Godot: it says its version, and otherwise runs until it is killed.
+  write(dir, {
+    godot: `#!/bin/sh\n[ "$1" = --version ] && echo 4.8.stable.test && exit\necho $$ > '${pidFile}'\nexec sleep 600\n`,
+    "templates/version.txt": "4.8.stable", "templates/windows_release_x86_64.exe": "",
+    "engines.json": JSON.stringify({ godot: { "4.8": { editor: "godot", templates: "templates" } } }),
+  });
+  chmodSync(join(dir, "godot"), 0o755);
+  mkdirSync(exchange);
+  const said: string[] = [];
+  const engine = await EngineProcess.start(join(dir, "engines.json"), exchange, line => said.push(line));
+  t.after(() => engine.close());
+  assert.deepEqual(engine.engines, { godot: ["4.8"] }, said.join("\n"));
+  write(join(exchange, "source"), { "project.godot": PROJECT });
+  const built = engine.build({ type: "build", recipe: parseRecipe({ engine: "godot", engineVersion: "4.8", platform: "windows-x86_64" }), maxPackageBytes: 1e6 }, () => {}).then(() => "built", () => "ended");
+  const pid = async () => { for (let i = 0; i < 400; i++, await sleep(25)) if (existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("\n")) return Number(readFileSync(pidFile, "utf8")); return 0; };
+  const running = await pid();
+  assert.ok(running > 0);
+  await engine.close();
+  assert.equal(await built, "ended");
+  assert.throws(() => process.kill(running, 0), { code: "ESRCH" });
+});
+
+test("the machine's paths are named, whatever slashes and case the engine uses", () => {
+  const named = pathNames([["C:\\x\\source", "<project>"], ["C:\\x", "<build>"]], "win32");
+  assert.equal(named("c:/X/Source/main.gd, C:\\x\\work, C:\\xy"), "<project>/main.gd, <build>\\work, <build>y");
+  assert.equal(pathNames([["/e/source", "<project>"]], "linux")("/e/source/a /E/source/a"), "<project>/a /E/source/a");
+});
+
+test("installed engines: one that can't be used is reported and the others stay", async t => {
+  const dir = tempDir(t), lines: string[] = [];
+  write(dir, { "engines.json": JSON.stringify({ godot: { "4.8": { editor: "missing", templates: "t" }, "4.4.1": { editor: process.execPath, templates: "t" }, "4": {}, "4.5": {} }, unreal: { "5.6": {} } }) });
+  assert.equal((await loadInstallations(join(dir, "engines.json"), l => lines.push(l))).size, 0);
+  for (const said of [/godot 4\.8 can't be used: there is no editor/, /godot 4\.4\.1 can't be used: .* is version v\d+/, /godot 4 can't be used: .*exact Godot 4 release/, /godot 4\.5 can't be used: it needs "editor" and "templates"/, /doesn't know: unreal/]) {
+    assert.ok(lines.some(l => said.test(l)), `${said}\n${lines.join("\n")}`);
+  }
+});
+
+/** Name and Unix mode of each file, from the ZIP's own directory. */
+function zipEntries(file: string): Record<string, string> {
+  const b = readFileSync(file), entries: Record<string, string> = {};
+  for (let at = b.readUInt32LE(b.length - 22 + 16); b.readUInt32LE(at) === 0x02014b50;) {
+    const name = b.readUInt16LE(at + 28);
+    entries[b.toString("utf8", at + 46, at + 46 + name)] = ((b.readUInt32LE(at + 38) >>> 16) & 0o777).toString(8);
+    at += 46 + name + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32);
+  }
+  return entries;
+}
+
+test("the package is exactly the output, with Linux programs executable, within its limit, and without links", async t => {
+  const dir = tempDir(t), output = join(dir, "output"), target = join(dir, "package.zip");
+  write(output, { "Game.x86_64": program("linux-x86_64"), "Game.pck": "data", "data/Löwe.txt": "x" });
+  assert.deepEqual(await writePackage(output, target, 1e6), { files: 3, unpacked: 133, bytes: statSync(target).size });
+  assert.deepEqual(zipEntries(target), { "Game.pck": "644", "Game.x86_64": "755", "data/Löwe.txt": "644" });
+
+  const refused = (code: string) => (e: unknown) => e instanceof BuildError && e.code === code;
+  await assert.rejects(writePackage(output, join(dir, "small.zip"), 100), refused("output_too_large"));
+  symlinkSync(tempDir(t), join(output, "elsewhere"), "junction");
+  await assert.rejects(writePackage(output, join(dir, "link.zip"), 1e6), refused("output_missing"));
+  mkdirSync(join(dir, "nothing"));
+  await assert.rejects(writePackage(join(dir, "nothing"), join(dir, "none.zip"), 1e6), refused("output_missing"));
+});
+
+test("frames: split and joined chunks, and nothing but the known shapes", () => {
+  const got: unknown[] = [];
+  const reader = new FrameReader(f => got.push(f));
+  const bytes = Buffer.from(`{"type":"phase","phase":"import"}\n{"type":"log","text":"é"}\n`);
+  for (const b of bytes) reader.push(Buffer.from([b]));
+  assert.deepEqual(got.map(engineFrame), [{ type: "phase", phase: "import" }, { type: "log", text: "é" }]);
+  assert.throws(() => new FrameReader(() => {}).push(Buffer.alloc(MAX_FRAME_BYTES + 1)), /too long/);
+  assert.throws(() => reader.push(Buffer.from("not json\n")));
+  for (const bad of [null, {}, { type: "phase", phase: "\x1b[2J" }, { type: "ready", engines: { godot: "4.8" } }, { type: "done", ok: true, engineBuild: "x" }, { type: "done", ok: false, code: "x", summary: "s".repeat(9000), engineBuild: "" }]) assert.equal(engineFrame(bad), null);
+  assert.deepEqual(engineFrame({ type: "ready", engines: { godot: ["4.8"], unreal: ["5.6"] } }), { type: "ready", engines: { godot: ["4.8"] } });
+});

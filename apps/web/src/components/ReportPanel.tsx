@@ -11,7 +11,7 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, withoutFolderNotes, type Reconciled } from "../lib/report.ts";
+import { generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, reportWarnings, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
@@ -122,7 +122,7 @@ export function useReportPanel({ server, repo, detail, report, reconciled }: Rep
   );
   let body: ReactNode = null;
   // Called, not mounted, like JobNote: null when there is nothing the reader needs.
-  if (available) body = AvailableReport({ reconciled: available });
+  if (available) body = AvailableReport({ reconciled: available, detail });
   else if (reconciled.state === "missing") {
     body = <MissingReport server={server} repo={repo} detail={detail} others={reconciled.otherProcessorVersions} generating={active} action={reloadButton("Check again")} />;
   } else if (reconciled.state === "invalid") {
@@ -246,15 +246,15 @@ function JobNote({ job, view, report, loading, lookupFailed, action }: {
 
 /**
  * What the reader needs to know about a usable report, and nothing else: changes left out by its
- * limits, a response too long to send whole, the report's own warnings (other than folders Lore
- * lists beside their files), and any mismatch with the details. Null when there is none: coverage,
+ * limits, a response too long to send whole, the report's own warnings (other than those the
+ * revision's details give too), and any mismatch with the details. Null when there is none: coverage,
  * the processor and the generation are in the reload button's title, and each file's box says how
  * it was compared.
  */
-function AvailableReport({ reconciled }: { reconciled: Available }): ReactNode {
+function AvailableReport({ reconciled, detail }: { reconciled: Available; detail: RevisionDetail }): ReactNode {
   const { report, unmatched, disagreeing, absent } = reconciled;
   const mismatched = unmatched.length + disagreeing.length + absent.length > 0;
-  const warnings = withoutFolderNotes(report.warnings);
+  const warnings = reportWarnings(report, detail);
   if (report.coverage.limited === 0 && !report.limited && warnings.length === 0 && !mismatched) return null;
   return (
     <>

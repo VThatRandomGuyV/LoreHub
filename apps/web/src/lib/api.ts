@@ -16,7 +16,7 @@ import type {
   AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
   ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
-  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeDetail, MergeSummary,
+  SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeAuthor, MergeDetail, MergeSummary, MergesPage,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
 import { entryKey, validLimitations } from "./report.ts";
@@ -77,6 +77,8 @@ export const apiPaths = {
   resolve: (server: string, repo: string, branch: string) => withQuery(`${apiPaths.repository(server, repo)}/resolve`, { branch }),
   history: (server: string, repo: string, rev: string, cursor: string | null, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/history/${seg(rev)}`, { cursor, limit }),
+  merges: (server: string, repo: string, rev: string, limit: number, commits: number) =>
+    withQuery(`${apiPaths.repository(server, repo)}/merges/${seg(rev)}`, { limit, commits }),
   fileHistory: (server: string, repo: string, rev: string, path: string, limit: number) =>
     withQuery(`${apiPaths.repository(server, repo)}/file-history/${seg(rev)}`, { path, limit }),
   revision: (server: string, repo: string, rev: string) => `${apiPaths.repository(server, repo)}/revisions/${seg(rev)}`,
@@ -216,8 +218,13 @@ function mergeSummary(v: unknown): MergeSummary | null {
   if (o.state !== "recorded") return fail("merge state");
   return {
     state: "recorded", commits: count(o.commits, "merged commits"), commitsListed: count(o.commitsListed, "merged commits listed"),
-    authors: arr(o.authors, "merge authors").map(a => { const x = obj(a, "merge author"); return { name: nullableStr(x.name, "author name"), commits: count(x.commits, "author commits") }; }),
+    authors: arr(o.authors, "merge authors").map(mergeAuthor),
   };
+}
+
+function mergeAuthor(v: unknown): MergeAuthor {
+  const o = obj(v, "merge author");
+  return { name: nullableStr(o.name, "author name"), commits: count(o.commits, "author commits") };
 }
 
 function gitOrigin(v: unknown): GitOrigin | null {
@@ -853,6 +860,26 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       return page;
     },
 
+    /** What the merges made in Lore brought in, among `rev` and the ones before it (`limit` in all). */
+    merges: async (server: string, repo: string, rev: string, limit: number, commits: number, signal?: AbortSignal): Promise<MergesPage> => {
+      const ticket = identities.ticket(server);
+      const page = await json(apiPaths.merges(server, repo, rev, limit, commits), signal, v => {
+        const o = obj(v, "merges");
+        return {
+          repositoryId: repoId(o.repositoryId, "repository id"), revision: hash(o.revision, "revision"),
+          merges: arr(o.merges, "merges").map(m => {
+            const x = obj(m, "merge");
+            const listed = arr(x.listed, "merged commits").map(revisionSummary), commits = count(x.commits, "merged commits");
+            if (listed.length > commits) fail("more merged commits listed than counted");
+            return { revision: hash(x.revision, "merge"), commits, complete: bool(x.complete, "complete"), authors: arr(x.authors, "merge authors").map(mergeAuthor), listed };
+          }),
+        };
+      });
+      if (page.revision !== rev) throw mismatch("revision");
+      identities.check(server, repo, page.repositoryId, ticket);
+      return page;
+    },
+
     fileHistory: async (server: string, repo: string, rev: string, path: string, limit: number, signal?: AbortSignal): Promise<FileHistoryPage> => {
       const ticket = identities.ticket(server);
       const page = await json(apiPaths.fileHistory(server, repo, rev, path, limit), signal, v => {
@@ -890,6 +917,7 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
           warnings: arr(o.warnings, "warnings").map(w => str(w, "warning")),
           incomplete: bool(o.incomplete, "incomplete"),
           mergeDetail: lenient(() => mergeDetail(o.mergeDetail)),
+          ...(o.sameAsBase === true && { sameAsBase: true as const }),
         };
       });
       if (d.revision !== rev) throw mismatch("revision");
