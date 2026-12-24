@@ -4,11 +4,13 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 ## Current baseline
 
-December 24, 2026 · Main through #94 at [ec80247](https://github.com/VThatRandomGuyV/LoreHub/commit/ec80247fc772f6c43fda3a33502e13e8634afb4e). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
+December 24, 2026 · Main through #95 at [d3a5eeb](https://github.com/VThatRandomGuyV/LoreHub/commit/d3a5eeb1f8e49e6ef352acc7891989cb5577bb18). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
 
 ### PR 95 — Experimental Unity desktop builds
 
-**December 24, 2026 · Re-review · Recommend merge** on [9c3fc75](https://github.com/VThatRandomGuyV/LoreHub/commit/9c3fc75a17e8f44de8bd905db2a24b5c78b41909) against ec80247. Open at review. Both earlier findings resolved.
+**December 24, 2026 · Re-review · Recommend merge** on [9c3fc75](https://github.com/VThatRandomGuyV/LoreHub/commit/9c3fc75a17e8f44de8bd905db2a24b5c78b41909) against ec80247. Merged at d3a5eeb. All 20 changed files match the reviewed head. Both earlier findings resolved.
+
+**Post-merge workstation investigation (author report).** Building beside an open Windows Editor worked with a separate checkout. When the build starts first, cancellation or timeout can disrupt interactive licensing, and opening an Editor during a build can block cleanup and subsequent jobs, including Godot. Recheck both startup orders before regular use. A separate Windows account remains untested.
 
 - **F1.** The engine filters lines before diagnostic collection and logging, with separate filter state for stdout and stderr. The stand-in editor regression preserved the safe cause and suppressed the licensing details in both outputs.
 - **F2.** Required output components now have to be nonempty regular files. The directory regression passed.
