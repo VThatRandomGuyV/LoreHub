@@ -13,9 +13,9 @@
  * repository data: pages render them as text only.
  */
 import type {
-  AutomaticReports, BranchList, BranchSummary, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
+  AutomaticReports, BranchList, BranchSummary, BuildChange, BuildChanges, BuildTarget, ChangedPath, Collaborator, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, GameBuild, GameBuildPackage, GameBuildState, MutationHeader, RepositoryAccess, FileHistoryEntry, FileHistoryPage, HistoryPage, InvalidReason, JobCode, ProcessingCode, ProcessingLookup, ProcessingProgress,
   GraphCoverage, GraphEvent, GraphHeader, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeView, GraphOmitReason, GraphPinView, GraphSideMarks, GraphSideView, GraphViewAnswer,
-  ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
+  ProcessingState, ProcessingStatus, ProvisioningSummary, ReportCoverage, ReportFile, ReportLookup, ReportProcessing, RepositoryBuilds, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionBuilds, RevisionDetail, RevisionReport, RevisionSummary, SemanticDiff,
   SemanticEvent, ServerSummary, TreeEntry, TreeListing, GitDate, ProjectedRecord, RecordSegment, RecordValue, GitOrigin, MergeAuthor, MergeDetail, MergeSummary, MergesPage, UnreadableCode,
 } from "@lorehub/api-types";
 import { IdentityMismatchError, REPOSITORY_ID, RepositoryIdentities, SupersededError } from "./identity.ts";
@@ -52,6 +52,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "busy", "identity_unavailable", "lore_unavailable", "lore_error", "timeout", "internal_error",
   "forbidden_origin", "principal_not_found", "ambiguous_email", "grant_not_found", "owner_change_admin_only",
   "forbidden", "invalid_name", "name_taken", "provisioning_pending", "quota_exceeded",
+  "build_not_found", "build_active", "revision_not_trusted", "downloads_off", "package_unavailable",
   "report_missing", "report_invalid", "report_replaced", "graph_view_missing",
 ]);
 
@@ -100,6 +101,20 @@ export const apiPaths = {
   /** For a link, not `request`: the browser saves the answer to disk as it arrives. */
   download: (server: string, repo: string, rev: string, path: string) =>
     withQuery(`${apiPaths.repository(server, repo)}/download/${seg(rev)}`, { path }),
+  /** Game builds (docs/builds.md): the repository id is what each request is authorized for. */
+  revisionBuilds: (server: string, repo: string, rev: string, repositoryId: string) =>
+    withQuery(`${apiPaths.revision(server, repo, rev)}/builds`, { repositoryId }),
+  builds: (server: string, repo: string, repositoryId: string, before: string | null) =>
+    withQuery(`${apiPaths.repository(server, repo)}/builds`, { repositoryId, before }),
+  buildChanges: (server: string, repo: string, repositoryId: string, build: string) =>
+    withQuery(`${apiPaths.repository(server, repo)}/builds/${seg(build)}/changes`, { repositoryId }),
+  /** For links, like `download`. */
+  buildLog: (server: string, repo: string, repositoryId: string, build: string) =>
+    withQuery(`${apiPaths.repository(server, repo)}/builds/${seg(build)}/log`, { repositoryId }),
+  buildPackage: (server: string, repo: string, repositoryId: string, build: string) =>
+    withQuery(`${apiPaths.repository(server, repo)}/builds/${seg(build)}/package`, { repositoryId }),
+  /** An owner's requests. */
+  ownedBuilds: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/builds`,
   /** Self-service S1: addressed by the repository id, never the name. */
   collaborators: (server: string, repositoryId: string) => `${apiPaths.repositories(server)}/${seg(repositoryId)}/collaborators`,
   /** Self-service S2: one of the person's own creation requests. */
@@ -733,6 +748,76 @@ function reportLookup(v: unknown): ReportLookup {
   }
 }
 
+// ---------------------------------------------------------------- game builds
+
+const BUILD_STATES = Object.keys({ queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, skipped: 0 } satisfies Record<GameBuildState, 0>) as GameBuildState[];
+
+function buildTarget(v: unknown): BuildTarget {
+  const o = obj(v, "build target");
+  return {
+    id: str(o.id, "target id"), name: str(o.name, "target name"), branch: str(o.branch, "branch"),
+    engine: str(o.engine, "engine"), engineVersion: str(o.engineVersion, "engine version"), platform: str(o.platform, "platform"), automatic: bool(o.automatic, "automatic"),
+  };
+}
+
+function buildPackage(v: unknown): GameBuildPackage {
+  const o = obj(v, "package");
+  return { bytes: counted(o.bytes, "package size"), sha256: hash(o.sha256, "SHA-256"), state: oneOf(o.state, ["available", "expired", "missing"] as const, "package state") };
+}
+
+function gameBuild(v: unknown): GameBuild {
+  const o = obj(v, "build");
+  return {
+    id: str(o.id, "build id"), targetId: str(o.targetId, "target id"), targetName: str(o.targetName, "target name"),
+    engine: str(o.engine, "engine"), engineVersion: str(o.engineVersion, "engine version"), platform: str(o.platform, "platform"),
+    earlierSettings: bool(o.earlierSettings, "earlierSettings"), revision: hash(o.revision, "revision"),
+    trigger: oneOf(o.trigger, ["manual", "retry", "requeue", "automatic"] as const, "trigger"), retryOf: nullableStr(o.retryOf, "retried build"),
+    state: oneOf(o.state, BUILD_STATES, "build state"), cancelRequested: bool(o.cancelRequested, "cancelRequested"),
+    waiting: o.waiting === null ? null : oneOf(o.waiting, ["queued", "no_builder"] as const, "waiting"), phase: nullableStr(o.phase, "phase"),
+    message: nullableStr(o.message, "message"), summary: nullableStr(o.summary, "summary"), warnings: nullableNum(o.warnings, "warnings"),
+    queuedAt: num(o.queuedAt, "queue time"), startedAt: nullableNum(o.startedAt, "start time"), finishedAt: nullableNum(o.finishedAt, "end time"), durationMs: nullableNum(o.durationMs, "duration"),
+    package: o.package === null ? null : buildPackage(o.package), hasLog: bool(o.hasLog, "hasLog"),
+  };
+}
+const nullableBuild = (v: unknown): GameBuild | null => (v === null ? null : gameBuild(v));
+const buildsAnswer = (o: Record<string, unknown>) => ({ repositoryId: repoId(o.repositoryId, "repository id"), downloads: bool(o.downloads, "downloads"), canManage: bool(o.canManage, "canManage") });
+
+function revisionBuilds(v: unknown): RevisionBuilds {
+  const o = obj(v, "revision builds");
+  return {
+    ...buildsAnswer(o), revision: hash(o.revision, "revision"),
+    targets: arr(o.targets, "targets").map(t => { const x = obj(t, "target"); return { target: buildTarget(x.target), build: nullableBuild(x.build) }; }),
+  };
+}
+
+function repositoryBuilds(v: unknown): RepositoryBuilds {
+  const o = obj(v, "builds"), kept = obj(o.kept, "kept");
+  return {
+    ...buildsAnswer(o),
+    kept: { packagesPerTarget: counted(kept.packagesPerTarget, "packages kept"), packageBytes: counted(kept.packageBytes, "bytes kept"), logs: counted(kept.logs, "logs kept") },
+    targets: arr(o.targets, "targets").map(t => {
+      const x = obj(t, "target");
+      return { target: buildTarget(x.target), lastSuccessful: nullableBuild(x.lastSuccessful), newest: nullableBuild(x.newest) };
+    }),
+    builds: arr(o.builds, "builds").map(gameBuild), next: nullableStr(o.next, "next"),
+  };
+}
+
+function buildChanges(v: unknown): BuildChanges {
+  const o = obj(v, "build changes");
+  const c: BuildChanges = {
+    repositoryId: repoId(o.repositoryId, "repository id"), build: str(o.build, "build"), revision: hash(o.revision, "revision"),
+    state: oneOf(o.state, ["found", "not_in_history", "unknown", "none"] as const, "state"), previous: nullableBuild(o.previous), settingsChanged: bool(o.settingsChanged, "settingsChanged"),
+    revisions: arr(o.revisions, "revisions").map(r => revisionSummary(obj(r, "revision"))), count: counted(o.count, "count"),
+  };
+  // Revisions are listed only for a build that is proven to come before this one.
+  if (c.state !== "found" && c.revisions.length > 0) fail("revisions listed without a build they follow");
+  if ((c.previous === null) !== (c.state === "none")) fail("the last successful build does not fit the state");
+  return c;
+}
+
+const buildChange = (v: unknown): BuildChange => { const o = obj(v, "answer"); return { build: gameBuild(o.build), created: bool(o.created, "created") }; };
+
 // ---------------------------------------------------------------- client
 
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
@@ -1014,6 +1099,38 @@ export function createApi(fetchImpl: Fetch, identities: RepositoryIdentities) {
       identities.check(server, repo, l.repositoryId, ticket);
       return l;
     },
+
+    /** Game builds (docs/builds.md, "Builds in the browser"). `repositoryId` is the one the page already holds. */
+    revisionBuilds: async (server: string, repo: string, rev: string, repositoryId: string, signal?: AbortSignal): Promise<RevisionBuilds> => {
+      const ticket = identities.ticket(server);
+      const b = sameRepository(repositoryId, await json(apiPaths.revisionBuilds(server, repo, rev, repositoryId), signal, revisionBuilds));
+      if (b.revision !== rev) throw mismatch("revision");
+      identities.check(server, repo, b.repositoryId, ticket);
+      return b;
+    },
+
+    builds: async (server: string, repo: string, repositoryId: string, before: string | null, signal?: AbortSignal): Promise<RepositoryBuilds> => {
+      const ticket = identities.ticket(server);
+      const b = sameRepository(repositoryId, await json(apiPaths.builds(server, repo, repositoryId, before), signal, repositoryBuilds));
+      identities.check(server, repo, b.repositoryId, ticket);
+      return b;
+    },
+
+    buildChanges: async (server: string, repo: string, repositoryId: string, build: string, signal?: AbortSignal): Promise<BuildChanges> => {
+      const ticket = identities.ticket(server);
+      const c = sameRepository(repositoryId, await json(apiPaths.buildChanges(server, repo, repositoryId, build), signal, buildChanges));
+      if (c.build !== build) throw mismatch("build");
+      identities.check(server, repo, c.repositoryId, ticket);
+      return c;
+    },
+
+    /** An owner's requests. Without a revision, `startBuild` builds the newest one of the target's branch. */
+    startBuild: (server: string, repositoryId: string, target: string, revision?: string): Promise<BuildChange> =>
+      change("POST", apiPaths.ownedBuilds(server, repositoryId), { target, ...(revision !== undefined && { revision }) }, buildChange),
+    retryBuild: (server: string, repositoryId: string, build: string): Promise<BuildChange> =>
+      change("POST", `${apiPaths.ownedBuilds(server, repositoryId)}/${seg(build)}/retry`, {}, buildChange),
+    cancelBuild: (server: string, repositoryId: string, build: string): Promise<BuildChange> =>
+      change("POST", `${apiPaths.ownedBuilds(server, repositoryId)}/${seg(build)}/cancel`, {}, buildChange),
 
     tree: async (server: string, repo: string, rev: string, path: string, signal?: AbortSignal): Promise<TreeListing> => {
       const ticket = identities.ticket(server);

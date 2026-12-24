@@ -404,11 +404,159 @@ export type ErrorCode =
   | "busy" | "identity_unavailable" | "lore_unavailable" | "lore_error" | "timeout" | "internal_error"
   | "forbidden_origin" | "principal_not_found" | "ambiguous_email" | "grant_not_found" | "owner_change_admin_only"
   | "forbidden" | "invalid_name" | "name_taken" | "provisioning_pending" | "quota_exceeded"
+  /** Game builds (docs/builds.md, "Builds in the browser"). */
+  | "build_not_found" | "build_active" | "revision_not_trusted" | "downloads_off" | "package_unavailable"
   /** Graph routes (docs/report-api.md, "Graph views"). */
   | "report_missing" | "report_invalid" | "report_replaced" | "graph_view_missing";
 
 /** The response header on `/blob/{rev}` and `/download/{rev}` that carries the Lore repository id the bytes were read from. */
 export type RepositoryIdHeader = "x-lorehub-repository-id";
+
+// ---------------------------------------------------------------- game builds
+// docs/builds.md, "Builds in the browser". A person sees the builds of a repository they can read.
+
+/** `succeeded`, `failed`, `cancelled` and `skipped` are final: another run of a revision is another build. */
+export type GameBuildState = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped";
+
+/**
+ * What the operator set up to be built: one engine and platform, for one trusted branch. `engine`
+ * and `platform` are the recipe's own words (`godot`, `windows-x86_64`); a client shows one it
+ * doesn't know as it is.
+ */
+export interface BuildTarget {
+  id: string;
+  /** The operator's name for it; the platform when none was given. */
+  name: string;
+  branch: string;
+  engine: string;
+  engineVersion: string;
+  platform: string;
+  /** New heads of the branch are built without being asked for. */
+  automatic: boolean;
+}
+
+export interface GameBuildPackage {
+  bytes: number;
+  sha256: string;
+  /**
+   * `expired`: removed to keep within the limits. `missing`: it should be there, but its file
+   * isn't. Whether an `available` one can be downloaded is a setting of its own (`downloads`).
+   */
+  state: "available" | "expired" | "missing";
+}
+
+export interface GameBuild {
+  id: string;
+  /** The target it was queued for, which the operator may have changed or removed since. */
+  targetId: string;
+  targetName: string;
+  /** What it was built with, which its package is for. The target may be set up differently now. */
+  engine: string;
+  engineVersion: string;
+  platform: string;
+  /**
+   * The target it is shown for, or the one it was queued for in a plain list, is set up differently
+   * now: another engine, version, platform, directory or option. Building the revision now makes
+   * another package. False for a target that was removed.
+   */
+  earlierSettings: boolean;
+  revision: string;
+  /** `automatic`: a new head of the branch. `requeue`: again, because the builder of the one before stopped responding. */
+  trigger: "manual" | "retry" | "requeue" | "automatic";
+  retryOf: string | null;
+  state: GameBuildState;
+  /** Somebody asked it to stop; a running one takes a few seconds. */
+  cancelRequested: boolean;
+  /** Queued only: `queued` waits for its turn, `no_builder` for a builder that can build it. */
+  waiting: "queued" | "no_builder" | null;
+  /** Running only: the step it is at. */
+  phase: string | null;
+  /** Failed and skipped: why, in one sentence. */
+  message: string | null;
+  /** The lines of the engine's output that matter, bounded plain text without local paths; for a skipped build, what replaced it. */
+  summary: string | null;
+  /** Engine errors that did not stop the build. */
+  warnings: number | null;
+  queuedAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  /** From its start to its end, or to now. */
+  durationMs: number | null;
+  /** Null unless it succeeded. */
+  package: GameBuildPackage | null;
+  hasLog: boolean;
+}
+
+/** What the reader may do beyond looking. */
+interface BuildsAnswer {
+  repositoryId: string;
+  /** The operator allows downloading packages in the browser. */
+  downloads: boolean;
+  /** The person owns the repository in LoreHub: they may start, cancel and retry builds. */
+  canManage: boolean;
+}
+
+/**
+ * `GET /api/repos/{server}/{repo}/revisions/{rev}/builds?repositoryId=`: how the revision was
+ * built for each of the repository's targets. No targets when the repository isn't built, or when
+ * LoreHub has builds turned off.
+ */
+export interface RevisionBuilds extends BuildsAnswer {
+  revision: string;
+  /**
+   * `build`: the revision's newest one for the target that ran or still will, one with the target's
+   * present settings before one with earlier ones; a cancelled or skipped one only when there is no other.
+   */
+  targets: Array<{ target: BuildTarget; build: GameBuild | null }>;
+}
+
+/** `GET /api/repos/{server}/{repo}/builds?repositoryId=&before=`. */
+export interface RepositoryBuilds extends BuildsAnswer {
+  /** How much is kept: packages for each target, bytes of packages and number of logs in this LoreHub altogether. */
+  kept: { packagesPerTarget: number; packageBytes: number; logs: number };
+  /**
+   * `lastSuccessful`: the target's last successful build (docs/builds.md, "Last successful build"),
+   * whose package is there whatever has failed since; null when there is none. `newest`: as in
+   * RevisionBuilds, of all revisions.
+   */
+  targets: Array<{ target: BuildTarget; lastSuccessful: GameBuild | null; newest: GameBuild | null }>;
+  /** Every build of the repository, newest first. */
+  builds: GameBuild[];
+  /** `before` for the page of older builds. */
+  next: string | null;
+}
+
+/**
+ * `GET /api/repos/{server}/{repo}/builds/{id}/changes?repositoryId=`: what came between a build and
+ * the last successful one before it.
+ *
+ * - `found`: `previous` is the nearest earlier revision (or this one) that was built successfully
+ *   for the target. `revisions` are those since, on the line of history that follows first
+ *   parents: this build's first, `previous`'s left out, at most 50 of `count`.
+ * - `not_in_history`: no revision on this build's line was. `previous` is the target's newest
+ *   successful build, of a revision that isn't on it.
+ * - `unknown`: the line is too long to say. `previous` as for `not_in_history`.
+ * - `none`: the target has no other successful build.
+ */
+export interface BuildChanges {
+  repositoryId: string;
+  build: string;
+  revision: string;
+  state: "found" | "not_in_history" | "unknown" | "none";
+  previous: GameBuild | null;
+  /** The operator changed what the target builds between the two, so the revisions may not be the reason. */
+  settingsChanged: boolean;
+  revisions: RevisionSummary[];
+  count: number;
+}
+
+/**
+ * The answer to an owner's request (cloudflare-access mode only), all `POST` with JSON:
+ * `/api/servers/{server}/repositories/{id}/builds` `{ target, revision? }`, and
+ * `.../builds/{build}/retry` and `.../builds/{build}/cancel` `{}`. `created` is false when the
+ * build was there already.
+ */
+export interface BuildChange { build: GameBuild; created: boolean }
 
 // ---------------------------------------------------------------- semantic reports
 // docs/design/semantic-diff-integration.md, section 6.

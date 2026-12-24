@@ -5,7 +5,7 @@
 import { ChevronDownIcon, ChevronRightIcon, FileDirectoryFillIcon, FileSymlinkFileIcon } from "@primer/octicons-react";
 
 export {
-  CodeIcon, FileIcon, GitBranchIcon as BranchIcon, GitCommitIcon as CommitIcon, HistoryIcon as ClockIcon, RepoIcon,
+  CodeIcon, FileIcon, GitBranchIcon as BranchIcon, GitCommitIcon as CommitIcon, HistoryIcon as ClockIcon, RepoIcon, PackageIcon as BuildIcon,
 } from "@primer/octicons-react";
 
 export const LinkIcon = ({ className }: { className?: string }) => <FileSymlinkFileIcon className={className} />;

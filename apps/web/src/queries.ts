@@ -14,7 +14,8 @@ import { createApi, type Api } from "./lib/api.ts";
 import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "./lib/identity.ts";
 import { isLoreMerge, type Merged } from "./lib/merge.ts";
 import { backoffAfter, isActiveState, POLL, systemClock, type PollClock } from "./lib/processing.ts";
-import { createQueryClient, forgetRepository, forgetServer, queries } from "./lib/query-core.ts";
+import { isActiveBuild } from "./lib/builds.ts";
+import { BUILDS_POLL_MS, buildsKey, createQueryClient, forgetRepository, forgetServer, NEW_BUILDS_POLL_MS, queries } from "./lib/query-core.ts";
 
 export interface Services {
   identities: RepositoryIdentities;
@@ -98,6 +99,30 @@ export const useGraphIndex = (server: string, repo: string, rev: string, generat
   useQuery({ ...useServices().q.graphIndex(server, repo, rev, generation ?? "", entry, path), enabled: generation !== undefined });
 export const useGraphView = (server: string, repo: string, rev: string, generation: string | undefined, entry: number, path: string, graphId: string | undefined) =>
   useQuery({ ...useServices().q.graphView(server, repo, rev, generation ?? "", entry, path, graphId ?? ""), enabled: generation !== undefined && graphId !== undefined });
+
+/** The builds of a revision; `repositoryId` is the one its details carry. */
+export const useRevisionBuilds = (server: string, repo: string, rev: string, repositoryId: string) => useQuery(useServices().q.revisionBuilds(server, repo, rev, repositoryId));
+/** A page of the repository's builds, kept current while it is shown. */
+export const useBuilds = (server: string, repo: string, repositoryId: string | undefined, before: string | null) =>
+  useQuery({
+    ...useServices().q.builds(server, repo, repositoryId ?? "", before), enabled: repositoryId !== undefined, staleTime: 0,
+    refetchInterval: q => {
+      const d = q.state.data;
+      return d?.builds.some(isActiveBuild) || d?.targets.some(t => t.newest && isActiveBuild(t.newest)) ? BUILDS_POLL_MS : d?.targets.some(t => t.target.automatic) ? NEW_BUILDS_POLL_MS : false;
+    },
+  });
+/** Whether the repository has builds to show, for its tab. Shares the builds page's answer and doesn't ask on every page. */
+export function useHasBuilds(server: string, repo: string, repositoryId: string | undefined): boolean {
+  const { data } = useQuery({ ...useServices().q.builds(server, repo, repositoryId ?? "", null), enabled: repositoryId !== undefined, staleTime: 60_000, retry: false });
+  return data !== undefined && (data.targets.length > 0 || data.builds.length > 0);
+}
+export const useBuildChanges = (server: string, repo: string, repositoryId: string, build: string, visit: string) =>
+  useQuery(useServices().q.buildChanges(server, repo, repositoryId, build, visit));
+/** Asks for everything shown about a repository's builds again, after an owner's change. */
+export function useBuildsChanged(server: string, repo: string): () => Promise<void> {
+  const client = useQueryClient();
+  return useCallback(() => client.invalidateQueries({ queryKey: buildsKey(server, repo) }), [client, server, repo]);
+}
 
 /**
  * The conflict when data that should be about the same repository carries two ids, else null.

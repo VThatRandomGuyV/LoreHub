@@ -76,6 +76,8 @@ export interface BuildsConfig {
   dir: string;
   listen: { host: (typeof LOOPBACK_LISTEN_HOSTS)[number]; port: number };
   limits: BuildLimits;
+  /** Whether people who can read a repository can download its packages in the browser. */
+  downloads: boolean;
 }
 
 const MIB = 1024 * 1024;
@@ -302,7 +304,7 @@ export function parseConfig(json: unknown, baseDir: string): ApiConfig {
 function parseBuilds(value: unknown, baseDir: string, browserPort: number, processing: ProcessingConfig | null, reportsDir: string): BuildsConfig | null {
   if (value === undefined) return null;
   if (!isObject(value)) throw new ConfigError("builds must be an object");
-  onlyKeys(value, ["dir", "listen", "limits"], "builds");
+  onlyKeys(value, ["dir", "listen", "limits", "downloads"], "builds");
   if (!processing) throw new ConfigError("builds needs a processing section: builds are kept in the job store and managed through the admin listener");
   const dirValue = field(value, "dir", "builds.") ?? ".lorehub-builds";
   if (typeof dirValue !== "string" || dirValue.trim() === "") throw new ConfigError("builds.dir must be a non-empty path");
@@ -328,7 +330,9 @@ function parseBuilds(value: unknown, baseDir: string, browserPort: number, proce
   };
   const limits = { concurrent: limit("concurrent"), maxPackageBytes: limit("maxPackageMiB") * MIB, maxStoredBytes: limit("maxStoredMiB") * MIB, keepPackages: limit("keepPackages") };
   if (limits.maxPackageBytes > limits.maxStoredBytes) throw new ConfigError("builds.limits.maxPackageMiB must not be more than builds.limits.maxStoredMiB");
-  return { dir, listen: { host: host as BuildsConfig["listen"]["host"], port: port as number }, limits };
+  const downloads = field(value, "downloads", "builds.") ?? false;
+  if (typeof downloads !== "boolean") throw new ConfigError("builds.downloads must be true or false");
+  return { dir, listen: { host: host as BuildsConfig["listen"]["host"], port: port as number }, limits, downloads };
 }
 
 /** The `mcp` section: off unless `enabled` is true; limits can be lowered, not raised. */

@@ -411,8 +411,12 @@ function canBuild(builder: SeenBuilder, { server, repositoryId, recipe }: Build)
   return builder.servers.includes(server) && (builder.repositories?.includes(repositoryId) ?? true) && (builder.engines[recipe.engine]?.includes(recipe.engineVersion) ?? false);
 }
 
-/** What a downloaded package is called: repository, configuration and revision, in characters every system accepts. */
-export function packageName(build: Pick<Build, "repositoryName" | "configurationName" | "revision">): string {
+/**
+ * What a downloaded package is called: repository, configuration, the platform it is for unless
+ * that is the configuration's name, and revision, in characters every system accepts.
+ */
+export function packageName(build: Pick<Build, "repositoryName" | "configurationName" | "revision" | "recipe">): string {
   const repository = build.repositoryName.normalize("NFKD").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").slice(0, 80) || "game";
-  return `${repository}-${build.configurationName}-${build.revision.slice(0, 8)}.zip`;
+  const { configurationName: name, recipe: { platform } } = build;
+  return `${repository}-${name === platform ? name : `${name}-${platform}`}-${build.revision.slice(0, 8)}.zip`;
 }

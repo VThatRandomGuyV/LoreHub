@@ -224,4 +224,6 @@ async function build(run: EngineRun, installation: GodotInstallation): Promise<{
   return { warnings: new Set([...imported.messages, ...exported.messages]).size };
 }
 
-export const godot: EngineAdapter<GodotInstallation> = { install, build };
+const paths = ({ editor, templates }: GodotInstallation) => [[editor, "<editor>"], [templates, "<templates>"]] as const;
+
+export const godot: EngineAdapter<GodotInstallation> = { install, paths, build };

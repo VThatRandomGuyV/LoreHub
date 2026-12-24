@@ -37,7 +37,7 @@ find which call is slow (T002) rather than to raise timeouts.
 | `webDir` | `apps/web/dist`, if built | The built web app to serve, relative to the configuration file's directory. When it is set, it must load or startup fails; the default is served only if `npm run web:build` produced it. |
 | `reportsDir`, `reportLimits` | `.lorehub-reports`, the approved limits | The semantic report store and its limits ([report-api.md](report-api.md)). |
 | `processing` | absent: browse only | Durable report processing (stage 4a): `{ "runner": { "host"?, "port"?, "supervise"? }, "admin": { "host"?, "port"? }, "discovery"? }`, ports 4301 and 4302 by default, loopback hosts only, three different ports ([processing.md](processing.md#turning-it-on), [runner.md](runner.md), [discovery.md](discovery.md); a complete example is in the [README](../README.md#turn-on-reports)). |
-| `builds` | absent: no builds | Game builds, with `processing` only: `{ "dir"?, "listen"?: { "host"?, "port"? }, "limits"? }`; the builder listener is on port 4303 by default, loopback only ([builds.md](builds.md#builder-configuration)). |
+| `builds` | absent: no builds | Game builds, with `processing` only: `{ "dir"?, "listen"?: { "host"?, "port"? }, "limits"?, "downloads"? }`; the builder listener is on port 4303 by default, loopback only; `downloads` (off) lets readers download finished packages ([builds.md](builds.md#builder-configuration)). |
 | `limits` | the lore-client defaults | `maxBlobBytes` (5 MiB: the largest file shown), `maxDownloadBytes` (1 GiB: the largest file that can be downloaded), `maxConcurrentDownloads` (4), `maxTreeEntries`, `maxConcurrentLoreCalls`, `maxQueuedLoreCalls`, `requestTimeoutMs`, `repositoryMapTtlMs`. Provisional, not benchmarks. See [Large files](#large-files). |
 
 Unknown keys are refused, so a typo can't silently fall back to a default.
@@ -111,8 +111,8 @@ The graceful path (`startApi().stop()`) is covered by tests.
 
 ## Endpoints
 
-All under `/api`, read only except the collaborator routes (S1) and repository creation (S2),
-which take LoreHub's same-origin marks. `rev` and `cursor` are full 64-character
+All under `/api`, read only except the collaborator routes (S1), repository creation (S2) and
+an owner's build actions, which take LoreHub's same-origin marks. `rev` and `cursor` are full 64-character
 lower-case hashes; `/resolve?revision=` gives the full one for a shortened one. Branch names and
 paths go in query parameters. Each parameter may be given once.
 
@@ -141,6 +141,13 @@ paths go in query parameters. Each parameter may be given once.
 | `GET /repos/{server}/{repo}/tree/{rev}?path=` | `TreeListing` (no path: the root) |
 | `GET /repos/{server}/{repo}/blob/{rev}?path=` | the file's bytes, up to `maxBlobBytes`; header `X-LoreHub-Repository-Id` |
 | `GET /repos/{server}/{repo}/download/{rev}?path=` | the same for a file up to `maxDownloadBytes`, streamed ([below](#large-files)) |
+| `GET /repos/{server}/{repo}/revisions/{rev}/builds?repositoryId=` | `RevisionBuilds`: each build target and how it built this revision ([Game builds](#game-builds)) |
+| `GET /repos/{server}/{repo}/builds?repositoryId=&before=` | `RepositoryBuilds`: each target's last successful and newest build, and 20 builds, newest first |
+| `GET /repos/{server}/{repo}/builds/{build}/changes?repositoryId=` | `BuildChanges`: the last successful build before this one and the revisions since |
+| `GET /repos/{server}/{repo}/builds/{build}/log?repositoryId=` | the log, `text/plain` |
+| `GET /repos/{server}/{repo}/builds/{build}/package?repositoryId=` | the package's bytes, only with `builds.downloads` |
+| `POST /servers/{server}/repositories/{id}/builds` | body `{ target, revision? }`: an owner builds a revision of the trusted branch, or its head; `BuildChange`, 201 or, when nothing new was queued, 200 (cloudflare-access mode) |
+| `POST /servers/{server}/repositories/{id}/builds/{build}/retry`, `/cancel` | body `{}`: `BuildChange` |
 
 `automaticReports` (`AutomaticReports`, S3) tells an owner whether discovery makes the
 repository's reports automatically ([discovery.md](discovery.md#enrolled-repositories)):
@@ -293,6 +300,23 @@ first parent's: Lore lists no difference, and a comparison of both trees finds n
 (names, kinds, modes, sizes, content hashes; at most 1,000 folders and 2 s). Otherwise it is absent
 and nothing is claimed.
 
+### Game builds
+
+What the pages show is in [builds.md](builds.md#builds-in-the-browser). For clients:
+
+- `repositoryId` is required on every build route: builds belong to a repository's id. All but `changes`
+  and the two that start a build read LoreHub's records only, so a page may ask again while a build runs.
+- With builds off, the two lists are empty and the other routes answer `build_not_found`. A build of
+  another repository is `build_not_found` too.
+- `engine` and `platform` are open strings: LoreHub will add values. A package is always one ZIP,
+  whatever it holds. `package.state` is `available`, `expired` or `missing`.
+- A build's `engine`, `engineVersion` and `platform` are what it was made with, and its package is for.
+  `earlierSettings` says that its target is set up differently now.
+- `changes.state` is `found` (`revisions` are proven to lie in between, `count` says how many),
+  `not_in_history`, `unknown` (the history could not be followed far enough) or `none`.
+- An answer names no builder, path or token. In `summary` and the log, `<hidden path>` stands for an
+  absolute path and the rest of its line, also in records from before an upgrade ([Logs](builds.md#logs)).
+
 ## Errors
 
 `{ "error": { "code": string, "message": string } }`
@@ -301,9 +325,9 @@ and nothing is claimed.
 |---|---|
 | 400 | `bad_request`: invalid hash, cursor, limit, path or repeated parameter; malformed request. `invalid_name`: a repository name LoreHub or Lore refuses (S2) |
 | 401 | `unauthenticated`: no valid Access token (cloudflare-access mode) |
-| 403 | `forbidden`: may not create repositories on this server (S2); `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured) |
-| 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found`, `principal_not_found` (nobody has signed in with that identity), `grant_not_found` |
-| 409 | `not_a_directory`, `not_a_file`, `ambiguous_revision` (a shortened id that fits more than one revision), `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner), `name_taken` (the server has a repository with this name), `provisioning_pending` (a request for this name is in progress) |
+| 403 | `forbidden`: may not create repositories on this server (S2); `forbidden_host`; `forbidden_origin`: a state-changing request that is not JSON, lacks `X-LoreHub-Request: 1`, or has another `Origin` than `auth.publicOrigin` (or none is configured); `downloads_off`: build packages can't be downloaded on this LoreHub |
+| 404 | `not_found` (no such endpoint or method), `unknown_server`, `repository_not_found`, `branch_not_found`, `branch_empty` (the branch has no revisions yet), `revision_not_found`, `path_not_found`, `principal_not_found` (nobody has signed in with that identity), `grant_not_found`, `build_not_found` (no such build or build target in this repository), `package_unavailable` (it was removed, or its file is missing) |
+| 409 | `not_a_directory`, `not_a_file`, `ambiguous_revision` (a shortened id that fits more than one revision), `ambiguous_email`, `owner_change_admin_only` (collaborator routes never change an owner), `name_taken` (the server has a repository with this name), `provisioning_pending` (a request for this name is in progress), `build_active` (only an ended build can be built again), `revision_not_trusted` (the revision was not found on the branch that the target builds) |
 | 429 | `quota_exceeded`: a creation limit (S2); the hourly rate with `Retry-After` |
 | 413 | `too_large` (folder entries or file size over the limits; `reason: "downloadable"` for a file `/download` gives) |
 | 500 | `internal_error`: a bug, logged with details |
@@ -322,6 +346,7 @@ proposal had no code for an unknown route or for an unexpected failure.
 | `apps/api/src/config.ts` | Loading and validating the configuration. |
 | `apps/api/src/server.ts` | `buildServer`: the `RepositoryBrowser` interface, loopback checks, routes, input checks, error mapping, headers. |
 | `apps/api/src/reports.ts`, `report-projection.ts` | Stored semantic reports ([report-api.md](report-api.md)). |
+| `apps/api/src/builds/pages.ts`, `first-parents.ts` | Game builds for the browser; following a line of history ([builds.md](builds.md#builds-in-the-browser)). |
 | `apps/api/src/main.ts` | `startApi` (load the web app, open, listen, verify the bound address, `stop()`) and `main` (configuration, signals). |
 | `apps/api/src/web.ts` | The built web app: read into memory at startup, served by exact path, index.html for app routes, its CSP. |
 

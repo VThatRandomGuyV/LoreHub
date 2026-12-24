@@ -71,14 +71,17 @@ after the existing loopback and Host checks:
 | `GET /api/repos/{s}/{repo}`, `/branches`, `/resolve`, `/history/{rev}`, `/file-history/{rev}`, `/revisions/{rev}`, `/tree/{rev}`, `/blob/{rev}` | The route hands lore-client a guard. lore-client calls it with every repository id it resolves the name to, the id of a retry included (when a name turns out to belong to another repository), **before** that repository's clone is opened or made. A refused id ends the operation at once, so nothing of that repository is read and none of its errors (sizes, counts, branch or path existence) reach the answer (F078). After the read, the id the answer carries is checked again (defence in depth). An unreadable repository answers exactly like a missing one (404 `repository_not_found`, same message). |
 | `GET /api/repos/{s}/{repo}/revisions/{rev}/report` | Authorized by the repository id the lookup itself resolved, **before** the job store, the report store or the report cache is read. A cached report is never served without that check. |
 | `GET /api/repos/{s}/{repo}/revisions/{rev}/processing?repositoryId=` | The given repository id must be readable before the job store is read. |
+| `GET /api/repos/{s}/{repo}/revisions/{rev}/builds?repositoryId=`, `/builds?repositoryId=`, `/builds/{build}/changes`, `/log`, `/package` | The given repository id must be readable, on every request, before the job store or a file is read. A build of another repository answers like a missing one. `/changes` also hands lore-client the guard, as above. `/package` needs `builds.downloads` too ([builds.md](builds.md#downloads)). |
 | `GET /api/me` | The principal itself (issuer, subject, email), or `principal: null` in development mode. |
 | `GET /api/health` | Any authenticated principal: `{ "ok": true }` only (F079). The instance's Lore call counts appear only in development mode, and always in the admin listener's `status` (`loreCalls`). |
 | `GET`, `PUT`, `DELETE /api/servers/{s}/repositories/{id}/collaborators` | Owners of exactly that repository id only, checked in the same job store transaction as the change. Anyone else gets the answer of a missing repository (404 `repository_not_found`). A server that is not configured, or where the caller can read nothing, answers 404 `unknown_server` first, before the id or the body is validated, so a malformed request can't reveal a hidden server (F099). No Lore call. See [Owners and collaborators](#owners-and-collaborators). |
+| `POST /api/servers/{s}/repositories/{id}/builds`, `/builds/{build}/retry`, `/builds/{build}/cancel` | Owners of exactly that repository id only; anyone else gets the answers of the collaborator routes. Starting and retrying also need proof that the revision is on the trusted branch, and check the owner again after Lore has answered ([builds.md](builds.md#what-owners-can-do)). |
 | Any `PUT`, `POST`, `PATCH`, `DELETE` | Refused with **403 `forbidden_origin`** before authentication, with nothing read or written, unless it carries `Content-Type: application/json`, `X-LoreHub-Request: 1` and `Origin` equal to `auth.publicOrigin`. |
 
-Nothing on the browser listener starts, changes or cancels a job, whoever asks. Jobs come from
-discovery and from the admin listener. The only state a browser request can change is a read
-grant, by an owner of that repository.
+Nothing on the browser listener starts, changes or cancels a report job, whoever asks. Those come from
+discovery and from the admin listener. A browser request can change a read grant or a game build, by an
+owner of that repository, and create a repository, by a person who may
+([repository-provisioning.md](repository-provisioning.md)).
 
 ## Roles stay separate
 
@@ -228,7 +231,8 @@ Off by default. Two switches must both be on:
 
 Then every signed-in principal may read that repository. "Signed in" means a valid Access
 token: the Access application's policy decides who that can be. There is no anonymous access.
-Community users get the same read-only routes and nothing more: no jobs, no admin, no runner.
+Community users get the same read-only routes and nothing more: no jobs, no admin, no runner. These
+include the repository's game builds with their logs and, with `builds.downloads` on, their packages.
 Running an actual community deployment is a separate decision and is not authorized by this
 document (D031).
 

@@ -53,6 +53,11 @@ const TITLES: Record<FailureCode, string> = {
   name_taken: "The server already has a repository with this name",
   provisioning_pending: "A repository with this name is already being created",
   quota_exceeded: "You have reached a creation limit",
+  build_not_found: "This build or build target is no longer there",
+  build_active: "This build has not ended yet",
+  revision_not_trusted: "This revision can't be built from here",
+  downloads_off: "Downloads are turned off",
+  package_unavailable: "This package can't be downloaded any more",
   report_missing: "No stored report for this revision",
   report_invalid: "The stored report can't be used",
   report_replaced: "The report was replaced",
@@ -75,6 +80,7 @@ const HINTS: Partial<Record<FailureCode, string>> = {
   forbidden_origin: "Changes are accepted only from LoreHub's own pages at its configured address. If this persists, ask the administrator to check auth.publicOrigin.",
   principal_not_found: "Ask them to open LoreHub and sign in once, then add them again.",
   ambiguous_email: "Ask the administrator to add them by their subject.",
+  revision_not_trusted: "Owners can build what is in the history of the target's branch. An administrator can build any other revision.",
 };
 
 const RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>(["identity_unavailable", "busy", "timeout", "lore_unavailable", "lore_error", "network", "internal_error", "invalid_response"]);

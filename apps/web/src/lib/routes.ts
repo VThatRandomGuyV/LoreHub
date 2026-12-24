@@ -38,6 +38,8 @@ export const routes = {
    */
   graph: (server: string, repo: string, rev: string, entry: number, path: string, graph?: string | null, branch?: string | null) =>
     withQuery(`${base(server, repo)}/revision/${rev}/graph`, { entry, path, graph: opt(graph), branch: opt(branch) }),
+  /** Game builds: what can be downloaded, and all builds. `before`: where a page of older ones starts (the API's `next`). */
+  builds: (server: string, repo: string, before?: string | null) => withQuery(`${base(server, repo)}/builds`, { before: opt(before) }),
   /** Who can view a repository in LoreHub (its owners only; self-service S1). The page finds the id in the server's list. */
   collaborators: (server: string, repo: string) => `${base(server, repo)}/collaborators`,
 };

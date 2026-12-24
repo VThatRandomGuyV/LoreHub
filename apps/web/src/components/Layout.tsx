@@ -7,7 +7,8 @@ import { pathSegments, routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
 import { pageTitle } from "../lib/title.ts";
 import { Breadcrumbs as PrimerBreadcrumbs, Header, Label, UnderlineNav } from "@primer/react";
-import { CodeIcon, CommitIcon, LogoMark, RepoIcon } from "./Icons.tsx";
+import { useHasBuilds } from "../queries.ts";
+import { BuildIcon, CodeIcon, CommitIcon, LogoMark, RepoIcon } from "./Icons.tsx";
 
 export const linkText = "text-link hover:underline";
 
@@ -39,11 +40,12 @@ export function Layout({ children }: { children: ReactNode }) {
  * Server / repository title and tabs (Primer UnderlineNav). Code links to the pinned revision
  * when the page has one, so it keeps the same snapshot. Commits follows the branch the page
  * was reached from (its current head, resolved on arrival), even from an older snapshot; a
- * page without branch context links to the pinned revision's history (lib/refstate.ts).
+ * page without branch context links to the pinned revision's history (lib/refstate.ts). Builds is
+ * there only for a repository that has any (docs/builds.md).
  */
 export function RepoHeader({ server, repo, active, rev, branch, branchRoute, repositoryId, title = [] }: {
   /** `access`: the collaborators page (S1), which is neither tab. */
-  server: string; repo: string; active: "files" | "history" | "revision" | "file" | "access"; rev?: string; branch?: string | null;
+  server: string; repo: string; active: "files" | "history" | "revision" | "file" | "builds" | "access"; rev?: string; branch?: string | null;
   /** A branch route: a null `branch` means the default branch. */
   branchRoute?: boolean;
   repositoryId?: string;
@@ -53,6 +55,7 @@ export function RepoHeader({ server, repo, active, rev, branch, branchRoute, rep
   useTitle(...title, visibleName(repo));
   const current = (on: boolean) => (on ? "page" as const : undefined);
   const commits = commitsTab(server, repo, rev, branch, branchRoute);
+  const builds = useHasBuilds(server, repo, repositoryId) || active === "builds";
   return (
     <div className="-mt-6 mb-6 bg-subtle [margin-inline:calc(50%-50vw)] [padding-inline:calc(50vw-50%)] pt-4">
       <h1 className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xl break-all">
@@ -74,6 +77,7 @@ export function RepoHeader({ server, repo, active, rev, branch, branchRoute, rep
         ) : (
           <UnderlineNav.Item as="span" icon={CommitIcon} aria-disabled="true" className="cursor-default opacity-60">Commits</UnderlineNav.Item>
         )}
+        {builds && <UnderlineNav.Item as={Link} to={routes.builds(server, repo)} icon={BuildIcon} aria-current={current(active === "builds")}>Builds</UnderlineNav.Item>}
       </UnderlineNav>
     </div>
   );

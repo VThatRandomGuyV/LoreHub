@@ -1,6 +1,6 @@
 # Game builds
 
-LoreHub can build a game from a Lore revision and keep the finished package. An operator opts one repository in; a build then checks out that exact revision, exports the game with the engine the operator installed, and stores the ZIP with its log and SHA-256. The operator starts builds by hand, or lets LoreHub build every new head of a trusted branch it sees ([Automatic builds](#automatic-builds)).
+LoreHub can build a game from a Lore revision and keep the finished package. An operator opts one repository in; a build then checks out that exact revision, exports the game with the engine the operator installed, and stores the ZIP with its log and SHA-256. The operator starts builds by hand, or lets LoreHub build every new head of a trusted branch it sees ([Automatic builds](#automatic-builds)). Everyone who can read the repository sees its builds in the browser, and can download them if the operator allows it ([Builds in the browser](#builds-in-the-browser)).
 
 Builds are **off** until the API's configuration has a `builds` section, and nothing is built until a repository is configured.
 
@@ -8,8 +8,9 @@ Builds are **off** until the API's configuration has a `builds` section, and not
 |---|---|---|
 | Engines | Godot 4.3 and later (checked with 4.8 and 4.4.1), standard edition | Unity |
 | Targets | Windows x86-64, Linux x86-64, both from a Linux builder | |
-| Started by | the operator, for a branch's head or a given revision; a new head of a trusted branch, once the operator turns that on | |
-| Seen in | `lorehub-admin` | the revision and repository pages, with downloads |
+| Started by | the operator, for a branch's head or a given revision; a new head of a trusted branch, once the operator turns that on; a repository's owner, for a revision of the trusted branch | |
+| Seen in | `lorehub-admin`, the revision page and the repository's Builds page | |
+| Configured in | `lorehub-admin` | |
 
 LoreHub does not run or test the finished game. A build succeeds when the engine finished and produced the expected files.
 
@@ -23,6 +24,7 @@ LoreHub does not run or test the finished game. A build succeeds when the engine
 - [Configurations and builds](#configurations-and-builds)
 - [Automatic builds](#automatic-builds)
 - [Last successful build](#last-successful-build)
+- [Builds in the browser](#builds-in-the-browser)
 - [States and failures](#states-and-failures)
 - [Checkout](#checkout)
 - [Engine process](#engine-process)
@@ -168,7 +170,7 @@ A configuration belongs to the repository's **id**. If the repository is deleted
 
 `build run` returns the existing build when the same revision and recipe is queued, running, or built with its package still kept. If that build was waiting because of an [automatic](#automatic-builds) request, it is now yours: a newer head no longer skips it. `build retry` builds an ended build's revision again, with its configuration as it is now. `build remove` stops new builds, cancels waiting and running ones, and makes the configuration's packages the first to be removed when room is needed.
 
-`build show` prints the package's path on the API's disk (in Compose, under `$LOREHUB_ROOT/data/lorehub`). Downloads in the browser come with the pages for builds.
+`build show` prints the package's path on the API's disk (in Compose, under `$LOREHUB_ROOT/data/lorehub`). That works whether or not [downloads in the browser](#downloads) are on.
 
 ## Automatic builds
 
@@ -218,6 +220,71 @@ Each configuration has one build whose package is never removed, `lastSuccessful
 - **When the switch is turned**, it stays what it is until the next one qualifies. The first automatic build that fails therefore costs nothing.
 
 A failed, cancelled or skipped build never changes it, and a new one takes over only after its package has been stored. If its file is missing on the disk, the next best package that is there is protected meanwhile.
+
+## Builds in the browser
+
+Everyone who can read a repository sees its builds, in every sign-in mode. A repository without builds shows nothing about them.
+
+![The Builds page: the last successful package of each target, and the newest build, which failed](images/builds/builds.png)
+
+**The Builds page** (`/<server>/<repository>/builds`, the Builds tab) starts with one card per target: its [last successful build](#last-successful-build), with revision, age, size, SHA-256 and download. If a newer build failed or still runs, the card says so separately; the good package stays where it is. Below are all builds, 20 to a page, those of removed targets included. A successful build whose package is gone says "Package expired" (removed to make room, [Disk use](#disk-use)) or "Package file missing" (it should be there and isn't).
+
+**The revision page** has one line per target: state, duration, download and log. If the revision was built both with the target's present settings and with earlier ones, the line shows the build with the present ones. It appears whether or not the revision has a report. A failed build also shows the reason, the lines that matter, and:
+
+- **the last successful build before it**, with its package, and the revisions since. LoreHub looks for the nearest successful revision by following first parents through Lore, through at most 1,000 revisions, this one included. It lists the newest 50 of the revisions in between.
+- If the last successful build is **not in this revision's history** (another branch, or a branch that was moved), the page says so and lists nothing. It also says so when the history could not be followed to its start.
+- If the operator changed what the target builds in the meantime, the page says that the cause may not be in these revisions.
+
+### After a target was changed
+
+The operator can change what a target builds, from Linux to Windows for example (`build configure` with the same name). Its earlier packages stay, with everything that applies to them: the last successful one is still protected, and the others expire as before.
+
+![A revision built for Linux, on a target that now builds Windows](images/builds/earlier-settings.png)
+
+- **Every build shows the platform and engine it was made with**, never the target's present ones. The download button of such a build names the platform ("Download for Linux").
+- **A build made with other settings than the target has now says so**: "Made with this target's earlier settings. It now builds Windows · Godot 4.8." This is also the case if only the project directory or the preset changed.
+- **Owners get "Build with current settings"** next to the old package. Once that is queued, the revision page shows the new build; the old package is then in the list of all builds, for as long as it is kept. The new one becomes the last successful build by the [usual rules](#last-successful-build).
+- **After the target is set back**, the revision page shows the old package again, and nothing needs to be built. The card on the Builds page keeps its last successful build, now the one marked as made with earlier settings, until the next success.
+
+### While a page is open
+
+Pages with a waiting or running build ask again every 5 seconds, and the Builds page of an automatic target every 30. That reads LoreHub's own records only, never Lore.
+
+### Downloads
+
+Off by default. The operator turns them on for the whole installation and restarts the API:
+
+```json
+"builds": { "dir": "/var/lib/lorehub/builds", "downloads": true }
+```
+
+With downloads off, the pages still show size and SHA-256. `build show` prints the package's path either way.
+
+- **Who may download**: whoever may read the repository at that moment, readers of a [community](access-control.md#community-visibility) repository included. Every request is checked against the repository's id. A link that was passed on is of no use to anybody else. Turning on downloads for a community repository gives its packages to everyone who can sign in.
+- **During a download** access is not checked again: one that has started finishes.
+- **What is sent**: the stored ZIP, streamed from the disk, with `Cache-Control: no-store`. Compare its SHA-256 with the one shown. LoreHub does not scan or sign packages.
+- **An interrupted download starts over**: parts of a package can't be requested.
+
+**Before turning it on**, consider:
+
+- **Bandwidth.** Each download takes the full package from the server's upload link. Twenty players of a 500 MB game are 10 GB; at 20 Mbit/s that is more than an hour, during which the pages are slower too. LoreHub sets no limit on download speed or on how many run at once.
+- **The provider in front.** Behind Cloudflare, every byte also goes through Cloudflare's network. Its [service-specific terms](https://www.cloudflare.com/service-specific-terms-application-services/) (CDN section) let it limit a site that serves "a disproportionate percentage of pictures, audio files, or other large files". They name no number, and don't say how that applies to a tunnel. A few private playtests are a different matter from publishing a game: use a store page or a file host for that. Other providers have rules of their own.
+- **Storage.** Downloads need no extra disk space. How long packages stay is set by `keepPackages` and `maxStoredMiB`; the Builds page shows both numbers to its readers.
+
+### What owners can do
+
+An [owner](access-control.md#owners-and-collaborators) of the repository gets these buttons. Everybody else, and everyone in development mode, only reads.
+
+| | |
+|---|---|
+| **Build**, **Build newest revision** | Builds this revision, or the trusted branch's head now, for one target. If that is waiting, running, or built with its package still kept, nothing new is queued. |
+| **Build again** | For an ended build without a package: builds its revision with the target as it is configured now. |
+| **Build with current settings** | For a build made with [earlier settings](#after-a-target-was-changed), whether or not its package is kept. If the revision is already waiting, running or built with the present settings, nothing new is queued. |
+| **Cancel** | Stops a waiting or running build of the repository, whoever started it. |
+
+Before anything is queued, LoreHub asks Lore where the trusted branch is and follows its first parents. The revision must be among the newest 1,000 on that line, the head included, and the person must still be an owner once Lore has answered. If any of this can't be shown, nothing is queued. So an owner can't have code built that the operator's choice of branch doesn't cover. A revision that came in through a merge is not on that line: build the merge, or ask the operator, who can name any revision.
+
+Targets, engine versions, the trusted branch, automatic builds and retention stay with the operator. There is no limit on how often an owner builds, apart from one build per revision and recipe at a time and `limits.concurrent`. The API's log says who started or stopped a build; the build's record does not.
 
 ## States and failures
 
@@ -322,6 +389,7 @@ The API's side, in `lorehub.config.json`:
 |---|---|---|
 | `builds.dir` | `.lorehub-builds` | Logs and packages; outside the report store. |
 | `builds.listen` | `127.0.0.1:4303` | The builder listener, loopback only. |
+| `builds.downloads` | `false` | [Downloads](#downloads) in the browser. |
 | `builds.limits.concurrent` | 1 | Builds running at once, on all builders together. |
 | `builds.limits.maxPackageMiB` | 2048 | One package. |
 | `builds.limits.keepPackages` | 5 | Packages kept per configuration. |
@@ -350,7 +418,7 @@ A builder is a runner record of kind `builds`. Its token works only on this list
   packages/<build id>.zip           a finished package, moved here whole after its checksum matched
 ```
 
-A package holds exactly what the engine put in its output directory, and Linux programs in it are executable. Its download name is `<repository>-<configuration>-<revision>.zip`.
+A package holds exactly what the engine put in its output directory, and Linux programs in it are executable. Its download name is `<repository>-<configuration>-<platform>-<revision>.zip`, without the platform if that is the configuration's name.
 
 At its start the API removes files without a record. A package whose file is missing or has another size is not offered, and `build run` builds it again. Its record stays, so it is offered again once the file is back (for example, when the disk was not mounted).
 
@@ -358,7 +426,14 @@ At its start the API removes files without a record. A package whose file is mis
 
 ## Logs
 
-The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>` and `<output>` instead of the builder's paths. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
+The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>`, `<output>`, `<editor>` and `<templates>` instead of the builder's paths. The browser gets it as plain text that it may not interpret, also while the build runs. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
+
+**Paths in the browser.** The builder only replaces the directories it knows, and builders from before the browser showed logs replaced fewer of them. So the API also hides every absolute path in what it sends to the browser, in logs and in failure summaries: `<hidden path>` stands for the path and the rest of its line. This covers records from before an upgrade and builders that were not upgraded, and doesn't depend on `builds.downloads`. Nothing stored is changed: `build log`, `build show` and the files give the operator everything.
+
+A path is recognized by its form (`/opt/…`, `C:\…`, `\\host\…`, `~/…`, `file:/…`), because nobody knows which directories an older builder had. That has two consequences:
+
+- **Too much is hidden** when harmless text looks like a path, such as Godot's node paths (`/root/Main`), and whatever follows a path on its line, such as the reason of an error. The operator's log has it.
+- **Something can be missed** if it doesn't look like a path: one that is written without its beginning, that is split over two lines, or that the project's own code prints in another form. Lines of more than 4,000 characters are split by the builder. A directory's name by itself is not recognized either.
 
 ## Disk use
 
@@ -377,6 +452,8 @@ Game projects are treated as code, although LoreHub's commands are fixed. In the
 | Rights | An own UID, no capabilities, `no-new-privileges`, Docker's seccomp profile. |
 | Resources | Memory, CPU, process count and time are limited, and LoreHub gets the CPU first. |
 | Afterwards | Nothing it leaves running gets another build or sees its files ([why](#engine-process)). |
+
+Owners can start builds in the browser, but only of what is already on the trusted branch ([What owners can do](#what-owners-can-do)). This runs no code that a push could not run.
 
 What remains with whoever may push to a trusted branch: they decide what is in the package, so it is as trustworthy as they are. They can use up the build's time, memory and disk space. On a host where a process may trace another one of its user (`kernel.yama.ptrace_scope` 0; Ubuntu sets 1), they can also keep the container from ending, and other builds waiting until you restart it. And Docker shares the host's kernel: a container is not a virtual machine.
 
@@ -405,15 +482,20 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 - The isolated setup was checked on cgroup v1 (WSL 2). There is no systemd unit for it yet.
 - Bind mounts have no size limit of their own: the free-space checks bound a build's disk use.
 - Real game projects have not been built yet, only synthetic ones.
+- What the browser shows of a log hides whatever looks like an absolute path, and only that ([Logs](#logs)).
+- A download can't be resumed, and access that is taken away doesn't end one that has started.
+- A build's record doesn't say which owner started it; the API's log does.
 
 ## Tests
 
 | File | |
 |---|---|
-| `packages/builds/test/builds.test.ts` | Recipes and their key, plain text, retention. |
-| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, shared builds, the last successful build; migrations. |
+| `packages/builds/test/builds.test.ts` | Recipes and their key, plain text, hidden paths, retention. |
+| `packages/jobs-sqlite/test/builds.test.ts` | The store: identity, claims, leases, retries, removal; observed heads, skipping, shared builds, the last successful build; what the pages ask; migrations. |
 | `packages/lore-client/test/checkout.test.ts` | The checkout with a fake Lore session. |
 | `apps/api/test/builds.test.ts` | Commands, protocol, late cancels, limits, builds that finish together, restart, a lost builder; automatic builds without report discovery, a replaced repository, which package stays; real listeners, no engine. |
+| `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation. |
+| `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, packaging, messages. |
 | `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
 

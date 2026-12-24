@@ -31,8 +31,12 @@ export async function freePorts(n: number): Promise<number[]> {
   return [...ports];
 }
 
-/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, `head` (default REV) on its branch `main` and `release`, if set, on the branch of that name; no listing while it is `down`. */
-export interface FakeLore { repositoryId: string; base: string | null; calls: number; head?: string; release?: string; down?: boolean }
+/** What the fake Lore side answers: the repository `game` with id `repositoryId`, any revision with base `base`, `head` (default REV) on its branch `main` and `release`, if set, on the branch of that name; no listing while it is `down`.
+ * `parents`: each revision's first parent, for the history. `reading` runs whenever a history is asked for. */
+export interface FakeLore {
+  repositoryId: string; base: string | null; calls: number; head?: string; release?: string; down?: boolean;
+  parents?: Record<string, string | undefined>; reading?: () => void;
+}
 
 export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrowser {
   const unavailable = async () => { throw new BrowseError("lore_unavailable", "no Lore server in this test"); };
@@ -61,7 +65,18 @@ export function fakeBrowser(opened: LoreBrowser, lore: FakeLore): RepositoryBrow
       if (!revision) throw new BrowseError("branch_not_found", "branch not found");
       return { branch, revision, repositoryId: lore.repositoryId };
     },
-    branches: unavailable, resolveRevision: unavailable, history: unavailable, merges: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable, download: unavailable,
+    history: async (_server: string, _name: string, anchor: string, { limit = 100 }: { limit?: number }, guard?: (id: string) => void) => {
+      lore.calls++;
+      lore.reading?.();
+      if (!lore.parents || lore.down) return unavailable();
+      guard?.(lore.repositoryId);
+      const revisions = [];
+      for (let at: string | undefined = anchor; at !== undefined && revisions.length < limit; at = lore.parents[at]) {
+        revisions.push({ revision: at, number: 1, parents: lore.parents[at] === undefined ? [] : [lore.parents[at]!], message: `message of ${at.slice(0, 4)}`, timestamp: 0, author: null });
+      }
+      return { repositoryId: lore.repositoryId, anchor, revisions, nextCursor: null };
+    },
+    branches: unavailable, resolveRevision: unavailable, merges: unavailable, fileHistory: unavailable, tree: unavailable, blob: unavailable, download: unavailable,
   } as RepositoryBrowser;
 }
 
@@ -91,15 +106,17 @@ export interface HarnessOptions extends StartOptions {
   auth?: ApiConfig["auth"];
   /** Game builds (docs/builds.md) with these limits (default: no builds section). */
   builds?: object;
+  /** `builds.downloads`. */
+  downloads?: boolean;
 }
 
 /** A temporary directory with a configuration that enables processing on three free ports, and builds on a fourth. */
-export async function makeConfig(dir: string, builds?: object): Promise<ApiConfig> {
+export async function makeConfig(dir: string, builds?: object, downloads = false): Promise<ApiConfig> {
   const [browser, runner, admin, builder] = await freePorts(4);
   return parseConfig({
     listen: { host: "127.0.0.1", port: browser }, dataDir: "data", reportsDir: "reports",
     servers: SERVERS, processing: { runner: { port: runner }, admin: { port: admin } }, auth: { mode: "development" },
-    ...(builds && { builds: { dir: "builds", listen: { port: builder }, limits: builds } }),
+    ...(builds && { builds: { dir: "builds", listen: { port: builder }, limits: builds, downloads } }),
   }, dir);
 }
 
@@ -112,7 +129,7 @@ export async function harness(t: { after(fn: () => unknown): void }, options: Ha
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     });
   }
-  const config = await makeConfig(dir, options.builds);
+  const config = await makeConfig(dir, options.builds, options.downloads);
   if (options.supervise) config.processing!.runner.supervise = { config: options.supervise.config, name: options.supervise.name ?? "supervised" };
   if (options.discovery) config.processing!.discovery = options.discovery;
   if (options.auth) config.auth = options.auth;
