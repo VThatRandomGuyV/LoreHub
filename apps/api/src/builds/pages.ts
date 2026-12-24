@@ -4,19 +4,21 @@
  *
  * The caller (server.ts) has authorized the person for the repository's id. Everything here is
  * limited to that id: a build of another repository is one that doesn't exist. What it returns
- * names no builder, directory or token.
+ * names no builder, directory or token, whichever version of the builder made the record: logs and
+ * summaries are stored as they came, for the operator, and cleaned here.
  *
  * Reading asks the job store and the builds directory only, so that a page can ask again while a
  * build runs. Only `changes`, `start` and `retry` ask Lore.
  */
 import type { Readable } from "node:stream";
 import type { BuildChange, BuildChanges, BuildTarget, GameBuild, HistoryPage, RepositoryBuilds, RevisionBuilds } from "@lorehub/api-types";
+import { recipeKey, withoutLocalPaths } from "@lorehub/builds";
 import type { Build, BuildConfiguration } from "@lorehub/jobs-sqlite";
 import { BrowseError, MAX_HISTORY_LIMIT, type RepositoryGuard } from "@lorehub/lore-client";
 import { HttpError } from "../http-error.ts";
 import type { RepositoryBrowser } from "../server.ts";
 import { MAX_FOLLOWED, followFirstParents } from "./first-parents.ts";
-import { KEPT_LOGS, type Builds } from "./service.ts";
+import { KEPT_LOGS, packageName, type Builds } from "./service.ts";
 
 /** Builds on one page of a repository's builds. */
 export const BUILDS_PER_PAGE = 20;
@@ -56,7 +58,7 @@ export class BuildPages {
     const newest = this.#o.builds.store.newest(of, revision);
     return {
       repositoryId: of.repositoryId, revision, downloads: this.#o.downloads, canManage,
-      targets: this.#targets(of).map(c => ({ target: targetOf(c), build: this.#shown(newest.get(c.id)) })),
+      targets: this.#targets(of).map(c => ({ target: targetOf(c), build: this.#shown(newest.get(c.id), c) })),
     };
   }
 
@@ -68,7 +70,7 @@ export class BuildPages {
     return {
       repositoryId: of.repositoryId, downloads: this.#o.downloads, canManage,
       kept: { packagesPerTarget: limits.keepPackages, packageBytes: limits.maxStoredBytes, logs: KEPT_LOGS },
-      targets: this.#targets(of).map(c => ({ target: targetOf(c), lastSuccessful: this.#shown(last.get(c.id)), newest: this.#shown(newest.get(c.id)) })),
+      targets: this.#targets(of).map(c => ({ target: targetOf(c), lastSuccessful: this.#shown(last.get(c.id), c), newest: this.#shown(newest.get(c.id), c) })),
       builds: page.slice(0, BUILDS_PER_PAGE).map(b => this.#show(b)),
       next: page.length > BUILDS_PER_PAGE ? page[BUILDS_PER_PAGE - 1]!.id : null,
     };
@@ -96,22 +98,22 @@ export class BuildPages {
     return answer(line.end === "start" ? "not_in_history" : "unknown", newest);
   }
 
-  /** A build's log: plain text of at most MAX_LOG_BYTES (docs/builds.md, "Logs"). */
-  async log(of: BuildRepositoryRef, id: string): Promise<Buffer> {
+  /** A build's log without local paths: plain text (docs/builds.md, "Logs"). */
+  async log(of: BuildRepositoryRef, id: string): Promise<string> {
     const build = this.#build(of, id), log = await this.#o.builds.files.log(id);
     if (log === null) throw new HttpError("not_found", build.startedAt === null ? "this build has not started, so it has no log" : "this build's log is no longer kept");
-    return log;
+    return withoutLocalPaths(log.toString("utf8"));
   }
 
   /** A finished package, open and ready to send. */
   async package(of: BuildRepositoryRef, id: string): Promise<{ name: string; bytes: number; stream: Readable }> {
-    const { package: p } = this.#build(of, id);
+    const build = this.#build(of, id), p = build.package;
     if (!this.#o.downloads) throw new HttpError("downloads_off", "downloading builds is turned off on this LoreHub");
     if (p === null) throw new HttpError("package_unavailable", "this build has no package");
     if (p.removedAt !== null) throw new HttpError("package_unavailable", "this package was removed to make room for newer ones");
     const stream = await this.#o.builds.files.openPackage(id, p.bytes);
     if (stream === null) throw new HttpError("package_unavailable", "this package's file is missing on the server");
-    return { name: p.name, bytes: p.bytes, stream };
+    return { name: packageName(build), bytes: p.bytes, stream }; // the recorded name of an older one may lack its platform
   }
 
   // ---------------------------------------------------------------- the owner
@@ -190,17 +192,19 @@ export class BuildPages {
     return build;
   }
 
-  #shown(build: Build | undefined): GameBuild | null {
-    return build ? this.#show(build) : null;
+  #shown(build: Build | undefined, target?: BuildConfiguration): GameBuild | null {
+    return build ? this.#show(build, target) : null;
   }
 
-  #show(build: Build): GameBuild {
+  /** `target`: the one the build is shown for, when that isn't the one it was queued for. */
+  #show(build: Build, target = this.#o.builds.store.configuration(build.configurationId)!): GameBuild {
     const { builds } = this.#o, { message, waiting, durationMs } = builds.view(build), p = build.package;
     return {
       id: build.id, targetId: build.configurationId, targetName: build.configurationName,
       engine: build.recipe.engine, engineVersion: build.recipe.engineVersion, platform: build.recipe.platform,
+      earlierSettings: target.removedAt === null && recipeKey(target.recipe) !== build.recipeKey,
       revision: build.revision, trigger: build.trigger, retryOf: build.retryOf,
-      state: build.state, cancelRequested: build.cancelRequested, waiting, phase: build.phase, message, summary: build.summary, warnings: build.warnings,
+      state: build.state, cancelRequested: build.cancelRequested, waiting, phase: build.phase, message, summary: build.summary === null ? null : withoutLocalPaths(build.summary), warnings: build.warnings,
       queuedAt: build.queuedAt, startedAt: build.startedAt, finishedAt: build.finishedAt, durationMs,
       package: p && { bytes: p.bytes, sha256: p.sha256, state: p.removedAt !== null ? "expired" : builds.available(build) ? "available" : "missing" },
       hasLog: builds.files.size("logs", build.id) !== null,

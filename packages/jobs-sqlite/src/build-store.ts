@@ -272,11 +272,12 @@ export class SqliteBuildStore {
   /**
    * For each configuration in use of a repository, the build that says how it is: its newest one
    * that ran or still will. One that was cancelled or skipped counts only when there is no other.
-   * With `revision`, among the builds of that revision.
+   * With `revision`, among the builds of that revision, and first among those with the recipe the
+   * configuration has now: the others say how the revision was built for what it used to be.
    */
   newest(repository: BuildRepository, revision?: string): Map<string, Build> {
     return this.#read(() => new Map((this.#sql(`SELECT configuration, build FROM (
-        SELECT c.id AS configuration, b.id AS build, row_number() OVER (PARTITION BY c.id ORDER BY b.state IN ('cancelled', 'skipped'), b.id DESC) AS place
+        SELECT c.id AS configuration, b.id AS build, row_number() OVER (PARTITION BY c.id ORDER BY b.state IN ('cancelled', 'skipped'), ${revision === undefined ? "" : "b.recipe <> c.recipe, "}b.id DESC) AS place
         FROM build_configurations c JOIN builds b ON b.server = c.server AND b.repository_id = c.repository_id
         WHERE c.server = ?1 AND c.repository_id = ?2 AND c.removed_at IS NULL AND ${revision === undefined ? COUNTS_FOR : `b.revision = ?3 AND ${SAME_FOR}`}) WHERE place = 1`)
       .all(repository.server, repository.repositoryId, ...(revision === undefined ? [] : [revision])) as Array<{ configuration: number; build: number }>)

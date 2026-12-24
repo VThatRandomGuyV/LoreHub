@@ -310,9 +310,12 @@ What the pages show is in [builds.md](builds.md#builds-in-the-browser). For clie
   another repository is `build_not_found` too.
 - `engine` and `platform` are open strings: LoreHub will add values. A package is always one ZIP,
   whatever it holds. `package.state` is `available`, `expired` or `missing`.
+- A build's `engine`, `engineVersion` and `platform` are what it was made with, and its package is for.
+  `earlierSettings` says that its target is set up differently now.
 - `changes.state` is `found` (`revisions` are proven to lie in between, `count` says how many),
   `not_in_history`, `unknown` (the history could not be followed far enough) or `none`.
-- An answer names no builder, path or token.
+- An answer names no builder, path or token. In `summary` and the log, `<hidden path>` stands for an
+  absolute path and the rest of its line, also in records from before an upgrade ([Logs](builds.md#logs)).
 
 ## Errors
 

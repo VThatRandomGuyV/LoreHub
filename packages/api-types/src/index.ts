@@ -450,10 +450,16 @@ export interface GameBuild {
   /** The target it was queued for, which the operator may have changed or removed since. */
   targetId: string;
   targetName: string;
-  /** What it was built with. */
+  /** What it was built with, which its package is for. The target may be set up differently now. */
   engine: string;
   engineVersion: string;
   platform: string;
+  /**
+   * The target it is shown for, or the one it was queued for in a plain list, is set up differently
+   * now: another engine, version, platform, directory or option. Building the revision now makes
+   * another package. False for a target that was removed.
+   */
+  earlierSettings: boolean;
   revision: string;
   /** `automatic`: a new head of the branch. `requeue`: again, because the builder of the one before stopped responding. */
   trigger: "manual" | "retry" | "requeue" | "automatic";
@@ -467,7 +473,7 @@ export interface GameBuild {
   phase: string | null;
   /** Failed and skipped: why, in one sentence. */
   message: string | null;
-  /** The lines of the engine's output that matter, bounded plain text; for a skipped build, what replaced it. */
+  /** The lines of the engine's output that matter, bounded plain text without local paths; for a skipped build, what replaced it. */
   summary: string | null;
   /** Engine errors that did not stop the build. */
   warnings: number | null;
@@ -497,7 +503,10 @@ interface BuildsAnswer {
  */
 export interface RevisionBuilds extends BuildsAnswer {
   revision: string;
-  /** `build`: the revision's newest one for the target that ran or still will; a cancelled or skipped one only when there is no other. */
+  /**
+   * `build`: the revision's newest one for the target that ran or still will, one with the target's
+   * present settings before one with earlier ones; a cancelled or skipped one only when there is no other.
+   */
   targets: Array<{ target: BuildTarget; build: GameBuild | null }>;
 }
 

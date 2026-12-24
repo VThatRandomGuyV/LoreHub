@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_SUMMARY_CHARS, parseRecipe, plainText, planRetention, RecipeError, recipeKey, summaryText, type KeptPackage, type Recipe } from "@lorehub/builds";
+import { HIDDEN_PATH, MAX_SUMMARY_CHARS, parseRecipe, plainText, planRetention, RecipeError, recipeKey, summaryText, withoutLocalPaths, type KeptPackage, type Recipe } from "@lorehub/builds";
 
 const GODOT = { engine: "godot", engineVersion: "4.8", platform: "windows-x86_64" };
 
@@ -40,6 +40,21 @@ describe("engine output as plain text", () => {
     assert.equal(plainText("\x1b[1;31mERROR:\x1b[0m\tLöwe 🦁\r\nnext\rlast"), "ERROR:\tLöwe 🦁\nnext\nlast");
     assert.equal(plainText("\x1b]0;title\x07a\x1b]8;;https://example.test\x1b\\link\x1b]8;;\x1b\\b\0\x08\x7f\x9b"), "alinkb");
     assert.equal(plainText("abc\u202egnp.exe\u2066x"), "abcgnp.exex");
+  });
+
+  test("a local path is hidden to the end of its line, in every form; what a developer needs stays", () => {
+    const hidden: Array<[line: string, shown: string]> = [
+      ["The engine could not be started: spawn /opt/private/godot-4.8/godot ENOENT", "The engine could not be started: spawn "],
+      ["ERROR: Can't open '/srv/My Engines/o'brien/godot 4.8/x.exe'.", "ERROR: Can't open '"],
+      ["C:\\Engines\\Godot 4.8\\godot.exe: gone", ""], ["at c:/Engines/godot", "at "], ["at \\\\nas\\engines\\godot", "at "],
+      ['{"p":"C:\\\\Engines\\\\godot"}', '{"p":"'], ['{"p":"\\/opt\\/x"}', '{"p":"'],
+      ["PATH=/usr/bin:/opt/x", "PATH="], ["~/engines/godot", ""], ["file:///opt/x", ""], ["res:///opt/x", "res:"], ["res://a.gd:/opt/x", "res://a.gd:"],
+    ];
+    for (const [line, shown] of hidden) assert.equal(withoutLocalPaths(`before\n${line}\nafter`), `before\n${shown}${HIDDEN_PATH}\nafter`, line);
+    for (const line of [
+      "   at: GDScript::reload (res://scripts/score.gd:6)", 'scripts/score.gd:6: Identifier "a/b" not declared', "<project>/my scenes/a.tscn, <editor> --headless <output>\\g.exe",
+      "Godot Engine v4.8 - https://godotengine.org", "n/a, 3/4 and / or, café/x, ../x, core/io/file.cpp:5", "<b>x</b>",
+    ]) assert.equal(withoutLocalPaths(line), line);
   });
 
   test("a summary is a few short lines", () => {

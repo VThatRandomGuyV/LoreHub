@@ -15,20 +15,27 @@ export const platformName = (platform: string): string => SYSTEMS[platform.split
 export const engineName = (engine: string): string => ENGINES[engine] ?? engine;
 
 type Named = Pick<BuildTarget, "name" | "platform">;
-type Made = Pick<BuildTarget, "engine" | "engineVersion">;
+type Made = Pick<BuildTarget, "platform" | "engine" | "engineVersion">;
 /** The operator's name for a target; one that got none is called by its platform. */
 export const targetName = ({ name, platform }: Named): string => (name === platform ? platformName(platform) : name);
 /** What a target's name leaves open: its platform, unless that is the name, and the engine. */
 export const targetDetail = (t: Named & Made): string =>
-  [...(targetName(t) === platformName(t.platform) ? [] : [platformName(t.platform)]), `${engineName(t.engine)} ${t.engineVersion}`].join(" · ");
-/** A build as its target: what it was built with, whatever the target is now. */
-export const madeFor = (b: GameBuild): Named & Made => ({ name: b.targetName, platform: b.platform, engine: b.engine, engineVersion: b.engineVersion });
+  targetName(t) === platformName(t.platform) ? `${engineName(t.engine)} ${t.engineVersion}` : madeWith(t);
+/** A platform and an engine: of a target what it builds now, of a build what its package is for. */
+export const madeWith = (m: Made): string => `${platformName(m.platform)} · ${engineName(m.engine)} ${m.engineVersion}`;
+/** A build under a target's name, with the platform and engine it was built with, whatever the target is now. */
+export const madeFor = (b: GameBuild, name = b.targetName): Named & Made => ({ name, platform: b.platform, engine: b.engine, engineVersion: b.engineVersion });
+/** For a build with `earlierSettings`: what its target builds now, as far as the names tell. */
+export const earlierNote = (b: GameBuild, target: BuildTarget): string =>
+  `Made with this target's earlier settings${madeWith(b) === madeWith(target) ? ", which have changed since." : `. It now builds ${madeWith(target)}.`}`;
 
 export const isActiveBuild = (b: GameBuild): boolean => b.state === "queued" || b.state === "running";
 /** Its package is on the server; whether it can be downloaded is the installation's setting. */
 export const hasPackage = (b: GameBuild): boolean => b.package?.state === "available";
 /** Whether building the same revision again could give the reader something they don't have. */
 export const canRepeat = (b: GameBuild): boolean => !isActiveBuild(b) && !hasPackage(b);
+/** What building its revision again is called: with other settings it isn't the same build. */
+export const repeatLabel = (b: GameBuild): string => (b.earlierSettings ? "Build with current settings" : "Build again");
 
 const PHASES: Record<string, string> = { checkout: "getting the files", import: "importing", export: "exporting", package: "packing", upload: "storing the package" };
 

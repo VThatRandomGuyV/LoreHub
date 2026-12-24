@@ -74,6 +74,63 @@ test("a broken revision: the last good package stays easy to find and downloads 
   assert.equal((await w.get("builds/2/package")).body.error.code, "package_unavailable", "a failed build has none");
 });
 
+test("a target that builds something else now: the old package stays what it was, and the revision can be built as the target is now", async t => {
+  const w = await world(t);
+  const configure = (platform: string) => w.h.admin.call("POST", "/admin/v1/builds/configurations", { server: "local", repository: "game", name: "playtest", engine: "godot", engineVersion: "4.8", platform });
+  const target = (await configure("linux-x86_64")).body.configuration.id as string;
+  w.h.api.builds!.removeConfiguration(w.target);
+  const start = () => w.post("", { target, revision: R4 });
+  /** The revision's build, the last successful one and the newest one: what each is for, and whether that is still what the target builds. */
+  const shown = async () => {
+    const [page, all] = [(await w.get(`revisions/${R4}/builds`)).body as RevisionBuilds, (await w.get("builds")).body as RepositoryBuilds];
+    assert.deepEqual([page.targets.length, all.targets.length, page.targets[0]!.target], [1, 1, all.targets[0]!.target]);
+    const brief = (b: (typeof page.targets)[0]["build"]) => b && [b.id, b.platform, b.package?.state, b.earlierSettings];
+    return { now: page.targets[0]!.target.platform, revision: brief(page.targets[0]!.build), last: brief(all.targets[0]!.lastSuccessful), newest: brief(all.targets[0]!.newest), list: all.builds.map(brief) };
+  };
+
+  await start();
+  await w.builder.build(Buffer.from("for linux"));
+  const linux = ["1", "linux-x86_64", "available", false], before = ["1", "linux-x86_64", "available", true], windows = ["2", "windows-x86_64", "available", false];
+  assert.deepEqual(await shown(), { now: "linux-x86_64", revision: linux, last: linux, newest: linux, list: [linux] });
+
+  await configure("windows-x86_64");
+  assert.deepEqual(await shown(), { now: "windows-x86_64", revision: before, last: before, newest: before, list: [before] }, "before it is built again");
+  assert.equal((await w.get("builds/1/package")).text, "for linux");
+  const started = await start();
+  assert.deepEqual([started.status, started.body.build.platform, started.body.build.earlierSettings], [201, "windows-x86_64", false]);
+  assert.deepEqual([(await start()).status, w.queued()], [200, 2], "asked twice, queued once");
+  assert.deepEqual((await shown()).last, before, "while it waits, the old package is the last good one");
+  await w.builder.build(Buffer.from("for windows"));
+  assert.deepEqual(await shown(), { now: "windows-x86_64", revision: windows, last: windows, newest: windows, list: [windows, before] }, "after it was built again");
+  const sent = await Promise.all(["1", "2"].map(async id => { const { text, headers } = await w.get(`builds/${id}/package`); return [text, String(headers["content-disposition"]).split("''")[1]]; }));
+  assert.deepEqual(sent, [["for linux", `game-playtest-linux-x86_64-${R4.slice(0, 8)}.zip`], ["for windows", `game-playtest-windows-x86_64-${R4.slice(0, 8)}.zip`]]);
+
+  // Set back, the first package fits again: nothing needs to be built.
+  await configure("linux-x86_64");
+  assert.deepEqual([(await shown()).revision, (await start()).body.build.id, w.queued()], [linux, "1", 2]);
+});
+
+test("logs and summaries of any builder are shown without local paths, and stay as they came for the operator", async t => {
+  const w = await world(t, { downloads: false });
+  const editor = "/srv/private/My Engines/godot-4.8/godot", summary = `The engine could not be started: spawn ${editor} ENOENT\nscripts/main.gd:4: no`;
+  const text = `Engine: godot 4.8\nERROR: can't read "${editor}".\n   at: load (res://main.gd:4)\nC:\\Private Engines\\godot.exe\n`;
+  await w.run(R4);
+  const claimed = (await w.builder.claim()).body; // it sends what a builder from before the names <editor> and <templates> sent
+  await w.builder.part("log", claimed, 0, Buffer.from(text));
+  const log = async () => (await w.get("builds/1/log")).text, clean = 'Engine: godot 4.8\nERROR: can\'t read "<hidden path>\n   at: load (res://main.gd:4)\n<hidden path>\n';
+  assert.equal(await log(), clean, "while it runs");
+  assert.equal((await w.builder.post("builds/1/failure", { leaseToken: claimed.leaseToken, code: "engine_not_installed", summary })).status, 200);
+  assert.equal(await log(), clean);
+
+  await w.built(R2, Buffer.from("a game"));
+  const pages = await Promise.all([`revisions/${R4}/builds`, "builds", "builds/1/changes"].map(async path => (await w.get(path)).text)), retried = (await w.post("/1/cancel")).text;
+  for (const page of [...pages, retried]) assert.ok(!/srv|private|Engines/i.test(page), page);
+  for (const page of [pages[0]!, pages[1]!, retried]) assert.ok(page.includes(JSON.stringify("The engine could not be started: spawn <hidden path>\nscripts/main.gd:4: no")));
+
+  const operator = (await w.h.admin.call("GET", "/admin/v1/builds/1")).body.build;
+  assert.deepEqual([operator.summary, readFileSync(w.h.api.builds!.files.path("logs", "1"), "utf8")], [summary, text]);
+});
+
 test("a log is plain text that nothing interprets, while the build runs and after", async t => {
   const w = await world(t);
   await w.run(R4);
@@ -175,8 +232,10 @@ test("nothing is queued unless the revision is proven to be on the trusted branc
   };
   await refused("a revision beside the branch", "revision_not_trusted", { target: w.target, revision: SIDE });
   await refused("its retry", "revision_not_trusted", {}, "/1/retry");
-  w.h.lore.parents = Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [(i === 0 ? R4 : i.toString(16).padStart(64, "0")), (i + 1).toString(16).padStart(64, "0")]));
-  await refused("too far back to be sure", "revision_not_trusted");
+  /** The revision at this place of a long line; the head's is 1. */
+  const at = (place: number) => (place === 1 ? R4 : place.toString(16).padStart(64, "0"));
+  w.h.lore.parents = Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [at(i + 1), at(i + 2)]));
+  await refused("the 1,001st revision, the head included", "revision_not_trusted", { target: w.target, revision: at(1001) });
   w.h.lore.parents = undefined;
   await refused("Lore doesn't give the history", "lore_unavailable");
   w.h.lore.parents = { ...PARENTS };
@@ -193,6 +252,28 @@ test("nothing is queued unless the revision is proven to be on the trusted branc
   w.store.grantRepository(BOB, GAME, "owner");
   w.h.lore.reading = () => { w.store.revokeRepository(ALICE, GAME); };
   await refused("the owner lost the repository meanwhile", "unknown_server");
+});
+
+test("a line of history is followed for 1,000 revisions, the first one included", async t => {
+  const at = (place: number) => place.toString(16).padStart(64, "0"), end = 1200;
+  const follow = async (wanted: number, last = end) => {
+    let furthest = 0;
+    const { end: how, found, revisions } = await followFirstParents(async from => {
+      const first = parseInt(from, 16), places = Array.from({ length: Math.min(100, last - first + 1) }, (_, i) => first + i);
+      furthest = places.at(-1)!;
+      return { repositoryId: ID, anchor: from, nextCursor: null, revisions: places.map(p => ({ revision: at(p), number: p, parents: p === last ? [] : [at(p + 1)], message: null, timestamp: null, author: null })) };
+    }, at(1), r => r === at(wanted));
+    return [how, found, revisions.length, furthest];
+  };
+  assert.deepEqual(await follow(1), ["found", at(1), 0, 100]);
+  assert.deepEqual(await follow(1000), ["found", at(1000), 999, 1000]);
+  assert.deepEqual(await follow(1001), ["unknown", null, 1000, 1000], "never asked about, and nothing further is read");
+  assert.deepEqual(await follow(1001, 1000), ["start", null, 1000, 1000], "a line of exactly 1,000 is read to its start");
+
+  const w = await world(t);
+  w.h.lore.parents = Object.fromEntries(Array.from({ length: end }, (_, i) => [i === 0 ? R4 : at(i + 1), at(i + 2)]));
+  const start = async (place: number) => { const { status, body } = await w.post("", { target: w.target, revision: at(place) }); return [status, body.build?.revision ?? body.error.code]; };
+  assert.deepEqual([await start(1000), await start(1001)], [[201, at(1000)], [409, "revision_not_trusted"]]);
 });
 
 test("a shutdown doesn't wait for a reader that has stopped reading a package", { timeout: 30_000 }, async t => {

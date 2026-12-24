@@ -9,7 +9,7 @@ import { Button, LinkButton, Spinner } from "@primer/react";
 import { CheckCircleFillIcon, CircleSlashIcon, ClockIcon, DownloadIcon, XCircleFillIcon } from "@primer/octicons-react";
 import type { GameBuild } from "@lorehub/api-types";
 import { apiPaths, type Api } from "../lib/api.ts";
-import { buildStatus, changesLead, formatAge, hasPackage, PACKAGE_HINTS, packageNote, SETTINGS_CHANGED, type Tone } from "../lib/builds.ts";
+import { buildStatus, changesLead, formatAge, hasPackage, isActiveBuild, madeWith, PACKAGE_HINTS, packageNote, platformName, SETTINGS_CHANGED, type Tone } from "../lib/builds.ts";
 import { formatSize, formatTime, shortHash } from "../lib/format.ts";
 import { routes } from "../lib/routes.ts";
 import { visibleMessage } from "../lib/text.ts";
@@ -43,14 +43,14 @@ export const RevisionLink = ({ of, revision }: { of: BuildsOf; revision: string 
   <Link to={routes.revision(of.server, of.repo, revision)} className="font-mono text-link hover:underline" title={revision}>{shortHash(revision)}</Link>
 );
 
-/** The package's download button, or why there is none. Nothing for a build that has no package. */
-export function PackageAction({ of, build, downloads, primary = false }: { of: BuildsOf; build: GameBuild; downloads: boolean; primary?: boolean }) {
+/** The package's download button, or why there is none. Nothing for a build that has no package. `named`: the button says which platform it is for. */
+export function PackageAction({ of, build, downloads, primary = false, named = build.earlierSettings }: { of: BuildsOf; build: GameBuild; downloads: boolean; primary?: boolean; named?: boolean }) {
   const p = build.package;
   if (!p) return null;
   if (hasPackage(build) && downloads) {
     return (
       <LinkButton href={apiPaths.buildPackage(of.server, of.repo, of.repositoryId, build.id)} download="" size={primary ? "medium" : "small"} variant={primary ? "primary" : "default"} leadingVisual={DownloadIcon}>
-        Download <span className="font-normal">({formatSize(p.bytes)})</span>
+        Download{named && ` for ${platformName(build.platform)}`} <span className="font-normal">({formatSize(p.bytes)})</span>
       </LinkButton>
     );
   }
@@ -91,6 +91,12 @@ export function OwnerAction({ of, label, work }: { of: BuildsOf; label: string; 
   );
 }
 
+/** For OwnerAction: builds a revision, or the trusted branch's newest one, as the target is set up now. */
+export const buildNow = (of: BuildsOf, targetId: string, revision?: string) => async (api: Api): Promise<string | null> => {
+  const { created, build } = await api.startBuild(of.server, of.repositoryId, targetId, revision);
+  return created ? null : isActiveBuild(build) ? "It is being built already." : "It is built already, and its package is still there.";
+};
+
 /** Why a build failed, in place: the sentence, and the engine's own lines. */
 export const Failure = ({ build }: { build: GameBuild }) => (
   <>
@@ -112,8 +118,8 @@ export function SinceItWorked({ of, build, downloads, branch }: { of: BuildsOf; 
       <p>{changesLead(c)}</p>
       {p && (
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span>Last successful build: <RevisionLink of={of} revision={p.revision} />, <Ago at={p.finishedAt ?? p.queuedAt} /></span>
-          <PackageAction of={of} build={p} downloads={downloads} />
+          <span>Last successful build: <RevisionLink of={of} revision={p.revision} />, <Ago at={p.finishedAt ?? p.queuedAt} />{c.settingsChanged && <>, {madeWith(p)}</>}</span>
+          <PackageAction of={of} build={p} downloads={downloads} named={c.settingsChanged || p.earlierSettings} />
         </div>
       )}
       {c.settingsChanged && <p className="mt-1">{SETTINGS_CHANGED}</p>}

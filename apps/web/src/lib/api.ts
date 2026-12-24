@@ -769,7 +769,8 @@ function gameBuild(v: unknown): GameBuild {
   const o = obj(v, "build");
   return {
     id: str(o.id, "build id"), targetId: str(o.targetId, "target id"), targetName: str(o.targetName, "target name"),
-    engine: str(o.engine, "engine"), engineVersion: str(o.engineVersion, "engine version"), platform: str(o.platform, "platform"), revision: hash(o.revision, "revision"),
+    engine: str(o.engine, "engine"), engineVersion: str(o.engineVersion, "engine version"), platform: str(o.platform, "platform"),
+    earlierSettings: bool(o.earlierSettings, "earlierSettings"), revision: hash(o.revision, "revision"),
     trigger: oneOf(o.trigger, ["manual", "retry", "requeue", "automatic"] as const, "trigger"), retryOf: nullableStr(o.retryOf, "retried build"),
     state: oneOf(o.state, BUILD_STATES, "build state"), cancelRequested: bool(o.cancelRequested, "cancelRequested"),
     waiting: o.waiting === null ? null : oneOf(o.waiting, ["queued", "no_builder"] as const, "waiting"), phase: nullableStr(o.phase, "phase"),

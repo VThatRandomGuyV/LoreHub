@@ -431,6 +431,15 @@ test("what the pages ask: one repository's builds by page, each target's newest 
   assert.deepEqual([...builds.successes(windows.id)], [[rev(1), again], [rev(2), ok2]]);
   assert.deepEqual([...builds.successes(twin.id, again)], [[rev(2), ok2], [rev(1), ok1]]);
   assert.equal(builds.successes(linux.id).size, 0);
+
+  // Set up differently, a target answers for a revision with what it builds now, once there is such a build that wasn't stopped.
+  configure({ recipe: { ...recipe, platform: "linux-x86_64" } });
+  const other = run(windows.id, rev(2), "succeed");
+  assert.equal(newest(rev(2))[windows.id], other);
+  configure();
+  assert.equal(newest(rev(2))[windows.id], ok2, "set back: the first one fits again, although it is older");
+  configure({ recipe: { ...recipe, engineVersion: "4.4.1" } });
+  assert.equal(newest(rev(2))[windows.id], other, "neither fits: the newest one");
 });
 
 test("migration 9 changes nothing about existing configurations: manual, and the package that finished last stays the protected one", () => {

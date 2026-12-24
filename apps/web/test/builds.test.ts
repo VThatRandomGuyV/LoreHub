@@ -3,13 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BuildChanges, GameBuild } from "@lorehub/api-types";
 import { ApiFailure, createApi } from "../src/lib/api.ts";
-import { buildStatus, canRepeat, changesLead, formatAge, formatDuration, keptText, packageNote, platformName, targetDetail, targetName } from "../src/lib/builds.ts";
+import { buildStatus, canRepeat, changesLead, earlierNote, formatAge, formatDuration, keptText, madeFor, packageNote, platformName, repeatLabel, targetDetail, targetName } from "../src/lib/builds.ts";
 import { RepositoryIdentities } from "../src/lib/identity.ts";
 
 const ID = "a".repeat(32), REV = "1".repeat(64), OLD = "2".repeat(64);
 const PACKAGE = { bytes: 1024, sha256: "d".repeat(64), state: "available" as const };
 const build = (change: Partial<GameBuild> = {}): GameBuild => ({
-  id: "7", targetId: "1", targetName: "windows-x86_64", engine: "godot", engineVersion: "4.8", platform: "windows-x86_64", revision: REV, trigger: "manual", retryOf: null,
+  id: "7", targetId: "1", targetName: "windows-x86_64", engine: "godot", engineVersion: "4.8", platform: "windows-x86_64", earlierSettings: false, revision: REV, trigger: "manual", retryOf: null,
   state: "succeeded", cancelRequested: false, waiting: null, phase: null, message: null, summary: null, warnings: 0,
   queuedAt: 1000, startedAt: 2000, finishedAt: 13_000, durationMs: 11_000, package: PACKAGE, hasLog: true, ...change,
 });
@@ -20,6 +20,14 @@ test("a target is named by the operator or its platform; a platform or engine Lo
   const demo = { ...windows, name: "itch-demo", platform: "web", engine: "unity", engineVersion: "6000.1" };
   assert.deepEqual([targetName(demo), targetDetail(demo)], ["itch-demo", "Web · Unity 6000.1"]);
   assert.deepEqual([platformName("amiga"), targetDetail({ ...demo, engine: "stride" })], ["amiga", "Web · stride 6000.1"]);
+});
+
+test("a build from before its target was set up differently is called what it is", () => {
+  const target = { id: "1", name: "playtest", branch: "main", engine: "godot", engineVersion: "4.8", platform: "windows-x86_64", automatic: true };
+  const linux = build({ targetName: "playtest", platform: "linux-x86_64", earlierSettings: true });
+  assert.deepEqual([targetDetail(target), targetDetail(madeFor(linux, target.name))], ["Windows · Godot 4.8", "Linux · Godot 4.8"]);
+  assert.deepEqual([earlierNote(linux, target), repeatLabel(linux), repeatLabel(build())], ["Made with this target's earlier settings. It now builds Windows · Godot 4.8.", "Build with current settings", "Build again"]);
+  assert.match(earlierNote(build({ earlierSettings: true }), target), /which have changed since/, "another preset, for example");
 });
 
 test("each state has its own words, and only a build without a package can be built again", () => {

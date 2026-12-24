@@ -8,7 +8,7 @@
  */
 import type { HistoryPage, RevisionSummary } from "@lorehub/api-types";
 
-/** How far back a line is followed. */
+/** How many revisions of a line are looked at, the one it starts from included. None beyond them is ever asked about. */
 export const MAX_FOLLOWED = 1000;
 
 export interface Line {
@@ -31,9 +31,9 @@ export async function followFirstParents(page: (from: string) => Promise<History
     for (const entry of entries) {
       if (entry.revision !== next) return line("unknown");
       if (wanted(entry.revision)) return line("found", entry.revision);
-      if (revisions.length === MAX_FOLLOWED) return line("unknown");
       revisions.push(entry);
       next = entry.parents[0];
+      if (next !== undefined && revisions.length === MAX_FOLLOWED) return line("unknown");
     }
   }
   return line("start");
