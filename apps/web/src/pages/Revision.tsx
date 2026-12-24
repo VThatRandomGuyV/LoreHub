@@ -17,6 +17,7 @@ import { CodeIcon, ChevronIcon } from "../components/Icons.tsx";
 import { RepoHeader } from "../components/Layout.tsx";
 import { Byline } from "../components/Byline.tsx";
 import { MergeOrigin } from "../components/MergeOrigin.tsx";
+import { RevisionBuilds } from "../components/RevisionBuilds.tsx";
 import { ChangeView, type ViewMode } from "../components/ChangeView.tsx";
 import { useReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
@@ -109,6 +110,8 @@ export function RevisionPage() {
       </section>
 
       <MergeOrigin detail={d} merged={merged} onRetry={mergedCommits.retry} commitTo={r => routes.revision(server, repo, r, branch)} />
+
+      <RevisionBuilds server={server} repo={repo} branch={branch} detail={d} />
 
       {/* Keyed by entry: messages, opened files and the filters of one visit never appear on the next. */}
       <RevisionBody key={`body:${entry}`} server={server} repo={repo} branch={branch} detail={d} report={report} reconciled={reconciled} counts={counts} file={file} />

@@ -100,6 +100,9 @@ export interface ClaimOffer {
   concurrent: number;
 }
 
+/** A repository by its server key and its id. */
+export interface BuildRepository { server: string; repositoryId: string }
+
 /** A build the sweep ended, and the build it queued in its place, if any. */
 export interface EndedBuild { build: Build; requeued: Build | null }
 
@@ -112,6 +115,12 @@ const SELECT = `SELECT b.*, c.name AS configuration_name, c.repository_name, r.n
  */
 const COUNTS_FOR = `(b.configuration_id = c.id OR (b.server = c.server AND b.repository_id = c.repository_id AND EXISTS (
   SELECT 1 FROM build_heads h JOIN builds l ON l.id = h.build_id WHERE h.configuration_id = c.id AND h.revision = b.revision AND (l.recipe_key = b.recipe_key OR c.recipe = b.recipe))))`;
+
+/**
+ * SQL: whether build `b` is what building its revision for configuration `c` gives: also another
+ * configuration's build with the recipe `c` has now, which `enqueue` would reuse.
+ */
+const SAME_FOR = `(${COUNTS_FOR} OR (b.server = c.server AND b.repository_id = c.repository_id AND b.recipe = c.recipe))`;
 
 export class SqliteBuildStore {
   readonly clock: Clock;
@@ -252,6 +261,33 @@ export class SqliteBuildStore {
   list(filter: { configurationId?: string; state?: BuildState; limit?: number } = {}): Build[] {
     return this.#read(() => this.#sql(`${SELECT} WHERE (?1 IS NULL OR b.configuration_id = ?1) AND (?2 IS NULL OR b.state = ?2) ORDER BY b.id DESC LIMIT ?3`)
       .all(filter.configurationId === undefined ? null : rowId(filter.configurationId) ?? 0, filter.state ?? null, filter.limit ?? -1).map(decodeBuild));
+  }
+
+  /** One repository's builds, newest first; with `before`, those older than that build. */
+  ofRepository(repository: BuildRepository, page: { before?: string; limit: number }): Build[] {
+    return this.#read(() => this.#sql(`${SELECT} WHERE b.server = ?1 AND b.repository_id = ?2 AND (?3 IS NULL OR b.id < ?3) ORDER BY b.id DESC LIMIT ?4`)
+      .all(repository.server, repository.repositoryId, page.before === undefined ? null : rowId(page.before) ?? 0, page.limit).map(decodeBuild));
+  }
+
+  /**
+   * For each configuration in use of a repository, the build that says how it is: its newest one
+   * that ran or still will. One that was cancelled or skipped counts only when there is no other.
+   * With `revision`, among the builds of that revision.
+   */
+  newest(repository: BuildRepository, revision?: string): Map<string, Build> {
+    return this.#read(() => new Map((this.#sql(`SELECT configuration, build FROM (
+        SELECT c.id AS configuration, b.id AS build, row_number() OVER (PARTITION BY c.id ORDER BY b.state IN ('cancelled', 'skipped'), b.id DESC) AS place
+        FROM build_configurations c JOIN builds b ON b.server = c.server AND b.repository_id = c.repository_id
+        WHERE c.server = ?1 AND c.repository_id = ?2 AND c.removed_at IS NULL AND ${revision === undefined ? COUNTS_FOR : `b.revision = ?3 AND ${SAME_FOR}`}) WHERE place = 1`)
+      .all(repository.server, repository.repositoryId, ...(revision === undefined ? [] : [revision])) as Array<{ configuration: number; build: number }>)
+      .map(r => [String(r.configuration), this.#get(String(r.build))!])));
+  }
+
+  /** The revisions a configuration was built successfully from, the newest build first, each with its newest build's id. `except` leaves one build out. */
+  successes(configurationId: string, except?: string): Map<string, string> {
+    return this.#read(() => new Map((this.#sql(`SELECT b.revision, max(b.id) AS build FROM build_configurations c JOIN builds b ON b.server = c.server AND b.repository_id = c.repository_id
+        WHERE c.id = ?1 AND b.state = 'succeeded' AND b.id <> ?2 AND ${SAME_FOR} GROUP BY b.revision ORDER BY build DESC`)
+      .all(rowId(configurationId) ?? 0, except === undefined ? 0 : rowId(except) ?? 0) as Array<{ revision: string; build: number }>).map(r => [r.revision, String(r.build)])));
   }
 
   /** How many builds there are in each state that has any. */

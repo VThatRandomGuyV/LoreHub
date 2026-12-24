@@ -70,13 +70,15 @@ export type Send = (frame: EngineFrame) => Promise<void>;
 export async function runBuild(request: BuildFrame, exchange: string, installations: Installations, send: Send, signal: AbortSignal): Promise<void> {
   const { recipe } = request;
   const source = join(exchange, SOURCE), output = join(exchange, "work", "output"), home = join(exchange, "work", "home");
-  const named = pathNames([[source, "<project>"], [output, "<output>"], [home, "<home>"], [exchange, "<build>"]]);
+  const installation = installations.get(recipe.engine)?.get(recipe.engineVersion);
+  const named = pathNames([
+    [source, "<project>"], [output, "<output>"], [home, "<home>"], [exchange, "<build>"], ...(installation ? ADAPTERS[recipe.engine].paths(installation) : []),
+  ]);
   const shown = (line: string) => named(line).slice(0, MAX_LINE);
   const log = (line: string) => void send({ type: "log", text: `${shown(line)}\n` });
   const phase = (name: string) => void send({ type: "phase", phase: name });
   let engineBuild = "";
   try {
-    const installation = installations.get(recipe.engine)?.get(recipe.engineVersion);
     if (!installation) throw new BuildError("engine_not_installed", `${recipe.engine} ${recipe.engineVersion} is not installed on this builder.`);
     engineBuild = installation.engineBuild;
     log(`Engine: ${recipe.engine} ${engineBuild}`);

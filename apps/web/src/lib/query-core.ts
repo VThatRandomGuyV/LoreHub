@@ -29,6 +29,7 @@
  */
 import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { ApiFailure, type Api } from "./api.ts";
+import { isActiveBuild } from "./builds.ts";
 import { SupersededError, type RepositoryIdentities } from "./identity.ts";
 
 /** History page size: the API's default. */
@@ -57,6 +58,12 @@ export function createQueryClient(): QueryClient {
 }
 
 export const repoKey = (server: string, repo: string) => ["repo", server, repo] as const;
+/** Everything about a repository's builds: refetched together after an owner's change. */
+export const buildsKey = (server: string, repo: string) => [...repoKey(server, repo), "live", "builds"] as const;
+
+/** How often a page asks again while a build waits or runs, and how often the builds page looks for new automatic builds. */
+export const BUILDS_POLL_MS = 5000;
+export const NEW_BUILDS_POLL_MS = 30_000;
 
 /** Mutable metadata for one visit: fetched on entry, fixed for the visit, dropped when unused. */
 const perVisit = { staleTime: Infinity, gcTime: 0 } as const;
@@ -91,6 +98,21 @@ export function queries(api: Api) {
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "graphs", rev, generation, entry, path], queryFn: ({ signal }) => api.graphIndex(server, repo, rev, generation, entry, path, signal) }),
     graphView: (server: string, repo: string, rev: string, generation: string, entry: number, path: string, graphId: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "live", "graphs", rev, generation, entry, path, graphId], queryFn: ({ signal }) => api.graphView(server, repo, rev, generation, entry, path, graphId, signal) }),
+
+    /**
+     * Game builds: mutable, read from the API's job store only. Asked for on every visit, and again
+     * while something is being built, so that the state shown is the build's.
+     */
+    revisionBuilds: (server: string, repo: string, rev: string, repositoryId: string) =>
+      queryOptions({
+        queryKey: [...buildsKey(server, repo), "revision", rev, repositoryId], queryFn: ({ signal }) => api.revisionBuilds(server, repo, rev, repositoryId, signal), staleTime: 0,
+        refetchInterval: q => (q.state.data?.targets.some(t => t.build && isActiveBuild(t.build)) ? BUILDS_POLL_MS : false),
+      }),
+    builds: (server: string, repo: string, repositoryId: string, before: string | null) =>
+      queryOptions({ queryKey: [...buildsKey(server, repo), "list", repositoryId, before ?? ""], queryFn: ({ signal }) => api.builds(server, repo, repositoryId, before, signal) }),
+    /** What came between an ended build and the last good one: a later success elsewhere can change it, so it is asked for once a visit. */
+    buildChanges: (server: string, repo: string, repositoryId: string, build: string, visit: string) =>
+      queryOptions({ queryKey: [...buildsKey(server, repo), "changes", repositoryId, build, visit], queryFn: ({ signal }) => api.buildChanges(server, repo, repositoryId, build, signal), ...perVisit }),
 
     tree: (server: string, repo: string, rev: string, path: string) =>
       queryOptions({ queryKey: [...repoKey(server, repo), "rev", rev, "tree", path], queryFn: ({ signal }) => api.tree(server, repo, rev, path, signal) }),

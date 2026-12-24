@@ -8,8 +8,9 @@
  */
 import { createHash } from "node:crypto";
 import { readdirSync, rmSync, statSync } from "node:fs";
-import { open, rename, statfs } from "node:fs/promises";
+import { open, readFile, rename, statfs } from "node:fs/promises";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { privateDirectory } from "../processing/processing.ts";
 
 const KINDS = { logs: ".log", incoming: ".part", packages: ".zip" } as const;
@@ -18,6 +19,8 @@ export type FileKind = keyof typeof KINDS;
 /** Free space the API never uses up with packages: the job store and the reports are often on the same disk. */
 export const DISK_RESERVE_BYTES = 1024 * 1024 * 1024;
 
+/** For a promise's `catch`: null when there is no such file. */
+const missing = (e: NodeJS.ErrnoException): null => { if (e.code === "ENOENT") return null; throw e; };
 const noSpace = (e: unknown) => ["ENOSPC", "EDQUOT"].includes((e as NodeJS.ErrnoException).code ?? "");
 
 export type Appended = { ok: true; size: number } | { ok: false; why: "offset"; size: number } | { ok: false; why: "disk_full" };
@@ -78,9 +81,23 @@ export class BuildFiles {
     });
   }
 
+  /** A build's log as far as it has arrived, or null. */
+  log(id: string): Promise<Buffer | null> {
+    return readFile(this.path("logs", id)).catch(missing);
+  }
+
+  /** A finished package, open: it can be read to its end even if it is removed meanwhile. Null when it isn't there or has another size. */
+  async openPackage(id: string, bytes: number): Promise<Readable | null> {
+    const file = await open(this.path("packages", id), "r").catch(missing);
+    if (!file) return null;
+    if ((await file.stat()).size === bytes) return file.createReadStream(); // closes the file at its end or when destroyed
+    await file.close();
+    return null;
+  }
+
   /** The received package's size and SHA-256, read back; null when nothing was received. All of it is on the disk afterwards. */
   async received(id: string): Promise<{ bytes: number; sha256: string } | null> {
-    const file = await open(this.path("incoming", id), "r+").catch((e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return null; throw e; });
+    const file = await open(this.path("incoming", id), "r+").catch(missing);
     if (!file) return null;
     try {
       const hash = createHash("sha256");

@@ -61,8 +61,9 @@ There is no authentication, so both servers serve this machine only:
 | `/{server}/{repo}/history?branch=` | Commits of a branch (default branch when none), from its current head | `/repos/…`, `/resolve`, `/branches`, `/history/{hash}`; `/merges/{hash}` when a merge made in Lore is listed |
 | `/{server}/{repo}/file-history/{rev}?path=&from=&at=&branch=` | The revisions up to `rev` that changed one file (W6), or anything in one folder (#83) | `/file-history/{rev}?path=`, `/branches`; with `branch`, `/resolve` and `/history/{rev}` |
 | `/{server}/{repo}/history/{rev}?cursor=&branch=` | History from `rev`, newest first | `/history/{rev}?cursor=`, `/branches`; with `branch`, `/resolve`; `/merges/{hash}` as above |
-| `/{server}/{repo}/revision/{rev}?branch=&file=` | A revision, its changed paths and its semantic report; `file` opens that changed path (W6) | `/revisions/{rev}`, `/revisions/{rev}/report`; `/merges/{rev}` for a merge made in Lore; `/blob` twice per opened text diff |
+| `/{server}/{repo}/revision/{rev}?branch=&file=` | A revision, its game builds, its changed paths and its semantic report; `file` opens that changed path (W6) | `/revisions/{rev}`, `/revisions/{rev}/report`, `/revisions/{rev}/builds`; `/builds/{build}/changes` for a failed one; `/merges/{rev}` for a merge made in Lore; `/blob` twice per opened text diff |
 | `/{server}/{repo}/revision/{rev}/graph?entry=&path=&graph=&branch=` | Stage 3: the stored Blueprint graph views of one report entry, drawn read-only before and after (see "Graph views") | `/revisions/{rev}/report`, then `/report/graphs?generation=&entry=` and `/report/graphs/{graphId}?generation=&entry=` |
+| `/{server}/{repo}/builds?before=` | Game builds: each target's last successful package, then every build ([builds.md](builds.md#builds-in-the-browser)). The tab appears on every page of a repository that has targets or builds | `/repos/…`, `/builds`; `/history/{hash}` for the revisions' titles |
 | `/{server}/{repo}/collaborators` | An owner's repository: its collaborators (S1) and, since S3, a warning when its reports are not automatic | `/servers/{s}/repositories/{id}/collaborators` |
 
 The `/tree/{rev}` route is an addition to the design's table. It keeps folder
@@ -326,6 +327,8 @@ configured `webDir`.
 | `src/lib/refstate.ts` | Branch-following versus pinned ref state, the historical banner text, the Commits tab and history page links (item 3a). |
 | `src/lib/filehistory.ts` | W6: what the file history page says about gaps and the end of its list, for a file or a folder; which changed file a `?file=` link opens. |
 | `src/lib/merge.ts` | What the pages say about merges, made in Lore or imported from Git: titles, counts, authors. |
+| `src/lib/builds.ts` | Game builds: what a state, a missing package or a line of history is called. |
+| `src/components/Builds.tsx`, `src/components/RevisionBuilds.tsx` | A build's state, package, log and owner's buttons; the builds of one revision. |
 | `src/lib/title.ts` | The browser tab's title. |
 | `src/components/FullRevision.tsx` | Shortened revision ids in an address. |
 | `src/lib/format.ts` | Sizes, times, short hashes. |
@@ -338,7 +341,7 @@ configured `webDir`.
 | `public/third-party-notices.txt` | The renderer's licence notices, served as `/third-party-notices.txt`. |
 | `src/index.css` | Primer tokens and Tailwind; the CSS layer order (see "Look and known UI issues"). |
 | `src/components/` | Layout, repository header and tabs, breadcrumbs, states, file text, and the revision page's parts ([revision-report.md](revision-report.md)). |
-| `src/pages/` | Home, Files (branch and pinned), Blob, History (branch and pinned), FileHistory, Revision. |
+| `src/pages/` | Home, Files (branch and pinned), Blob, History (branch and pinned), FileHistory, Revision, Builds. |
 | `dev-loopback.ts`, `vite.config.ts` | Loopback enforcement and the dev proxy. |
 
 `src/lib` has no React or DOM dependency, so `node --test` can test it.

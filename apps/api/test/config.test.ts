@@ -34,14 +34,15 @@ test("game builds: off unless configured; a loopback listener of their own, a di
   const MIB = 1024 * 1024;
   assert.deepEqual(parse({}), {
     dir: join(base, ".lorehub-builds"), listen: { host: "127.0.0.1", port: 4303 },
-    limits: { concurrent: 1, maxPackageBytes: 2048 * MIB, maxStoredBytes: 20_480 * MIB, keepPackages: 5 },
+    limits: { concurrent: 1, maxPackageBytes: 2048 * MIB, maxStoredBytes: 20_480 * MIB, keepPackages: 5 }, downloads: false,
   });
+  assert.equal(parse({ downloads: true })!.downloads, true);
   assert.throws(() => parseConfig({ ...minimal, builds: {} }, base), /builds needs a processing section/);
   for (const [builds, message] of [
     [{ dir: ".lorehub-reports/builds" }, /outside the report store/], [{ dir: "." }, /outside the report store/],
     [{ listen: { host: "0.0.0.0" } }, /builds.listen.host must be one of/], [{ listen: { port: 4302 } }, /must differ from the ports/],
     [{ limits: { concurrent: 0 } }, /from 1 to 8/], [{ limits: { maxPackageMiB: 100, maxStoredMiB: 50 } }, /must not be more than/],
-    [{ limits: { keep: 1 } }, /unknown key "keep"/], [{ command: "make" }, /unknown key "command"/], [null, /must not be null/],
+    [{ limits: { keep: 1 } }, /unknown key "keep"/], [{ downloads: "yes" }, /must be true or false/], [{ command: "make" }, /unknown key "command"/], [null, /must not be null/],
   ] as const) assert.throws(() => parse(builds), (e: Error) => e instanceof ConfigError && message.test(e.message), JSON.stringify(builds));
 });
 

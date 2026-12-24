@@ -43,7 +43,8 @@ function CommitLine({ c }: { c: MergedCommit }) {
   );
 }
 
-function RevisionLine({ r, to }: { r: RevisionSummary; to: string }) {
+/** A revision in a list inside a panel. */
+export function RevisionLine({ r, to }: { r: RevisionSummary; to: string }) {
   const t = timesOf(r);
   const ms = t.kind === "git" ? t.authored.ms : t.dated;
   return (

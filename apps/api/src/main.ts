@@ -37,6 +37,7 @@ import { destination } from "pino";
 import { Access } from "./access.ts";
 import { buildBuilderListener } from "./builds/builder-routes.ts";
 import { BuildDiscovery } from "./builds/discovery.ts";
+import { BuildPages } from "./builds/pages.ts";
 import { Builds } from "./builds/service.ts";
 import { ConfigError, loadConfig, type ApiConfig } from "./config.ts";
 import { buildAdminListener } from "./processing/admin-routes.ts";
@@ -168,6 +169,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
   let adminApp: FastifyInstance | undefined;
   let builderApp: FastifyInstance | undefined;
   let builds: Builds | null = null;
+  let buildPages: BuildPages | null = null;
   let buildDiscovery: BuildDiscovery | null = null;
   let processing: Processing | null = null;
   let supervisor: RunnerSupervisor | null = null;
@@ -247,7 +249,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       });
     }
     const built = buildServer({
-      browser, servers: config.servers, port: config.listen.port, logger, reports, web, access, provisioner, mcp: config.mcp,
+      browser, servers: config.servers, port: config.listen.port, logger, reports, web, access, provisioner, mcp: config.mcp, builds: () => buildPages,
       automaticReports: (server, repositoryId) => discovery?.automaticReports(server, repositoryId) ?? "unavailable",
       processingStatus: statusOf && ((server, repositoryId, revision) => statusOf({ server: serverKeys.get(server)!, repositoryId, revision, processorVersion: PROCESSOR_VERSION })),
     });
@@ -296,6 +298,7 @@ export async function startApi(config: ApiConfig, logLevel = "info", startOption
       if (config.builds) {
         const opened = processing;
         builds = new Builds({ dir: config.builds.dir, limits: config.builds.limits, jobs: opened.jobs, log: (level, fields, message) => built.log[level](fields, message) });
+        buildPages = new BuildPages({ builds, browser, downloads: config.builds.downloads });
         buildDiscovery = new BuildDiscovery({ builds, browser, serverIdOf: key => opened.serverIdOf(key), log: (level, fields, message) => built.log[level](fields, message) });
         builderApp = buildBuilderListener(builds, { port: config.builds.listen.port, builderOf: token => opened.runnerOf(token, "builds"), logger, timeouts: knobs.timeouts });
       }
@@ -391,7 +394,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   }
   console.log(`LoreHub API listening on ${api.url}`);
   if (api.runnerUrl) console.log(`runner listener on ${api.runnerUrl}, admin listener on ${api.adminUrl} (admin token: ${api.processing!.adminTokenPath})`);
-  if (api.builderUrl) console.log(`game builds are on: builder listener on ${api.builderUrl}, ${api.builds!.store.configurations().length} configured (${api.buildDiscovery!.status().configurations.length} automatic), files in ${api.builds!.files.root} (docs/builds.md)`);
+  if (api.builderUrl) console.log(`game builds are on: builder listener on ${api.builderUrl}, ${api.builds!.store.configurations().length} configured (${api.buildDiscovery!.status().configurations.length} automatic), files in ${api.builds!.files.root}, downloads in the browser ${config.builds!.downloads ? "on" : "off"} (docs/builds.md)`);
   if (api.discovery) {
     const d = api.discovery.status();
     console.log(`discovering new revisions of ${d.capacity.configured} configured and ${d.capacity.enrolled + d.capacity.coveredByConfiguration} enrolled repositories (limit ${d.capacity.limit}) every ${d.intervalMs / 1000} s (docs/discovery.md)`);

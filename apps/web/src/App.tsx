@@ -13,6 +13,7 @@
  *   /:server/:repo/file-history/:rev?path=&from=&at=   the revisions that changed one file (W6)
  *   /:server/:repo/revision/:rev?file=   one revision and its changed paths
  *   /:server/:repo/revision/:rev/graph?entry=&path=&graph=   Blueprint graph views of one report entry (Stage 3; loaded on first use)
+ *   /:server/:repo/builds?before=        game builds: each target's last successful one, and all of them
  *   /:server/:repo/collaborators         who can view it in LoreHub (its owners only; self-service S1)
  * `branch` on a pinned route is context only. `:rev` is a full revision id; one shortened to 12 or
  * more characters is looked up and replaced by the full one (FullRevision, #83). Every repository route is
@@ -26,6 +27,7 @@ import { RepoGuard } from "./components/RepoGuard.tsx";
 import { Loading } from "./components/States.tsx";
 import { BlobPage } from "./pages/Blob.tsx";
 import { FileHistoryPage } from "./pages/FileHistory.tsx";
+import { BuildsPage } from "./pages/Builds.tsx";
 import { CollaboratorsPage } from "./pages/Collaborators.tsx";
 import { FilesAtBranch, FilesAtRevision } from "./pages/Files.tsx";
 import { HistoryAtBranch, HistoryPage } from "./pages/History.tsx";
@@ -77,6 +79,7 @@ export function AppRoutes() {
             <Route path="revision/:rev" element={<RevisionPage />} />
             <Route path="revision/:rev/graph" element={<ChunkBoundary><Suspense fallback={<Loading label="Loading the graph viewer…" />}><GraphPage /></Suspense></ChunkBoundary>} />
           </Route>
+          <Route path="builds" element={<BuildsPage />} />
           <Route path="collaborators" element={<CollaboratorsPage />} />
         </Route>
         <Route path="*" element={<NotFound />} />

@@ -155,7 +155,7 @@ test("a program is run in the project, its output is logged without the machine'
   await runBuild(request, exchange, installations, async f => void frames.push(f), new AbortController().signal);
   assert.deepEqual(frames.at(-1), { type: "done", ok: false, code: "engine_failed", summary: "Godot could not import the project (exit code 9).", engineBuild: "4.8.stable.test" });
   const log = frames.flatMap(f => (f.type === "log" ? [f.text] : [])).join("");
-  assert.match(log, /bad option: --headless/);
+  assert.match(log, /<editor>: bad option: --headless/, "people who can read the repository see this log: no path of the builder's machine in it");
 
   frames.length = 0;
   rmSync(join(exchange, "work"), { recursive: true });

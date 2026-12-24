@@ -45,6 +45,8 @@ export interface Installation {
 export interface EngineAdapter<I extends Installation> {
   /** Checks one entry of the engines file. A string says why this version can't be used. */
   install(version: string, entry: unknown, path: (relative: string) => string): Promise<I | string>;
+  /** Where it is installed, each path with the name a build's log and summary show instead of it. */
+  paths(installation: I): ReadonlyArray<readonly [path: string, name: string]>;
   /** Builds the game into `run.output`. `warnings` counts engine errors that did not stop it. */
   build(run: EngineRun, installation: I): Promise<{ warnings: number }>;
 }

@@ -405,6 +405,34 @@ describe("automatic builds", () => {
   });
 });
 
+test("what the pages ask: one repository's builds by page, each target's newest build, and the revisions it was built from", t => {
+  const { builds, configure, claim } = open(t);
+  const windows = configure(), twin = configure({ name: "twin", branch: "release" }), linux = configure({ name: "linux", recipe: { ...recipe, platform: "linux-x86_64" } });
+  const elsewhere = configure({ repositoryId: OTHER });
+  const run = (configurationId: string, revision: string, end?: "succeed" | "fail" | "cancel") => {
+    const { id } = builds.enqueue({ configurationId, revision, trigger: "manual" })!.build;
+    if (end === "cancel") builds.cancel(id);
+    else if (end) { claim(`t${id}`); if (end === "succeed") builds.succeed(id, `t${id}`, RESULT); else builds.fail(id, `t${id}`, FAILED); }
+    return id;
+  };
+  const ok1 = run(windows.id, rev(1), "succeed"), ok2 = run(windows.id, rev(2), "succeed"), failed = run(windows.id, rev(3), "fail"), again = run(windows.id, rev(1), "succeed");
+  run(elsewhere.id, rev(9), "succeed");
+  const stopped = run(windows.id, rev(3), "cancel"), waiting = run(linux.id, rev(3));
+
+  const repository = { server: SERVER, repositoryId: REPO }, ids = (page: { before?: string; limit: number }) => builds.ofRepository(repository, page).map(b => b.id);
+  assert.deepEqual(ids({ limit: 3 }), [waiting, stopped, again]);
+  assert.deepEqual(ids({ limit: 9, before: again }), [failed, ok2, ok1]);
+
+  // A cancelled build doesn't hide the one that says how the target is. The twin has the same recipe, so the same builds.
+  const newest = (revision?: string) => Object.fromEntries([...builds.newest(repository, revision)].map(([c, b]) => [c, b.id]));
+  assert.deepEqual(newest(rev(3)), { [windows.id]: failed, [twin.id]: failed, [linux.id]: waiting });
+  assert.deepEqual(newest(rev(2)), { [windows.id]: ok2, [twin.id]: ok2 });
+  assert.equal(newest()[windows.id], again);
+  assert.deepEqual([...builds.successes(windows.id)], [[rev(1), again], [rev(2), ok2]]);
+  assert.deepEqual([...builds.successes(twin.id, again)], [[rev(2), ok2], [rev(1), ok1]]);
+  assert.equal(builds.successes(linux.id).size, 0);
+});
+
 test("migration 9 changes nothing about existing configurations: manual, and the package that finished last stays the protected one", () => {
   const path = join(dir, "v8.db");
   const { DatabaseSync } = loadSqlite();

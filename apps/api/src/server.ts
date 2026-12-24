@@ -54,19 +54,27 @@
  *   `[]` with no Lore call while they can read nothing there. A server they can neither read nor
  *   create on stays concealed (unknown_server). `/api/provisioning[/{id}]` shows the person's own
  *   requests only, from the job store.
+ * - Game builds (docs/builds.md, "Builds in the browser"): `/revisions/{rev}/builds`, `/builds` and
+ *   `/builds/{id}/...` are addressed by the repository id the page has, and authorized for it on
+ *   every request, a log and a package too. They read the job store and the builds directory; only
+ *   `/changes` calls Lore. Packages are sent only with `builds.downloads` on. An owner starts,
+ *   retries and cancels builds at `/api/servers/{server}/repositories/{id}/builds...`, under the
+ *   same rules as collaborators: not in development mode, and to a non-owner the repository is missing.
  */
 import { Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { fastify, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import type {
-  ApiError, AutomaticReports, BranchList, BranchSummary, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MergesPage, MutationHeader, ProcessingLookup,
-  ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionDetail,
+  ApiError, AutomaticReports, BranchList, BranchSummary, BuildChange, BuildChanges, CollaboratorChange, CollaboratorList, CreatedRepository, ErrorCode, FileHistoryPage, Health, HistoryPage, Me, MergesPage, MutationHeader, ProcessingLookup,
+  ProvisioningAnswer, ProvisioningList, ProvisioningSummary, ReportProcessing, RepositoryBuilds, RepositoryDetail, RepositoryIdHeader, RepositorySummary, ResolvedBranch, ResolvedRevision, RevisionBuilds, RevisionDetail,
   ServerSummary, TreeListing,
 } from "@lorehub/api-types";
 import { GrantError, type PrincipalLookup, type PrincipalRef, type ProvisioningIntent } from "@lorehub/jobs-sqlite";
 import { BrowseError, MAX_HISTORY_LIMIT, DEFAULT_HISTORY_LIMIT, isRevisionHash, validatePath, type BrowseErrorCode, type RepositoryGuard } from "@lorehub/lore-client";
 import { ACCESS_JWT_HEADER, AccessError, type Access, type Viewer } from "./access.ts";
 import type { ConfiguredServer } from "./config.ts";
+import { noBuild, type BuildPages, type BuildRepositoryRef } from "./builds/pages.ts";
+import { HttpError } from "./http-error.ts";
 import { MAX_DESCRIPTION_LENGTH, ProvisioningRefused, validRepositoryName, type Provisioner } from "./provisioning.ts";
 import { BROWSER_TIMEOUTS, serverFactory, type ListenerTimeouts } from "./http-server.ts";
 import type { ReportLookups } from "./reports.ts";
@@ -146,11 +154,14 @@ export interface ServerOptions {
    * Absent (the default): the route does not exist.
    */
   mcp?: { limits?: Partial<McpLimits>; cursorKey?: Buffer } | null;
+  /** Game builds; null while they are off (then no repository has any). Asked per request: builds are opened after this server is made. */
+  builds?: (() => BuildPages | null) | null;
 }
 
 const REPOSITORY_ID_HEADER: RepositoryIdHeader = "x-lorehub-repository-id";
 const REPOSITORY_ID = /^[0-9a-f]{32}$/;
 const GENERATION = /^[0-9a-f]{32}$/;
+const BUILD_ID = /^[1-9][0-9]{0,15}$/;
 /** A graph id as stored views have it (the snapshot's GUID text form). */
 const GRAPH_ID = /^[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$/;
 const NO_STORE = "no-store";
@@ -188,6 +199,11 @@ const STATUS: Record<ErrorCode, number> = {
   name_taken: 409,
   provisioning_pending: 409,
   quota_exceeded: 429,
+  build_not_found: 404,
+  build_active: 409,
+  revision_not_trusted: 409,
+  downloads_off: 403,
+  package_unavailable: 404,
   report_missing: 404,
   report_invalid: 422,
   report_replaced: 409,
@@ -213,20 +229,6 @@ export function crossSiteRefusal(headers: Record<string, string | string[] | und
   if (headers[MUTATION_HEADER] !== "1") return `a change must carry ${MUTATION_HEADER}: 1`;
   if (headers.origin !== publicOrigin) return "a change must come from LoreHub's own pages";
   return null;
-}
-
-class HttpError extends Error {
-  readonly code: ErrorCode;
-  /** Seconds, for a Retry-After header. */
-  readonly retryAfter: number | null;
-  /** A machine-readable reason sent with the code (graph routes). */
-  readonly reason: string | null;
-  constructor(code: ErrorCode, message: string, retryAfter: number | null = null, reason: string | null = null) {
-    super(message);
-    this.code = code;
-    this.retryAfter = retryAfter;
-    this.reason = reason;
-  }
 }
 
 /** 127.0.0.0/8 and ::1, also as IPv4-mapped IPv6. */
@@ -475,27 +477,36 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
+  // ---------------------------------------------------------------- owners
+
+  /**
+   * For an owner's request, the caller and the repository, by its id. First a concealment gate
+   * (F099): a server that is not configured, or where the caller can read nothing, answers
+   * `unknown_server` before the id or the body is validated, so a malformed request can't tell a
+   * hidden server from a missing one. It decides only the answer; the owner check itself comes
+   * after it, on the exact server key and repository id.
+   */
+  const ownerTarget = (req: FastifyRequest) => {
+    const { server, id } = req.params as { server: string; id: string };
+    const viewer = viewerOf(req);
+    if (viewer.kind !== "principal") throw new Error("owners' routes exist only with identities"); // unreachable
+    const key = access.serverKey(server);
+    if (key === undefined || !access.visibleServers(viewer)?.has(server)) throw NO_SERVER();
+    if (!REPOSITORY_ID.test(id)) throw new HttpError("bad_request", "the repository id must be 32 lower-case hex characters");
+    return { server, principal: viewer.principal as PrincipalRef, repository: { server: key, repositoryId: id } };
+  };
+  const ref = (p: PrincipalRef) => ({ issuer: p.issuer, subject: p.subject });
+  /** Who asked, for the log. */
+  const actorOf = (req: FastifyRequest) => {
+    const viewer = viewerOf(req);
+    return viewer.kind === "principal" ? { actor: ref(viewer.principal) } : {};
+  };
+
   // ---------------------------------------------------------------- collaborators (self-service S1)
 
   if (access.mode === "cloudflare-access") {
     const issuer = access.issuer!;
     const collaboratorsPath = "/api/servers/:server/repositories/:id/collaborators";
-    /**
-     * The caller and the repository, by its id. First a concealment gate (F099): a server that is
-     * not configured, or where the caller can read nothing, answers `unknown_server` before the id
-     * or the body is validated, so a malformed request can't tell a hidden server from a missing
-     * one. It decides only the answer; the owner check itself stays in the store's transaction, on
-     * the exact server key and repository id.
-     */
-    const ownerTarget = (req: FastifyRequest) => {
-      const { server, id } = req.params as { server: string; id: string };
-      const viewer = viewerOf(req);
-      if (viewer.kind !== "principal") throw new Error("collaborator routes exist only with identities"); // unreachable
-      const key = access.serverKey(server);
-      if (key === undefined || !access.visibleServers(viewer)?.has(server)) throw NO_SERVER();
-      if (!REPOSITORY_ID.test(id)) throw new HttpError("bad_request", "the repository id must be 32 lower-case hex characters");
-      return { server, principal: viewer.principal as PrincipalRef, repository: { server: key, repositoryId: id } };
-    };
     /** A store refusal as the API's answer. Not an owner: like a missing repository (or server, when nothing on it is readable). */
     const refusal = (e: unknown, req: FastifyRequest, server: string): unknown => {
       if (!(e instanceof GrantError)) return e;
@@ -518,7 +529,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       throw new HttpError("bad_request", allowEmail ? "name the person by { email } or { subject, issuer? }" : "name the person by { subject, issuer? }");
     };
-    const ref = (p: PrincipalRef) => ({ issuer: p.issuer, subject: p.subject });
 
     app.get(collaboratorsPath, async (req): Promise<CollaboratorList> => {
       const { server, principal, repository } = ownerTarget(req);
@@ -750,20 +760,29 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     app.get("/api/repos/:server/:repo/revisions/:rev/report/graphs/:graphId", (req, reply) => graphRoute(req, reply, stringParam((req.params as { graphId?: unknown }).graphId, "graphId")));
   }
 
+  /**
+   * The repository of a request that carries its id (`?repositoryId=`), once the person may read it.
+   * The name in the path is not looked up: the id is what the page has reconciled.
+   */
+  const known = new Set(servers.map(s => s.id));
+  const repositoryOf = (req: FastifyRequest): { server: string; repositoryId: string } => {
+    const { server } = params(req);
+    const repositoryId = stringParam(query(req).repositoryId, "repositoryId");
+    if (!REPOSITORY_ID.test(repositoryId)) throw new HttpError("bad_request", "repositoryId must be a 32-character lower-case hex repository id");
+    if (!known.has(server)) throw NO_SERVER();
+    const viewer = viewerOf(req);
+    const readable = access.readableIds(viewer, server);
+    if (readable !== null && readable.size === 0) throw NO_SERVER();
+    if (!access.canRead(viewer, server, repositoryId)) throw NO_REPOSITORY();
+    return { server, repositoryId };
+  };
+
   const processingStatus = options.processingStatus ?? null;
   if (processingStatus) {
-    const known = new Set(servers.map(s => s.id));
     app.get("/api/repos/:server/:repo/revisions/:rev/processing", async (req): Promise<ProcessingLookup> => {
       const rev = hashParam(params(req).rev, "revision");
-      const repositoryId = stringParam(query(req).repositoryId, "repositoryId");
-      if (!REPOSITORY_ID.test(repositoryId)) throw new HttpError("bad_request", "repositoryId must be a 32-character lower-case hex repository id");
-      if (!known.has(params(req).server)) throw NO_SERVER();
-      const viewer = viewerOf(req);
-      const readable = access.readableIds(viewer, params(req).server);
-      if (readable !== null && readable.size === 0) throw NO_SERVER();
-      if (!access.canRead(viewer, params(req).server, repositoryId)) throw NO_REPOSITORY();
-      // The repository name in the path is not looked up: the id is what the page has reconciled.
-      return { repositoryId, revision: rev, processing: processingStatus(params(req).server, repositoryId, rev) };
+      const { server, repositoryId } = repositoryOf(req);
+      return { repositoryId, revision: rev, processing: processingStatus(server, repositoryId, rev) };
     });
   }
 
@@ -786,22 +805,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return asAttachment(reply, path, blob.repositoryId).send(Buffer.from(blob.bytes.buffer, blob.bytes.byteOffset, blob.bytes.byteLength));
   });
 
-  // Files too large for /blob, sent from disk as they are read (LoreBrowser.download). The stream is
-  // always closed: read to its end, or destroyed when the reader goes away, stalls or is refused.
+  // Large files are sent from disk as they are read. The stream is always closed: read to its end,
+  // or destroyed when the reader goes away, stalls or is refused.
   const sending = new Set<Readable>();
   let closing = false;
   // Without this, one slow reader would hold up a shutdown until it has the whole file.
   app.addHook("preClose", async () => { closing = true; for (const stream of sending) stream.destroy(); });
-  app.get("/api/repos/:server/:repo/download/:rev", { exposeHeadRoute: false /* it would write the whole file to say its size */ }, async (req, reply) => {
-    const rev = hashParam(params(req).rev, "revision");
-    const path = pathQuery(query(req).path, false);
-    const { server, repo } = params(req);
-    const guard = authorize(req, server);
-    const { repositoryId, size, stream } = await browser.download(server, repo, rev, path, guard);
+  /** Ties an open file to the request it is the answer to. `allowed` may still refuse it. */
+  const sendTo = (req: FastifyRequest, stream: Readable, allowed: () => void): Readable => {
     sending.add(stream);
     stream.once("close", () => sending.delete(stream));
     try {
-      answered(guard, repositoryId, null);
+      allowed();
       if (closing) throw new HttpError("busy", "LoreHub is shutting down");
     } catch (e) {
       stream.destroy();
@@ -820,8 +835,110 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         stream.once("close", () => socket.off("close", left));
       }
     }
-    return asAttachment(reply, path, repositoryId).header("content-length", size).send(stream);
+    return stream;
+  };
+
+  // Files too large for /blob (LoreBrowser.download).
+  app.get("/api/repos/:server/:repo/download/:rev", { exposeHeadRoute: false /* it would write the whole file to say its size */ }, async (req, reply) => {
+    const rev = hashParam(params(req).rev, "revision");
+    const path = pathQuery(query(req).path, false);
+    const { server, repo } = params(req);
+    const guard = authorize(req, server);
+    const { repositoryId, size, stream } = await browser.download(server, repo, rev, path, guard);
+    const sent = sendTo(req, stream, () => answered(guard, repositoryId, null));
+    return asAttachment(reply, path, repositoryId).header("content-length", size).send(sent);
   });
+
+  // ---------------------------------------------------------------- game builds (docs/builds.md, "Builds in the browser")
+
+  const buildPages = (): BuildPages | null => options.builds?.() ?? null;
+  const refOf = ({ server, repositoryId }: { server: string; repositoryId: string }): BuildRepositoryRef => ({ serverId: server, server: access.serverKey(server)!, repositoryId });
+  const owns = (req: FastifyRequest, server: string, repositoryId: string) => access.readableAccess(viewerOf(req), server)?.get(repositoryId) === "owner";
+  /** The builds and the build a request names. While builds are off there is none. */
+  const named = (req: FastifyRequest) => {
+    const pages = buildPages(), { build } = req.params as { build: string };
+    if (!pages || !BUILD_ID.test(build)) throw noBuild();
+    return { pages, build };
+  };
+
+  app.get("/api/repos/:server/:repo/revisions/:rev/builds", async (req): Promise<RevisionBuilds> => {
+    const revision = hashParam(params(req).rev, "revision");
+    const { server, repositoryId } = repositoryOf(req), pages = buildPages();
+    if (!pages) return { repositoryId, revision, downloads: false, canManage: false, targets: [] };
+    return pages.revision(refOf({ server, repositoryId }), revision, owns(req, server, repositoryId));
+  });
+
+  app.get("/api/repos/:server/:repo/builds", async (req): Promise<RepositoryBuilds> => {
+    const before = optionalString(query(req).before, "before");
+    if (before !== undefined && !BUILD_ID.test(before)) throw new HttpError("bad_request", "before must be a build's id");
+    const { server, repositoryId } = repositoryOf(req), pages = buildPages();
+    if (!pages) return { repositoryId, downloads: false, canManage: false, kept: { packagesPerTarget: 0, packageBytes: 0, logs: 0 }, targets: [], builds: [], next: null };
+    return pages.repository(refOf({ server, repositoryId }), before, owns(req, server, repositoryId));
+  });
+
+  app.get("/api/repos/:server/:repo/builds/:build/changes", async (req): Promise<BuildChanges> => {
+    const of = refOf(repositoryOf(req)), { pages, build } = named(req);
+    const viewer = viewerOf(req);
+    // Lore is asked by name: only for the repository of the build, and while the person may read it.
+    return pages.changes(of, params(req).repo, build, id => {
+      if (id !== of.repositoryId || !access.canRead(viewer, of.serverId, id)) throw NO_REPOSITORY();
+    });
+  });
+
+  app.get("/api/repos/:server/:repo/builds/:build/log", async (req, reply) => {
+    const of = refOf(repositoryOf(req)), { pages, build } = named(req);
+    const log = await pages.log(of, build);
+    // What a project's own code printed: shown as text, never interpreted.
+    return reply.header("content-security-policy", "default-src 'none'; sandbox").header("content-disposition", `inline; filename="build-${build}.log"`)
+      .header(REPOSITORY_ID_HEADER, of.repositoryId).type("text/plain; charset=utf-8").send(log);
+  });
+
+  app.get("/api/repos/:server/:repo/builds/:build/package", { exposeHeadRoute: false }, async (req, reply) => {
+    const of = refOf(repositoryOf(req)), { pages, build } = named(req);
+    const { name, bytes, stream } = await pages.package(of, build);
+    const sent = sendTo(req, stream, () => { if (!access.canRead(viewerOf(req), of.serverId, of.repositoryId)) throw NO_REPOSITORY(); });
+    req.log.info({ build, repositoryId: of.repositoryId, bytes, ...actorOf(req) }, "sending a build's package");
+    return asAttachment(reply, name, of.repositoryId).header("content-length", bytes).send(sent);
+  });
+
+  if (access.mode === "cloudflare-access") {
+    const path = "/api/servers/:server/repositories/:id/builds";
+    /** The repository, which the person must own. `stillOwner` asks again: starting a build awaits Lore in between. */
+    const owned = (req: FastifyRequest) => {
+      const { server, repository: { repositoryId } } = ownerTarget(req);
+      const stillOwner = () => {
+        if (!owns(req, server, repositoryId)) throw access.visibleServers(viewerOf(req))?.has(server) ? NO_REPOSITORY() : NO_SERVER();
+      };
+      stillOwner();
+      return { of: refOf({ server, repositoryId }), stillOwner };
+    };
+    const changed = (req: FastifyRequest, of: BuildRepositoryRef, change: BuildChange, message: string): BuildChange => {
+      req.log.info({ ...actorOf(req), server: of.server, repositoryId: of.repositoryId, build: change.build.id, revision: change.build.revision, created: change.created }, message);
+      return change;
+    };
+
+    app.post(path, async (req, reply) => {
+      const { of, stillOwner } = owned(req), pages = buildPages();
+      if (!pages) throw noBuild();
+      const b = req.body;
+      if (typeof b !== "object" || b === null || Array.isArray(b) || !Object.keys(b).every(k => k === "target" || k === "revision")) throw new HttpError("bad_request", "send { target, revision? }");
+      const { target, revision } = b as { target?: unknown; revision?: unknown };
+      if (typeof target !== "string" || !BUILD_ID.test(target)) throw new HttpError("bad_request", "target must be a build target's id");
+      const change = await pages.start(of, target, revision === undefined ? undefined : hashParam(revision, "revision"), stillOwner);
+      return reply.code(change.created ? 201 : 200).send(changed(req, of, change, "an owner started a build"));
+    });
+
+    app.post(`${path}/:build/retry`, async (req, reply) => {
+      const { of, stillOwner } = owned(req), { pages, build } = named(req);
+      const change = await pages.retry(of, build, stillOwner);
+      return reply.code(change.created ? 201 : 200).send(changed(req, of, change, "an owner retried a build"));
+    });
+
+    app.post(`${path}/:build/cancel`, async (req): Promise<BuildChange> => {
+      const { of } = owned(req), { pages, build } = named(req);
+      return changed(req, of, pages.cancel(of, build), "an owner cancelled a build");
+    });
+  }
 
   // ---------------------------------------------------------------- read-only MCP (docs/mcp.md)
 
