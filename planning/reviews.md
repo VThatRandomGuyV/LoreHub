@@ -6,6 +6,14 @@ Use this page for the latest review evidence and unresolved findings. The [full 
 
 December 24, 2026 · Main through #94 at [ec80247](https://github.com/VThatRandomGuyV/LoreHub/commit/ec80247fc772f6c43fda3a33502e13e8634afb4e). #85 merged at 452f7c4 and #88 at 6553550. Deployment remains unverified.
 
+### PR 95 — Experimental Unity desktop builds
+
+**December 24, 2026 · Request changes** on [#95](https://github.com/VThatRandomGuyV/LoreHub/pull/95) at [d9ad0d8](https://github.com/VThatRandomGuyV/LoreHub/commit/d9ad0d81531e755bf0c88a4fba3dbcd4bc4f47c1) against ec80247. Open at review.
+
+- **F1 · Failure summary bypasses log filtering.** In apps/builder/src/engine.ts lines 95–101 and 173–174, raw lines reach UnityErrors before filtering. After `Aborting batchmode due to fatal error:`, a synthetic `[Licensing::Client] LicenseClient-somebody` is hidden in the log but copied into the failure detail (unity.ts:169), which engine.ts:113 sends as the summary. Apply the stateful filter once before collecting displayable diagnostics and logs. Preserve safe failure classification. Check both outputs with a stand-in editor.
+- **F2 · Invalid runtime accepted.** In apps/builder/src/unity.ts line 204, nonzero size alone accepts a directory. With a valid fixture executable and data, replacing the runtime with `UnityPlayer.dll/placeholder` returned success with zero warnings on Linux. Require nonempty regular files for each required component, including either data alternative. Reject the fixture with `output_missing`.
+- **Evidence.** Eight existing Unity adapter tests passed in a temporary Node 24 harness with local imports. Both extra probes reproduced the findings. No real Editor, full workspace suite or supported Node 22 rerun. The author reports a real Windows Mono export. Linux export and licensing remain open. Keep production use pending isolation and licensing clarification.
+
 ### PR 94 — Owner setup of Godot build targets
 
 **December 24, 2026 · Re-review · Recommend merge** on [#94](https://github.com/VThatRandomGuyV/LoreHub/pull/94) at [202878f](https://github.com/VThatRandomGuyV/LoreHub/commit/202878fc810e8e2de592b78c862f9b4888a44a4b) against 981ed6e. Merged at [ec80247](https://github.com/VThatRandomGuyV/LoreHub/commit/ec80247fc772f6c43fda3a33502e13e8634afb4e). [Original review](https://github.com/VThatRandomGuyV/LoreHub/blob/2f9d6c6964b8305379c2201491c31805dce2ee11/planning/reviews.md#pr-94--owner-setup-of-godot-build-targets).
