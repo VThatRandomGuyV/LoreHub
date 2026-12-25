@@ -84,7 +84,7 @@ export class Builder {
   #trouble = "";
   /** Whether a build may have used the exchange directory. An earlier builder may have left one. */
   #used = true;
-  /** One of the builder's processes that can't be ended, and why. */
+  /** An engine, or one of the builder's own processes, that can't be ended, and why. */
   #survivor: string | null = null;
 
   constructor(config: BuilderConfig, client: RunnerClient, work: WorkRoot, options: BuilderOptions = {}) {

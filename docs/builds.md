@@ -602,7 +602,7 @@ To end a build, the builder has Windows PowerShell list what the build has start
 | The builder's log says | What it means | What to do |
 |---|---|---|
 | `WARNING: …`, saying that not all could be ended or that programs may still run. The reason is in it or in the line before. | The engine has ended, but programs it had started may still run, with your rights. The builder goes on: the next build has a directory of its own. | Look in Task Manager for programs of the build, and end them. Leave `Unity.Licensing.Client.exe` alone while a Unity editor is open. If it happens again, find out why PowerShell doesn't work. |
-| `exits: … could not be ended`, with exit code 4 | The engine process or the checkout itself still runs although Windows was told to end it. After a minute at most, the builder stops waiting for it, and it builds nothing beside it. | End it, or restart the computer. Then start the builder again. |
+| `exits: … could not be ended`, with exit code 4 | The engine itself (Unity or Godot), the engine process or the checkout still runs although Windows was told to end it. After a minute at most, the builder stops waiting for it, and it builds nothing beside it. | End it, or restart the computer. Then start the builder again. |
 
 The build itself ends as usual, as `cancelled` for example. Its directory is deleted once nothing uses it any more.
 
@@ -765,6 +765,6 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
 | `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages; on Windows, that ending a build spares shared programs, also when PowerShell is missing, fails or gives no answer and when nothing can end the engine, and that a file in use doesn't stop the cleanup. |
 | `apps/builder/test/unity.test.ts` | The Unity adapter with Unity's real settings files and output: commands, build profiles, everything refused before Unity runs, the order of causes, how Unity finds the license, the lines that neither the log nor a failure's summary has, what a complete game needs, and that only a development builder offers it. With a stand-in for the editor from end to end (not on Windows). |
-| `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, an exchange directory that is still in use, a build whose programs could not all be ended, an engine process or a checkout that can't be ended, and a process that a build leaves behind (not on Windows). |
+| `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, an exchange directory that is still in use, a build whose programs could not all be ended, an engine, an engine process or a checkout that can't be ended, and a process that a build leaves behind (not on Windows). |
 
 No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).

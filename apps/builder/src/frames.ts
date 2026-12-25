@@ -25,8 +25,10 @@ export const SOCKET = "engine.sock";
 export const SOURCE = "source";
 export const PACKAGE = "package.zip";
 
-/** The engine process's exit code when it could not end everything that its build had started. */
+/** The engine process's exit code when the engine has ended, but programs it had started may still run. */
 export const LEFT_BEHIND = 3;
+/** And when the engine itself could not be ended. */
+export const ENGINE_RUNS = 4;
 
 export const encode = (frame: BuildFrame | EngineFrame): string => `${JSON.stringify(frame)}\n`;
 

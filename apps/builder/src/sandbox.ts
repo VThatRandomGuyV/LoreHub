@@ -10,7 +10,7 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { InstalledEngines } from "@lorehub/builds";
-import { encode, engineFrame, FrameReader, LEFT_BEHIND, type BuildFrame, type EngineFrame } from "./frames.ts";
+import { encode, ENGINE_RUNS, engineFrame, FrameReader, LEFT_BEHIND, type BuildFrame, type EngineFrame } from "./frames.ts";
 import { environment, killTree, POSIX, StillRuns, type Ending } from "./processes.ts";
 
 export type DoneFrame = Extract<EngineFrame, { type: "done" }>;
@@ -95,6 +95,7 @@ export class EngineProcess {
       // Only the engine process knows all that the engine has started. It ends that, and then itself, once its stdin has ended.
       child.stdin.destroy();
       if (running()) await within(options.endMs ?? END_MS);
+      if (child.exitCode === ENGINE_RUNS) return { running: true, left: "the engine itself could not be ended (the engine process's lines above say why)" };
       const { left } = running() ? await (options.kill ?? killTree)(child) : {
         left: child.exitCode === 0 ? null
           : child.exitCode === LEFT_BEHIND ? "the engine process could not end all that the build had started (its lines above say why)"
@@ -136,7 +137,7 @@ export class EngineProcess {
     });
   }
 
-  /** Ends the connection, and with it the engine. For a child of this process it waits for its exit, but not forever, and says what may still run. */
+  /** Ends the connection, and with it the engine. For a child of this process it waits for its exit, but not forever, and says what may still run; `running` stands for the child or its engine. */
   close(): Promise<Ending> {
     this.#end("the connection was closed");
     return this.#closed ??= this.#close();

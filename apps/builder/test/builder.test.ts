@@ -23,6 +23,7 @@ import { encode, FrameReader, type BuildFrame, type EngineFrame } from "../src/f
 import { BuildLog } from "../src/log.ts";
 
 const CHECKOUT = fileURLToPath(new URL("./fixtures/fake-checkout.ts", import.meta.url));
+const REAL_ENGINE_PROCESS = fileURLToPath(new URL("./fixtures/real-engine-process.ts", import.meta.url));
 const GODOT = { server: "local", repository: "game", engine: "godot", engineVersion: "4.8" };
 
 interface EngineSide { exchange: string; send(frame: EngineFrame | string): void; socket: Socket; request: BuildFrame }
@@ -224,13 +225,13 @@ test("without isolation, an exchange directory that is still in use doesn't keep
 });
 
 /** A builder without isolation, whose engine process is a script: it gets ready, never finishes a build, and does `atEnd` when the builder ends the connection. */
-async function unisolated(t: { after(fn: () => unknown): void }, atEnd: string, options: BuilderOptions = {}) {
+async function unisolated(t: { after(fn: () => unknown): void }, atEnd: string, options: BuilderOptions = {}, engines: object = {}) {
   const h = await harness(t, { builds: {} });
   const { token } = (await h.admin.call("POST", "/admin/v1/runners", { name: "builder", kind: "builds", servers: ["local"] })).body;
   const { id: configurationId } = (await h.admin.call("POST", "/admin/v1/builds/configurations", GODOT)).body.configuration;
   const dir = join(h.dir, "builder"), engineScript = join(dir, "engine.mjs"), pids = join(dir, "pids");
   mkdirSync(dir);
-  writeFileSync(join(dir, "engines.json"), "{}");
+  writeFileSync(join(dir, "engines.json"), JSON.stringify(engines));
   writeFileSync(engineScript, `import { appendFileSync } from "node:fs";
     const send = frame => process.stdout.write(JSON.stringify(frame) + "\\n");
     process.stdin.once("data", () => { appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n"); send({ type: "phase", phase: "export" }); });
@@ -241,8 +242,8 @@ async function unisolated(t: { after(fn: () => unknown): void }, atEnd: string, 
   const work = await WorkRoot.open(config.workRoot), lines: string[] = [];
   const builder = new Builder(config, new RunnerClient(config.api, token), work, { log: line => lines.push(line), checkoutScript: CHECKOUT, engineScript, claimIntervalMs: 30, heartbeatMs: 50, ...options });
   const done = builder.run();
-  /** Those of the engine processes that got a build. */
-  const engines = () => (existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n").map(Number) : []);
+  /** Those of the engine processes that got a build, or of the engines of the real one. */
+  const pidsOf = () => (existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n").map(Number) : []);
   h.defer(async () => { builder.stop("the test is over"); await done; work.release(); });
   /** Queues a build, cancels it in `phase`, and resolves to its state. */
   const cancel = async (revision: string, phase: string): Promise<string> => {
@@ -258,7 +259,7 @@ async function unisolated(t: { after(fn: () => unknown): void }, atEnd: string, 
     await h.admin.call("POST", `/admin/v1/builds/${id}/cancel`);
     return (await until(b => b.finishedAt !== null)).state;
   };
-  return { config, done, lines, engines, cancel };
+  return { config, done, lines, pids: pidsOf, cancel };
 }
 /** A kill that doesn't work. */
 const powerless = async () => ({ running: true, left: "PowerShell could not be run (ENOENT). Process 1 still runs; programs it had started may still run" });
@@ -267,7 +268,7 @@ test("without isolation, a build whose programs could not all be ended is report
   for (const [atEnd, says] of [["process.exit(3)", /WARNING: the engine process could not end all that the build had started/], ["process.exit(9)", /WARNING: the engine process broke off \(exit code 9\); what the build had started may still run/]] as const) {
     const b = await unisolated(t, atEnd);
     assert.deepEqual([await b.cancel(revision(1), "export"), await b.cancel(revision(2), "export")], ["cancelled", "cancelled"], b.lines.join("\n"));
-    assert.equal(b.engines().length, 2);
+    assert.equal(b.pids().length, 2);
     assert.ok(b.lines.some(l => says.test(l)), b.lines.join("\n"));
   }
   const b = await unisolated(t, "process.exit(0)");
@@ -282,7 +283,7 @@ test("an engine process or a checkout that can't be ended stops the builder: it 
   const { code, reason } = await b.done;
   assert.equal(code, BUILDER_EXIT.operatorRequired);
   assert.match(reason, /^the engine process \(\d+\) could not be ended: PowerShell could not be run/);
-  for (const pid of b.engines()) process.kill(pid, "SIGKILL");
+  for (const pid of b.pids()) process.kill(pid, "SIGKILL");
 
   const c = await unisolated(t, "process.exit(0)", { kill: powerless });
   assert.equal(await c.cancel("d".repeat(64), "checkout"), "cancelled");
@@ -292,6 +293,23 @@ test("an engine process or a checkout that can't be ended stops the builder: it 
   const record = readdirSync(c.config.workRoot).find(n => n.endsWith(".owner.json"))!;
   assert.ok(existsSync(join(c.config.workRoot, record.replace(".owner.json", ""), "source")), "it keeps its directory");
   process.kill(JSON.parse(readFileSync(join(c.config.workRoot, record), "utf8")).workerPid, "SIGKILL");
+});
+
+test("whether the engine itself could be ended gets from the engine process to the builder", { skip: POSIX && "Windows only: there, ending an engine can fail", timeout: 60_000 }, async t => {
+  // The engine process ends well both times. In the first case so has the engine: the next build runs.
+  const ended = await unisolated(t, "", { engineScript: REAL_ENGINE_PROCESS }, { godot: { "4.8": {} } });
+  assert.deepEqual([await ended.cancel(revision(1), "export"), await ended.cancel(revision(2), "export")], ["cancelled", "cancelled"], ended.lines.join("\n"));
+  assert.ok(ended.lines.some(l => /engine: the build's programs were not all ended: PowerShell could not be run \(ENOENT\)\. Process \d+ has ended/.test(l)), ended.lines.join("\n"));
+  assert.ok(ended.lines.some(l => /WARNING: the engine process could not end all that the build had started/.test(l)));
+
+  const b = await unisolated(t, "", { engineScript: REAL_ENGINE_PROCESS }, { godot: { "4.8": { unkillable: true } } });
+  assert.equal(await b.cancel(revision(1), "export"), "cancelled");
+  const outcome = await Promise.race([b.done, sleep(8000, null)]);
+  assert.ok(outcome, `the builder goes on beside an engine that still runs:\n${b.lines.join("\n")}`);
+  assert.equal(outcome.code, BUILDER_EXIT.operatorRequired);
+  assert.match(outcome.reason, /^the engine itself could not be ended/);
+  assert.ok(b.lines.some(l => /PowerShell could not be run \(ENOENT\)\. Process \d+ still runs/.test(l)), b.lines.join("\n"));
+  assert.equal(b.pids().length, 1, "no second build began");
 });
 
 test("a builder whose lease ran out drops the build without a word, and takes the one queued in its place", async t => {
