@@ -73,6 +73,16 @@ test("T3D: class paths, synthetic names, links to drawn nodes only, ambiguous GU
   assert.ok(FORMATTED_TEXT.test("{0} items [0=3]") && !FORMATTED_TEXT.test("Option [0]") && !FORMATTED_TEXT.test("Is Valid"));
 });
 
+test("T3D: a macro's path ends in `:`, as Unreal writes it, so the renderer can name the node", () => {
+  const written = (MacroGraph: string) => /MacroGraph=\/Script\/Engine\.EdGraph'("[^"]*")'/
+    .exec(sideToT3D(side([node(0, { class: "K2Node_MacroInstance", display: { MacroGraphReference: { MacroGraph } } })]), [0]))?.[1];
+  const std = "/Engine/EditorBlueprintResources/StandardMacros.StandardMacros";
+  assert.equal(written(`${std}.IsValid`), `"${std}:IsValid"`);
+  assert.equal(written(`${std}.Do N`), `"${std}:Do N"`, "a name with a space");
+  assert.equal(written("BP_Door.OpenOnce"), `"BP_Door:OpenOnce"`, "a macro of the same Blueprint");
+  assert.equal(written(`${std}:IsValid`), `"${std}:IsValid"`, "already written that way");
+});
+
 test("layout: side by side within R, else one side (after first; before for a removed graph); the first R drawn", () => {
   const sized = (n: number) => side(Array.from({ length: n }, (_, i) => node(i)));
   assert.deepEqual(layoutOf({ before: sized(10), after: sized(10) }, 20), { mode: "both" });
