@@ -115,13 +115,53 @@ const pinGuid = (p: GraphPinView, node: number, pin: number) =>
 /**
  * A friendly name saved as an FText format, which the parser keeps unevaluated as the pattern and its
  * arguments (`{PinDisplayName} {ProtoPinDisplayName} [PinDisplayName="Action Value", ...]`; see
- * packages/uasset-diff, readText). Not written: the renderer then names the pin from its PinName.
+ * packages/uasset-diff, readText).
  */
 export const FORMATTED_TEXT = /\{[^{}]+\}[^]*\s\[[^\]=]+=[^]*\]$/;
+/** One saved argument, as readText writes it: a text in JSON quotes, or a number. */
+const FORMAT_ARGUMENT = /([^=,\s[\]]+)=("(?:[^"\\]|\\.)*"|-?\d[\d.e+-]*)(?:, |$)/y;
+
+function formatArguments(text: string): Map<string, string> | null {
+  const args = new Map<string, string>();
+  for (FORMAT_ARGUMENT.lastIndex = 0; FORMAT_ARGUMENT.lastIndex < text.length;) {
+    const m = FORMAT_ARGUMENT.exec(text);
+    if (!m) return null;
+    let value = m[2]!;
+    if (value.startsWith('"')) { try { value = JSON.parse(value) as string; } catch { return null; } }
+    args.set(m[1]!, value);
+  }
+  return args;
+}
+
+/**
+ * The name Unreal shows for a pin: a saved format with its arguments filled in (the pins of a split
+ * struct: "Location X"). Null when it needs more than that (a format modifier or escape, a missing
+ * argument); it is then not written, and the renderer names the pin from its PinName. For a field of a
+ * Blueprint struct that name ends in a GUID, so it is only the fallback.
+ */
+export function friendlyName(text: string, depth = 0): string | null {
+  if (!FORMATTED_TEXT.test(text)) return text;
+  if (depth > 4) return null;
+  for (let at = text.indexOf(" ["); at >= 0; at = text.indexOf(" [", at + 1)) {
+    const args = formatArguments(text.slice(at + 2, -1));
+    if (!args) continue;
+    const pattern = text.slice(0, at);
+    if (/[`|]/.test(pattern)) return null;
+    let whole = true;
+    const shown = pattern.replace(/\{([^{}]+)\}/g, (_, name: string) => {
+      const value = args.get(name), inner = value === undefined ? null : friendlyName(value, depth + 1);
+      whole &&= inner !== null;
+      return inner ?? "";
+    });
+    return whole ? shown : null;
+  }
+  return null;
+}
 
 function pinLine(p: GraphPinView, node: number, pin: number, names: ReadonlyMap<string, string>): string {
   const f: string[] = [`PinId=${pinGuid(p, node, pin)}`, `PinName=${quote(p.name)}`];
-  if (p.friendlyName !== undefined && p.friendlyName !== "" && !FORMATTED_TEXT.test(p.friendlyName)) f.push(`PinFriendlyName=${quote(p.friendlyName)}`);
+  const shown = friendlyName(p.friendlyName ?? "");
+  if (shown) f.push(`PinFriendlyName=${quote(shown)}`);
   if (p.direction === "out") f.push(`Direction="EGPD_Output"`);
   const t = p.pinType;
   if (t) {

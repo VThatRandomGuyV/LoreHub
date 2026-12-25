@@ -8,7 +8,7 @@
 // loading, no CSP violations, drawn marks equal the route's, change rows centre the right side,
 // rows that can't be located explain why, layout-only rows apart, state machines listed, read-only (drag, Delete, select
 // all, copy, cut, paste, duplicate, undo, typing into a default), hostile strings inert, hidden pins
-// not drawn, friendly names shown, state machine titles. Then times one side at 100 to 1,000
+// not drawn, friendly names shown, state machine titles, node sizes as in Unreal. Then times one side at 100 to 1,000
 // synthetic nodes and on the densest sample side: the median of three runs each.
 // Writes results.json and screenshots to <out dir>; screenshots of sample assets stay there.
 import { spawn } from "node:child_process";
@@ -396,6 +396,33 @@ for (const e of rig.entries.filter(e => e.path.includes("/ABP_"))) {
   }
   check("F118: off-grid saved positions keep their relative offsets (uniform translation only)", bad.length === 0 && drawnPos.length === 2,
     bad.slice(0, 4).join("; ") || drawnPos.map(d => `${d.side}: ${d.nodes.length} nodes`).join(", "));
+}
+
+// ── 6c. node sizes and names as in the Unreal editor ──────────────────────
+
+{
+  await navigate(pageOf(byName("BP_0Sizes").entry));
+  await drawnState();
+  const drawn = await evaluate(`[...document.querySelectorAll('.lh-canvas')].at(-1).querySelectorAll('ueb-node').values().map(n => {
+    const top = n.getBoundingClientRect();
+    return [n.dataset.lhGuid.slice(8, 17).replace(/^-0*/, ""), { h: Math.round(top.height), title: n.querySelector('.ueb-node-name-text')?.textContent.trim() ?? "",
+      pins: [...n.querySelectorAll('ueb-pin')].map(p => p.querySelector('.ueb-pin-name')?.textContent.trim() ?? ""),
+      at: [...n.querySelectorAll('.ueb-pin-icon')].map(i => { const r = i.getBoundingClientRect(); return Math.round(r.top + r.height / 2 - top.top); }) }];
+  }).toArray()`);
+  const by = Object.fromEntries(drawn);
+  // Height and the pins' centres, measured in Unreal 5.8 for the same kinds of node.
+  const want = [
+    ["1", "a call with a value and a checkbox", 131, [43, 77, 111, 43]], ["2", "a variable", 38, [19]], ["3", "an enum comparison", 60, [17, 44, 30]],
+    ["5", "an array's length", 76, [38, 38]], ["6", "a split struct", 68, [19, 49]],
+  ];
+  const bad = want.flatMap(([n, what, h, at]) => {
+    const d = by[n];
+    const ok = d && Math.abs(d.h - h) <= 1 && d.at.length === at.length && at.every(y => d.at.some(z => Math.abs(z - y) <= 1));
+    return ok ? [] : [`${what}: ${JSON.stringify(d)}, in Unreal ${h} high with pins at ${at}`];
+  });
+  check("sizes: nodes are as high as in Unreal, with the pins at the same height", bad.length === 0, bad.join("; ") || want.map(([, what, h]) => `${what} ${h}`).join(", "));
+  check("names: compact nodes have Unreal's title, a split struct's fields no GUID", by["3"]?.title === "==" && by["5"]?.title === "LENGTH" && by["6"]?.pins.join() === "Quest Reward,Quest Place",
+    JSON.stringify([by["3"]?.title, by["5"]?.title, by["6"]?.pins]));
 }
 
 // ── 6. render cap: side by side within R, else one side, the first R ─────

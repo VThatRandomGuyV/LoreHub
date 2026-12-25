@@ -13,7 +13,8 @@
  *   the report generator's own steps (storedCommitReport, attachGraphViews), as a real run stores
  *   them;
  * - synthetic, original graphs: hostile strings, rewires beyond the render cap (F117), off-grid
- *   positions (F118), and chains of 100 to 1,000 nodes for render timing.
+ *   positions (F118), node kinds with known sizes in Unreal, and chains of 100 to 1,000 nodes for
+ *   render timing.
  * Lore is faked: repository "smoke" on server "local", one revision whose changes are those entries.
  * Prints the revision page's URL and each entry's graph page URL as JSON, then serves until killed.
  */
@@ -134,6 +135,34 @@ function offGridPair(): [Snapshot, Snapshot] {
   return [snapshot([make(false)]), snapshot([make(true)])];
 }
 
+/**
+ * Node kinds whose size and name the viewer must take from Unreal (check.mjs, "sizes"): a variable, a
+ * call with a value and a checkbox, two compact nodes, and a split struct of a Blueprint (names saved as formats, pin
+ * names with GUIDs). The variables are linked, so no pin but the call's has a value field.
+ */
+function sizesPair(): [Snapshot, Snapshot] {
+  const make = (changed: boolean) => {
+    const lib = (name: string, member: string) => ({ FunctionReference: { MemberParent: `/Script/Engine.${name}`, MemberName: member } });
+    const kind = (n: number, name: string, x: number, y: number, title: string, props: GraphNode["props"], pins: GraphPin[]): GraphNode =>
+      ({ ...call(n, x, y, title), path: `BP_Synth.Sizes.${name}_${n}`, class: name, classPath: `/Script/BlueprintGraph.${name}`, props, pins });
+    const variable = (n: number, x: number, y: number, name: string, pins: GraphPin[]) =>
+      kind(n, "K2Node_VariableGet", x, y, `Get ${name}`, { VariableReference: { MemberName: name, bSelfContext: true } }, pins);
+    const list = { pinType: { ...typeOf("object"), container: 1 } };
+    const field = (n: number, k: number, name: string) => pin(n, k, `Quest_${name}_${k}_0123456789ABCDEF0123456789ABCDEF`, "out", "string",
+      { friendlyName: `{PinDisplayName} {ProtoPinDisplayName} [PinDisplayName="Quest", ProtoPinDisplayName="${name}"]` });
+    const print = call(1, 0, 0);
+    print.pins[2]!.defaultValue = changed ? "Changed" : "Hello";
+    const mode = variable(2, 0, 200, "Mode", [pin(2, 0, "Mode", "out", "byte")]);
+    const same = kind(3, "K2Node_EnumEquality", 300, 200, "EnumEquality", {}, [pin(3, 0, "A", "in", "byte"), pin(3, 1, "B", "in", "byte"), pin(3, 2, "ReturnValue", "out", "bool")]);
+    const items = variable(4, 0, 400, "Items", [pin(4, 0, "Items", "out", "object", list)]);
+    const count = kind(5, "K2Node_CallArrayFunction", 300, 400, "Length", lib("KismetArrayLibrary", "Array_Length"), [pin(5, 0, "TargetArray", "in", "object", list), pin(5, 1, "ReturnValue", "out", "int")]);
+    const quest = variable(6, 0, 600, "Quest", [field(6, 0, "Reward"), field(6, 1, "Place")]);
+    link(mode, "Mode", same, "A"); link(mode, "Mode", same, "B"); link(items, "Items", count, "TargetArray");
+    return { id: hex(4, "C"), name: "Sizes", kind: "function", nodes: [print, mode, same, items, count, quest] } as Graph;
+  };
+  return [snapshot([make(false)]), snapshot([make(true)])];
+}
+
 /** Repository text that must stay text: HTML, quotes, T3D delimiters, newlines. */
 const HOSTILE = [
   `<script>window.__lorehubPwned=1</script>`,
@@ -182,6 +211,7 @@ if (existsSync(SAMPLES)) {
 files.push(syntheticFile("Content/Synthetic/BP_0Hostile.uasset", hostilePair()));
 files.push(syntheticFile("Content/Synthetic/BP_0Rewire.uasset", rewirePair()));
 files.push(syntheticFile("Content/Synthetic/BP_0OffGrid.uasset", offGridPair()));
+files.push(syntheticFile("Content/Synthetic/BP_0Sizes.uasset", sizesPair()));
 for (const n of [100, 200, 300, 400, 600, 1000]) files.push(syntheticFile(`Content/Synthetic/BP_Chain${String(n).padStart(4, "0")}.uasset`, chainPair(n)));
 files.sort((x, y) => (x.path < y.path ? -1 : 1));
 

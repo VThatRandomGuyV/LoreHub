@@ -4,6 +4,7 @@ import BooleanEntity from "../entity/BooleanEntity.js"
 import LinearColorEntity from "../entity/LinearColorEntity.js"
 import MirroredEntity from "../entity/MirroredEntity.js"
 import VectorEntity from "../entity/VectorEntity.js"
+import { compactTitle } from "./compactNodes.js" // LoreHub patch 5 (compact nodes)
 
 const sequencerScriptingNameRegex = /\/Script\/SequencerScripting\.MovieSceneScripting(.+)Channel/
 const keyNameValue = {
@@ -138,7 +139,10 @@ function keyName(value) {
  * @returns {String}
  */
 export default function nodeTitle(entity) {
-    let value
+    let value = compactTitle(entity) // LoreHub patch 5 (compact nodes)
+    if (value !== undefined) {
+        return value
+    }
     switch (entity.getType()) {
         case p.addDelegate:
             value ??= "Bind Event to "
