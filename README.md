@@ -1,54 +1,93 @@
 # LoreHub
-Github clone that uses Epic Games' open-source lore version control. With added support for diffing binary files so PRs and commits don't just say binary file changed lol.
 
-## Layout
+A self-hosted web app for [Lore](https://lore.org), Epic Games' open-source version control system.
+Think of a small GitHub for Lore repositories that can read game files: it shows what changed inside a
+scene, prefab or Blueprint, not just "binary file changed".
 
-An npm workspaces monorepo:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/review-dark.png">
+  <img alt="A revision in LoreHub: the changed files on the left, and on the right the old and new values of project settings and of nodes in a Godot scene" src="docs/images/readme/review-light.png">
+</picture>
 
-| Path | What |
-|---|---|
-| `packages/core` | Shared contracts: file changes, the file handler interface, the commit report. |
-| `packages/uasset-diff` | The `.uasset` differ. Standalone: no editor, no Lore, no network. |
-| `packages/godot-diff` | The Godot `.tscn` / `.tres` differ ([docs/godot-diff.md](docs/godot-diff.md)). Standalone, like the `.uasset` differ. |
-| `packages/unity-diff` | The Unity text-serialized `.unity` / `.prefab` / `.asset` / `.mat` / `.anim` / `.controller` differ ([docs/unity-diff.md](docs/unity-diff.md)). Standalone, like the others. |
-| `packages/unreal-config-diff` | The Unreal config file (`Config/*.ini`) differ ([docs/unreal-config-diff.md](docs/unreal-config-diff.md)). Standalone, like the others. |
-| `packages/lore-client` | Reads a Lore revision's changed files through Epic's official Lore SDK. |
-| `packages/git-import` | Imports one Git branch's first-parent history into a new Lore repository (`lorehub-git-import`, [docs/git-import.md](docs/git-import.md)). |
-| `packages/report-store` | The stored semantic report contract (store layout, checks, validation). |
-| `packages/api-types` | The browser API's JSON contract (types only). |
-| `packages/builds` | The rules of game builds: recipes, states, retention, the builder protocol ([docs/builds.md](docs/builds.md)). |
-| `apps/api` | The read-only browser API (`docs/browser-api.md`); also serves the web app. |
-| `apps/web` | The repository browser web app (`docs/web-app.md`). |
-| `apps/builder` | Builds games: checks a revision out and runs the game engine in a separate, isolated process ([docs/builds.md](docs/builds.md)). |
-| `apps/cli` | `lorehub-diff`, `lorehub-lore`, `lorehub-admin` and `lorehub-git-import`. |
-| `scripts/` | Development scripts (seeding a Lore test repository, building a Git import demo repository); `scripts/ops/` operations tools. |
-| `Dockerfile`, `compose.yaml`, `deploy/container/`, `lorehub` | The single-host Docker Compose distribution and its installation helper (`./lorehub setup`, `mint-token`, `admin`, `unlock`; [docs/operations-compose.md](docs/operations-compose.md)). `deploy/systemd/` is the systemd installation ([docs/operations.md](docs/operations.md)). `compose.builds.yaml` adds the builder. |
-| `docs/` | Design notes, format support, the Lore integration. |
+> [!NOTE]
+> LoreHub is an unofficial community project. It is not made, endorsed or supported by Epic Games.
+> For Lore itself, see [Lore's official links](#lores-official-links).
 
-Requires Node 22.13 or newer (for `node:sqlite`, used by the job store; see
-[docs/jobs-sqlite.md](docs/jobs-sqlite.md)); the latest 22.x patch release is
-recommended. Run
-`npm install` first. `npm test` runs the tests and `npm run typecheck` checks
-types.
+## What it does
 
-## Repository browser (private, loopback only)
+- **Browse Lore repositories:** files, branches, commits, and the history of one file or folder.
+- **Review game changes:** old and new values for each object, for Unreal, Unity and Godot. It reads
+  the files directly, so it needs no editor and no AI. Blueprint graphs are drawn before and after.
+- **Say what it could not read:** a file that was compared only in part, or not at all, is marked.
+- **Build games (optional):** export a Godot game for Windows, Linux or the Web from a revision, and
+  keep the last package that worked. See [docs/builds.md](docs/builds.md).
+- **Answer your AI client (optional):** a read-only MCP endpoint, off by default, searches changes
+  across history. See [docs/mcp.md](docs/mcp.md).
+- **Import from Git:** copy one branch's history into a new Lore repository. See
+  [docs/git-import.md](docs/git-import.md).
+
+## Engine support
+
+| Engine | Files | Good to know |
+|---|---|---|
+| Unreal | `.uasset`, `.umap`, `Config/*.ini` | Assets saved by UE 5.4 to 5.8, checked most with 5.8.4. Blueprints, Widget Blueprints and Blackboards are read in detail. Other assets, levels included, get a generic comparison. Cooked assets are not read. [Details](docs/format-support.md) · [config files](docs/unreal-config-diff.md) |
+| Unity | `.unity`, `.prefab`, `.asset`, `.mat`, `.anim`, `.controller` | Files saved as text (Force Text). Verified with Unity 6000.3.19f1 only. [Details](docs/unity-diff.md) |
+| Godot | `.tscn`, `.tres`, `project.godot` | Godot 4 text files. Binary `.scn` and `.res` files, and scenes and resources from Godot 3, are not read. [Details](docs/godot-diff.md) |
+
+Scripts and other text files get an ordinary text diff.
+
+## Status
+
+LoreHub is under active development and has no release yet, so run it from `main` and expect changes.
+It is made for small teams that host it themselves. It uses Lore 0.16.0, and Lore is itself pre-1.0.
+
+Found a bug, or a file it reads wrongly? Please
+[open an issue](https://github.com/VThatRandomGuyV/LoreHub/issues). Say which engine version saved the
+file, and attach only files you may share publicly.
+
+## Try it on your machine
+
+You need [Node](https://nodejs.org) 22.13 or newer (the latest 22.x is recommended) on Windows x64,
+Linux, or a Mac with Apple silicon.
+
+**1. Have a Lore server with a repository.** If you have none, Epic's
+[quickstart](https://epicgames.github.io/lore/tutorials/quickstart/) installs Lore, starts a local
+server on port 41337 and creates `my-project`. That server keeps its data in a temporary folder.
+
+**2. Get LoreHub and build the web app:**
 
 ```sh
-cp apps/api/lorehub.config.example.json lorehub.config.json   # set your Lore server; git-ignored
+git clone https://github.com/VThatRandomGuyV/LoreHub.git
+cd LoreHub
+npm install
 npm run web:build
-LOREHUB_CONFIG=lorehub.config.json npm run api                # open http://127.0.0.1:4300/
 ```
 
-There is no authentication: the API and the dev server listen on loopback only.
-See `docs/web-app.md` and `docs/browser-api.md`.
+**3. Add the two configuration files** from [Turn on reports](#turn-on-reports), with your server's
+address and your repository's name.
+
+**4. Start it,** then open <http://127.0.0.1:4300/>:
+
+```sh
+# Linux, macOS, Git Bash
+LOREHUB_CONFIG=lorehub.config.json npm run api
+```
+
+```powershell
+# PowerShell
+$env:LOREHUB_CONFIG = "lorehub.config.json"; npm run api
+```
+
+This setup has no sign-in. It listens on your own machine only, runs under your own account, and is
+meant for private use.
 
 ### Turn on reports
 
-With only the steps above, every revision says "No semantic report for this revision". LoreHub
-makes the reports, which say what changed inside each asset, once processing is configured.
+Reports say what changed inside each asset. Without the `processing` section below you can still
+browse, but every revision says "No semantic report for this revision".
 
-1. Make `lorehub.config.json` look like this, with your Lore server's address, your repository's
-   name and its branch:
+1. Save this as `lorehub.config.json` in the LoreHub folder, with your Lore server's address, your
+   repository's name and its branch. Git ignores both files.
 
    ```json
    {
@@ -60,7 +99,7 @@ makes the reports, which say what changed inside each asset, once processing is 
      "processing": {
        "runner": { "port": 4301, "supervise": { "config": "runner.config.json" } },
        "admin": { "port": 4302 },
-       "discovery": { "targets": [{ "server": "local", "repository": "my-game", "branches": ["main"] }] }
+       "discovery": { "targets": [{ "server": "local", "repository": "my-project", "branches": ["main"] }] }
      }
    }
    ```
@@ -71,95 +110,95 @@ makes the reports, which say what changed inside each asset, once processing is 
    { "workRoot": ".lorehub-runner", "servers": [{ "url": "lore://127.0.0.1:41337" }] }
    ```
 
-3. Start the API again. It makes a report for the branch's newest revision, then checks every
-   minute for new ones. For an older revision, give its full hash:
+3. Start LoreHub, or restart it. It makes a report for the branch's newest revision, then checks every
+   minute for new ones. For an older revision, give its full hash while LoreHub is running, with
+   `LOREHUB_CONFIG` set as above:
 
    ```sh
-   LOREHUB_CONFIG=lorehub.config.json npm run admin -- enqueue local my-game <revision hash>
+   LOREHUB_CONFIG=lorehub.config.json npm run admin -- enqueue local my-project <revision hash>
    ```
 
 If the start is refused because "the data directory is accessible to other users", an older
 LoreHub created it: run `chmod 700 .lorehub-data` once. In WSL, keep the checkout in the Linux file
 system (such as `~/LoreHub`): folders under `/mnt/c` stay open to other users whatever `chmod` says.
 
-This runs everything under your own account and is meant for private use on one machine. To install
-LoreHub on a server, see [docs/operations-compose.md](docs/operations-compose.md) (Docker Compose) or
-[docs/operations.md](docs/operations.md) (systemd). The settings are explained in
-[docs/processing.md](docs/processing.md), [docs/runner.md](docs/runner.md) and
-[docs/discovery.md](docs/discovery.md).
+The settings are explained in [docs/processing.md](docs/processing.md),
+[docs/runner.md](docs/runner.md) and [docs/discovery.md](docs/discovery.md).
 
-## `lorehub-diff` (spike)
+## Run it for a team
 
-A deterministic CLI that diffs two versions of an Unreal `.uasset` (UE 5.8.4
-Blueprints and Blackboards). It needs no editor and no LLM, and prints one
-line per change:
+Use one Linux x86-64 server. Docker Compose is the way to start: it runs LoreHub together with Epic's
+official Lore server image, and people sign in through Cloudflare Access. Follow
+[docs/operations-compose.md](docs/operations-compose.md). There is also a systemd installation
+([docs/operations.md](docs/operations.md)).
 
-```
-$ npm run diff -- samples/BB_AI_Base-Before.uasset samples/BB_AI_Base-After.uasset
-Key renamed: HasLineOfSight → JohnPORK (Bool)
+LoreHub's permissions decide who sees a repository in LoreHub. They do not limit what a Lore token can
+reach on the Lore server; see [docs/access-control.md](docs/access-control.md).
 
-$ npm run diff -- samples/BP_AIBaseController-Before.uasset samples/BP_AIBaseController-After.uasset
-Node removed: Branch [1408,480] (EventGraph, 3 links)
-```
+## Command-line tools
 
-Godot text scenes and resources (`.tscn`, `.tres`) go to the Godot differ:
-`npm run diff -- before.tscn after.tscn`. See [docs/godot-diff.md](docs/godot-diff.md).
-Unity scenes, prefabs, assets, materials, animation clips and animator controllers saved as text
-(`.unity`, `.prefab`, `.asset`, `.mat`, `.anim`, `.controller`) go to the Unity differ: `npm run diff -- before.unity after.unity`. Only Unity
-6000.3.19f1 files were verified; see [docs/unity-diff.md](docs/unity-diff.md).
-Unreal config files (`.ini`) go to the config differ: `npm run diff -- before.ini after.ini`.
-See [docs/unreal-config-diff.md](docs/unreal-config-diff.md).
+The differs also work without a server. `npm run diff` compares two files and prints one line per
+change. With two test files from this repository (some lines left out):
 
-`npm run diff -- --json <before> <after>` prints the same changes as
-structured JSON, with a `status` of `ok`, `partial`, `unsupported` or `error`.
-An asset type it can't read is reported as unsupported, never as
-"No changes". `npm run diff -- snapshot <file.uasset>` prints the normalized
-snapshot the diff is computed from. The format is described in
-[docs/mcp-research.md §3–4](docs/mcp-research.md#4-diff-output).
-
-Sample `.uasset` files go in `samples/`. That folder is git-ignored, so test
-assets stay local. Tests that need a sample are skipped when it's missing,
-and the synthetic tests always run.
-
-Renames are detected by GUID (variables, components, graphs, nodes) or by the
-Blackboard key's type subobject, never by name, so a rename is not reported
-as remove + add. Research and design notes: [docs/mcp-research.md](docs/mcp-research.md).
-Supported formats, version assumptions and known limitations:
-[docs/format-support.md](docs/format-support.md).
-The `.uasset` table parser is vendored from
-[uassets](https://github.com/1danielcoelho/uassets) (MIT); see
-[packages/uasset-diff/vendor/uassets/README.md](packages/uasset-diff/vendor/uassets/README.md).
-
-## `lorehub-lore` (spike)
-
-A JSON commit report for one revision of a Lore repository: each changed file,
-whether it was added, removed, modified, moved or copied, and, for `.uasset`
-files, the structured diff from `lorehub-diff`.
-
-```
-$ npm run lore -- report --url lore://127.0.0.1:41337/lorehub-test --revision main@2
+```console
+$ F=packages/godot-diff/test/fixtures/godot-4.6.3
+$ npm run diff -- $F/main-01.tscn $F/main-05-props-signal.tscn
+node Player: position Vector2(64, 32) → Vector2(80, 32)
+node ScoreLabel: renamed from Score
+node Sprite: moved from Player to Main
 ```
 
-It talks to Lore only through Epic's official SDK (`@lore-vcs/sdk`, pinned to
-0.16.0). The Lore APIs used, the version assumptions and the limitations are
-in [docs/lore-integration.md](docs/lore-integration.md).
+- `npm run diff -- --json <before> <after>` prints the same changes as JSON, with a `status` of `ok`,
+  `partial`, `unsupported` or `error`. A file it can't read is never reported as "No changes".
+- `npm run diff -- snapshot <file.uasset>` prints the snapshot an Unreal diff is computed from. The
+  format is in [docs/mcp-research.md](docs/mcp-research.md#4-diff-output).
+- `npm run lore -- report --url lore://127.0.0.1:41337/my-project --revision main@2` prints a JSON
+  report of one Lore revision: each changed file, and what changed inside it
+  ([docs/lore-integration.md](docs/lore-integration.md)). With `--store`, it goes to a report store
+  instead ([docs/report-generator.md](docs/report-generator.md)).
+- `npm run git-import` copies a Git branch's history into Lore ([docs/git-import.md](docs/git-import.md)).
+- `npm run admin` manages a running LoreHub ([docs/processing.md](docs/processing.md)).
 
-With `--store <directory> --repository-id <id> --revision <full hash>`, the
-report is generated in a separate, bounded worker process and published to a
-report store; see [docs/report-generator.md](docs/report-generator.md). The API
-looks stored reports up ([docs/report-api.md](docs/report-api.md)), and the
-revision page shows them ([docs/revision-report.md](docs/revision-report.md)).
+## Working on LoreHub
 
-An optional, read-only MCP endpoint (off by default) lets a person's own AI
-client, such as Claude Code, list revisions and search the stored semantic
-changes across history; see [docs/mcp.md](docs/mcp.md).
+An npm workspaces monorepo in TypeScript. `npm test` runs the tests and `npm run typecheck` checks
+types. Your own `.uasset` files for testing go in `samples/`, which Git ignores; tests that need a
+missing sample are skipped.
 
-## Game builds
+| Path | What |
+|---|---|
+| `packages/core` | Shared contracts: file changes, the file handler interface, the commit report. |
+| `packages/uasset-diff`, `packages/unreal-config-diff`, `packages/unity-diff`, `packages/godot-diff` | The differs. Each is standalone: no editor, no Lore, no network. |
+| `packages/lore-client` | Reads Lore through Epic's official JavaScript SDK. The only code that knows Lore's API. |
+| `packages/git-import` | Imports one Git branch's first-parent history into a new Lore repository. |
+| `packages/report-store` | The stored report contract: layout, checks, validation. |
+| `packages/jobs`, `packages/jobs-sqlite` | The queue of reports to make, and its SQLite store ([docs/jobs.md](docs/jobs.md)). |
+| `packages/api-types` | The browser API's JSON contract (types only). |
+| `packages/builds` | The rules of game builds ([docs/builds.md](docs/builds.md)). |
+| `apps/api` | The browser API ([docs/browser-api.md](docs/browser-api.md)). It also serves the web app. |
+| `apps/web` | The web app ([docs/web-app.md](docs/web-app.md)). |
+| `apps/runner` | Makes the reports in separate, bounded worker processes ([docs/runner.md](docs/runner.md)). |
+| `apps/builder` | Checks a revision out and runs the game engine in a separate process ([docs/builds.md](docs/builds.md)). |
+| `apps/cli` | `lorehub-diff`, `lorehub-lore`, `lorehub-admin` and `lorehub-git-import`. |
+| `compose.yaml`, `compose.builds.yaml`, `Dockerfile`, `lorehub`, `deploy/` | The Docker Compose and systemd installations. |
+| `scripts/` | Development and operations scripts. |
+| `docs/` | Design notes, format support and operating guides. |
 
-LoreHub can build a Godot game for Windows, Linux or the Web from a Lore revision, on your own
-machine, and keep the package with its log. Builds are off by default; you turn them on, supply the
-engine, and choose which repository and branch may be built, with `lorehub-admin`. People who can read
-the repository see its builds in the browser and, if you allow it, download the packages. Its owners
-can start builds of the branch you chose and, if you allow it, set up what is built there. Unity 6
-games can be built as an experiment, without isolation, on a development builder only. See
-[docs/builds.md](docs/builds.md).
+## Lore's official links
+
+These belong to Epic Games. Please send questions about LoreHub to
+[LoreHub's issues](https://github.com/VThatRandomGuyV/LoreHub/issues) instead.
+
+- Website: [lore.org](https://lore.org)
+- Source, server and CLI: [EpicGames/lore](https://github.com/EpicGames/lore)
+- Documentation: [epicgames.github.io/lore](https://epicgames.github.io/lore/)
+- Community: [the official Lore Discord](https://discord.gg/E4SFJKRPbg)
+- The SDK that LoreHub uses: [EpicGames/lore-js](https://github.com/EpicGames/lore-js)
+
+## License and credits
+
+LoreHub is licensed under [AGPL-3.0-only](LICENSE). The `.uasset` table parser is vendored from
+[uassets](https://github.com/1danielcoelho/uassets) (MIT;
+[details](packages/uasset-diff/vendor/uassets/README.md)), and Blueprint graphs are drawn with a
+vendored copy of ueblueprint ([notice](apps/web/vendor/ueblueprint/NOTICE.md)). Lore, Unreal Engine,
+Unity and Godot are the names and trademarks of their owners.
