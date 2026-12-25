@@ -62,6 +62,14 @@ function member(m: GraphMemberReference): string {
   return `(${parts.join(",")})`;
 }
 
+/**
+ * A macro graph's path as Unreal writes it, `/Path/Asset.Asset:Macro`. LoreHub stores every step of an
+ * object path with `.`; the renderer reads the macro's name after the `:` and finds its icon by the
+ * whole path, so with only dots the full path became the node's title. A macro graph sits directly in
+ * its Blueprint and an object name holds no `.`, so the last step is the macro.
+ */
+const macroPath = (path: string): string => path.replace(/\.([^.:/]+)$/, ":$1");
+
 /** The allow-listed node settings the renderer builds titles and looks from (design 5.8). */
 function displayLines(n: GraphNodeView): string[] {
   const d = n.display;
@@ -84,7 +92,7 @@ function displayLines(n: GraphNodeView): string[] {
   const macro = d.MacroGraphReference;
   if (macro?.MacroGraph !== undefined) {
     const blueprint = macro.GraphBlueprint !== undefined ? `,GraphBlueprint=${ref("/Script/Engine.Blueprint", macro.GraphBlueprint)}` : "";
-    out.push(`MacroGraphReference=(MacroGraph=${ref("/Script/Engine.EdGraph", macro.MacroGraph)}${blueprint})`);
+    out.push(`MacroGraphReference=(MacroGraph=${ref("/Script/Engine.EdGraph", macroPath(macro.MacroGraph))}${blueprint})`);
   }
   const c = d.CommentColor;
   if (c) out.push(`CommentColor=(R=${finite(c.R)},G=${finite(c.G)},B=${finite(c.B)},A=${finite(c.A)})`);
