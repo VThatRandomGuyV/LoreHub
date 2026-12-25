@@ -15,15 +15,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { Button, LinkButton, SegmentedControl } from "@primer/react";
 import type { GraphEvent, GraphIndex, GraphIndexEntry, GraphKind, GraphNodeMark, GraphSideView, GraphViewAnswer } from "@lorehub/api-types";
+import { Explained } from "../components/Explained.tsx";
 import { RepoHeader } from "../components/Layout.tsx";
 import { Empty, ErrorView, invalidAddress, Loading } from "../components/States.tsx";
 import { ApiFailure, isRevisionHash } from "../lib/api.ts";
 import {
-  breadcrumb, coveragePartial, coverageText, defaultDrawn, eventsNotice, firstChange, layoutOf, LISTED_KINDS, LOCATED_TEXT, MARK_WORDS, navigate,
+  breadcrumb, coverageNote, coverageText, defaultDrawn, eventsNotice, firstChange, layoutOf, LISTED_KINDS, LOCATED_TEXT, MARK_WORDS, navigate,
   omittedText, RENDER_CAP, rowTargets, sideHighlights, SIDES, type FocusWindow, type Side, type SideHighlights,
 } from "../lib/graph.ts";
 import { shortHash } from "../lib/format.ts";
-import { opMarker, plural } from "../lib/report.ts";
+import { opMarker, plural, sentence } from "../lib/report.ts";
 import { baseName, routes } from "../lib/routes.ts";
 import { visibleName } from "../lib/text.ts";
 import { atTitle } from "../lib/title.ts";
@@ -36,15 +37,16 @@ const KIND_WORD: Record<GraphKind, string> = {
   event_graph: "Event graph", function: "Function", macro: "Macro", delegate: "Delegate", state_machine: "State machine",
   state: "State", transition: "Transition rule", conduit: "Conduit", subgraph: "Collapsed graph",
 };
-/** Why a graph route had no view (404 graph_view_missing), in words. */
+/** Why a graph route had no view (404 graph_view_missing), shown on request. */
 const MISSING_WORDS: Record<string, string> = {
   no_such_entry: "The report has no such file entry.",
   not_eligible: "This file has no Blueprint comparison with graph views.",
   malformed_output: "The stored result for this file is malformed.",
-  no_views_in_report: "This report was made before graph views were stored, or with them turned off. Its changes are listed on the revision page.",
-  not_stored: "No graph view was stored for this graph. Its changes are listed on the revision page.",
-  graph_views_invalid: "The stored graph views of this file failed validation, so none is shown. Its changes on the revision page are unaffected.",
+  no_views_in_report: "This report was made before graph views were stored, or with them turned off.",
+  not_stored: "No graph view was stored for this graph.",
+  graph_views_invalid: "The stored graph views of this file failed validation, so none is shown.",
 };
+const NO_GRAPH = "This graph can't be shown. Its changes are listed on the revision page.";
 
 const isReplaced = (e: unknown) => e instanceof ApiFailure && e.code === "report_replaced";
 
@@ -119,7 +121,7 @@ export default function GraphPage() {
         <GraphList index={index.data} selected={graphId} link={graphLink} />
         <div className="min-w-0">
           {views.length === 0 ? (
-            <Empty>No graph view was stored for this file. Its changes are listed on the revision page.</Empty>
+            <Empty>This file's graphs can't be shown. Its changes are listed on the revision page.</Empty>
           ) : view.isPending ? (
             <Loading label="Loading the graph…" />
           ) : view.isError ? (
@@ -135,7 +137,11 @@ export default function GraphPage() {
 
 function GraphError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   if (error instanceof ApiFailure && error.code === "graph_view_missing") {
-    return <Empty>{MISSING_WORDS[error.reason ?? ""] ?? "No graph view was stored for this."}</Empty>;
+    return (
+      <div className="rounded-md border border-dashed border-line px-4 py-6 text-sm text-muted">
+        <Explained about="the graph" details={MISSING_WORDS[error.reason ?? ""] ?? "No graph view was stored for this."}>{NO_GRAPH}</Explained>
+      </div>
+    );
   }
   return <ErrorView error={error} onRetry={onRetry} />;
 }
@@ -146,7 +152,7 @@ function GraphList({ index, selected, link }: { index: GraphIndex; selected: str
   return (
     <nav aria-label="Graphs in this file" className="mb-4 self-start rounded-md border border-line text-sm lg:sticky lg:top-2">
       <h2 className="border-b border-line bg-subtle px-3 py-2 font-semibold">
-        {plural(index.views.length, "graph")} with a view
+        {plural(index.views.length, "graph")}
       </h2>
       <ul>
         {index.views.map(v => (
@@ -162,7 +168,11 @@ function GraphList({ index, selected, link }: { index: GraphIndex; selected: str
           </li>
         ))}
       </ul>
-      {omitted && <p className="px-3 py-2 text-xs text-chg">{omitted}</p>}
+      {omitted && (
+        <Explained about="the graphs not shown" className="px-3 py-2 text-xs text-muted" details={omitted}>
+          {plural(index.omitted.reduce((sum, o) => sum + o.count, 0), "more graph")} can't be shown.
+        </Explained>
+      )}
     </nav>
   );
 }
@@ -200,11 +210,11 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
     setWindows(n.windows);
     setFocus(nextFocus);
     setNote(n.missing.length > 0
-      ? `${n.missing.map(s => SIDE_WORD[s]).join(" and ")}: this change's node is not among the stored nodes of that side, so it can't be shown there.`
+      ? `${n.missing.map(s => SIDE_WORD[s]).join(" and ")}: this node is not shown on the graph.`
       : null);
   };
   /** The renderer could not centre a node it was asked to (F119). */
-  const focusFailed = (s: Side) => setNote(`${SIDE_WORD[s]}: the renderer did not draw this change's node or could not centre it, so the view may not show it.`);
+  const focusFailed = (s: Side) => setNote(`${SIDE_WORD[s]}: this change may not be shown on the graph.`);
 
   const crumbs = breadcrumb(views, view.graph);
   const g = view.graph;
@@ -224,15 +234,19 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
       </nav>
 
       <div className="mb-3 space-y-1 text-sm">
-        {g.eligibility === "layout" && <p>No semantic changes in this graph; only its layout changed. Layout changes are not counted as changes.</p>}
-        {listed && <p>State machines are listed rather than drawn: drawn as Blueprint nodes, their states and transitions overlap.</p>}
+        {g.eligibility === "layout" && <p className="text-muted">Only the layout of this graph changed.</p>}
+        {listed && <p className="text-muted">State machines are shown as a list of their states.</p>}
         {!g.complete && (
-          <p className="text-chg">This graph's node list could not be fully read: a node on one side only is unknown, not added or removed.</p>
+          <Explained about="this graph" details={<span className="text-muted">Its node list could not be fully read: a node on one side only is unknown, not added or removed.</span>}>
+            <span className="text-chg">This graph is only partly supported, so some nodes may be missing.</span>
+          </Explained>
         )}
         {SIDES.map(s => {
           const side = view[s];
-          if (!side) return <p key={s} className="text-muted">{SIDE_WORD[s]}: this graph does not exist on this side.</p>;
-          return <p key={s} className={coveragePartial(side.coverage) ? "text-chg" : "text-muted"}>{SIDE_WORD[s]}: {coverageText(side.coverage)}.</p>;
+          if (!side) return <p key={s} className="text-muted">{s === "before" ? "This graph is new." : "This graph was removed."}</p>;
+          const left = coverageNote(side.coverage);
+          if (left === null) return null;
+          return <Explained key={s} about={`the ${s} side`} className="text-muted" details={`${coverageText(side.coverage)}.`}>{SIDE_WORD[s]}: {left}.</Explained>;
         })}
       </div>
 
@@ -249,9 +263,9 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
       )}
 
       {allFailed ? (
-        <p role="alert" className="mb-3 rounded-md border border-del/40 bg-del-bg px-3 py-2 text-sm">
-          The graph could not be drawn ({failed[sides[0]!]}). Its changes are listed below.
-        </p>
+        <div role="alert" className="mb-3 rounded-md border border-del/40 bg-del-bg px-3 py-2 text-sm">
+          <Explained about="the error" details={sentence(failed[sides[0]!]!)}>The graph could not be drawn. Its changes are listed below.</Explained>
+        </div>
       ) : (
         <div className={`mb-3 grid gap-2 ${sides.length === 2 ? "md:grid-cols-2" : ""}`}>
           {sides.map(s => {
@@ -277,7 +291,9 @@ function GraphViewPanel({ view, views, link }: { view: GraphViewAnswer; views: G
                 {listed ? (
                   <NodeList label={SIDE_WORD[s]} side={side} highlights={highlights[s]} focus={focus[s] ?? null} />
                 ) : failed[s] !== undefined ? (
-                  <p role="alert" className="px-3 py-6 text-sm">This side could not be drawn ({failed[s]}). The changes are listed below.</p>
+                  <div role="alert" className="px-3 py-6 text-sm">
+                    <Explained about="the error" details={sentence(failed[s]!)}>This side could not be drawn. The changes are listed below.</Explained>
+                  </div>
                 ) : (
                   <Canvas
                     key={`${s}:${win?.guid ?? ""}`} label={SIDE_WORD[s]} side={side} drawn={drawn} highlights={highlights[s]}
@@ -471,7 +487,7 @@ function EventRow({ event, go, setNote }: { event: GraphEvent; go: (t: Partial<R
       <span className="sr-only">{visibleName(word)}: </span>
       <span className="min-w-0 break-words">
         {visibleName(event.text)}
-        {where && <span className="ml-2 font-sans text-xs text-chg">({where})</span>}
+        {where && <span className="ml-2 font-sans text-xs text-muted" title={where.why}>({where.text})</span>}
       </span>
     </>
   );
@@ -482,7 +498,7 @@ function EventRow({ event, go, setNote }: { event: GraphEvent; go: (t: Partial<R
       ) : (
         <button
           type="button" className="flex w-full py-1 pr-3 text-left font-mono text-muted hover:bg-hover"
-          onClick={() => setNote(event.located === "graph_level" ? "This change is about the graph itself, not one of its nodes." : "This change is not in the stored graph view, so it can't be shown on the graph.")}
+          onClick={() => setNote((where ?? LOCATED_TEXT.not_stored)!.why)}
         >
           {body}
         </button>

@@ -8,7 +8,7 @@ import {
   accountsForEveryRow, buildFileView, chainOf, editorOnlyLines, ENTITY_FOLD_MIN, entityFoldable, FOLD_MIN, placedIndexes, planIndexes, planOf, previewOf, withoutRecordNotice, wording,
   type FileView, type Group, type PlanLine,
 } from "../src/lib/changeview.ts";
-import { readableItems, undecodedText, valueLines } from "../src/lib/unified.ts";
+import { readableItems, undecodedDetail, undecodedSizes, undecodedText, valueLines } from "../src/lib/unified.ts";
 import { colourOf, showValue } from "../src/lib/valueformat.ts";
 import { showSpaces, visibleName } from "../src/lib/text.ts";
 import { diffed, event } from "./report-data.ts";
@@ -410,19 +410,24 @@ test("owner walkthrough: overrides, animation keys, Godot header attributes, Blu
   assert.deepEqual([connected.label, connected.note, valueLines(connected).map(l => `${l.side}: ${l.value.text}`)], ["Duration", "pin value", ["before: 10.000000", "after: from Get CameraPitchLimit"]]);
   assert.equal(wording("uasset-diff", pin("something else")), null);
   assert.equal(wording("uasset-diff", rec("changed", "default", [seg("defaults", "Class defaults")], prop("MaxHealth", "6", "1")))!.label, "MaxHealth");
-  // Unreal native data: a note with each side's size; package payloads likewise.
+  // Unreal native data: a note, with each side's size only on request; package payloads likewise.
   const bytes = (n: number) => exact("bytes", JSON.stringify({ bytes: n, hash: "f00" }));
   const native = wording("uasset-diff", rec("changed", "property", [seg("object:L", "L")], { field: ["$native"], before: bytes(214), after: bytes(258) }))!;
-  assert.equal(undecodedText(native), "Engine data: changed, in a form LoreHub does not decode (214 bytes before, 258 bytes after)");
+  assert.deepEqual([undecodedText([native]), undecodedDetail(native)], ["Engine data: changed (not supported)", "LoreHub can't read this data (214 bytes before, 258 bytes after)."]);
   assert.deepEqual(valueLines(native), [], "no value lines");
   const trailer = wording("uasset-diff", rec("changed", "package", [seg("package", "Package data")], { field: ["trailer"], before: bytes(1), after: bytes(2) }))!;
-  assert.equal(undecodedText(trailer), "Package payloads: changed, in a form LoreHub does not decode (1 byte before, 2 bytes after)");
+  assert.deepEqual([undecodedText([trailer]), undecodedDetail(trailer)], ["Package payloads: changed (not supported)", "LoreHub can't read this data (1 byte before, 2 bytes after)."]);
   // Drawn under Other changes (no object section), the package note is still a note: it names no object.
   const pf = uassetFile([[ev(0, "changed", "package"), rec("changed", "package", [seg("package", "Package data")], { field: ["trailer"], before: bytes(1), after: bytes(2) })]], { assetClass: "SoundWave" });
   const pl = planOf(view(pf), pf.semantic!).find((l): l is Extract<PlanLine, { t: "row" }> => l.t === "row")!;
   assert.equal(pl.words?.label, "Package payloads");
   const undecoded = wording("uasset-diff", rec("changed", "property", [seg("blueprint", "Blueprint")], { field: ["SectionRange"], before: { type: "other", text: "(undecoded)" }, after: { type: "other", text: "(undecoded)" } }))!;
-  assert.equal(undecodedText(undecoded), "Section Range: changed, in a form LoreHub does not decode");
+  assert.deepEqual([undecodedText([undecoded]), undecodedDetail(undecoded)], ["Section Range: changed (not supported)", "LoreHub can't read this data."]);
+  // Several together name three, each label once, and count the rest.
+  const named = (...labels: string[]) => undecodedText(labels.map(label => ({ ...undecoded, label })));
+  assert.equal(named("A", "B"), "A and B: changed (not supported)");
+  assert.equal(named("A", "B", "B", "C"), "A, B and C: changed (not supported)");
+  assert.equal(named("A", "B", "C", "D", "E"), "A, B, C and 2 more: changed (not supported)");
   assert.equal(wording("uasset-diff", rec("changed", "property", [seg("object:L", "L")], { field: ["$native"], before: { type: "bytes", text: "{\"bytes\":1}", cut: true }, after: bytes(2) })), null, "a cut value keeps its sentence");
 });
 
@@ -703,10 +708,8 @@ test("Readable groups an Unreal level: decoded edits first, a removed actor with
   const nest = lines.find((l): l is Extract<PlanLine, { t: "nest" }> => l.t === "nest")!;
   assert.deepEqual(nest.members.map(m => m.where), [["Arrow"], ["Sprite"], ["DecalComponent"]], "each part by its path below the actor");
   const data = lines.find((l): l is Extract<PlanLine, { t: "undecoded" }> => l.t === "undecoded")!;
-  assert.deepEqual(data.members.map(m => [m.where.at(-1), undecodedText(m.words)]), [
-    ["Model_16", "Engine data: changed, in a form LoreHub does not decode (608 bytes before, 608 bytes after)"],
-    ["BodySetup_0", "Engine data: changed, in a form LoreHub does not decode (24 bytes before, 24 bytes after)"],
-    ["L_C", "Engine data: changed, in a form LoreHub does not decode (159 bytes before, 160 bytes after)"],
+  assert.deepEqual(data.members.map(m => [m.where.at(-1), undecodedSizes(m.words)]), [
+    ["Model_16", " (608 bytes before, 608 bytes after)"], ["BodySetup_0", " (24 bytes before, 24 bytes after)"], ["L_C", " (159 bytes before, 160 bytes after)"],
   ]);
   // The preview counts a nest and the engine data as every row they hold.
   const p = previewOf(lines, 3);
@@ -720,6 +723,29 @@ test("Readable groups an Unreal level: decoded edits first, a removed actor with
   // A level whose every change is engine data still shows its summary line.
   const only = uassetFile([[ev(0, "changed", "property"), native(at("Model_16"), 1, 2)]]);
   assert.deepEqual(outline(grouped(only).lines), ["# Engine data · 1", "engine data [0]"]);
+});
+
+test("Readable puts an object's changes that can't be read in one note, after those that can", () => {
+  const M = [seg("object:M", "M")], other = { type: "other" as const, text: "(undecoded)" };
+  const unread = (field: string, path = M) => rec("changed", "property", path, { field: [field], before: other, after: other });
+  const f = uassetFile([
+    [ev(0, "changed", "property"), unread("BaseColor")],
+    [ev(1, "changed", "property"), rec("changed", "property", M, { field: ["TwoSided"], before: exact("bool", "false"), after: exact("bool", "true") })],
+    [ev(2, "changed", "property"), unread("CustomizedUVs")],
+    [ev(3, "changed", "property"), unread("Roughness", [...M, seg("object:M.E", "Editor")])],
+  ], { assetClass: "Material" });
+  const { lines } = grouped(f);
+  assert.deepEqual(outline(lines), ["# Objects · 4", "1", "engine data [0,2]", "3"], "two of one object together; the only one of another stays a row");
+  const note = lines.find((l): l is Extract<PlanLine, { t: "undecoded" }> => l.t === "undecoded")!;
+  assert.equal(undecodedText(note.members.map(m => m.words)), "Base Color and Customized UVs: changed (not supported)");
+  assert.ok(note.depth > 0, "it belongs to the object above it");
+  // Each counts in the preview, and each keeps its exact name where the plain one could mean two fields.
+  assert.deepEqual([previewOf(lines, 2).total, previewOf(lines, 2).hidden], [4, 1]);
+  const twice = uassetFile([[ev(0, "changed", "property"), unread("BaseColor")], [ev(1, "changed", "property"), unread("Base Color")]], { assetClass: "Material" });
+  const clash = grouped(twice).lines.find((l): l is Extract<PlanLine, { t: "undecoded" }> => l.t === "undecoded")!;
+  assert.deepEqual(clash.members.map(m => m.words.label), ["BaseColor", "Base Color"]);
+  // Raw keeps every row on its own.
+  assert.ok(planOf(view(f), f.semantic!).every(l => l.t !== "undecoded"));
 });
 
 test("Readable nests only what complete ids prove: same op, highest ancestor, never a chain two rows share", () => {

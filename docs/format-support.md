@@ -140,7 +140,8 @@ output as unverified.
   text is "Partial diff: no changes found, but ...". With status `unsupported`,
   the text says whether the bytes differ. The generic comparison says "No
   changes" only for identical bytes, and otherwise "No semantic changes (bytes
-  differ in data LoreHub does not compare)". Plain "No changes" means status `ok`:
+  differ in data LoreHub does not compare)"; the web app shows "No semantic changes", with the rest
+  in its details. Plain "No changes" means status `ok`:
   everything compared was equal. The bytes can still differ in data that is
   deliberately not compared (below); `identical` in the JSON says whether they do.
 

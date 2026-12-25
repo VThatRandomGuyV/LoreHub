@@ -17,7 +17,8 @@
  * - **Editor-only** rows (records marked `editorOnly`) are collapsed, never hidden or uncounted.
  * - **Readable change groups** (`groups: true`, roadmap December 20): edits first; whole objects
  *   added or removed after them, objects inside one nested below it when complete id chains say
- *   so; an Unreal level's undecoded engine data last, as one collapsed line. Raw and the summary
+ *   so; an object's changes that LoreHub can't read as one note after its others, and an Unreal
+ *   level's undecoded engine data last, as one collapsed line. Raw and the summary
  *   keep the plain view.
  *
  * Plain wording comes only from a handler- and kind-specific template over exact, uncut values,
@@ -863,8 +864,12 @@ export type PlanLine =
    * it added or removed with it (`FileView.nested`), listed on request as a tree.
    */
   | { t: "nest"; key: string; row: Row; depth: number; label?: string; labelCut?: boolean; cut: boolean; members: NestMember[] }
-  /** Readable only: a level's undecoded engine data, one note; it opens to every row with its sizes. */
-  | { t: "undecoded"; key: string; members: Array<{ row: Row; where: string[]; cut: boolean; words: Worded }> };
+  /**
+   * Readable only: changes whose data LoreHub can't read, one note that opens to every row with its
+   * sizes. A level's engine data (`depth` 0, each with the object it is in, `where`), or two or more
+   * of one object, after its other changes.
+   */
+  | { t: "undecoded"; key: string; depth: number; members: Array<{ row: Row; where: string[]; cut: boolean; words: Worded }> };
 
 /** Owners whose name alone doesn't say what they are. */
 const NAMED_OWNER: ReadonlyMap<string, string> = new Map([["component", "Component"], ["widget", "Widget"], ["animation", "Animation"]]);
@@ -959,14 +964,20 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
       })),
     };
   };
+  const undecoded = (key: string, depth: number, rows: readonly Row[], where: (i: number) => string[]): PlanLine =>
+    ({ t: "undecoded", key, depth, members: rows.map((row, i) => ({ row, where: where(i), cut: textCut(row), words: wording(h, row.record)! })) });
   const walk = (g: Group) => {
     if (g.rows.length === 1 && g.folds.length === 0 && g.children.length === 0) {
       out.push(line(g.rows[0]!, g.depth, g.label, g.labelCut));
       return;
     }
     out.push({ t: "heading", key: `g:${g.key}`, text: g.label, count: g.total, depth: g.depth, strong: false, ...(g.labelCut && { title: "Name shortened" }) });
-    for (const r of g.rows) out.push(line(r, g.depth + 1));
+    // Readable: what can be read first, then the rest of the object's own changes as one note.
+    const unread = view.grouped ? g.rows.filter(r => wording(h, r.record)?.undecoded !== undefined) : [];
+    const together = new Set(unread.length > 1 ? unread : []);
+    for (const r of g.rows) if (!together.has(r)) out.push(line(r, g.depth + 1));
     for (const f of g.folds) out.push(foldLine(h, f, g.depth + 1));
+    if (together.size > 0) out.push(undecoded(`u:${g.key}`, g.depth + 1, unread, () => []));
     g.children.forEach(walk);
   };
   if (!view.grouped) repeated();
@@ -988,7 +999,7 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
     const u = view.undecoded;
     if (u) {
       out.push({ t: "heading", key: "engine-data", text: "Engine data", count: u.rows.length, depth: 0, strong: true });
-      out.push({ t: "undecoded", key: u.key, members: u.rows.map((row, i) => ({ row, where: u.where[i]!, cut: textCut(row), words: wording(h, row.record)! })) });
+      out.push(undecoded(u.key, 0, u.rows, i => u.where[i]!));
     }
   }
   if (view.blueprint.length > 0) {
@@ -1021,26 +1032,35 @@ export function planOf(view: FileView, semantic: SemanticDiff): PlanLine[] {
  */
 export function distinctLabels(lines: PlanLine[]): PlanLine[] {
   const fields = new Map<string, Set<string>>();
-  /** Where a line's label must not be another field's too. */
-  const keys = (l: PlanLine, label: string): string[] => {
-    const rows = l.t === "fold" ? l.fold.rows : l.t === "row" ? [l.row] : [];
+  /** The rows a wording stands for; `fold`: they are a repeated change. */
+  interface Labelled { rows: readonly Row[]; words: Worded; fold: boolean }
+  const labelled = (l: PlanLine): Labelled[] =>
+    l.t === "undecoded" ? l.members.map(m => ({ rows: [m.row], words: m.words, fold: false }))
+      : (l.t === "row" || l.t === "fold") && l.words ? [{ rows: l.t === "fold" ? l.fold.rows : [l.row], words: l.words, fold: l.t === "fold" }] : [];
+  /** Where a wording's label must not be another field's too. */
+  const keys = ({ rows, fold }: Labelled, label: string): string[] => {
     const instances = () => rows.map(r => r.record!.section.map(s => s.id));
-    const places = rows[0]?.record?.kind !== "override" ? [null] : l.t === "fold" ? ["overrides", ...instances()] : instances();
+    const places = rows[0]?.record?.kind !== "override" ? [null] : fold ? ["overrides", ...instances()] : instances();
     return places.map(p => JSON.stringify([p, label]));
   };
-  for (const l of lines) {
-    if ((l.t === "row" || l.t === "fold") && l.words && l.words.label !== l.words.field) {
-      for (const k of keys(l, l.words.label)) {
-        const set = fields.get(k) ?? new Set<string>();
-        set.add(l.words.field);
-        fields.set(k, set);
-      }
+  const all = lines.flatMap(labelled);
+  for (const w of all) {
+    if (w.words.label === w.words.field) continue;
+    for (const k of keys(w, w.words.label)) {
+      const set = fields.get(k) ?? new Set<string>();
+      set.add(w.words.field);
+      fields.set(k, set);
     }
   }
   // An exact field that reads like another field's label is a clash too.
-  for (const l of lines) if ((l.t === "row" || l.t === "fold") && l.words) for (const k of keys(l, l.words.field)) fields.get(k)?.add(l.words.field);
-  const clash = (l: PlanLine, w: Worded) => w.label !== w.field && keys(l, w.label).some(k => fields.get(k)!.size > 1);
-  return lines.map(l => ((l.t === "row" || l.t === "fold") && l.words && clash(l, l.words) ? { ...l, words: { ...l.words, label: l.words.field } } : l));
+  for (const w of all) for (const k of keys(w, w.words.field)) fields.get(k)?.add(w.words.field);
+  const distinct = (w: Labelled): Worded =>
+    w.words.label !== w.words.field && keys(w, w.words.label).some(k => fields.get(k)!.size > 1) ? { ...w.words, label: w.words.field } : w.words;
+  return lines.map(l => {
+    if (l.t === "undecoded") return { ...l, members: l.members.map(m => ({ ...m, words: distinct({ rows: [m.row], words: m.words, fold: false }) })) };
+    const [w] = labelled(l);
+    return (l.t === "row" || l.t === "fold") && w ? { ...l, words: distinct(w) } : l;
+  });
 }
 
 /** Editor-only rows, collapsed apart: original text only, since they are drawn outside their sections. */

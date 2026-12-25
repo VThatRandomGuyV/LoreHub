@@ -108,10 +108,18 @@ export function undecodedSizes(w: Worded): string {
   return u.before !== null && u.after !== null ? ` (${u.before} before, ${u.after} after)` : u.before !== null ? ` (${u.before} before)` : u.after !== null ? ` (${u.after} after)` : "";
 }
 
-/** The note of undecoded data: what changed, and each side's size when known. */
-export function undecodedText(w: Worded): string {
-  return `${w.label}: changed, in a form LoreHub does not decode${undecodedSizes(w)}`;
+/** Names given in a note about several unsupported changes of one object; the rest are counted. */
+export const UNDECODED_NAMES = 3;
+
+/** The note of changes whose data LoreHub can't read, by what changed: "Base Color, Metallic, Normal and 9 more: changed (not supported)". */
+export function undecodedText(words: readonly Worded[]): string {
+  const labels = [...new Set(words.map(w => w.label))];
+  const more = labels.length - UNDECODED_NAMES;
+  return `${listOf(more > 0 ? [...labels.slice(0, UNDECODED_NAMES), `${more.toLocaleString("en-US")} more`] : labels)}: changed (not supported)`;
 }
+
+/** What the note of one such change says on request, with each side's size when known. */
+export const undecodedDetail = (w: Worded): string => `LoreHub can't read this data${undecodedSizes(w)}.`;
 
 /**
  * The one line of a repeated change whose values can't be shown as a pair: its field and op (a
@@ -246,8 +254,8 @@ function walk(lines: PlanLine[], ambiguous: ReadonlySet<string> = new Set(), pat
     } else if (l.t === "row" || l.t === "fold" || l.t === "nest") {
       context(path.slice(0, l.depth));
     } else if (l.t === "undecoded") {
-      // Always under its own strong heading: it belongs to no object above it.
-      context([]);
+      // An object's own ones are under its path; a level's engine data (depth 0) has its own strong heading.
+      context(path.slice(0, l.depth));
     } else if (l.path.length > 0) {
       // A Blueprint event whose record names its node, component or defaults (below the graph): a
       // worded one needs that context line; one in its original wording only to end the previous one.

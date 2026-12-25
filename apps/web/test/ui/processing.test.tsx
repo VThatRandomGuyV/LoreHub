@@ -41,6 +41,8 @@ function sandbox(processing: ReportProcessing | null, withReport = false) {
 const panel = async () => (await screen.findByRole("heading", { name: "Semantic report" })).closest("section")!;
 const row = (path: string) => screen.getByRole("link", { name: path }).closest("li")!;
 const note = (p: HTMLElement) => within(p).getAllByRole("note")[0]!;
+/** Opens what a short message says on request. */
+const showDetails = (within_: HTMLElement) => fireEvent.click(within(within_).getAllByRole("button", { name: /^Show details/ })[0]!);
 
 describe("the lifecycle (A38.2, A38.3)", () => {
   test("queued → running (cloning, counts) → publishing → succeeded: polled every 3 s through publishing, then exactly one lookup", async () => {
@@ -93,6 +95,8 @@ describe("the lifecycle (A38.2, A38.3)", () => {
       s.set(job(state, state === "failed" ? { code: "repository_not_found", failures: 1 } : {}));
       await s.clock.advance(3000);
       await within(p).findByText(title);
+      expect(note(p).textContent).not.toContain(reason); // only on request
+      showDetails(note(p));
       expect(note(p).textContent).toContain(reason);
       expect(p.textContent).toContain("No semantic report for this revision");
       expect(within(p).getByText("How to generate one")).not.toBeNull();
@@ -105,6 +109,7 @@ describe("the lifecycle (A38.2, A38.3)", () => {
     renderApp(s.fake, s.page, { clock: s.clock });
     const p = await panel();
     await within(p).findByText("Generating a report failed");
+    showDetails(note(p));
     expect(note(p).textContent).toContain("The Lore server could not be reached.");
     await s.clock.advance(60_000);
     expect([s.statusCalls(), s.lookups()]).toEqual([0, 1]);
@@ -162,8 +167,8 @@ describe("replacement (design 16.2, A38.4, A38.5)", () => {
   });
 
   for (const [state, title, line] of [
-    ["failed", "Replacement failed", "The report was larger than allowed. This is the earlier report."],
-    ["cancelled", "Replacement cancelled", "An operator cancelled it. This is the earlier report."],
+    ["failed", "Replacement failed", "The report was larger than allowed."],
+    ["cancelled", "Replacement cancelled", "An operator cancelled it."],
   ] as const) {
     test(`${state}: the earlier report stays, with '${title}'`, async () => {
       const s = sandbox(job("running", { replacing: true }), true);
@@ -173,6 +178,8 @@ describe("replacement (design 16.2, A38.4, A38.5)", () => {
       s.set(job(state, { replacing: true, ...(state === "failed" && { code: "report_too_large", failures: 1 }) }));
       await s.clock.advance(3000);
       await within(p).findByText(title);
+      expect(note(p).textContent).toContain(`${title}. This is the earlier report.`);
+      showDetails(note(p));
       expect(note(p).textContent).toContain(line);
       expect(within(p).getByTitle(`Generation ${gen(1)}`)).not.toBeNull();
       expect(within(row("a.txt")).getByText("1 change")).not.toBeNull();
@@ -201,6 +208,7 @@ describe("replacement (design 16.2, A38.4, A38.5)", () => {
     s.set(job("failed", { replacing: true, code: "store_conflict", failures: 1 }));
     await s.clock.advance(3000);
     await within(p).findByText("Generating a report failed");
+    while (within(p).queryAllByRole("button", { name: /^Show details/ }).length > 0) showDetails(p);
     expect(p.textContent).toContain("An unusable report was in the way and was left alone for an operator.");
     expect(p.textContent).toContain("--replace");
   });
@@ -504,17 +512,21 @@ describe("bounds and failures (A38.2)", () => {
     const s = sandbox({ ...job("queued"), progress: { phase: "cloning" } });
     renderApp(s.fake, s.page, { clock: s.clock });
     const p = await panel();
-    await within(p).findByText(/progress outside a running attempt/);
+    const alert = await within(p).findByRole("alert");
+    expect(alert.textContent).toContain("The API sent an unexpected response");
+    showDetails(alert);
+    expect(alert.textContent).toMatch(/progress outside a running attempt/i);
     expect(s.clock.pending).toEqual([]);
   });
 
-  test("every code has words, and the page shows them, never anything the API could send as text", async () => {
+  test("every code has words, and the page shows them on request, never anything the API could send as text", async () => {
     for (const code of Object.keys(JOB_CODE_WORDING) as JobCode[]) {
       const s = sandbox(job("failed", { code, failures: 1 }));
       renderApp(s.fake, s.page, { clock: s.clock });
       const p = await panel();
       await within(p).findByText("Generating a report failed");
       const words = JOB_CODE_WORDING[code];
+      showDetails(note(p));
       expect(note(p).textContent).toContain(words.charAt(0).toUpperCase() + words.slice(1));
       expect(note(p).textContent).not.toContain(code);
       unmountAll();

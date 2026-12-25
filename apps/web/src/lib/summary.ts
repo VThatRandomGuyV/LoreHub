@@ -16,6 +16,7 @@ import type { ChangedPath, ReportFile } from "@lorehub/api-types";
 import { buildFileView, isEngineHandler, lineRows, planOf, type PlanLine } from "./changeview.ts";
 import { changesFound, fileSignals } from "./report.ts";
 import { mayBeText } from "./sidecars.ts";
+import { supportOf } from "./support.ts";
 import type { Generated } from "./generated.ts";
 import type { ShownValue } from "./valueformat.ts";
 import { ambiguousPaths, chainKey, foldText, pathText, valueLines, type PathPart, type ValueLine } from "./unified.ts";
@@ -63,13 +64,15 @@ export type Bucket =
   | "sidecar"
   | "generated";
 
-export type GapReason = "incomplete" | "failed" | "not_compared" | "unsupported" | "not_in_report" | "contradicts";
+/** `unsupported`: none of the file's changes can be shown; `cut`: it has more than the report keeps (lib/support.ts). */
+export type GapReason = "incomplete" | "cut" | "failed" | "not_compared" | "unsupported" | "not_in_report" | "contradicts";
 
 export const GAP_WORDING: Record<GapReason, string> = {
-  incomplete: "compared incompletely",
+  incomplete: "partly supported",
+  cut: "more changes than are listed",
   failed: "could not be read",
   not_compared: "not compared",
-  unsupported: "format or type not supported",
+  unsupported: "not supported",
   not_in_report: "not in the report",
   contradicts: "the report contradicts this revision's details",
 };
@@ -146,7 +149,12 @@ export function gapOf(row: SummaryRow): GapReason | null {
     default: break;
   }
   if (f.code === null && !f.semantic) return "failed";
-  return fileSignals(f).completeness?.state === "incomplete" ? "incomplete" : null;
+  switch (supportOf(f)) {
+    case "partly": return "incomplete";
+    case "none": return "unsupported";
+    case "cut": return "cut";
+    case null: return null;
+  }
 }
 
 const matched = (row: SummaryRow): ReportFile | null => (row.entry?.state === "matched" ? row.entry.file : null);

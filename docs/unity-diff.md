@@ -59,7 +59,7 @@ its two sides' outcomes):
 - `unsupported`: binary, not Unity text, or the legacy prefab format. `unreadable` gives the
   reason for each side that was not read, as a typed code (processor version 15, #77): `unity_binary`
   (a NUL in the first 8 KiB), `unity_old_prefab` (the legacy prefab format) or `other`. The page's
-  words for each are in [revision-report.md](revision-report.md#why-a-file-was-not-compared).
+  words for each are in [revision-report.md](revision-report.md#why-a-file-is-not-supported).
 - `error`: malformed text, or a reader limit exceeded, with the side, the line and a fixed
   reason. It never throws, and never echoes input text.
 

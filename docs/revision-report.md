@@ -15,11 +15,12 @@ no button that starts it ([report-generator.md](report-generator.md) does,
 
 1. **The header**: the message, who and when, parents and the commit.
 2. **A "Semantic report" box, only when there is something to act on**: a job
-   in progress, a missing or unusable report, files over the report's limits,
-   the report's own warnings, or a mismatch with the details
-   ([The panel](#the-panel)). An available report with nothing to say has no box.
-3. **"Incomplete"**, one amber line, when some file was not fully compared
-   ([below](#incomplete-comparisons)).
+   in progress, a missing or unusable report, the report's own warnings, or a
+   mismatch with the details ([The panel](#the-panel)). An available report with
+   nothing to say has no box.
+3. **One amber line when changes may be missing**, such as "5 files are only
+   partly supported, so some changes may be missing below."
+   ([below](#when-changes-may-be-missing)).
 4. **The changed files**, source files first, then generated and local files in
    a group of their own, under a bar that searches and filters them
    ([below](#finding-files-search-type-filters-and-the-tree-pr-64)), beside a tree
@@ -31,20 +32,44 @@ The owner walkthrough on real projects (December 20, 2026) removed the
 revision summary ("What changed") and the "Report details" box: the list of
 changed files already shows every change, and the versions were clutter.
 
-## Incomplete comparisons
+## Short messages, details on request
 
-"Incomplete" appears with the typed reasons (`incompleteReasons` in
-`src/lib/report.ts`) whenever some file was not compared completely, including
-reports whose own status is `ok` but that contain unsupported files:
+A message about what LoreHub can't show is short and plain on the page: "Not
+supported", "Partly supported", "Not compared", "Failed". **Show details** beside
+it opens the rest (`src/components/Explained.tsx`): the exact reason, the reader's
+notes, sizes, codes and which reader read the file. The details are only drawn
+while open. A short message has to be true without its details: it never says that
+nothing changed, and always that something may be missing. Raw shows the exact
+records, as before.
 
-- files compared incompletely, failed, unsupported or not compared;
+## When changes may be missing
+
+What the page says about a file comes from typed evidence only (`supportOf` in
+`src/lib/support.ts`):
+
+| Label | When | In the file's box |
+|---|---|---|
+| Partly supported | Some of its changes are shown; others can't be, or parts of it could not be read | "Some changes in this file are not supported, so they may be missing here." |
+| Not supported | LoreHub does not read the file ([why](#why-a-file-is-not-supported)), or everything that was found is in data it can't read | "The changes in this file are not supported." |
+| Not all listed | It is supported, but has more changes than the report keeps | "1,000 of 3,512 changes are listed." |
+
+One line above the files adds the files up in the same words (`gapLine` in
+`src/lib/filefilter.ts`), files that failed or were not compared included: "2 files
+are only partly supported and 1 file could not be compared, so some changes may be
+missing below." It is there whenever some file was not compared completely, also
+when the report's own status is `ok`. Its details list the typed reasons
+(`incompleteReasons` in `src/lib/report.ts`):
+
+- each kind of gap with its number of files ("3 files: some data that LoreHub
+  can't read changed."); a file can have several;
+- files that failed, are not supported or were not compared, and the report's limits;
 - details that could not be classified;
 - a report that doesn't match the details;
 - a response the API shortened.
 
-Its button, "Show only the files not fully compared", turns on the coverage
-filter ([below](#finding-files-search-type-filters-and-the-tree-pr-64)). A short
-list of changes is never presented as a complete one.
+Its button, "Show only these files", turns on the coverage filter
+([below](#finding-files-search-type-filters-and-the-tree-pr-64)). A short list of
+changes is never presented as a complete one.
 
 **Folder entries are not warnings.** Lore lists each added or removed folder
 as `<path>: directory added` (or `removed`) among the details' and the report's
@@ -94,7 +119,7 @@ none of the project's evidence leaves them as source.
 
 On the page, generated and local files follow the source files in a group that
 starts closed. Its header always shows the file count, the changes and how many
-are not fully compared. Each box inside starts collapsed and carries a
+files are not fully shown. Each box inside starts collapsed and carries a
 "Generated" or "Local" label whose title says which folder rule matched. Their
 text diffs are never loaded automatically. Every file is still listed in the
 tree, counted, openable and keeps its warnings.
@@ -152,7 +177,7 @@ modification is a grey `DiffModifiedIcon`, named by a tooltip and screen-reader
 text only. An addition (`DiffAddedIcon`, green), removal (`DiffRemovedIcon`,
 red), move (`DiffRenamedIcon`) and copy (`CopyIcon`) also show their word.
 Moves and copies keep `old → new`. Yellow is left for warnings such as
-Incomplete.
+"Partly supported".
 
 **The tree** leads each file with its type icon, named by a hidden label, and ends
 it with its semantic change count and status icon, named together ("Modified, 14
@@ -166,13 +191,12 @@ summary, then the existing labels and buttons. The summary is:
   "3 nodes added, 5 properties changed, 2 other changes", or the total ("4
   changes") when the evidence doesn't support named counts. It replaces the old
   "N changes" label; every other outcome (not compared, failed, no changes, not
-  in the report …) keeps its label, and Incomplete and Generic comparison stay
-  beside it;
+  in the report …) keeps its label. "Partly supported", "Not supported" and "Not all
+  listed" stand beside the summary, in place of an outcome that says no more;
 - for a text file, "+24 −8" once its text diff has loaded, with the page or on a
   click (`onTotals` in `TextDiff.tsx`). Nothing is fetched for the header, so a
   text diff that hasn't loaded shows no totals;
-- "No semantic diff" (the full outcome as its tooltip) in place of the long "Not
-  compared: no semantic diff for this file type" label, and no label that only
+- a quiet "No semantic diff" for a file type without one, and no label that only
   repeats the status ("Added", "Removed", "Moved from …, content unchanged").
 
 **Named counts** come from typed records only, and only when the comparison is
@@ -185,7 +209,7 @@ and properties (changed fields, but not Godot's `@groups`, `@flags` and the
 like). Up to three parts are named; every other row, and every row without a full
 identity, is counted in "N other changes", so the parts add up to the rows.
 Missing evidence never reads as zero: an incomplete file shows its total and its
-Incomplete label.
+"Partly supported" label.
 
 In a Unity file a GameObject and each of its components are rows of their own, so
 an objects part says what it counts (#81): "15 GameObjects (43 components) added",
@@ -215,10 +239,11 @@ file content.
 above, with the same icons. Several selected types are combined with *or*.
 
 **Coverage.** With a usable report, one toggle per group that some file falls
-in: *Incomplete* (compared, parts left out), *Failed* (could not be read) and
-*Not compared* (over a size or file limit, an unsupported asset type, missing
-from the report or contradicted by it). The groups come from the summary's gap
-reasons (`gapOf`). Generic comparisons are complete and have no toggle.
+in: *Partly supported*, *Not supported* and *Not all listed*
+([above](#when-changes-may-be-missing)), *Failed* (could not be read) and *Not
+compared* (over a size or file limit, missing from the report or contradicted by
+it). The groups come from the summary's gap reasons (`gapOf`). Generic comparisons
+are complete and have no toggle.
 
 **With semantic changes** keeps its place beside the bar and combines with the
 rest. Filters of different kinds are combined with *and*.
@@ -231,10 +256,10 @@ hidden and by which filters, and offers *Clear filters*; an empty result says so
 with the same reset. Escape clears the search.
 
 **What the filters never do.** They don't read names for meaning, rank files or
-guess what matters in a game. They only hide boxes: the "Incomplete" line, the report panel, warnings and every file's
-labels are unchanged, and the folder order stays the default. The generated
-group's header counts the files it lists, so its changes and "not fully
-compared" agree with the filters.
+guess what matters in a game. They only hide boxes: the amber line, the report
+panel, warnings and every file's labels are unchanged, and the folder order stays
+the default. The generated group's header counts the files it lists, so its
+changes and "not fully shown" agree with the filters.
 
 **Reports that come and go.** Search and types need only the paths, so they work
 before the report arrives and when it is missing or unusable. Coverage and "With
@@ -253,7 +278,7 @@ page.
 point at a hidden one: opening it switches off exactly the filters that hide it,
 keeps the others, says so, and offers *Restore filters*. The "N generated or local"
 count in the files' header does the same for the whole group, and the
-"Incomplete" line has *Show only the files not fully compared*, which sets the
+amber line has *Show only these files*, which sets the
 coverage toggles and clears the rest. The list draws the filters a render later
 than they are set, so the page scrolls to and focuses the destination once, on
 the first render where it is on the page and visible (`navigationReady`).
@@ -276,9 +301,9 @@ no line's text says what changed in the collapsed header, "Line endings only",
 | Check | If it fails |
 |---|---|
 | The report and the details have the same repository id | The conflict page replaces everything. Nothing of either is shown. |
-| The report compared against the same base revision | The report is not used: "compared against a different revision" |
+| The report compared against the same base revision | The report is not used; its details say that it "compared against a different revision" |
 | A report entry has the same kind, path and previous path as a changed path | The entry is listed in a warning and not used |
-| The entry and the changed path agree on whether the content changed | That file shows "the report contradicts this revision's details" |
+| The entry and the changed path agree on whether the content changed | That file says "Not shown", with the reason in its details |
 | A changed path is listed only once | Its entry is not used, because it could belong to either |
 
 The response itself is checked before any of this (`src/lib/api.ts`): its
@@ -291,14 +316,14 @@ error in the panel.
 | State | What you see |
 |---|---|
 | Loading | "Looking for a semantic report…", beside the files' header |
-| Available | No box, unless files were over the report's limits, the report has warnings (folder entries aside) or it disagrees with the details. "Reload report" is beside the files' header; its tooltip has the processor, time and full generation id |
-| Missing | "No semantic report for this revision", how to make one (not while a job makes it), "Check again" |
-| Invalid | Why it can't be used, "Check again" |
+| Available | No box, unless the report has warnings (folder entries aside) or it disagrees with the details; both are one line with details. "Reload report" is beside the files' header; its tooltip has the processor, time and full generation id |
+| Missing | "No semantic report for this revision", how to make one (not while a job makes it), "Check again"; that another version of LoreHub made one, with its processor version in the details |
+| Invalid | "The semantic report can't be used", why in the details, "Check again" |
 | API error | The usual error box, inside the panel |
 | Different repository | The conflict page |
 
 A job in progress, or one that ended without a usable report, also shows the
-box, with the job's state.
+box, with the job's state. Why a job failed is in the details.
 
 **The command.** The repository's name is untrusted text that people copy into
 a shell. It is filled in only if it has nothing but letters, digits, `.`, `_`
@@ -306,8 +331,8 @@ and `-`. Otherwise the command has a placeholder.
 
 ## Each file
 
-Every outcome is worded from its code, never from stored text
-(`outcome` in `src/lib/report.ts`). Three rules hold for all of them:
+Every outcome is worded from its code, never from stored text: a few words, and
+the exact reason in the details (`outcome` in `src/lib/report.ts`). Three rules hold for all of them:
 
 - Only a complete comparison can say that nothing changed.
 - Limits read as "Not compared", never as "Failed".
@@ -323,24 +348,25 @@ support them, otherwise its count ("3 changes"); see
 comparison with no change reads "0 changes listed", never "No changes".
 Completeness is a separate signal (see [The change view](#the-change-view-g15)).
 
-### Why a file was not compared
+### Why a file is not supported
 
-A file its handler could not read says why (#77), from the typed reason the report stores for each
+A file its handler could not read is "Not supported"; its details say why (#77), from the typed reason the report stores for each
 side (`semantic.unreadable`, [report-api.md](report-api.md#why-a-file-was-not-compared)), and what
 helps where something does (`UNREADABLE_WORDING` in `src/lib/report.ts`):
 
-| Reason | On the page, after "Not compared:" |
+| Reason | In the file's details |
 |---|---|
-| `unity_binary` | this Unity file is saved as binary. With Force Text, later changes can be compared. |
-| `unity_old_prefab` | this file uses Unity's prefab format from before 2018.3. Saved again in a newer Unity version, later changes can be compared. |
-| `godot_3` | this file is in the Godot 3 format. LoreHub compares scenes and resources saved by Godot 4. |
-| `unreal_before_5_4` | this asset was saved by an Unreal Engine version before 5.4. Saved again in 5.4 or newer, later changes can be compared. |
-| `other`, or none stored | LoreHub does not support this file's format or type |
+| `unity_binary` | This Unity file is saved as binary. With Force Text, later changes can be compared. |
+| `unity_old_prefab` | This file uses Unity's prefab format from before 2018.3. Saved again in a newer Unity version, later changes can be compared. |
+| `godot_3` | This file is in the Godot 3 format. LoreHub compares scenes and resources saved by Godot 4. |
+| `unreal_before_5_4` | This asset was saved by an Unreal Engine version before 5.4. Saved again in 5.4 or newer, later changes can be compared. |
+| `other`, or none stored | LoreHub does not support this file's format or type. |
 
 For a Unity `.asset` file the first one says "can usually be compared": Unity keeps some of them,
 such as lighting data and navigation meshes, binary whatever the setting. When only the previous
-version could not be read, the text is about that one: "the previous version is in the Godot 3
-format. Later changes can be compared." The "Incomplete" line counts the files by the same reasons.
+version could not be read, the text is about that one: "The previous version is in the Godot 3
+format. Later changes can be compared." The details of the page's amber line count the files by the
+same reasons.
 
 ### Changes by handler
 
@@ -440,10 +466,13 @@ box ("Show source text diff").
   `ExtResource`) or "the values differ, but read the same here".
   A row in its original text gets the same remark after it.
 - **Undecoded data** (Unreal native serialization, `$native`; values the reader
-  marks "(undecoded)"; package payloads) is one amber note line with each
-  side's size, as in "Engine data: changed, in a form LoreHub does not decode
-  (214 bytes before, 258 bytes after)". In an Unreal level, all of a file's
-  `$native` notes are one collapsed line instead (Readable change groups, below).
+  marks "(undecoded)"; package payloads) is one amber note line, "Engine data:
+  changed (not supported)", whose details give each side's size: "LoreHub can't
+  read this data (214 bytes before, 258 bytes after)." Two or more of one object
+  share a line after its other changes, "Base Color, Metallic, Normal and 9 more:
+  changed (not supported)", which opens to each one with its sizes. In an Unreal
+  level, all of a file's `$native` notes are one collapsed line instead (Readable
+  change groups, below).
 - **Any other row** keeps its original text on one line: `+` and green when its op
   is `added`, `−` and red when `removed`, otherwise neutral with `•`. Values are
   never taken from a row's text.
@@ -551,11 +580,10 @@ the plain view above, unchanged. Each engine file's Readable table runs:
    label, not an id chain), so nothing nests there. Sibling folds
    (`ENTITY_FOLD_MIN`) work as before and never include a nested row.
 4. **Engine data**: in an Unreal level (asset class `World`), every `$native`
-   change that has its undecoded note is one amber line, "85 engine data changes,
-   in a form LoreHub does not decode", which opens to each object's path and
-   sizes. The line stays when it is the file's only content; the file's partial
-   coverage, its notes and the Incomplete filter are unchanged. Other Unreal
-   assets keep each note in its section.
+   change that has its undecoded note is one amber line, "85 changes not
+   supported", which opens to each object's path and sizes. The line stays when it
+   is the file's only content; the file's label and its notes are unchanged. Other
+   Unreal assets keep their notes in the object's section.
 
 Blueprint groups and Other changes follow as before. A nest counts as its row and
 the rows nested in it, the engine data line as all of its rows, so "Show all N
@@ -574,9 +602,10 @@ The tests and the replay checker check both. The first 25 lines are drawn, then
 of a fold included (`previewOf`). Events the API left out are counted as before,
 and rows sent without their record are named where they are drawn.
 
-**Flat files.** A file is drawn flat, with the reason above its rows, when:
+**Flat files.** A file is drawn flat, with "These changes are listed as recorded,
+without grouping." above its rows and the reason in its details, when:
 
-| Reason | Wording |
+| Reason | Wording of the details |
 |---|---|
 | Older report (processor < 7) | "Older report: regenerate it for the sectioned view…" |
 | Records failed validation | "The stored change records for this file failed validation…" |
@@ -595,14 +624,15 @@ outcome:
 | Signal | From | Shown |
 |---|---|---|
 | Complete | status ok and no events left unstored | nothing extra |
-| Generic | partial, nothing unstored, and every limitation `unverified_class` | "Generic comparison" label; the panel counts such files and says nothing is known to be missing |
-| Incomplete | any other partial (typed codes, or none: legacy reports) | "Incomplete" label with the reasons as a tooltip; the panel's banner |
+| Generic | partial, nothing unstored, and every limitation `unverified_class` | no label; the file's details say that this type's comparison is not verified yet and that nothing is known to be missing |
+| Incomplete | any other partial (typed codes, or none: legacy reports) | "Partly supported", "Not supported" or "Not all listed" ([above](#when-changes-may-be-missing)), with the reasons in the file's details, and the page's amber line |
 
 A legacy partial report has no codes, so it reads Incomplete. The list is
 checked whole by the server's rules (`validLimitations`, F177): known codes, each
 once, counts from 1 to 1,000,000, at most 16 entries, none on a result that is not
 partial. A list that breaks any rule is read as none, so it can never make a file
-Generic. Warnings stay in a collapsed "notes" block. Rows flagged editor-only by
+Generic. The reader's warnings are in the file's details, grouped by message, with
+"Every note as written" below them. Rows flagged editor-only by
 the handler (`editorOnly`) go into a collapsed block, in Blueprints too, that keeps
 them in the counts; nothing is inferred from property names. No handler flags any
 yet.
@@ -901,6 +931,7 @@ Almost all of a lookup is the repository list that every lookup asks for.
 
 | Test | Covers |
 |---|---|
+| `test/support.test.ts` | How far a file's changes are supported, from typed evidence; the plain words never say that nothing changed; the reasons with their files |
 | `test/report.test.ts` | Response checks, matching, wording, groups, cache, late answers |
 | `test/changeview.test.ts` | G1.5: grouping and ambiguous identities, fold eligibility and rejection, wording and original-text fallback, value formatting, flat reasons, row accounting, legacy and unavailable records. Readable change groups: an Unreal level (edits first, a removed actor with its parts nested, engine data collapsed with sizes, the preview count, Raw unchanged, other assets not collapsed), nesting only by complete ids (same op, highest ancestor, a shared chain never nested), Godot flat ids and sibling folds, many parts nested without a fold, same-named nests and nested rows told apart by id in the preview (F1), a cut competing row preventing nesting (F2) |
 | `test/unity-objects.test.ts` | #81: Unity objects added or removed as a tree (only by proven parents; loops, missing, competing and older rows stay apart), the text a place in the tree leaves out, what the header and headings count, prefab overrides in words and their labels |

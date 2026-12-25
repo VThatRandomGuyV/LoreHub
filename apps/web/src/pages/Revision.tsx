@@ -19,6 +19,7 @@ import { Byline } from "../components/Byline.tsx";
 import { MergeOrigin } from "../components/MergeOrigin.tsx";
 import { RevisionBuilds } from "../components/RevisionBuilds.tsx";
 import { ChangeView, type ViewMode } from "../components/ChangeView.tsx";
+import { Explained } from "../components/Explained.tsx";
 import { useReportPanel } from "../components/ReportPanel.tsx";
 import { FileChanges, hasDetails, OutcomeLabel } from "../components/SemanticDetails.tsx";
 import { Empty, ErrorView, IdentityMismatch, invalidAddress, Loading, REVISION_FORM } from "../components/States.tsx";
@@ -35,9 +36,10 @@ import { classifyFile, type FileType } from "../lib/filetypes.ts";
 import { semanticHeadline } from "../lib/headline.ts";
 import { gapOf, summarize, type RevisionSummary } from "../lib/summary.ts";
 import { navigationReady, revealPlan, type PendingTarget } from "../lib/reveal.ts";
-import { coverageGroup, filterCounts, filtersActive, hiddenBy, NO_FILTERS, tally, without, type CoverageGroup, type FilterCounts, type FilterRow, type Filters } from "../lib/filefilter.ts";
+import { coverageGroup, filterCounts, filtersActive, gapLine, hiddenBy, NO_FILTERS, tally, without, type CoverageGroup, type FilterCounts, type FilterRow, type Filters } from "../lib/filefilter.ts";
 import { FileFilters, type FilterNotice } from "../components/FileFilters.tsx";
-import { ABSENT, changesFound, DISAGREES, entryKey, fileSignals, incompleteReasons, incompleteText, outcome, plural, reconcile, textDiffSides, withoutFolderNotes, type Reconciled } from "../lib/report.ts";
+import { ABSENT, changesFound, DISAGREES, entryKey, incompleteReasons, limitsText, outcome, plural, reconcile, sentence, textDiffSides, withoutFolderNotes, type Reconciled } from "../lib/report.ts";
+import { SUPPORT, supportOf } from "../lib/support.ts";
 import { isMergeNote, mergeTitle } from "../lib/merge.ts";
 import { MERGED_ON_PAGE } from "../lib/query-core.ts";
 import { routes } from "../lib/routes.ts";
@@ -228,7 +230,7 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
     if (rows.some((r, i) => inGenerated(r) && hiddenBy(filterRows[i]!, filters).length > 0)) relax(NO_FILTERS, "every generated or local file");
     setTarget(t => ({ id: "generated-files", n: (t?.n ?? 0) + 1 }));
   };
-  // The Incomplete line: the file list narrowed to the files not fully compared.
+  // The line above the files: the list narrowed to the files whose changes may be missing.
   const showGaps = () => {
     setFilters({ ...NO_FILTERS, coverage: new Set(rows.flatMap(r => (r.coverage ? [r.coverage] : []))) });
     setTarget(t => ({ id: "changed-paths", n: (t?.n ?? 0) + 1 }));
@@ -238,10 +240,15 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
     () => summarize(rows.map(r => ({ change: r.change, id: r.id, entry: available ? available.entry(r.change) : null, generated: r.generated, movedInto: r.movedInto, nested: r.owner >= 0 })), available !== null),
     [rows, available],
   );
-  const reasons = useMemo(() => (available ? incompleteReasons(available, d) : []), [available, d]);
+  const reasons = useMemo(() => {
+    if (!available) return [];
+    return [...incompleteReasons(available, d), ...(available.report.coverage.limited > 0 ? [limitsText(available.report)] : [])].map(sentence);
+  }, [available, d]);
+  const gaps = rows.filter(r => r.coverage !== null).length;
   const { panel, control } = useReportPanel({ server, repo, detail: d, report, reconciled });
   // Folders Lore lists beside their files say nothing the list doesn't (lib/report.ts withoutFolderNotes); that this is a merge, the panel above says.
   const warnings = useMemo(() => withoutFolderNotes(d.warnings, d.changes).filter(w => !isMergeNote(w)), [d.warnings, d.changes]);
+  const noteList = <ul className="list-disc pl-5">{warnings.map((w, i) => <li key={i}>{visibleMessage(w)}</li>)}</ul>;
 
   return (
     <>
@@ -255,21 +262,24 @@ function RevisionBody({ server, repo, branch, detail: d, report, reconciled, cou
 
       {(warnings.length > 0 || d.incomplete) && (
         <div role="note" className="mb-6 rounded-md border border-chg/40 bg-chg-soft px-4 py-3 text-sm text-fg">
-          {d.incomplete && <p className="font-medium">Some entries could not be classified; this list may be incomplete.</p>}
-          {warnings.length > 0 && <ul className="list-disc pl-5">{warnings.map((w, i) => <li key={i}>{visibleMessage(w)}</li>)}</ul>}
+          {d.incomplete
+            ? <Explained about="the files that could not be listed" details={warnings.length > 0 ? noteList : "Lore gave entries for this revision that LoreHub could not account for."}>Some changed files could not be listed.</Explained>
+            : noteList}
         </div>
       )}
 
       {reasons.length > 0 && (
-        <p className="mb-3 flex items-start gap-2 text-sm text-amber-950">
+        <div className="mb-3 flex items-start gap-2 text-sm text-amber-950">
           <span aria-hidden="true" className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" />
-          <span>
-            Incomplete: {reasons.join("; ")}. Some changes may be missing below.
-            {rows.some(r => r.coverage !== null) && <>{" "}<button type="button" onClick={showGaps} className="text-link hover:underline">Show only the files not fully compared</button></>}
-          </span>
-        </p>
+          <Explained
+            about="what may be missing" className="min-w-0"
+            actions={gaps > 0 && <button type="button" onClick={showGaps} className="rounded text-link hover:underline">Show only {gaps === 1 ? "this file" : "these files"}</button>}
+            details={<ul className="list-disc pl-5 text-muted">{reasons.map(r => <li key={r}>{r}</li>)}</ul>}
+          >
+            {gapLine(rows.map(r => r.coverage))}
+          </Explained>
+        </div>
       )}
-
 
       <ChangedFiles
         server={server} repo={repo} branch={branch} detail={d} reconciled={reconciled} counts={counts} rows={rows} inGenerated={inGenerated}
@@ -514,7 +524,7 @@ function ChangedTree({ listed, inGenerated, generatedOpen, setGeneratedOpen, cur
  * it shows each file's box, collapsed, as any other.
  */
 function GeneratedGroup({ open, onToggle, files, counts, children }: {
-  /** `counts`: changes and files not fully compared among the generated files listed (lib/filefilter.ts tally). */
+  /** `counts`: changes, and files whose changes may be missing, among the generated files listed (lib/filefilter.ts tally). */
   open: boolean; onToggle: () => void; files: number; counts: { changes: number; gaps: number }; children: ReactNode;
 }) {
   return (
@@ -526,7 +536,7 @@ function GeneratedGroup({ open, onToggle, files, counts, children }: {
           <span className="font-semibold">Generated or local files</span>
           <CounterLabel>{files}</CounterLabel>
           {counts.changes > 0 && <span className="text-muted">{plural(counts.changes, "change")}</span>}
-          {counts.gaps > 0 && <Label variant="attention">{plural(counts.gaps, "file")} not fully compared</Label>}
+          {counts.gaps > 0 && <Label variant="attention">{plural(counts.gaps, "file")} not fully shown</Label>}
           <span className="basis-full pl-6 text-xs font-normal text-muted">
             Editor caches and per-machine files, recognised by their folder (such as Unity Library, Unreal Saved, Godot .godot). Each is still listed and can be opened.
           </span>
@@ -573,21 +583,23 @@ function FileTreeItem({ row, name, current, onOpen }: { row: Row; name: string; 
   );
 }
 
-/** What the report stored as Blueprint graph views for a file: a line, and the way to them. */
-function GraphViewsNote({ views, events, link, bordered }: { views: NonNullable<SemanticDiff["graphViews"]>; events: number; link: string | null; bordered: boolean }) {
-  const text = views.state === "invalid"
-    ? "The stored graph views of this file failed validation, so none can be shown. The changes above are unaffected."
-    : views.semantic + views.layout === 0
-      ? `No graph view was stored for this file${views.omitted > 0 ? ` (${plural(views.omitted, "graph was", "graphs were")} left out)` : ""}.`
-      : [
-          events === 0 && views.layout > 0 ? `No semantic changes; layout changed in ${plural(views.layout, "graph")}` : null,
-          events > 0 || views.semantic > 0 ? `${plural(views.semantic, "graph")} with changes${views.layout > 0 ? `, ${views.layout} with only layout changes` : ""}` : null,
-          views.omitted > 0 ? `${views.omitted} more not stored` : null,
-        ].filter(Boolean).join("; ") + ".";
+/** What a file's Blueprint graphs have to show, in words; null when it has none to speak of. */
+function graphViewsText(views: NonNullable<SemanticDiff["graphViews"]>, events: number): string | null {
+  if (views.state === "invalid") return "This file's graphs can't be shown.";
+  if (views.semantic + views.layout === 0) return views.omitted > 0 ? `${plural(views.omitted, "graph")} can't be shown.` : null;
+  return [
+    events === 0 && views.layout > 0 ? `Only the layout changed, in ${plural(views.layout, "graph")}` : null,
+    events > 0 || views.semantic > 0 ? `${plural(views.semantic, "graph")} with changes${views.layout > 0 ? `, ${views.layout} with only layout changes` : ""}` : null,
+    views.omitted > 0 ? `${views.omitted} more can't be shown` : null,
+  ].filter(Boolean).join("; ") + ".";
+}
+
+/** The line about a file's Blueprint graphs, and the way to them. */
+function GraphViewsNote({ text, link, bordered }: { text: string; link: string | null; bordered: boolean }) {
   return (
     <p className={`flex flex-wrap items-center gap-x-2 px-4 py-1.5 text-xs text-muted ${bordered ? "border-t border-line" : ""}`}>
-      <span>Graph views: {text}</span>
-      {link && <Link to={link} className="text-link hover:underline">Open the graph view</Link>}
+      <span>{text}</span>
+      {link && <Link to={link} className="text-link hover:underline">View graphs</Link>}
     </p>
   );
 }
@@ -618,12 +630,15 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
   const views = matched?.semantic?.graphViews;
   const viewCount = views?.state === "stored" ? views.semantic + views.layout : 0;
   const graphs = viewCount > 0 ? routes.graph(server, repo, detail.revision, available!.report.files.indexOf(matched!), matched!.path, null, branch) : null;
-  const body = details || textDiff || views !== undefined;
-  const signals = matched ? fileSignals(matched) : null;
-  const notes = matched?.semantic && details ? matched.semantic.warnings.length : 0;
+  const graphsText = views ? graphViewsText(views, matched!.semantic!.eventCount) : null;
+  const support = matched ? supportOf(matched) : null;
+  // The exact reason behind a short label: with the notes when the file has details, else on a line of its own.
+  const why = details ? undefined : label2?.detail;
+  const body = details || textDiff || graphsText !== null || why !== undefined;
   const sidecars = Array.isArray(children) ? children.length : children ? 1 : 0;
-  // The change summary takes the place of an outcome that only counts changes; any other outcome
-  // (not compared, failed, no changes …) keeps its label. No semantic diff for the type is a quiet note.
+  // The change summary takes the place of an outcome that only counts changes, and "Not supported" or
+  // "Partly supported" that of one that says no more; any other outcome (not compared, failed, no
+  // changes …) keeps its label. No semantic diff for the type is a quiet note.
   const headline = matched && label2?.tone === "changes" ? semanticHeadline(matched) : null;
   const quiet = matched?.code === "no_handler";
   // "Added", "Removed" and "Moved from …, content unchanged" only repeat the status and old path beside the name.
@@ -672,12 +687,10 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
           {sidecar && <span className="text-xs text-muted">sidecar file</span>}
           {generated && <Label variant="secondary" title={generated.reason}>{GENERATED_WORD[generated.kind]}</Label>}
           {movedInto && <Label variant="attention" title={movedInto.reason}>Moved from source into a {GENERATED_WORD[movedInto.kind].toLowerCase()} folder</Label>}
-          {label2 && !headline && !restates && (quiet
-            ? <span className="text-xs text-muted" title={visibleName(label2.text)}>No semantic diff</span>
+          {label2 && !headline && !restates && support === null && (quiet
+            ? <span className="text-xs text-muted">{label2.text}</span>
             : <OutcomeLabel value={label2} />)}
-          {signals?.completeness?.state === "incomplete" && <Label variant="attention" title={incompleteText(signals.completeness)}>Incomplete</Label>}
-          {signals?.generic && <Label variant="secondary" title="Compared generically: this class is not yet on the verified list. Nothing is known to be missing.">Generic comparison</Label>}
-          {notes > 0 && <span className="text-xs text-muted">{plural(notes, "note")}</span>}
+          {support && <Label variant="attention" title={SUPPORT[support].line}>{SUPPORT[support].label}</Label>}
           {graphs && <LinkButton as={Link} to={graphs} size="small">View graphs</LinkButton>}
           <LinkButton as={Link} to={routes.fileHistory(server, repo, detail.revision, change.path, branch)} size="small" aria-label={`History of ${label}`}>History</LinkButton>
           {at && <LinkButton as={Link} to={routes.blob(server, repo, at, change.path, branch)} size="small">View file</LinkButton>}
@@ -688,7 +701,12 @@ function ChangeBox({ id, server, repo, branch, detail, change, reconciled, mode,
         {details && (isEngineHandler(matched!.handler)
           ? <ChangeView key={available!.report.generation} file={matched!} label={label} mode={mode} />
           : <FileChanges key={available!.report.generation} file={matched!} label={label} />)}
-        {views !== undefined && <GraphViewsNote views={views} events={matched!.semantic!.eventCount} link={graphs} bordered={details} />}
+        {why !== undefined && (
+          <Explained about={label} className={`px-4 py-1.5 text-xs text-muted ${textDiff || graphsText !== null ? "border-b border-line" : ""}`} details={visibleName(why)}>
+            {support && SUPPORT[support].line}
+          </Explained>
+        )}
+        {graphsText !== null && <GraphViewsNote text={graphsText} link={graphs} bordered={details} />}
         {textDiff && (
           <div className={`px-3 py-2 empty:hidden ${details ? "border-t border-line" : ""}`}>
             {autoText

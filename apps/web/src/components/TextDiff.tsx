@@ -179,7 +179,7 @@ function ShownDiff({ diff, label }: { diff: Shown; label: string }) {
       {notes.length > 0 && <ul className="mb-1 list-disc pl-5 text-xs text-neutral-700">{notes.map(n => <li key={n}>{n}</li>)}</ul>}
       {diff.bidi && (
         <p role="note" className="mb-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-          This file contains bidirectional Unicode control characters, which can make text read differently than it is stored. They are written out below.
+          This file has hidden characters (bidirectional controls) that can make its text look different from what is stored. They are written out below.
         </p>
       )}
       {hunks.length > 0 && (
@@ -194,7 +194,7 @@ function ShownDiff({ diff, label }: { diff: Shown; label: string }) {
           {limit < diff.shownRows && (
             <p className="mt-1">Showing {limit} of {diff.shownRows} diff lines. <button type="button" onClick={() => setAll(true)} className="rounded text-link hover:underline">Show all</button></p>
           )}
-          {diff.shownRows < diff.totalRows && <p className="mt-1 text-amber-950">The diff is cut: it has {diff.totalRows} lines, and only the first {diff.shownRows} can be shown.</p>}
+          {diff.shownRows < diff.totalRows && <p className="mt-1 text-amber-950">This diff is too long to show whole: these are the first {diff.shownRows.toLocaleString("en-US")} of {diff.totalRows.toLocaleString("en-US")} lines.</p>}
         </>
       )}
     </>

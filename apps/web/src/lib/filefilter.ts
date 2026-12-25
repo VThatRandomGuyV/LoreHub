@@ -8,26 +8,27 @@
  *   and copies). A word written as an extension (`.gd`, `*.gd`) matches the file's extension exactly,
  *   so `.gd` finds `player.gd` and not `player.gd.uid` or `water.gdshader`;
  * - **types**: its file type (lib/filetypes.ts) is one of the selected categories;
- * - **coverage**: its comparison is incomplete, failed or not compared (summary.ts `gapOf`), and that
- *   group is selected. Needs a usable report;
+ * - **coverage**: its changes are partly or not supported, not all listed, failed or not compared
+ *   (summary.ts `gapOf`), and that group is selected. Needs a usable report;
  * - **with semantic changes**: the report found changes in it (the filter shipped in UI 1).
  *
  * It only reads what the page already holds: the revision's paths, the shared classifier and the
  * report's typed outcome. No request, no file content, and no guess about what matters in a game.
  */
+import { SUPPORT } from "./support.ts";
 import { CATEGORIES, extensionOf, type FileCategory } from "./filetypes.ts";
+import { listOf, plural } from "./report.ts";
 import type { GapReason } from "./summary.ts";
 
 /** Coverage groups a reviewer can filter on, from summary.ts's gap reasons. */
-export type CoverageGroup = "incomplete" | "failed" | "not_compared";
+export type CoverageGroup = "incomplete" | "unsupported" | "cut" | "failed" | "not_compared";
 
 export const COVERAGE_GROUPS: ReadonlyArray<{ group: CoverageGroup; name: string; title: string }> = [
-  { group: "incomplete", name: "Incomplete", title: "Compared, but the reader left parts out or the report did not keep every change" },
-  { group: "failed", name: "Failed", title: "The comparison failed: the file could not be read" },
-  {
-    group: "not_compared", name: "Not compared",
-    title: "Not compared: over a size or file limit, an asset type the reader does not support, missing from the report, or contradicted by it",
-  },
+  { group: "incomplete", name: SUPPORT.partly.label, title: "Files with some changes that are not supported, so they may be missing" },
+  { group: "unsupported", name: SUPPORT.none.label, title: "Files whose changes are not supported" },
+  { group: "cut", name: SUPPORT.cut.label, title: "Files with more changes than LoreHub lists" },
+  { group: "failed", name: "Failed", title: "Files that could not be read" },
+  { group: "not_compared", name: "Not compared", title: "Files that are too large, over a limit or not in the report" },
 ];
 
 export const COVERAGE_NAME: Record<CoverageGroup, string> = Object.fromEntries(COVERAGE_GROUPS.map(c => [c.group, c.name])) as Record<CoverageGroup, string>;
@@ -35,10 +36,25 @@ export const COVERAGE_NAME: Record<CoverageGroup, string> = Object.fromEntries(C
 export function coverageGroup(gap: GapReason | null): CoverageGroup | null {
   switch (gap) {
     case null: return null;
-    case "incomplete": return "incomplete";
-    case "failed": return "failed";
-    case "not_compared": case "unsupported": case "not_in_report": case "contradicts": return "not_compared";
+    case "incomplete": case "unsupported": case "cut": case "failed": return gap;
+    case "not_compared": case "not_in_report": case "contradicts": return "not_compared";
   }
+}
+
+/**
+ * The line above the changed files when changes may be missing: how many files are affected, in the
+ * words of their labels. The exact reasons (report.ts `incompleteReasons`) are shown on request.
+ */
+export function gapLine(groups: ReadonlyArray<CoverageGroup | null>): string {
+  const count = (...of: CoverageGroup[]) => groups.filter(g => g !== null && of.includes(g)).length;
+  const partly = count("incomplete"), none = count("unsupported"), cut = count("cut"), failed = count("failed", "not_compared");
+  const parts = [
+    ...(partly > 0 ? [`${plural(partly, "file is", "files are")} only partly supported`] : []),
+    ...(none > 0 ? [`${plural(none, "file is", "files are")} not supported`] : []),
+    ...(cut > 0 ? [`${plural(cut, "file has", "files have")} more changes than LoreHub lists`] : []),
+    ...(failed > 0 ? [`${plural(failed, "file")} could not be compared`] : []),
+  ];
+  return parts.length > 0 ? `${listOf(parts)}, so some changes may be missing below.` : "Some changes may be missing below.";
 }
 
 /** What the filters read of one changed path. */

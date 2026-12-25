@@ -33,6 +33,8 @@ test("a changed id seen only by the pinned view's branch selector replaces the v
   const { fake, r1, app } = await conflictInPinnedView();
   expect(fake.count(`/api/repos/s/game/tree/${r1}`)).toBe(1); // the listing was never asked again
   expect(screen.queryByRole("link", { name: "one.txt" })).toBeNull();
+  expect(document.body.textContent).toContain("may have been deleted and made again under the same name");
+  fireEvent.click(screen.getByRole("button", { name: /^Show details/ })); // the ids only on request
   expect(screen.getByText(/now has Lore repository id/).textContent).toContain(NEW_ID.slice(0, 12));
 
   // Every other page of the repository shows the conflict instead of its content, without asking the API.

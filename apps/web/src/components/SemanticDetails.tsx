@@ -5,8 +5,13 @@
  */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import type { ReportFile, SemanticEvent } from "@lorehub/api-types";
-import { eventCountsNotice, fileSignals, graphsNotSent, groupEvents, groupWarnings, INITIAL_EVENTS, opMarker, plural, PREVIEW_EVENTS, type Outcome, type Tone } from "../lib/report.ts";
+import {
+  eventCountsNotice, fileSignals, graphsNotSent, groupEvents, groupWarnings, incompleteText, INITIAL_EVENTS, listedText, notStoredLines, opMarker, outcome, plural, PREVIEW_EVENTS,
+  sentence, type Outcome, type Tone,
+} from "../lib/report.ts";
+import { SUPPORT, supportOf } from "../lib/support.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
+import { Explained } from "./Explained.tsx";
 
 const linkButton = "rounded text-link hover:underline";
 
@@ -69,13 +74,14 @@ export const hasDetails = (file: ReportFile): boolean => {
   const s = file.semantic;
   // A failed file's result holds one fixed message, and the outcome already says it.
   // An unsupported file's result only repeats its outcome.
-  return s !== null && file.processing !== "error" && file.processing !== "unsupported" && (s.eventCount > 0 || s.warnings.length > 0 || s.summary.length > 0);
+  return s !== null && file.processing !== "error" && file.processing !== "unsupported"
+    && (s.eventCount > 0 || s.warnings.length > 0 || s.summary.length > 0 || fileSignals(file).completeness?.state === "incomplete");
 };
 
 /**
  * The changes of one matched entry, like a diff: a header row per group, one row per change
- * (the first few, the rest on request), then, quietly, what could not be read. Warnings stay
- * on the page without opening anything, but below the changes and grouped by message.
+ * (the first few, the rest on request), then, quietly, that some are not supported, with the
+ * reasons on request.
  */
 export function FileChanges({ file, label }: { file: ReportFile; label: string }) {
   const s = file.semantic!;
@@ -84,7 +90,6 @@ export function FileChanges({ file, label }: { file: ReportFile; label: string }
   const shown = all ? s.events.length : Math.min(PREVIEW_EVENTS, s.events.length);
   const groups = useMemo(() => groupEvents(s, shown), [s, shown]);
   const graphsLeftOut = useMemo(() => graphsNotSent(s), [s]);
-  const notice = eventCountsNotice(s);
   return (
     <div id={panel} className="text-[13px]">
       {s.events.length === 0 && s.summary.length > 0 && (
@@ -108,54 +113,85 @@ export function FileChanges({ file, label }: { file: ReportFile; label: string }
           {all ? "Show fewer changes" : `Show all ${plural(s.events.length, "change")}`}<span className="sr-only"> of {label}</span>
         </button>
       )}
-      {notice !== null && (
-        <p className="border-t border-line px-4 py-2 text-chg">
-          {notice}
-          {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
-        </p>
-      )}
-      <Notes file={file} />
+      <ListedNotice file={file} label={label} graphsLeftOut={graphsLeftOut} />
+      <Notes file={file} label={label} />
     </div>
   );
 }
 
+/** That the change list is not the whole of it: how many are listed, and on request which are not. Nothing when it is complete. */
+export function ListedNotice({ file, label, graphsLeftOut }: { file: ReportFile; label: string; graphsLeftOut: number }) {
+  const s = file.semantic!;
+  const listed = listedText(s);
+  if (listed === null) return null;
+  const notStored = notStoredLines(s);
+  return (
+    <Explained
+      about={label} className="border-t border-line px-4 py-2"
+      details={(
+        <div className="text-xs text-muted">
+          <p>
+            {eventCountsNotice(s)}
+            {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
+          </p>
+          {notStored.length > 0 && <ul className="mt-1 list-disc pl-5">{notStored.map(line => <li key={line} className="break-words">{visibleName(line)}</li>)}</ul>}
+        </div>
+      )}
+    >
+      <span className="text-chg">{listed}</span>
+    </Explained>
+  );
+}
+
 /**
- * What could not be read, and which reader read the file: one quiet line, details on request.
- * `extra`: the handler's summary lines after its change lines (why it is partial), kept with the notes.
+ * The end of a file's changes: one plain line when some are not supported and, only on request, why:
+ * the typed reasons, the reader's notes grouped by message, then every note as written, and which
+ * reader read the file. Nothing when there is nothing to tell; Raw (`raw`) always names the reader.
+ * `extra`: the reader's summary lines after its change lines, kept with the notes.
  */
-export function Notes({ file, extra = [] }: { file: ReportFile; extra?: string[] }) {
+export function Notes({ file, label, extra = [], raw = false }: { file: ReportFile; label: string; extra?: string[]; raw?: boolean }) {
   const s = file.semantic!;
   const grouped = useMemo(() => groupWarnings(s.warnings), [s.warnings]);
-  const reader = <>{s.assetClass !== null && <>{visibleName(s.assetClass)}</>}{s.assetClass !== null && file.handler !== null && " · "}{file.handler !== null && <>read by {visibleName(file.handler)}</>}</>;
-  if (s.warnings.length === 0 && extra.length === 0) return <p className="border-t border-line px-4 py-1.5 text-xs text-muted">{reader}</p>;
-  if (s.warnings.length === 0) {
-    return (
-      <details className="border-t border-line px-4 py-1.5 text-xs text-muted">
-        <summary className="cursor-pointer select-none">The reader left a note about this file <span className="text-muted/70">({reader})</span></summary>
-        <ul className="mt-2 space-y-0.5 pl-4">{extra.map((line, i) => <li key={i} className="break-words text-fg">{visibleMessage(line)}</li>)}</ul>
-      </details>
-    );
-  }
+  const reader = [s.assetClass, file.handler === null ? null : `read by ${file.handler}`].filter(x => x !== null).map(visibleName).join(" · ");
+  const signals = fileSignals(file);
+  const detail = outcome(file).detail;
+  // Its own "No changes" only repeats the outcome, which also says that the bytes differ.
+  const lines = s.eventCount === 0 && s.identical === false && detail !== undefined ? extra.filter(x => !/^No (semantic )?changes\b/.test(x)) : extra;
+  const reasons = [
+    ...(signals.completeness?.state === "incomplete" ? [sentence(incompleteText(signals.completeness))] : []),
+    ...(signals.generic ? ["LoreHub's comparison of this type of asset is not verified yet. Nothing is known to be missing."] : []),
+    ...(detail !== undefined ? [detail] : []),
+  ];
+  if (reasons.length + lines.length + s.warnings.length === 0) return raw && reader !== "" ? <p className="border-t border-line px-4 py-1.5 text-xs text-muted">{reader}</p> : null;
+  const support = supportOf(file);
+  // A list that is cut has its own notice above, with the numbers.
+  const line = support === null || (support === "cut" && listedText(s) !== null) ? null : SUPPORT[support].line;
   return (
-    <details className="border-t border-line px-4 py-1.5 text-xs text-muted">
-      <summary className="cursor-pointer select-none">
-        <span aria-hidden="true" className="mr-1.5 inline-block h-2 w-2 rounded-full bg-chg/60" />
-        {fileSignals(file).completeness?.state === "incomplete" ? "Parts of this asset could not be read, so changes there may be missing" : "The reader left notes about this file"}
-        {" "}<span className="text-muted/70">({plural(s.warnings.length + extra.length, "note")} · {reader})</span>
-      </summary>
-      <ul className="mt-2 space-y-0.5 pl-4">
-        {extra.map((line, i) => <li key={`x${i}`} className="break-words text-fg">{visibleMessage(line)}</li>)}
-        {grouped.map((g, i) => (
-          <li key={i} className="break-words text-fg">
-            {visibleMessage(g.message)}
-            {g.sides.length > 0 && <span className="text-muted"> · {plural(g.objects, "object")}, {g.sides.join(" and ")}</span>}
-          </li>
-        ))}
-      </ul>
-      <details className="mt-2 mb-1 pl-4">
-        <summary className="cursor-pointer">Every note</summary>
-        <CappedList items={s.warnings} noun="note" className="mt-1 list-disc pl-5 font-mono text-[11px] break-words text-fg" render={visibleMessage} />
-      </details>
-    </details>
+    <Explained
+      about={label} className="border-t border-line px-4 py-1.5 text-xs text-muted"
+      details={(
+        <>
+          <ul className="space-y-0.5 pl-4 text-fg">
+            {reasons.map(line => <li key={line} className="break-words">{line}</li>)}
+            {lines.map((line, i) => <li key={`x${i}`} className="break-words">{visibleMessage(line)}</li>)}
+            {grouped.map((g, i) => (
+              <li key={`w${i}`} className="break-words">
+                {visibleMessage(g.message)}
+                {g.sides.length > 0 && <span className="text-muted"> · {plural(g.objects, "object")}, {g.sides.join(" and ")}</span>}
+              </li>
+            ))}
+          </ul>
+          {grouped.some(g => g.sides.length > 0) && (
+            <details className="mt-2 pl-4">
+              <summary className="cursor-pointer">Every note as written</summary>
+              <CappedList items={s.warnings} noun="note" className="mt-1 list-disc pl-5 font-mono text-[11px] break-words text-fg" render={visibleMessage} />
+            </details>
+          )}
+          {reader !== "" && <p className="mt-2 pl-4">{reader}</p>}
+        </>
+      )}
+    >
+      {line !== null && <><span aria-hidden="true" className="mr-1.5 inline-block h-2 w-2 rounded-full bg-chg/60" />{line}</>}
+    </Explained>
   );
 }

@@ -10,7 +10,7 @@ export function BidiWarning({ text }: { text: string }) {
   if (!hasBidiControls(text)) return null;
   return (
     <Banner variant="warning" layout="compact" hideTitle title="Bidirectional text" className="mb-2" role="note"
-      description="This file contains bidirectional Unicode control characters. The text may be displayed in a different order than it is stored." />
+      description="This file has hidden characters (bidirectional controls) that can make its text look different from what is stored." />
   );
 }
 

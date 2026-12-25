@@ -382,7 +382,7 @@ one job at a time beside interactive browsing.
 
 | Limit | Value | Enforced by |
 |---|---|---|
-| Download per job (PD-10) | 2 GiB (`limits.maxDownloadMiB`) | core, from metadata sizes before each file is read. A file whose two sides don't fit the remainder is `download_limit` ("Not compared: over this report's download budget"), and later files still run while they fit. It bounds what is asked for, not network or disk usage. |
+| Download per job (PD-10) | 2 GiB (`limits.maxDownloadMiB`) | core, from metadata sizes before each file is read. A file whose two sides don't fit the remainder is `download_limit` ("Not compared", with "The file is over this report's download budget." in its details), and later files still run while they fit. It bounds what is asked for, not network or disk usage. |
 | Files compared per job | 500 | core (`file_limit`) |
 | File size compared | 64 MiB per side | core (`size_limit`) |
 | Wall clock per attempt | 10 min | runner kills the worker's tree |

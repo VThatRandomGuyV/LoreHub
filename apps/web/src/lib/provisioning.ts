@@ -32,7 +32,7 @@ export function automaticReportsMessage(state: AutomaticReports): { tone: "succe
     case "on":
       return { tone: "success", text: "Automatic reports are on: LoreHub makes a report for each new revision pushed to its default branch." };
     case "at_limit":
-      return { tone: "attention", text: "Automatic reports are not enabled for this repository: discovery is at its limit. Ask your administrator." };
+      return { tone: "attention", text: "Automatic reports are off for this repository, because LoreHub already watches as many as it can. Ask your administrator." };
     case "turned_off":
       return { tone: "attention", text: "Your administrator turned automatic reports off for this repository." };
     case "pending":

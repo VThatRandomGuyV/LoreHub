@@ -216,7 +216,7 @@ describe("results", () => {
   test("a diff past the output limit says what is missing", async () => {
     const line = (tag: string) => `${tag.repeat(1999)}\n`;
     const r = await result(Array.from({ length: 400 }, (_, i) => `${i}${line("a")}`).join(""), Array.from({ length: 400 }, (_, i) => `${i}${line("b")}`).join(""));
-    expect(r.textContent).toContain("The diff is cut: it has 800 lines, and only the first 500 can be shown.");
+    expect(r.textContent).toContain("This diff is too long to show whole: these are the first 500 of 800 lines.");
   });
 });
 

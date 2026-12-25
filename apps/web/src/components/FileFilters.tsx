@@ -43,7 +43,7 @@ function activeParts(f: Filters): string[] {
   const parts: string[] = [];
   if (f.query.trim()) parts.push(`search “${visibleName(f.query.trim())}”`);
   if (f.types.size > 0) parts.push(`${f.types.size === 1 ? "type" : "types"} ${CATEGORIES.filter(c => f.types.has(c.category)).map(c => c.short).join(", ")}`);
-  if (f.coverage.size > 0) parts.push(`coverage ${COVERAGE_GROUPS.filter(c => f.coverage.has(c.group)).map(c => c.name).join(", ")}`);
+  if (f.coverage.size > 0) parts.push(COVERAGE_GROUPS.filter(c => f.coverage.has(c.group)).map(c => `“${c.name}”`).join(", "));
   if (f.onlyChanges) parts.push("with semantic changes");
   return parts;
 }
@@ -85,7 +85,7 @@ export function FileFilters({ filters: f, onChange, counts, total, notice, onRes
           </div>
         ) : null}
         {counts.coverage.length > 0 && (
-          <div role="group" aria-label="Coverage" className="flex flex-wrap items-center gap-1.5">
+          <div role="group" aria-label="Files not fully shown" className="flex flex-wrap items-center gap-1.5">
             <span aria-hidden="true" className="hidden h-4 border-l border-line sm:inline-block" />
             {counts.coverage.map(({ group, count }) => (
               <Toggle key={group} attention pressed={f.coverage.has(group)} title={COVERAGE[group]!.title} onClick={() => onChange({ ...f, coverage: toggled(f.coverage, group) })}>

@@ -6,7 +6,7 @@
 }
 ueb-node[data-lh-mark] > .ueb-node-border {
   outline: 3px solid var(--lh-mark);
-  outline-offset: 3px;
+  outline-offset: 0;
 }
 ueb-node[data-lh-mark="added"] { --lh-mark: #3fb950; }
 ueb-node[data-lh-mark="removed"] { --lh-mark: #f85149; }
@@ -15,7 +15,7 @@ ueb-node[data-lh-mark="rewired"] { --lh-mark: #a371f7; }
 ueb-node[data-lh-mark="moved"] > .ueb-node-border,
 ueb-node[data-lh-mark="resized"] > .ueb-node-border {
   outline: 2px dashed #8b949e;
-  outline-offset: 3px;
+  outline-offset: 0;
 }
 ueb-link[data-lh-mark] .ueb-link-path {
   stroke: var(--lh-mark) !important;
@@ -24,7 +24,7 @@ ueb-link[data-lh-mark] .ueb-link-path {
 ueb-link[data-lh-mark="added"] { --lh-mark: #3fb950; }
 ueb-link[data-lh-mark="removed"] { --lh-mark: #f85149; }
 ueb-node.lh-focus > .ueb-node-border {
-  box-shadow: 0 0 0 8px rgba(56, 139, 253, 0.6);
+  box-shadow: 0 0 0 6px rgba(56, 139, 253, 0.6);
 }
 
 /* Node sizes as the Unreal editor draws them, so nodes placed close together don't cover each other and

@@ -15,6 +15,9 @@ import { formatSize } from "./format.ts";
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
+/** A phrase as a sentence of its own. */
+export const sentence = (text: string): string => (text === "" ? "" : `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?…]$/.test(text) ? "" : "."}`);
+
 /** "a", "a and b", "a, b and c". */
 export const listOf = (parts: readonly string[]): string => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "");
 
@@ -108,7 +111,8 @@ export const REPLACEABLE: ReadonlySet<InvalidReason | "different_base"> = new Se
  */
 export type Tone = "changes" | "none" | "partial" | "not-compared" | "failed" | "neutral";
 
-export interface Outcome { tone: Tone; text: string }
+/** `text` is short and plain; `detail`, when there is more to say, is the exact reason, shown only on request. */
+export interface Outcome { tone: Tone; text: string; detail?: string }
 
 /** Changes the reader found: those stored plus those its own limit left out (F092). */
 export const changesFound = (s: SemanticDiff) => s.eventCount + s.eventsNotStored;
@@ -132,6 +136,10 @@ export function eventCountsNotice(s: SemanticDiff): string | null {
   if (s.eventsShown < s.eventCount) return `The page received ${s.eventsShown} of ${s.eventCount} events; the stored report has ${s.eventCount}.`;
   return null;
 }
+
+/** `eventCountsNotice` in a few words, for the page; null when the change list is complete. */
+export const listedText = (s: SemanticDiff): string | null =>
+  eventCountsNotice(s) === null ? null : `${s.eventsShown.toLocaleString("en-US")} of ${plural(changesFound(s), "change")} are listed.`;
 
 /** Types of objects named in a line of `notStoredLines`; the rest are added up. */
 const NOT_STORED_TYPES = 5;
@@ -167,19 +175,21 @@ function diffedOutcome(semantic: SemanticDiff): Outcome {
   }
   if (semantic.eventCount > 0) return { tone: "changes", text: count(semantic) };
   if (semantic.identical === true) return { tone: "none", text: "No changes" };
-  if (semantic.identical === false) return { tone: "none", text: "No semantic changes (bytes differ in data LoreHub does not compare)" };
+  if (semantic.identical === false) return { tone: "none", text: "No semantic changes", detail: "The file's bytes differ, but only in data LoreHub does not compare." };
   // The handler listed no events and did not say whether the bytes are the same: claim nothing.
-  return { tone: "neutral", text: "Compared; no change events were recorded" };
+  return { tone: "neutral", text: "0 changes listed", detail: "The file was compared, and no change events were recorded." };
 }
 
 /** A handler failed on the file. Only the Unreal handler's failure names a format. */
 const readFailed = (file: ReportFile): Outcome => ({
-  tone: "failed",
-  text: file.handler === "uasset-diff" ? "Failed: the file could not be read as a supported Unreal package" : "Failed: the file could not be read by its handler",
+  tone: "failed", text: "Failed",
+  detail: file.handler === "uasset-diff" ? "The file could not be read as a supported Unreal package." : "The file could not be read by its handler.",
 });
 
+const notCompared = (detail: string): Outcome => ({ tone: "not-compared", text: "Not compared", detail });
+
 /**
- * Why a file could not be compared (#77), by typed reason: `now`, when this revision's version could
+ * Why a file is not supported (#77), by typed reason, shown on request: `now`, when this revision's version could
  * not be read, with what helps later changes; `was`, when only the previous version could not;
  * `count`, in the revision's list of reasons.
  */
@@ -212,6 +222,8 @@ export const UNREADABLE_WORDING: Record<UnreadableCode, { now: (path: string) =>
   },
 };
 
+const MALFORMED: Outcome = { tone: "failed", text: "Failed", detail: "The stored result is malformed." };
+
 const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
   added: () => ({ tone: "neutral", text: "Added" }),
   removed: () => ({ tone: "neutral", text: "Removed" }),
@@ -219,31 +231,31 @@ const BY_CODE: Record<ProcessingCode, (file: ReportFile) => Outcome> = {
     tone: "neutral",
     text: f.kind === "moved" || f.kind === "copied" ? `${f.kind === "moved" ? "Moved" : "Copied"} from ${f.previousPath ?? ""}, content unchanged` : "Content unchanged",
   }),
-  no_handler: () => ({ tone: "not-compared", text: "Not compared: no semantic diff for this file type" }),
+  no_handler: () => ({ tone: "not-compared", text: "No semantic diff" }),
   handler_unsupported: f => {
     const { before, after } = f.semantic?.unreadable ?? {};
     const why = before && !after ? `${UNREADABLE_WORDING[before].was}. Later changes can be compared.` : UNREADABLE_WORDING[after ?? "other"].now(f.path);
-    return { tone: "not-compared", text: `Not compared: ${why}${f.semantic?.identical ? " (the two versions are identical)" : ""}` };
+    return { tone: "not-compared", text: "Not supported", detail: `${sentence(why)}${f.semantic?.identical ? " The two versions are identical." : ""}` };
   },
-  file_limit: () => ({ tone: "not-compared", text: "Not compared: over this report's file limit" }),
-  size_limit: () => ({ tone: "not-compared", text: "Not compared: larger than this report's size limit" }),
-  size_unknown: () => ({ tone: "not-compared", text: "Not compared: the file's size could not be determined, so it was not read" }),
-  download_limit: () => ({ tone: "not-compared", text: "Not compared: over this report's download budget" }),
-  read_failed: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
-  no_content: () => ({ tone: "not-compared", text: "Not compared: the content could not be read when the report was made" }),
+  file_limit: () => notCompared("The revision has more changed files than this report's limit."),
+  size_limit: () => notCompared("The file is larger than this report's size limit."),
+  size_unknown: () => notCompared("The file's size could not be determined, so it was not read."),
+  download_limit: () => notCompared("The file is over this report's download budget."),
+  read_failed: () => notCompared("The content could not be read when the report was made."),
+  no_content: () => notCompared("The content could not be read when the report was made."),
   handler_threw: f => readFailed(f),
   handler_error: f => readFailed(f),
-  malformed_output: () => ({ tone: "failed", text: "Failed: the stored result is malformed" }),
+  malformed_output: () => MALFORMED,
 };
 
 /** One report entry, worded by its code and never by stored free text (section 9.2). May contain repository names: show it through visibleName. */
 export function outcome(file: ReportFile): Outcome {
   if (file.code !== null) return BY_CODE[file.code](file);
-  return file.semantic ? diffedOutcome(file.semantic) : { tone: "failed", text: "Failed: the stored result is malformed" };
+  return file.semantic ? diffedOutcome(file.semantic) : MALFORMED;
 }
 
 export const ABSENT: Outcome = { tone: "not-compared", text: "Not in the report" };
-export const DISAGREES: Outcome = { tone: "not-compared", text: "Not shown: the report contradicts this revision's details for this file" };
+export const DISAGREES: Outcome = { tone: "not-compared", text: "Not shown", detail: "The report contradicts this revision's details for this file." };
 
 /** Coverage in words: one part per kind of outcome that occurs. */
 export function coverageParts(c: ReportCoverage): string[] {
@@ -310,9 +322,9 @@ export const LIMITATION_WORDING: Record<LimitationCode, string> = {
   failed_objects: "some objects could not be read",
   changes_truncated: "there were more changes than the report keeps",
   field_not_compared: "some fields were not compared",
-  opaque_data_changed: "data LoreHub cannot read changed",
+  opaque_data_changed: "some data that LoreHub can't read changed",
   unclaimed_bytes: "some bytes are not accounted for",
-  class_changed: "the asset's class changed",
+  class_changed: "the class or kind of something changed, so its contents were not compared",
   duplicate_identity: "some objects share an identity, so they were not matched",
   placeholder_unrecognized: "some placeholders were not recognised",
   tile_data_not_decoded: "tile data could not be decoded",
@@ -340,12 +352,14 @@ export function fileSignals(file: ReportFile): FileSignals {
   return { completeness: { state: "incomplete", codes: list ? list.map(l => l.code) : null }, generic: false };
 }
 
-/** Why a file is incomplete, in words; a list the report doesn't have reads as unknown. */
-export function incompleteText(c: Extract<Completeness, { state: "incomplete" }>): string {
-  if (c.codes === null) return "Incomplete: the report does not say which parts were left out";
+/** Why a file is incomplete, one phrase per reason; a list the report doesn't have reads as unknown. */
+function incompleteWords(c: Extract<Completeness, { state: "incomplete" }>): string[] {
+  if (c.codes === null) return ["the report does not say which parts were left out"];
   const reasons = c.codes.filter(code => code !== "unverified_class").map(code => LIMITATION_WORDING[code]);
-  return `Incomplete: ${new Intl.ListFormat("en").format(reasons.length > 0 ? reasons : [LIMITATION_WORDING.unverified_class])}`;
+  return reasons.length > 0 ? reasons : [LIMITATION_WORDING.unverified_class];
 }
+
+export const incompleteText = (c: Extract<Completeness, { state: "incomplete" }>): string => `Incomplete: ${new Intl.ListFormat("en").format(incompleteWords(c))}`;
 
 /** The commit-level signals over the entries used for this revision's changed paths (rule 3). */
 export interface CommitSignals {
@@ -388,22 +402,27 @@ export const commitIncomplete = (s: CommitSignals): boolean => s.incomplete + s.
 
 /**
  * Why a revision's semantic account is incomplete, one phrase each, or [] when nothing is known to
- * be missing. Typed evidence only: per-file signals, the details' own completeness, a report that
- * doesn't match the details, and a response the API had to shorten.
+ * be missing. Typed evidence only: per-file signals (each reason with its files; a file can have
+ * several), the details' own completeness, a report that doesn't match the details, and a response
+ * the API had to shorten.
  */
 export function incompleteReasons(r: Extract<Reconciled, { state: "available" }>, detail: RevisionDetail): string[] {
   const signals = commitSignals(r, detail.changes);
   const mismatched = r.unmatched.length + r.disagreeing.length + r.absent.length > 0;
   const unsupported = new Map<UnreadableCode, number>(); // by reason (#77)
+  const leftOut = new Map<string, number>();
   for (const c of detail.changes) {
     const e = r.entry(c);
-    if (e.state !== "matched" || e.file.code !== "handler_unsupported") continue;
+    if (e.state !== "matched") continue;
+    const { completeness } = fileSignals(e.file);
+    if (completeness?.state === "incomplete") for (const why of new Set(incompleteWords(completeness))) leftOut.set(why, (leftOut.get(why) ?? 0) + 1);
+    if (e.file.code !== "handler_unsupported") continue;
     const { before, after } = e.file.semantic?.unreadable ?? {};
     const code = after ?? before ?? "other";
     unsupported.set(code, (unsupported.get(code) ?? 0) + 1);
   }
   return [
-    signals.incomplete > 0 ? `${plural(signals.incomplete, "file was", "files were")} compared incompletely` : null,
+    ...[...leftOut].sort((a, b) => b[1] - a[1]).map(([why, n]) => `${plural(n, "file")}: ${why}`),
     signals.failed > 0 ? `${plural(signals.failed, "file")} could not be read` : null,
     ...[...unsupported].map(([code, n]) => `${plural(n, "file was", "files were")} not compared (${UNREADABLE_WORDING[code].count})`),
     signals.notCompared > 0 ? `${plural(signals.notCompared, "file was", "files were")} not compared (limits or unreadable content)` : null,

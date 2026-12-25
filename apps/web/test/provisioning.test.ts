@@ -21,7 +21,7 @@ test("provisioningMessage says what happened and what to do", () => {
 
 test("S3: automaticReportsMessage tells the owner whether pushes are reported, and whom to ask when not", () => {
   assert.deepEqual(automaticReportsMessage("on").tone, "success");
-  assert.equal(automaticReportsMessage("at_limit").text, "Automatic reports are not enabled for this repository: discovery is at its limit. Ask your administrator.");
+  assert.equal(automaticReportsMessage("at_limit").text, "Automatic reports are off for this repository, because LoreHub already watches as many as it can. Ask your administrator.");
   for (const state of ["at_limit", "turned_off", "unavailable"] as const) {
     assert.equal(automaticReportsMessage(state).tone, "attention");
     assert.match(automaticReportsMessage(state).text, /administrator/);

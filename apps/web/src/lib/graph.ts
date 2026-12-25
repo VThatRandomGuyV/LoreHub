@@ -146,7 +146,7 @@ export const rowTargets = (e: GraphEvent): Partial<Record<Side, string>> => ({
 
 const n = (x: number) => x.toLocaleString("en-US");
 
-/** One side's stored coverage, as the route gives it (design 5.7: shown verbatim). */
+/** One side's stored coverage in full, as the route gives it (design 5.7), shown on request. */
 export function coverageText(c: GraphCoverage): string {
   const parts = [c.mode === "focused" ? `Showing ${n(c.nodes.stored)} of ${n(c.nodes.total)} nodes, the changes first` : `All ${n(c.nodes.total)} ${c.nodes.total === 1 ? "node" : "nodes"} stored`];
   if (c.changed.total > 0) parts.push(`${n(c.changed.stored)} of ${n(c.changed.total)} changed ${c.changed.total === 1 ? "node" : "nodes"}`);
@@ -159,6 +159,14 @@ export function coverageText(c: GraphCoverage): string {
 export const coveragePartial = (c: GraphCoverage) =>
   c.mode === "focused" || c.changed.stored < c.changed.total || c.layout.stored < c.layout.total || c.links.outside > 0;
 
+/** What a side leaves out, in a few words, or null when it shows the whole graph. `coverageText` has the numbers. */
+export function coverageNote(c: GraphCoverage): string | null {
+  if (!coveragePartial(c)) return null;
+  const missing = c.changed.total - c.changed.stored;
+  if (missing > 0) return `${plural(missing, "changed node is", "changed nodes are")} not shown`;
+  return c.mode === "focused" ? `showing ${n(c.nodes.stored)} of ${n(c.nodes.total)} nodes, the changed ones first` : "some of this graph is not shown";
+}
+
 const OMIT_WORDS: Record<GraphOmitReason, string> = {
   ambiguous_identity: "their GUID is not unique in the asset",
   no_identity: "they have no usable GUID",
@@ -169,7 +177,7 @@ const OMIT_WORDS: Record<GraphOmitReason, string> = {
   withheld: "withheld: they contain text the server does not publish",
 };
 
-/** The index's omissions in words, or null when nothing was left out. */
+/** The index's omissions in full, shown on request, or null when nothing was left out. */
 export function omittedText(omitted: GraphIndex["omitted"]): string | null {
   const total = omitted.reduce((s, o) => s + o.count, 0);
   if (total === 0) return null;
@@ -177,21 +185,21 @@ export function omittedText(omitted: GraphIndex["omitted"]): string | null {
   return `${plural(total, "more graph has", "more graphs have")} changes or layout changes with no stored view (${reasons.join("; ")}). Their changes are in the file's change list.`;
 }
 
-/** What a row says about where its change is, when it is not simply in the view. */
-export const LOCATED_TEXT: Record<GraphEventLocated, string | null> = {
+/** What a row says about where its change is, when it is not simply in the view; `why` is its tooltip. */
+export const LOCATED_TEXT: Record<GraphEventLocated, { text: string; why: string } | null> = {
   located: null,
-  partial: "only part of this change is in the stored graph view",
-  not_stored: "not in the stored graph view",
-  graph_level: "about the graph itself",
-  ambiguous: "the wire can't be identified (a pin name is not unique); its nodes are marked",
+  partial: { text: "partly shown on the graph", why: "Only part of this change is in the stored graph view." },
+  not_stored: { text: "not shown on the graph", why: "This change is not in the stored graph view." },
+  graph_level: { text: "about the graph itself", why: "This change is about the graph itself, not one of its nodes." },
+  ambiguous: { text: "its nodes are marked, not the wire", why: "The wire can't be identified, because a pin name is not unique." },
 };
 
 /** The view's event counts when some are not listed, or null. */
 export function eventsNotice(view: Pick<GraphViewAnswer, "eventsInGraph" | "eventsShown" | "eventsNotStored" | "limited">): string | null {
   const parts: string[] = [];
-  if (view.eventsShown < view.eventsInGraph) parts.push(`${n(view.eventsShown)} of ${plural(view.eventsInGraph, "change")} in this graph are listed (response limit)`);
-  else if (view.limited) parts.push("some text was shortened (response limit)");
-  if (view.eventsNotStored > 0) parts.push(`the report did not store ${plural(view.eventsNotStored, "more change")} of this file (the reader's own limit)`);
+  if (view.eventsShown < view.eventsInGraph) parts.push(`${n(view.eventsShown)} of ${plural(view.eventsInGraph, "change")} in this graph are listed`);
+  else if (view.limited) parts.push("some text is shortened");
+  if (view.eventsNotStored > 0) parts.push(`${plural(view.eventsNotStored, "more change")} of this file ${view.eventsNotStored === 1 ? "is" : "are"} not listed anywhere`);
   return parts.length ? `${parts.join("; ")}.` : null;
 }
 

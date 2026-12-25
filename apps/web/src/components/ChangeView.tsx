@@ -16,11 +16,12 @@ import type { ReportFile } from "@lorehub/api-types";
 import {
   buildFileView, editorOnlyLines, FLAT_WORDING, NEST_LEVELS, planOf, PREVIEW_LINES, previewOf, textCut, textRemark, withoutRecordNotice, type PlanLine, type Row,
 } from "../lib/changeview.ts";
-import { eventCountsNotice, graphsNotSent, notStoredLines, plural } from "../lib/report.ts";
+import { graphsNotSent, plural } from "../lib/report.ts";
 import { showSpaces, visibleMessage, visibleName } from "../lib/text.ts";
-import { foldText, nestText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedSizes, undecodedText, valueLines } from "../lib/unified.ts";
+import { foldText, nestText, rawValueLines, readableItems, recordFacts, sectionFacts, undecodedDetail, undecodedSizes, undecodedText, valueLines } from "../lib/unified.ts";
 import type { Worded } from "../lib/changeview.ts";
-import { Notes } from "./SemanticDetails.tsx";
+import { Explained } from "./Explained.tsx";
+import { ListedNotice, Notes } from "./SemanticDetails.tsx";
 import { CategoryRow, ContextRow, DiffRegion, GapRow, NoteRow, PlainRow, TextRow, ValueRow } from "./UnifiedDiff.tsx";
 
 /** Change lines drawn before "Show all". */
@@ -45,15 +46,13 @@ export function ChangeView({ file, label, mode = "readable" }: { file: ReportFil
   const panel = useId();
   const preview = previewOf(lines);
   const shown = all ? lines : preview.lines;
-  const notice = eventCountsNotice(s);
-  const notStored = notStoredLines(s);
   const graphsLeftOut = view.handler === "uasset-diff" ? graphsNotSent(s) : 0;
   const withoutRecord = view.mode === "flat" ? null : withoutRecordNotice(view);
   const region = `${mode === "raw" ? "Raw semantic rows" : "Semantic changes"} of ${label}`;
   return (
     <div id={panel} className="text-[13px]">
-      {view.reason && <FlatNote text={FLAT_WORDING[view.reason]} />}
-      {withoutRecord && <FlatNote text={withoutRecord} />}
+      {view.reason && <FlatNote text="These changes are listed as recorded, without grouping." why={FLAT_WORDING[view.reason]} label={label} />}
+      {withoutRecord && <FlatNote text="Some of these changes could not be grouped." why={withoutRecord} label={label} />}
       {shown.length > 0 && (
         <DiffRegion label={region}>
           {mode === "raw" ? <RawLines lines={shown} /> : <ReadableLines lines={shown} all={lines} />}
@@ -68,23 +67,15 @@ export function ChangeView({ file, label, mode = "readable" }: { file: ReportFil
           <span className="sr-only"> of {label}</span>
         </button>
       )}
-      {notice !== null && (
-        <div className="border-t border-line px-4 py-2 text-chg">
-          <p>
-            {notice}
-            {graphsLeftOut > 0 && <> {plural(graphsLeftOut, "more graph has", "more graphs have")} changes that are not shown here.</>}
-          </p>
-          {notStored.length > 0 && <ul className="mt-1 list-disc pl-5">{notStored.map(line => <li key={line} className="break-words">{visibleName(line)}</li>)}</ul>}
-        </div>
-      )}
+      <ListedNotice file={file} label={label} graphsLeftOut={graphsLeftOut} />
       {view.editorOnly.length > 0 && <EditorOnly lines={editorOnlyLines(view)} mode={mode} label={label} />}
-      <Notes file={file} extra={view.extraLines} />
+      <Notes file={file} label={label} extra={view.extraLines} raw={mode === "raw"} />
     </div>
   );
 }
 
-function FlatNote({ text }: { text: string }) {
-  return <p className="border-b border-line bg-subtle px-4 py-1.5 text-xs text-muted">{text}</p>;
+function FlatNote({ text, why, label }: { text: string; why: string; label: string }) {
+  return <Explained about={label} className="border-b border-line bg-subtle px-4 py-1.5 text-xs text-muted" details={why}>{text}</Explained>;
 }
 
 // ---------------------------------------------------------------- Readable
@@ -149,21 +140,24 @@ function ReadableNest({ line, ids }: { line: Extract<PlanLine, { t: "nest" }>; i
   );
 }
 
-/** A level's undecoded engine data: one note with the count; on request, every change with its object and sizes. */
+/**
+ * Changes whose data LoreHub can't read, as one note: a level's engine data by its count, an
+ * object's own by what changed. On request, every one with its object or name, and its sizes.
+ */
 function ReadableUndecoded({ line }: { line: Extract<PlanLine, { t: "undecoded" }> }) {
   const [open, setOpen] = useState(false);
   const n = line.members.length;
   const toggle = (
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`ml-2 ${linkButton}`}>
-      {open ? "Hide them" : "Show them"}
+      {open ? "Hide" : "Show"} {n === 1 ? "it" : "them"}
     </button>
   );
   return (
     <>
-      <NoteRow text={`${plural(n, "engine data change")}, in a form LoreHub does not decode`} trailing={toggle} />
+      <NoteRow text={line.depth === 0 ? `${plural(n, "change")} not supported` : undecodedText(line.members.map(m => m.words))} trailing={toggle} />
       {open && line.members.map(m => (
         <PlainRow key={m.row.index}>
-          <span className="text-muted">{m.where.map(visibleName).join(" › ")}</span>: changed{undecodedSizes(m.words)}
+          <span className="text-muted">{line.depth === 0 ? m.where.map(visibleName).join(" › ") : visibleName(m.words.label)}</span>: changed{undecodedSizes(m.words)}
           {m.cut && <span className="ml-1 font-sans text-xs text-muted">(text shortened)</span>}
         </PlainRow>
       ))}
@@ -171,9 +165,21 @@ function ReadableUndecoded({ line }: { line: Extract<PlanLine, { t: "undecoded" 
   );
 }
 
-/** A worded change: its previous and new lines, or the note of undecoded data. */
+/** One change whose data LoreHub can't read: what changed, and on request that it can't be read and each side's size. */
+function UndecodedLine({ words }: { words: Worded }) {
+  const [open, setOpen] = useState(false);
+  const toggle = <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`ml-2 ${linkButton}`}>{open ? "Hide details" : "Show details"}</button>;
+  return (
+    <>
+      <NoteRow text={undecodedText([words])} trailing={toggle} />
+      {open && <PlainRow><span className="font-sans text-xs text-muted">{undecodedDetail(words)}</span></PlainRow>}
+    </>
+  );
+}
+
+/** A worded change: its previous and new lines, or the note of data that can't be read. */
 function WordedLines({ words }: { words: Worded }) {
-  if (words.undecoded) return <NoteRow text={undecodedText(words)} />;
+  if (words.undecoded) return <UndecodedLine words={words} />;
   const values = valueLines(words);
   return <>{values.map(v => <ValueRow key={v.side} line={v} paired={values.length === 2} />)}</>;
 }
@@ -218,7 +224,7 @@ function RawLines({ lines }: { lines: PlanLine[] }) {
           case "heading":
             if (l.strong) return <CategoryRow key={l.key} text={l.text} count={l.count} {...(l.title !== undefined && { title: l.title })} />;
             return (
-              <div key={l.key} className="border-y border-line-muted bg-hunk" data-line="context" title={l.title}>
+              <div key={l.key} className="border-y border-line-muted bg-hunk" data-line="context" title={l.title === undefined ? undefined : visibleName(l.title)}>
                 <div className={`max-w-[100cqw] py-0.5 pr-2 break-words text-muted ${INDENT[Math.min(l.depth, INDENT.length - 1)]}`}>
                   {visibleName(l.text)} <span className="font-sans text-[11px]">· {l.count}</span>
                 </div>
@@ -277,7 +283,7 @@ function RawFold({ line }: { line: Extract<PlanLine, { t: "fold" }> }) {
 function EditorOnly({ lines, mode, label }: { lines: PlanLine[]; mode: ViewMode; label: string }) {
   return (
     <details className="border-t border-line text-xs text-muted">
-      <summary className="cursor-pointer px-4 py-1.5 select-none">{plural(lines.length, "editor-only change")} (marked by the reader as editor state, not game data)</summary>
+      <summary className="cursor-pointer px-4 py-1.5 select-none">{plural(lines.length, "editor-only change")}, not part of the game</summary>
       <DiffRegion label={`Editor-only changes of ${label}`}>
         {mode === "raw" ? <RawLines lines={lines} /> : <ReadableLines lines={lines} />}
       </DiffRegion>
