@@ -26,3 +26,50 @@ ueb-link[data-lh-mark="removed"] { --lh-mark: #f85149; }
 ueb-node.lh-focus > .ueb-node-border {
   box-shadow: 0 0 0 8px rgba(56, 139, 253, 0.6);
 }
+
+/* Node sizes as the Unreal editor draws them, so nodes placed close together don't cover each other and
+   wires meet the pins at the same height as there. Measured in Unreal 5.8 at zoom 1:1: a pin's row is 22
+   high, 24 for an execution pin, 26 with a checkbox, 27 with a value and 45 with a vector's three values,
+   and has 4 free above and below; without a label, in a compact node, it is 19. The line height is
+   Roboto's: the app's own base styles (1.5, and icons as blocks) would otherwise reach the renderer and
+   make rows taller. */
+.lh-canvas ueb-blueprint { line-height: 1.17; }
+.lh-canvas :is(.ueb-node-inputs, .ueb-node-outputs) ueb-pin {
+  --lh-row: 22px;
+  margin: 0;
+  padding: 4px 0;
+}
+.lh-canvas .ueb-node-style-operation:not([data-type$=".K2Node_PromotableOperator"]) ueb-pin { --lh-row: 19px; }
+.lh-canvas :is(.ueb-node-inputs, .ueb-node-outputs) ueb-pin[data-type="exec"] { --lh-row: 24px; }
+.lh-canvas .ueb-node-inputs ueb-pin[data-linked="false"]:has(.ueb-pin-input) { --lh-row: 27px; }
+.lh-canvas .ueb-node-inputs ueb-pin[data-linked="false"][data-type="bool"]:has(.ueb-pin-input) { --lh-row: 26px; }
+.lh-canvas .ueb-node-inputs ueb-pin[data-linked="false"]:is([data-type$=".Vector"], [data-type$=".Rotator"]):has(.ueb-pin-input) { --lh-row: 45px; }
+.lh-canvas :is(.ueb-node-inputs, .ueb-node-outputs) ueb-pin .ueb-pin-wrapper {
+  min-height: var(--lh-row);
+  vertical-align: top;
+}
+.lh-canvas ueb-pin.ueb-node-variadic-default { margin-top: 10px; }
+.lh-canvas ueb-pin.ueb-node-variadic-default::before { top: -4px; }
+/* "Add pin" and its icon, on one line. */
+.lh-canvas ueb-node .ueb-node-variadic {
+  display: flex;
+  align-items: center;
+  height: 16px;
+  margin-top: 10px;
+  margin-bottom: 4px;
+}
+/* The title and what surrounds the rows, by kind of node. */
+.lh-canvas .ueb-node-style-default .ueb-node-top { padding-bottom: 3px; }
+.lh-canvas .ueb-node-style-default :is(.ueb-node-inputs, .ueb-node-outputs) { padding-top: 3px; }
+.lh-canvas .ueb-node-style-default .ueb-node-wrapper { padding-bottom: 3px; }
+.lh-canvas .ueb-node-subtitle-text {
+  padding-top: 0;
+  line-height: 15px;
+}
+.lh-canvas .ueb-node-style-setter .ueb-node-top { max-height: 7px; }
+.lh-canvas :is(.ueb-node-style-operation, .ueb-node-style-conversion) .ueb-node-wrapper { padding-block: 2px; }
+/* A compact node of an array stands on a 70 high picture there; one with execution pins starts lower. */
+.lh-canvas .ueb-node-style-operation:is([data-type$=".K2Node_CallArrayFunction"], [data-type$=".K2Node_GetArrayItem"]) .ueb-node-wrapper { min-height: 76px; }
+.lh-canvas .ueb-node-style-operation:has(ueb-pin[data-type="exec"]) .ueb-node-wrapper { padding-top: 10px; }
+.lh-canvas .ueb-node-style-operation:has(ueb-pin[data-type="exec"]) :is(.ueb-node-inputs, .ueb-node-outputs) { align-self: start; }
+.lh-canvas .ueb-node-style-minimal .ueb-node-border { padding: 3px 10px 7px; }

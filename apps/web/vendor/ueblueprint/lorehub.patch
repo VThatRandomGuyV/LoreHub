@@ -15,6 +15,133 @@ index 7160003..5803ca4 100644
      getGridDOMElement() {
          return this.template.gridElement
      }
+diff --git upstream/js/decoding/compactNodes.js lorehub/js/decoding/compactNodes.js
+new file mode 100644
+index 0000000..8e81c74
+--- /dev/null
++++ lorehub/js/decoding/compactNodes.js
+@@ -0,0 +1,75 @@
++// LoreHub patch 5 (compact nodes): a new file, not in upstream ueblueprint.
++import Configuration from "../Configuration.js"
++
++const p = Configuration.paths
++
++/** Nodes Unreal draws without a header (UK2Node::ShouldDrawCompact) and upstream draws with one, by class. */
++const byClass = {
++    "/Script/BlueprintGraph.K2Node_EnumEquality": "==",
++    "/Script/BlueprintGraph.K2Node_EnumInequality": "!=",
++    "/Script/BlueprintGraph.K2Node_GetArrayItem": "GET",
++}
++
++/** The same for calls of these functions: their CompactNodeTitle in Unreal. */
++const byFunction = {
++    [p.kismetArrayLibrary]: {
++        "Array_Add": "ADD",
++        "Array_AddUnique": "ADDUNIQUE",
++        "Array_Append": "APPEND",
++        "Array_Clear": "CLEAR",
++        "Array_Contains": "CONTAINS",
++        "Array_Find": "FIND",
++        "Array_Get": "GET",
++        "Array_Identical": "==",
++        "Array_Insert": "INSERT",
++        "Array_IsEmpty": "IS EMPTY",
++        "Array_IsNotEmpty": "IS NOT EMPTY",
++        "Array_IsValidIndex": "IS VALID INDEX",
++        "Array_LastIndex": "LAST INDEX",
++        "Array_Length": "LENGTH",
++        "Array_Random": "RANDOM",
++        "Array_Remove": "REMOVE INDEX",
++        "Array_RemoveItem": "REMOVE",
++        "Array_Resize": "RESIZE",
++        "Array_Reverse": "REVERSE",
++        "Array_Shuffle": "SHUFFLE",
++        "Array_ShuffleFromStream": "SHUFFLE",
++        "Array_Swap": "SWAP",
++    },
++    [p.kismetStringLibrary]: {
++        "EqualEqual_StriStri": "==",
++        "EqualEqual_StrStr": "===",
++        "Len": "LEN",
++        "NotEqual_StriStri": "!=",
++        "NotEqual_StrStr": "!==",
++    },
++    "/Script/Engine.KismetTextLibrary": {
++        "EqualEqual_IgnoreCase_TextText": "==",
++        "EqualEqual_TextText": "===",
++        "NotEqual_IgnoreCase_TextText": "!=",
++        "NotEqual_TextText": "!==",
++    },
++}
++
++/** Operators of the math library, called as plain functions; upstream has their titles. */
++const mathOperator = /^(?:EqualEqual|NotEqual|Less|LessEqual|Greater|GreaterEqual|Subtract|Multiply|Divide)_/
++
++/** An entry of the tables above. Names come from the asset: "constructor" must not find a built-in. */
++const entry = (table, key) => table && Object.hasOwn(table, key) ? table[key] : undefined
++
++/**
++ * The title of a node this patch draws compact, if it has its own
++ * @param {ObjectEntity} entity
++ */
++export function compactTitle(entity) {
++    const reference = entity.FunctionReference
++    return entry(byClass, entity.getClass())
++        ?? entry(entry(byFunction, reference?.MemberParent?.path), reference?.MemberName?.toString())
++}
++
++/** @param {ObjectEntity} entity */
++export function isCompact(entity) {
++    const reference = entity.FunctionReference
++    return compactTitle(entity) !== undefined
++        || reference?.MemberParent?.path === p.kismetMathLibrary && mathOperator.test(reference.MemberName?.toString() ?? "")
++}
+diff --git upstream/js/decoding/nodeTemplate.js lorehub/js/decoding/nodeTemplate.js
+index eb78fff..3037a41 100644
+--- upstream/js/decoding/nodeTemplate.js
++++ lorehub/js/decoding/nodeTemplate.js
+@@ -8,6 +8,7 @@ import NodeTemplate from "../template/node/NodeTemplate.js"
+ import VariableAccessNodeTemplate from "../template/node/VariableAccessNodeTemplate.js"
+ import VariableConversionNodeTemplate from "../template/node/VariableConversionNodeTemplate.js"
+ import VariableOperationNodeTemplate from "../template/node/VariableOperationNodeTemplate.js"
++import { isCompact } from "./compactNodes.js" // LoreHub patch 5 (compact nodes)
+ 
+ const niagaraOperationNodes = [
+     "Boolean::LogicEq",
+@@ -79,6 +80,9 @@ const p = Configuration.paths
+  */
+ export default function nodeTemplateClass(nodeEntity) {
+     const className = nodeEntity.getClass()
++    if (isCompact(nodeEntity)) { // LoreHub patch 5 (compact nodes)
++        return VariableOperationNodeTemplate
++    }
+     if (
+         className === p.callFunction
+         || className === p.commutativeAssociativeBinaryOperator
+diff --git upstream/js/decoding/nodeTitle.js lorehub/js/decoding/nodeTitle.js
+index fcc230b..c030169 100644
+--- upstream/js/decoding/nodeTitle.js
++++ lorehub/js/decoding/nodeTitle.js
+@@ -4,6 +4,7 @@ import BooleanEntity from "../entity/BooleanEntity.js"
+ import LinearColorEntity from "../entity/LinearColorEntity.js"
+ import MirroredEntity from "../entity/MirroredEntity.js"
+ import VectorEntity from "../entity/VectorEntity.js"
++import { compactTitle } from "./compactNodes.js" // LoreHub patch 5 (compact nodes)
+ 
+ const sequencerScriptingNameRegex = /\/Script\/SequencerScripting\.MovieSceneScripting(.+)Channel/
+ const keyNameValue = {
+@@ -138,7 +139,10 @@ function keyName(value) {
+  * @returns {String}
+  */
+ export default function nodeTitle(entity) {
+-    let value
++    let value = compactTitle(entity) // LoreHub patch 5 (compact nodes)
++    if (value !== undefined) {
++        return value
++    }
+     switch (entity.getType()) {
+         case p.addDelegate:
+             value ??= "Bind Event to "
 diff --git upstream/js/input/common/Paste.js lorehub/js/input/common/Paste.js
 index c4197e8..de0cdf1 100644
 --- upstream/js/input/common/Paste.js

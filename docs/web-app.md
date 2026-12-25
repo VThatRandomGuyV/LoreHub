@@ -473,7 +473,8 @@ jsdom is pinned to 28, the last major that supports Node 22.12.
     strings (HTML, quotes, `"'`, `End Object`, newlines and tabs);
   - unsafe class paths fall back to a generic class, and only links to drawn nodes are written;
   - ambiguous GUIDs are never node GUIDs or link targets; size and pin flags are written;
-  - unevaluated FText friendly names are left out;
+  - a friendly name saved as an FText format is filled in as Unreal shows it, or left out when it
+    needs more than that (a format modifier, a missing argument);
   - layout (side by side or one side, the first R), focus windows, highlights from the route,
     first change, row targets;
   - navigation keeps both ends of a rewire beyond R, with their windows, keeps a window that
@@ -604,6 +605,17 @@ Highlights, row targets and `located` come from the route; the page compares not
 ueblueprint's paste snaps each node to its 16-unit grid separately, which changes those
 offsets. In read-only mode every node instead moves by the same whole-unit offset and none is
 snapped. Editing in ueblueprint keeps upstream's snapping.
+
+**Sizes.** Nodes placed close together only fit when they are as high as in the Unreal editor, so
+`src/graph/graph.css` gives the rows of a node Unreal's heights. They were measured in Unreal 5.8: a
+small editor module built 127 common nodes, wrote down the size the editor gave each and where its
+pins were, and the renderer drew the same nodes from their clipboard text. 117 are within 1 px of
+Unreal's height, one is 1.3 px higher and nine are lower, mostly because the renderer has no asset
+picker for an unlinked object or class pin and no "Add pin" for some nodes. Widths are not matched: they depend on the system's font. Nodes that overlap in the
+Unreal editor also overlap here, for example two variables placed 32 units apart, each 38 high.
+
+**Compact nodes** (vendored patch 5). Comparisons, array functions and similar nodes have no header in
+Unreal and none here.
 
 **What is drawn:**
 - **Side by side** when both sides together have at most R nodes.
@@ -740,8 +752,8 @@ tools allow; no plugin was installed. The tools were `BlueprintTools.get_node_in
   These fields remain as decoded and as checked in Stage 2.
 - **Found:** a friendly name saved as an FText format (Enhanced Input's split `ActionValue_X`)
   is stored by the parser as its unevaluated pattern and arguments (by design, see
-  `readText`). The viewer does not show such a name; the renderer names the pin from its pin
-  name ("Action Value X").
+  `readText`). `src/lib/t3d.ts` fills it in for display ("Action Value X"). Without it, the pins of
+  a split Blueprint struct were named from their pin names, which end in a GUID.
 
 ## Known limitations
 

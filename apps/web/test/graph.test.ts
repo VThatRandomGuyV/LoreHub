@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { GraphCoverage, GraphNodeView, GraphPinView, GraphSideView, GraphViewAnswer } from "@lorehub/api-types";
-import { FORMATTED_TEXT, GENERIC_CLASS, nodeClass, quote, sideToT3D, storedGuid, t3dGuid } from "../src/lib/t3d.ts";
+import { FORMATTED_TEXT, friendlyName, GENERIC_CLASS, nodeClass, quote, sideToT3D, storedGuid, t3dGuid } from "../src/lib/t3d.ts";
 import {
   breadcrumb, coverageText, defaultDrawn, eventsNotice, expectedDrawing, firstChange, focusWindow, layoutOf, navigate, omittedText, RENDER_CAP, rowTargets,
   sideHighlights, wireKey,
@@ -69,8 +69,24 @@ test("T3D: class paths, synthetic names, links to drawn nodes only, ambiguous GU
   ] });
   const f = sideToT3D(side([flagged]), [0]);
   assert.ok(f.includes(`PinFriendlyName="Target"`) && f.includes("bHidden=True") && f.includes("bAdvancedView=True"));
-  assert.equal((f.match(/PinFriendlyName/g) ?? []).length, 1, "a friendly name kept as an unevaluated FText format is not written");
+  assert.ok(f.includes(`PinFriendlyName="Action Value X"`), "a friendly name saved as an FText format is written as Unreal shows it");
   assert.ok(FORMATTED_TEXT.test("{0} items [0=3]") && !FORMATTED_TEXT.test("Option [0]") && !FORMATTED_TEXT.test("Is Valid"));
+});
+
+test("T3D: a pin's name saved as a format is filled in; what needs more than that is left to the renderer", () => {
+  const split = (parent: string, field: string) => `{PinDisplayName} {ProtoPinDisplayName} [PinDisplayName=${JSON.stringify(parent)}, ProtoPinDisplayName=${JSON.stringify(field)}]`;
+  assert.equal(friendlyName(split("Quest", "Reward")), "Quest Reward");
+  assert.equal(friendlyName(split(split("Quest", "Place"), "X")), "Quest Place X", "a split pin of a split pin");
+  assert.equal(friendlyName(split('Say "hi" [a=1], {b}', "C:\\x")), 'Say "hi" [a=1], {b} C:\\x', "an argument's own text is not read as a format");
+  assert.equal(friendlyName("{0} of {1} [0=3, 1=-2.5]"), "3 of -2.5", "numbered arguments");
+  assert.equal(friendlyName("Option [0]"), "Option [0]", "an ordinary name");
+  for (const kept of ["{0} item{0}|plural(one=,other=s) [0=3]", `{A} {B} [A="x"]`, "`{A`} {A} [A=\"x\"]", `{A} [A="x", junk=]`]) assert.equal(friendlyName(kept), null, kept);
+  const fields = sideToT3D(side([node(0, { pins: [
+    pin({ id: P(0), name: "Quest_Reward_4_0123456789ABCDEF0123456789ABCDEF", friendlyName: split("Quest", "Reward") }),
+    pin({ id: P(1), name: "Count", friendlyName: "{0} item{0}|plural(one=,other=s) [0=3]" }),
+  ] })]), [0]);
+  assert.ok(fields.includes(`PinFriendlyName="Quest Reward"`), "a Blueprint struct's field, without the GUID in its pin name");
+  assert.equal((fields.match(/PinFriendlyName/g) ?? []).length, 1, "a format that can't be filled in is not written");
 });
 
 test("T3D: a macro's path ends in `:`, as Unreal writes it, so the renderer can name the node", () => {
@@ -81,6 +97,20 @@ test("T3D: a macro's path ends in `:`, as Unreal writes it, so the renderer can 
   assert.equal(written(`${std}.Do N`), `"${std}:Do N"`, "a name with a space");
   assert.equal(written("BP_Door.OpenOnce"), `"BP_Door:OpenOnce"`, "a macro of the same Blueprint");
   assert.equal(written(`${std}:IsValid`), `"${std}:IsValid"`, "already written that way");
+});
+
+test("compact nodes (vendored patch 5): Unreal's titles; a name from the asset never finds a built-in", async () => {
+  const file = new URL("../vendor/ueblueprint/js/decoding/compactNodes.js", import.meta.url).href;
+  const { compactTitle, isCompact } = await import(file) as { compactTitle(e: unknown): unknown; isCompact(e: unknown): boolean };
+  const entity = (cls: string, parent?: string, name?: string) => ({
+    getClass: () => cls, ...(parent !== undefined && { FunctionReference: { MemberParent: { path: parent }, MemberName: name } }),
+  });
+  const call = (library: string, name: string) => entity("/Script/BlueprintGraph.K2Node_CallFunction", `/Script/Engine.${library}`, name);
+  assert.equal(compactTitle(entity("/Script/BlueprintGraph.K2Node_EnumEquality")), "==");
+  assert.equal(compactTitle(call("KismetArrayLibrary", "Array_Remove")), "REMOVE INDEX");
+  assert.ok(isCompact(call("KismetMathLibrary", "Less_IntInt")) && compactTitle(call("KismetMathLibrary", "Less_IntInt")) === undefined, "the renderer's own title");
+  for (const other of [call("KismetSystemLibrary", "PrintString"), call("KismetArrayLibrary", "Array_Set"), entity("/Script/BlueprintGraph.K2Node_Event")]) assert.equal(isCompact(other), false);
+  for (const name of ["constructor", "toString", "__proto__"]) for (const e of [entity(name), entity("x", name, name), call("KismetArrayLibrary", name)]) assert.equal(compactTitle(e), undefined, name);
 });
 
 test("layout: side by side within R, else one side (after first; before for a removed graph); the first R drawn", () => {

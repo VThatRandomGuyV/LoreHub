@@ -35,6 +35,14 @@ the full diff against upstream commit `841b3ae` (see [NOTICE.md](NOTICE.md)).
    another, and two nodes a few units apart can land on the same spot. A read-only blueprint
    shows saved positions, so its paste moves every node by the same offset, rounded to whole
    units, and snaps none of them. Editing keeps upstream's per-node snapping.
+5. **Compact nodes** (`js/decoding/compactNodes.js`, a new file; `js/decoding/nodeTemplate.js`;
+   `js/decoding/nodeTitle.js`). Unreal draws some nodes without a header, their title large in the
+   middle. Upstream knows only part of them: it draws an enum comparison, an array's Get, Length
+   and other functions, string and text comparisons, and math operators called as plain functions
+   as large nodes with a header, which covered their neighbours. The new file lists them with
+   Unreal's titles (`CompactNodeTitle` in the engine's headers, checked against 5.8).
+
+Node sizes are not patched here: LoreHub's own stylesheet sets them (`src/graph/graph.css`).
 
 To update: copy the new upstream `js/`, `scss/` and `dist/css/ueb-style.css` over these files,
 re-apply `lorehub.patch` (`git apply --directory=apps/web/vendor/ueblueprint -p1`, after

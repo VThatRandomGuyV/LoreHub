@@ -8,6 +8,7 @@ import NodeTemplate from "../template/node/NodeTemplate.js"
 import VariableAccessNodeTemplate from "../template/node/VariableAccessNodeTemplate.js"
 import VariableConversionNodeTemplate from "../template/node/VariableConversionNodeTemplate.js"
 import VariableOperationNodeTemplate from "../template/node/VariableOperationNodeTemplate.js"
+import { isCompact } from "./compactNodes.js" // LoreHub patch 5 (compact nodes)
 
 const niagaraOperationNodes = [
     "Boolean::LogicEq",
@@ -79,6 +80,9 @@ const p = Configuration.paths
  */
 export default function nodeTemplateClass(nodeEntity) {
     const className = nodeEntity.getClass()
+    if (isCompact(nodeEntity)) { // LoreHub patch 5 (compact nodes)
+        return VariableOperationNodeTemplate
+    }
     if (
         className === p.callFunction
         || className === p.commutativeAssociativeBinaryOperator
