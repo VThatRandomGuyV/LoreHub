@@ -14,7 +14,7 @@ installation is a documented manual procedure with these tools, rehearsed on syn
 [migration-compose.md](migration-compose.md). Not yet built: the processor-version change
 procedure.
 
-**Supported platform (OD-4):** linux/amd64, rootful Docker Engine with Compose v2 (Ubuntu LTS),
+**Supported platform (OD-4):** linux/amd64, rootful Docker Engine with Compose v2 or v5 (Ubuntu LTS),
 without user namespace remapping. Not arm64 (Epic publishes no baseline arm64 Lore server),
 rootless Docker, Podman or Docker Desktop. Run **one** Docker daemon: Ubuntu's snap `docker` and
 the apt or Docker CE engine both claim `/var/run/docker.sock`. With both installed, `docker`
@@ -177,7 +177,7 @@ Five steps, as root on the Linux host (design §10). Synthetic or real, they are
 
 `setup` is idempotent: run it again at any time. It checks everything first and changes nothing
 if a check fails (the one file it may create beforehand is the host lock in `/run/lock`):
-- root; Docker reachable, linux/amd64, rootful, no `userns-remap`, Compose v2 (a cgroup v1 host
+- root; Docker reachable, linux/amd64, rootful, no `userns-remap`, Compose v2 or v5 (a cgroup v1 host
   gets a warning: the supported target is cgroup v2); the image `LOREHUB_IMAGE` exists and was
   built by `build.sh` (it never builds);
 - [the installation's identity](#the-installations-identity): the local daemon, the one recorded

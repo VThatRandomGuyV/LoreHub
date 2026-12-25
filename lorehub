@@ -468,8 +468,9 @@ check_docker() {
   case "$sec" in *rootless*) die "rootless Docker is not supported (OD-4)" ;; esac
   case "$sec" in *name=userns*) die "Docker runs with userns-remap, which changes every bind mount's owner: not supported (OD-4)" ;; esac
   [ "$cg" = 2 ] || warn "Docker reports cgroup v$cg; the supported target is Ubuntu LTS with cgroup v2"
-  v=$(docker compose version --short 2>/dev/null) || die "docker compose (v2) is not installed"
-  case "$v" in v2.*|2.*) ;; *) die "docker compose $v: Compose v2 is required" ;; esac
+  v=$(docker compose version --short 2>/dev/null) || die "docker compose (v2 or v5) is not installed"
+  # Docker released v5 as the next version after v2. There is no v3 or v4, and v1 is another program.
+  case "${v#v}" in 2.*|5.*) ;; *) die "docker compose $v: Compose v2 or v5 is required" ;; esac
   if [ -x /snap/bin/docker ] && [ -x /usr/bin/dockerd ]; then
     warn "both snap docker and a packaged Docker Engine are installed: run one daemon only (docs/operations-compose.md)"
   fi
