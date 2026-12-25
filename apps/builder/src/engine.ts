@@ -135,7 +135,7 @@ async function run(program: string, args: string[], options: RunOptions): Promis
   const { signal } = options;
   signal.throwIfAborted();
   const child = spawn(program, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"], detached: POSIX, windowsHide: true });
-  const stop = () => { if (child.pid !== undefined) void killTree(child.pid); };
+  const stop = () => void killTree(child);
   signal.addEventListener("abort", stop, { once: true });
   const exit = new Promise<[number | null, NodeJS.Signals | null]>((done, failed) => {
     child.once("error", e => failed(new BuildError("engine_not_installed", `The engine could not be started: ${e.message}`)));

@@ -1,5 +1,5 @@
 /** Child processes of the builder and of the engine process: what they inherit, what their output may show, and how they end. */
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -78,7 +78,8 @@ const SHARED = ["Unity.Licensing.Client.exe"];
 /**
  * Ends a process, then what it started, then what those have started meanwhile, but no shared program.
  * `taskkill /T` can't leave one out. A process id is only one together with its start time: Windows
- * uses them again. As a command, because a script file may not be allowed to run.
+ * uses them again. As a command, because a script file may not be allowed to run. It exits with 0 once
+ * nothing is left, with 3 if the process was gone already, and else prints what it could not end.
  */
 const windowsKill = (pid: number): string => `$ErrorActionPreference = 'Stop'; $shared = ${SHARED.map(name => `'${name}'`).join(", ")}; $tree = [ordered]@{}
 for ($pass = 0; $pass -lt 10; $pass++) {
@@ -91,30 +92,91 @@ for ($pass = 0; $pass -lt 10; $pass++) {
       if ($id -eq '${pid}' -or ($tree.Contains($parent) -and $p.CreationDate -ge $tree[$parent])) { $tree[$id] = $p.CreationDate }
     }
   } while ($tree.Count -gt $before)
-  $left = @($tree.Keys | Where-Object { $id = $_; $all | Where-Object { [string]$_.ProcessId -eq $id -and $_.CreationDate -eq $tree[$id] } })
+  if ($tree.Count -eq 0) { exit 3 }
+  $left = @($all | Where-Object { $tree.Contains([string]$_.ProcessId) -and $_.CreationDate -eq $tree[[string]$_.ProcessId] })
   if ($left.Count -eq 0) { exit 0 }
-  foreach ($id in $left) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+  foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
 }
+[Console]::Out.Write(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', ')
 exit 1`;
 
-const system32 = (...path: string[]) => join(process.env.SystemRoot ?? "C:\\Windows", "System32", ...path);
-const ends = (program: string, args: string[], timeout: number) => new Promise<boolean>(done => execFile(program, args, { windowsHide: true, timeout }, error => done(!error)));
+/** What became of a program that was to end together with all it had started. */
+export interface Ending {
+  /** Whether the program itself still runs. */
+  running: boolean;
+  /** For the operator: what may still run, and why that isn't known or could not be ended. Null once all has ended. */
+  left: string | null;
+}
+const ENDED: Ending = { running: false, left: null };
 
-const kills = new Set<Promise<void>>();
+/** One of the builder's own processes can't be ended. Nothing goes on beside it: a person has to look. */
+export class StillRuns extends Error {}
+
+/** How a program is ended on Windows. Tests replace parts of it. */
+export interface Killing {
+  /** The command that ends a program and all it has started, but nothing shared. */
+  tree: (pid: number) => [program: string, ...args: string[]];
+  treeMs: number;
+  /** Ends one program, without another one's help. */
+  one: (pid: number) => void;
+  /** How long a program may take to be gone after that. */
+  goneMs: number;
+}
+const KILLING: Killing = {
+  tree: pid => [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", windowsKill(pid)],
+  treeMs: 15_000,
+  one: pid => void process.kill(pid, "SIGKILL"),
+  goneMs: 2000,
+};
+
+/** Runs the command for a tree. Null if it has ended all; otherwise why not. It never takes longer than `ms`. */
+function endTree([program, ...args]: [string, ...string[]], ms: number): Promise<string | null> {
+  return new Promise<string | null>(done => {
+    const shell = execFile(program, args, { windowsHide: true }, (error, stdout, stderr) => {
+      clearTimeout(timer);
+      if (!error) return done(null);
+      const line = (text: string) => text.trim().split("\n")[0]!.trim().slice(0, 300);
+      if (typeof error.code !== "number") done(`PowerShell could not be run (${error.code ?? error.message})`);
+      else if (error.code === 3) done("it had ended by itself before");
+      else done(stdout.trim() ? `these could not be ended: ${line(stdout)}` : `PowerShell failed (exit code ${error.code}${stderr.trim() && `: ${line(stderr)}`})`);
+    });
+    const timer = setTimeout(() => {
+      done(`PowerShell gave no answer within ${ms / 1000} s`);
+      shell.kill("SIGKILL");
+    }, ms);
+  }).catch((e: unknown) => `PowerShell could not be run (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`); // execFile throws if a policy forbids it
+}
+
+const kills = new Set<Promise<Ending>>();
 /** Resolves once every `killTree` that has begun is done: on Windows, a process that ends takes the programs it started with it, also the one that kills. */
-export const killed = async (): Promise<void> => void (await Promise.all(kills));
+export const killed = (): Promise<Ending[]> => Promise.all(kills);
 
-/** Kills a process and everything it started. On POSIX the process must lead its own group (`detached`). */
-export function killTree(pid: number): Promise<void> {
-  const kill = (async () => {
+/**
+ * Kills a child and everything it started, and says what became of it. It always resolves, on Windows
+ * within about 17 seconds. On POSIX the child must lead its own group (`detached`).
+ */
+export function killTree(child: ChildProcess, how: Partial<Killing> = {}): Promise<Ending> {
+  const { pid } = child;
+  const kill = (async (): Promise<Ending> => {
+    if (pid === undefined) return ENDED; // it never started
     if (POSIX) {
       try {
         process.kill(-pid, "SIGKILL");
       } catch { /* the group is gone */ }
-      return;
+      return ENDED;
     }
-    // A build that was cancelled must end, whatever else that takes.
-    if (!await ends(system32("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", windowsKill(pid)], 15_000)) await ends(system32("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], 15_000);
+    const { tree, treeMs, one, goneMs } = { ...KILLING, ...how };
+    // Until Node.js has told of its exit, Windows gives its pid to no other process.
+    const running = () => child.exitCode === null && child.signalCode === null;
+    const why = running() ? await endTree(tree(pid), treeMs) : "it had ended by itself before";
+    if (why === null) return ENDED;
+    // Now nobody can say which other programs are its own. `taskkill /T` would also end the licensing
+    // process of the user's open editor. So only the program itself is ended, and the rest is reported.
+    try {
+      if (running()) one(pid);
+    } catch { /* it still runs then, which is reported */ }
+    for (const until = Date.now() + goneMs; running() && Date.now() < until;) await sleep(50);
+    return { running: running(), left: `${why}. Process ${pid} ${running() ? "still runs" : "has ended"}; programs it had started may still run` };
   })().finally(() => kills.delete(kill));
   kills.add(kill);
   return kill;

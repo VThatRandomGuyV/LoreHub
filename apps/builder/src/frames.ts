@@ -25,6 +25,9 @@ export const SOCKET = "engine.sock";
 export const SOURCE = "source";
 export const PACKAGE = "package.zip";
 
+/** The engine process's exit code when it could not end everything that its build had started. */
+export const LEFT_BEHIND = 3;
+
 export const encode = (frame: BuildFrame | EngineFrame): string => `${JSON.stringify(frame)}\n`;
 
 /** Splits a byte stream into parsed frames. A line that is too long or not JSON is an error. */

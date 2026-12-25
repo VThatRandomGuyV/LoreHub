@@ -546,7 +546,7 @@ You can open, use and close the Unity editor while the builder works, on Windows
 
 **They share Unity's licensing process.** Windows has one `Unity.Licensing.Client.exe` per user. Whichever Unity comes first starts it, and it ends by itself once no Unity uses it. So your editor may be using one that a build has started:
 
-- Ending a build, by a cancel, the time limit or a lost connection, ends everything that the build has started except this process. Your editor keeps its connection to it.
+- Ending a build, by a cancel, the time limit or a lost connection, spares this process, also when [something goes wrong](#when-a-build-cant-be-ended). Your editor keeps its connection to it.
 - A build starts it as your editor would: with your user directory, and outside the build's own directories. So it holds nothing that has to be deleted after the build, and finds your license also when the build is gone.
 
 Your own Unity settings are not a build's, though it knows your user directory: the package cache, the sign-ins to package registries, and the Git and .NET settings are in the build's home, as before. Other programs that look for your user directory, a project's own code included, find the real one.
@@ -586,12 +586,27 @@ If Unity then fails, the first cause counts: no license (`engine_not_licensed`),
 
 `apps/builder` claims one build at a time. It asks for work every 5 seconds, sends a heartbeat every 5 seconds while it builds, and holds a build for 60 seconds after its last heartbeat.
 
-- **Cancel and time limit**: the builder ends the connection, and with it the engine process and what that has started. Without isolation on Windows, this takes a few seconds and spares [Unity's licensing process](#beside-your-open-editor). A cancel takes up to one heartbeat to arrive. A running build that was asked to stop, by `build cancel` or `build remove`, never succeeds: if its package has arrived by then, the API deletes it and the build ends as `cancelled`.
+- **Cancel and time limit**: the builder ends the connection, and with it the engine process and what that has started. Without isolation on Windows, this takes a few seconds, spares [Unity's licensing process](#beside-your-open-editor), and [can fail](#when-a-build-cant-be-ended). A cancel takes up to one heartbeat to arrive. A running build that was asked to stop, by `build cancel` or `build remove`, never succeeds: if its package has arrived by then, the API deletes it and the build ends as `cancelled`.
 - **The API restarts**: running builds keep their builder; it repeats its calls until the API answers.
 - **The builder stops** (SIGTERM, SIGINT, or its terminal closes) or dies: its build ends as `builder_lost` once the 60 seconds are over, and is queued again once. A killed builder leaves its lock, as the [report runner](runner.md#the-work-root-and-leftovers) does.
 - **Late answers change nothing**: a build belongs to the claim that holds its lease token.
 
 Exit codes are the report runner's: 0 stopped, 1 failed, 2 configuration, 3 refused (token, protocol version, or the work root is in use), 4 an operator must look.
+
+### When a build can't be ended
+
+This is about builders without isolation on Windows. A container ends with everything in it.
+
+To end a build, the builder has Windows PowerShell list what the build has started, and ends all of it except Unity's licensing process. If PowerShell is missing, forbidden, fails, or gives no answer within 15 seconds, nobody can tell which programs belong to the build. The builder then ends **only the engine itself** (Unity or Godot). It never ends the whole tree blindly, because that would take the license from your open editor.
+
+| The builder's log says | What it means | What to do |
+|---|---|---|
+| `WARNING: …`, saying that not all could be ended or that programs may still run. The reason is in it or in the line before. | The engine has ended, but programs it had started may still run, with your rights. The builder goes on: the next build has a directory of its own. | Look in Task Manager for programs of the build, and end them. Leave `Unity.Licensing.Client.exe` alone while a Unity editor is open. If it happens again, find out why PowerShell doesn't work. |
+| `exits: … could not be ended`, with exit code 4 | The engine process or the checkout itself still runs although Windows was told to end it. After a minute at most, the builder stops waiting for it, and it builds nothing beside it. | End it, or restart the computer. Then start the builder again. |
+
+The build itself ends as usual, as `cancelled` for example. Its directory is deleted once nothing uses it any more.
+
+Two things are never noticed: a program whose own parent had already ended when the build was stopped, and what a build leaves running after it has finished by itself.
 
 ## Builder configuration
 
@@ -731,6 +746,7 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 - Real game projects have not been built yet, only synthetic ones.
 - Unity is [experimental](#unity): without isolation, for Windows checked with one version, without a cache, and with Mono only.
 - A builder must run on the API's machine ([why](#builder)).
+- Without isolation on Windows, programs of a stopped build can go on running. The builder says so when it [knows](#when-a-build-cant-be-ended).
 - What the browser shows of a log hides whatever looks like an absolute path, and only that ([Logs](#logs)).
 - A download can't be resumed, and access that is taken away doesn't end one that has started.
 - A build's record doesn't say which owner started it, nor a target who set it up; the API's log does.
@@ -747,8 +763,8 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation; targets set up by owners, every refusal, and rights withdrawn while Lore is asked; versions of a revoked builder. |
 | `apps/web/test/ui/build-setup.test.tsx` | Refreshing the versions in an owner's form keeps the draft (`npm run test:web`). |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
-| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages; on Windows, that ending a build spares shared programs, and that a file in use doesn't stop the cleanup. |
+| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages; on Windows, that ending a build spares shared programs, also when PowerShell is missing, fails or gives no answer and when nothing can end the engine, and that a file in use doesn't stop the cleanup. |
 | `apps/builder/test/unity.test.ts` | The Unity adapter with Unity's real settings files and output: commands, build profiles, everything refused before Unity runs, the order of causes, how Unity finds the license, the lines that neither the log nor a failure's summary has, what a complete game needs, and that only a development builder offers it. With a stand-in for the editor from end to end (not on Windows). |
-| `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, an exchange directory that is still in use, and a process that a build leaves behind (not on Windows). |
+| `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, an exchange directory that is still in use, a build whose programs could not all be ended, an engine process or a checkout that can't be ended, and a process that a build leaves behind (not on Windows). |
 
 No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).

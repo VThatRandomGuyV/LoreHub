@@ -14,7 +14,7 @@ import { loadInstallations, runBuild } from "../src/engine.ts";
 import { engineFrame, FrameReader, MAX_FRAME_BYTES, type EngineFrame } from "../src/frames.ts";
 import { godot, GodotErrors } from "../src/godot.ts";
 import { writePackage } from "../src/package.ts";
-import { killTree, pathNames, POSIX, removeTree } from "../src/processes.ts";
+import { killTree, pathNames, POSIX, removeTree, type Killing } from "../src/processes.ts";
 import { EngineProcess } from "../src/sandbox.ts";
 import { wrongPage } from "../src/web-page.ts";
 import { program, tempDir, write, type T } from "./files.ts";
@@ -237,34 +237,83 @@ test("ending an engine process that runs as a child ends the engine too", { skip
   assert.throws(() => process.kill(running, 0), { code: "ESRCH" });
 });
 
-test("on Windows, ending a build spares what the user's other programs share, and what that holds doesn't stop the cleanup", { skip: POSIX && "only Windows keeps what is in use" }, async t => {
-  const dir = tempDir(t), exchange = join(dir, "exchange"), shared = join(dir, "Unity.Licensing.Client.exe"), elsewhere = join(dir, "elsewhere");
-  // ping stands in for Unity's licensing process, which works in a directory of the build that started it.
-  copyFileSync(join(process.env.SystemRoot!, "System32", "PING.EXE"), shared);
-  write(exchange, { "source/Library/deep/er/big.dll": "x", "source/file": "x", "work/home/x": "x" });
-  write(elsewhere, { "mine.txt": "mine" });
-  symlinkSync(elsewhere, join(exchange, "source", "link"), "junction");
-  // A direct child of Node.js would end with it, whoever kills it; Unity's children don't.
-  const script = `const { spawn } = require("node:child_process");
-    const shared = spawn(${JSON.stringify(shared)}, ["-n", "60", "127.0.0.1"], { cwd: ${JSON.stringify(join(exchange, "source"))}, detached: true, stdio: "ignore" });
-    const own = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });
-    console.log(JSON.stringify([shared.pid, own.pid])); setTimeout(() => {}, 60000);`;
-  const editor = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
-  const [licensing, own] = JSON.parse(String(await new Promise(said => editor.stdout.once("data", said)))) as [number, number];
-  const runs = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
-  try {
-    await killTree(editor.pid!);
-    await sleep(100);
-    assert.deepEqual([editor.pid!, own, licensing].map(runs), [false, false, true]);
-
-    await assert.rejects(removeTree(exchange), { code: /^E(?:BUSY|PERM|ACCES|NOTEMPTY)$/ });
-    assert.deepEqual(readdirSync(exchange, { recursive: true }), ["source"], "only the directory in use is left, and it is empty");
-  } finally {
-    if (runs(licensing)) process.kill(licensing);
+describe("on Windows, ending a build spares what the user's other programs share", { skip: POSIX && "Windows only" }, () => {
+  const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+  /** A stand-in for Unity, which has started a licensing process (it works in `cwd`) and a program of its own. */
+  async function unity(t: T, cwd?: string) {
+    const dir = tempDir(t), shared = join(dir, "Unity.Licensing.Client.exe");
+    copyFileSync(join(process.env.SystemRoot!, "System32", "PING.EXE"), shared);
+    // A direct child of Node.js would end with it, whoever kills it; Unity's children don't.
+    const script = `const { spawn } = require("node:child_process");
+      const shared = spawn(${JSON.stringify(shared)}, ["-n", "60", "127.0.0.1"], { cwd: ${JSON.stringify(cwd ?? dir)}, detached: true, stdio: "ignore" });
+      const own = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });
+      console.log(JSON.stringify([shared.pid, own.pid])); setTimeout(() => {}, 60000);`;
+    const editor = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+    const [licensing, own] = JSON.parse(String(await new Promise(said => editor.stdout.once("data", said)))) as [number, number];
+    /** Which of the three still run. */
+    const running = () => ({ editor: alive(editor.pid!), own: alive(own), licensing: alive(licensing) });
+    const end = async () => { for (const pid of [editor.pid!, own, licensing]) if (alive(pid)) process.kill(pid); await sleep(200); };
+    return { dir, editor, running, end };
   }
-  await sleep(200);
-  await removeTree(exchange);
-  assert.deepEqual([existsSync(exchange), readFileSync(join(elsewhere, "mine.txt"), "utf8")], [false, "mine"]);
+
+  test("and what those hold doesn't stop the cleanup", async t => {
+    const dir = tempDir(t), exchange = join(dir, "exchange"), elsewhere = join(dir, "elsewhere");
+    write(exchange, { "source/Library/deep/er/big.dll": "x", "source/file": "x", "work/home/x": "x" });
+    write(elsewhere, { "mine.txt": "mine" });
+    symlinkSync(elsewhere, join(exchange, "source", "link"), "junction");
+    const u = await unity(t, join(exchange, "source"));
+    try {
+      assert.deepEqual(await killTree(u.editor), { running: false, left: null });
+      await sleep(100);
+      assert.deepEqual(u.running(), { editor: false, own: false, licensing: true });
+
+      await assert.rejects(removeTree(exchange), { code: /^E(?:BUSY|PERM|ACCES|NOTEMPTY)$/ });
+      assert.deepEqual(readdirSync(exchange, { recursive: true }), ["source"], "only the directory in use is left, and it is empty");
+    } finally {
+      await u.end();
+    }
+    await removeTree(exchange);
+    assert.deepEqual([existsSync(exchange), readFileSync(join(elsewhere, "mine.txt"), "utf8")], [false, "mine"]);
+  });
+
+  /** PowerShell as it can fail, and what is then said. */
+  const failures: Record<string, [how: (dir: string) => Partial<Killing>, says: RegExp]> = {
+    "PowerShell is missing": [dir => ({ tree: () => [join(dir, "none.exe")] }), /^PowerShell could not be run \(ENOENT\)\. /],
+    "PowerShell can't be started": [dir => { write(dir, { "no.exe": "not a program" }); return { tree: () => [join(dir, "no.exe")] }; }, /^PowerShell could not be run \(\w+\)\. /],
+    "PowerShell fails": [() => ({ tree: () => [process.execPath, "-e", "console.error('Access denied\\n  at line 1'); process.exit(1)"] }), /^PowerShell failed \(exit code 1: Access denied\)\. /],
+    "PowerShell can't end everything": [() => ({ tree: () => [process.execPath, "-e", "process.stdout.write('bee.exe (12)'); process.exitCode = 1"] }), /^these could not be ended: bee\.exe \(12\)\. /],
+    "PowerShell gives no answer": [() => ({ tree: () => [process.execPath, "-e", "setTimeout(() => {}, 60000)"], treeMs: 400 }), /^PowerShell gave no answer within 0\.4 s\. /],
+  };
+  for (const [name, [how, says]] of Object.entries(failures)) test(`also when ${name}: only the program itself is ended, and that is said`, async t => {
+    const u = await unity(t);
+    try {
+      const began = performance.now(), { running, left } = await killTree(u.editor, how(u.dir));
+      assert.ok(performance.now() - began < 5000);
+      assert.equal(running, false);
+      assert.match(left!, says);
+      assert.ok(left!.endsWith(`Process ${u.editor.pid} has ended; programs it had started may still run`), left!);
+      assert.deepEqual(u.running(), { editor: false, own: true, licensing: true });
+    } finally {
+      await u.end();
+    }
+  });
+
+  test("also when nothing can end the program: that is said, and nobody waits for it", async t => {
+    const u = await unity(t);
+    try {
+      for (const one of [() => {}, () => { throw Object.assign(new Error("kill EPERM"), { code: "EPERM" }); }]) {
+        const began = performance.now(), { running, left } = await killTree(u.editor, { tree: () => [join(u.dir, "none.exe")], one, goneMs: 200 });
+        assert.ok(performance.now() - began < 3000);
+        assert.equal(running, true);
+        assert.match(left!, /\(ENOENT\)\. Process \d+ still runs; programs it had started may still run$/);
+      }
+      assert.deepEqual(u.running(), { editor: true, own: true, licensing: true });
+    } finally {
+      await u.end();
+    }
+    // Its number may be another program's by now.
+    assert.deepEqual(await killTree(u.editor, { one: () => assert.fail("nothing is left to end") }), { running: false, left: `it had ended by itself before. Process ${u.editor.pid} has ended; programs it had started may still run` });
+  });
 });
 
 test("the machine's paths are named, whatever slashes and case the engine uses", () => {

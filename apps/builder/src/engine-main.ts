@@ -17,7 +17,7 @@ import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { parseRecipe } from "@lorehub/builds";
 import { installedVersions, loadInstallations, runBuild, type Installations } from "./engine.ts";
-import { encode, FrameReader, SOCKET, type BuildFrame, type EngineFrame } from "./frames.ts";
+import { encode, FrameReader, LEFT_BEHIND, SOCKET, type BuildFrame, type EngineFrame } from "./frames.ts";
 import { killed, POSIX } from "./processes.ts";
 
 const log = (line: string) => console.error(line);
@@ -31,7 +31,11 @@ function serve(input: Readable, output: Writable, exchange: string, installation
     log(`engine: ${reason}`);
     stop.abort();
     // The abort has begun to end the engine; a killed process needs a moment to be gone.
-    void killed().then(() => setTimeout(() => process.exit(0), 250));
+    void killed().then(endings => {
+      const left = endings.flatMap(e => e.left ?? []);
+      for (const why of left) log(`engine: the build's programs were not all ended: ${why}`);
+      setTimeout(() => process.exit(left.length ? LEFT_BEHIND : 0), 250);
+    });
   };
   const send = (frame: EngineFrame) => new Promise<void>(resolve => {
     if (output.write(encode(frame))) resolve();
