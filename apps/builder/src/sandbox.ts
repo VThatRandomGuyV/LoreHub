@@ -10,29 +10,35 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { InstalledEngines } from "@lorehub/builds";
-import { encode, engineFrame, FrameReader, type BuildFrame, type EngineFrame } from "./frames.ts";
-import { environment, killTree, POSIX } from "./processes.ts";
+import { encode, ENGINE_RUNS, engineFrame, FrameReader, LEFT_BEHIND, type BuildFrame, type EngineFrame } from "./frames.ts";
+import { environment, killTree, POSIX, StillRuns, type Ending } from "./processes.ts";
 
 export type DoneFrame = Extract<EngineFrame, { type: "done" }>;
 export type ProgressFrame = Extract<EngineFrame, { type: "phase" | "log" }>;
 
 /** How long a started engine process may take to look at its installations. */
 const READY_MS = 60_000;
-/** How long a child may take to end by itself. */
-const END_MS = 5000;
+/** How long a child may take to end by itself. On Windows it may need all the time that `killTree` has. */
+const END_MS = POSIX ? 5000 : 25_000;
+/** How long a child that was killed may take to be gone. */
+const GONE_MS = 5000;
+
+/** Tests: another engine process, less patience, and a kill that doesn't work. */
+export interface ChildOptions { engineScript?: string; endMs?: number; goneMs?: number; kill?: typeof killTree }
 
 export class EngineProcess {
   /** Aborted, with the reason, once the connection has ended. */
   readonly ended: AbortSignal;
   readonly #ended = new AbortController();
   readonly #output: Writable;
-  readonly #close: () => Promise<void>;
+  readonly #close: () => Promise<Ending>;
+  #closed: Promise<Ending> | null = null;
   #engines: InstalledEngines | null = null;
   #onReady: (() => void) | null = null;
   #onProgress: ((frame: ProgressFrame) => void) | null = null;
   #onDone: ((frame: DoneFrame) => void) | null = null;
 
-  private constructor(input: Readable, output: Writable, close: () => Promise<void>) {
+  private constructor(input: Readable, output: Writable, close: () => Promise<Ending>) {
     this.ended = this.#ended.signal;
     this.#output = output;
     this.#close = close;
@@ -54,7 +60,7 @@ export class EngineProcess {
   /** Connects to the engine process that listens on `path`. */
   static connect(path: string): Promise<EngineProcess> {
     const socket = connect(path);
-    return this.#ready(new EngineProcess(socket, socket, async () => { socket.destroy(); }));
+    return this.#ready(new EngineProcess(socket, socket, async () => { socket.destroy(); return { running: false, left: null }; }));
   }
 
   /** Has an engine process that waits on `path`, if there is one, end: for it, a builder came and went. */
@@ -67,13 +73,15 @@ export class EngineProcess {
   }
 
   /** Starts the engine process as a child: `sandbox: none`. */
-  static start(engines: string, exchange: string, log: (line: string) => void): Promise<EngineProcess> {
-    const script = fileURLToPath(new URL("./engine-main.ts", import.meta.url));
+  static start(engines: string, exchange: string, log: (line: string) => void, options: ChildOptions = {}): Promise<EngineProcess> {
+    const script = options.engineScript ?? fileURLToPath(new URL("./engine-main.ts", import.meta.url));
     const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", script, "--stdio", "--engines", engines, "--exchange", exchange], {
       env: environment({}), stdio: ["pipe", "pipe", "pipe"], detached: POSIX, windowsHide: true,
     });
     child.on("error", () => {}); // its streams end too
     const exited = new Promise<void>(done => child.once("close", () => done()));
+    // On Windows, what outlives the engine (killTree) can hold this process's output open: don't wait for it.
+    child.once("exit", () => setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 500));
     let line = "";
     child.stderr.on("data", (chunk: Buffer) => {
       const lines = (line + chunk.toString("utf8")).split("\n");
@@ -81,13 +89,20 @@ export class EngineProcess {
       lines.forEach(log);
     });
     return this.#ready(new EngineProcess(child.stdout, child.stdin, async () => {
-      if (child.pid === undefined) return;
+      if (child.pid === undefined) return { running: false, left: null };
       const running = () => child.exitCode === null && child.signalCode === null;
-      // On POSIX the engine leads a process group of its own. The engine process ends it, and then itself, once its stdin has ended.
+      const within = (ms: number) => Promise.race([exited, sleep(ms, undefined, { ref: false })]);
+      // Only the engine process knows all that the engine has started. It ends that, and then itself, once its stdin has ended.
       child.stdin.destroy();
-      if (POSIX && running()) await Promise.race([exited, sleep(END_MS, undefined, { ref: false })]);
-      if (running()) await killTree(child.pid);
-      await exited;
+      if (running()) await within(options.endMs ?? END_MS);
+      if (child.exitCode === ENGINE_RUNS) return { running: true, left: "the engine itself could not be ended (the engine process's lines above say why)" };
+      const { left } = running() ? await (options.kill ?? killTree)(child) : {
+        left: child.exitCode === 0 ? null
+          : child.exitCode === LEFT_BEHIND ? "the engine process could not end all that the build had started (its lines above say why)"
+          : `the engine process broke off (${child.signalCode ?? `exit code ${child.exitCode}`}); what the build had started may still run`,
+      };
+      await within(options.goneMs ?? GONE_MS);
+      return running() ? { running: true, left: `the engine process (${child.pid}) could not be ended${left === null ? "" : `: ${left}`}` } : { running: false, left };
     }));
   }
 
@@ -100,8 +115,8 @@ export class EngineProcess {
       });
       return engine;
     } catch (e) {
-      await engine.close();
-      throw e;
+      const { running, left } = await engine.close();
+      throw running ? new StillRuns(left!) : e;
     } finally {
       clearTimeout(timer);
     }
@@ -122,10 +137,10 @@ export class EngineProcess {
     });
   }
 
-  /** Ends the connection, and with it the engine; for a child of this process it waits for its exit. */
-  async close(): Promise<void> {
+  /** Ends the connection, and with it the engine. For a child of this process it waits for its exit, but not forever, and says what may still run; `running` stands for the child or its engine. */
+  close(): Promise<Ending> {
     this.#end("the connection was closed");
-    await this.#close();
+    return this.#closed ??= this.#close();
   }
 
   #end(reason: string): void {

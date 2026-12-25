@@ -15,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { ENGINES, parseRecipe, plainText, type Engine, type InstalledEngines } from "@lorehub/builds";
-import { BuildError, type EngineAdapter, type Installation, type OnLine } from "./adapter.ts";
+import { BuildError, type EngineAdapter, type EngineRun, type Installation, type OnLine } from "./adapter.ts";
 import { PACKAGE, SOURCE, type BuildFrame, type EngineFrame } from "./frames.ts";
 import { godot } from "./godot.ts";
 import { writePackage } from "./package.ts";
@@ -92,8 +92,8 @@ export async function runBuild(request: BuildFrame, exchange: string, installati
     if (!existsSync(project)) throw new BuildError("project_not_found", `This revision has no directory "${recipe.projectDir}".`);
     for (const dir of [output, join(home, "tmp"), ...(POSIX ? [] : WINDOWS_FOLDERS.map(f => join(home, f)))]) await mkdir(dir, { recursive: true });
     const adapter = ADAPTERS[recipe.engine], options = { cwd: project, env: environment(homeVariables(home)), signal };
-    const runProgram = (program: string, args: string[], onLine?: OnLine) =>
-      run(program, args, { ...options, hides: adapter.hides, onLine, onOutput: lines => send({ type: "log", text: `${lines.map(shown).join("\n")}\n` }) });
+    const runProgram: EngineRun["run"] = (program, args, onLine, own) =>
+      run(program, args, { ...options, cwd: own?.cwd ?? options.cwd, env: { ...options.env, ...own?.env }, hides: adapter.hides, onLine, onOutput: lines => send({ type: "log", text: `${lines.map(shown).join("\n")}\n` }) });
     const { warnings } = await adapter.build({ source, project, output, home, recipe, phase, log, run: runProgram }, installation);
     phase("package");
     const { files, unpacked, bytes } = await writePackage(output, join(exchange, PACKAGE), request.maxPackageBytes);
@@ -135,7 +135,7 @@ async function run(program: string, args: string[], options: RunOptions): Promis
   const { signal } = options;
   signal.throwIfAborted();
   const child = spawn(program, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"], detached: POSIX, windowsHide: true });
-  const stop = () => { if (child.pid !== undefined) void killTree(child.pid); };
+  const stop = () => void killTree(child);
   signal.addEventListener("abort", stop, { once: true });
   const exit = new Promise<[number | null, NodeJS.Signals | null]>((done, failed) => {
     child.once("error", e => failed(new BuildError("engine_not_installed", `The engine could not be started: ${e.message}`)));

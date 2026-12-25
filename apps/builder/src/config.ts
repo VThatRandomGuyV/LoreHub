@@ -85,9 +85,13 @@ export function loadBuilderConfig(file: string): BuilderConfig {
   return parseBuilderConfig(json, dirname(resolve(file)));
 }
 
-/** The directory the builder and the engine process share: the only one of the builder's that the engine sees. Every build gets a new one. */
+/**
+ * The directory the builder and the engine process share: the only one of the builder's that the engine
+ * sees. Every build gets a new one. A container needs it under this name; the engine process that the
+ * builder starts itself (`sandbox: none`) is told another one each time.
+ */
 export const exchangeOf = (config: BuilderConfig): string => join(config.workRoot, "exchange");
-/** An earlier build's exchange directory, renamed. */
+/** An earlier build's exchange directory, renamed, or any build's with `sandbox: none`. */
 export const RETIRED_EXCHANGE = /^exchange-[0-9a-f]{16}$/;
 /** Whether a name in the work root is one of these directories, or a new one on its way. */
 export const isExchange = (name: string): boolean => name === "exchange" || name === "exchange.new" || RETIRED_EXCHANGE.test(name);

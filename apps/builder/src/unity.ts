@@ -40,6 +40,10 @@ interface UnityInstallation extends Installation { version: string; editor: stri
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** Where Unity keeps a Windows user's licenses, in the user's own directory. */
+const LICENSES = /[\\/]AppData[\\/]Local[\\/]Unity[\\/]licenses$/i;
+const userProfile = (license: string): string => license.replace(LICENSES, "");
+
 /** An entry of the engines file: `{ "editor": <the editor program>, "license": <the user's licenses directory>, "experimental": true }`. */
 async function install(version: string, entry: unknown, path: (relative: string) => string): Promise<UnityInstallation | string> {
   if (!isObject(entry) || typeof entry.editor !== "string" || (entry.license !== undefined && typeof entry.license !== "string")) return `it needs "editor", and "license" if Unity's license is to be found`;
@@ -47,6 +51,7 @@ async function install(version: string, entry: unknown, path: (relative: string)
   const editor = path(entry.editor), license = entry.license === undefined ? null : path(entry.license);
   if (!statSync(editor, { throwIfNoEntry: false })?.isFile()) return `there is no editor at ${editor}`;
   if (license !== null && !statSync(license, { throwIfNoEntry: false })?.isDirectory()) return `there is no licenses directory at ${license}`;
+  if (!POSIX && (license === null || !LICENSES.test(license))) return `on Windows it needs "license", the folder AppData/Local/Unity/licenses of your own user`;
   let printed: string;
   try {
     printed = await printedVersion(editor, "-version");
@@ -212,6 +217,28 @@ function wrong(output: string, game: string, platform: ProgramPlatform): string 
   return missing.length ? `the game has no ${missing.join(", no ")}` : null;
 }
 
+/**
+ * How Unity finds the license: the build has a home of its own, without one.
+ *
+ * On Windows, all Unity processes of a user share one licensing process, which the first of them
+ * starts and which ends with the last. If that is a build, the editor that the user opens next uses
+ * it, also long after the build. So it is started as that editor would start it: with the user's own
+ * directory, to which `USERPROFILE` leads it, and not working in the build's. Else it would go on
+ * with a home and a license directory that are gone, and hold a directory that is to be removed.
+ * The other variables keep the rest as it was: the user's package cache, registry sign-ins and Git
+ * settings are not the build's.
+ */
+function licensed({ home }: EngineRun, license: string): { cwd?: string; env?: Record<string, string> } {
+  if (!POSIX) return {
+    cwd: dirname(license),
+    env: { USERPROFILE: userProfile(license), HOME: home, DOTNET_CLI_HOME: home, UPM_USER_CONFIG_FILE: join(home, ".upmconfig.toml"), UPM_CACHE_ROOT: join(home, "AppData", "Local", "Unity", "cache", "upm") },
+  };
+  const link = join(home, "config", "unity3d", "Unity", "licenses");
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(license, link);
+  return {};
+}
+
 async function build(run: EngineRun, { version, editor, license }: UnityInstallation): Promise<{ warnings: number }> {
   const platform = run.recipe.platform as ProgramPlatform, target = TARGETS[platform]; // a Unity recipe has no other
   run.log(`Unity builds are experimental: this one runs without isolation on a development builder.${platform === "linux-x86_64" ? " Linux builds have not been checked with a real editor yet." : ""}`);
@@ -227,13 +254,6 @@ async function build(run: EngineRun, { version, editor, license }: UnityInstalla
     rmSync(join(run.project, directory), { recursive: true });
     run.log(`Left out the revision's ${directory} directory: Unity makes a new one.`);
   }
-  if (license !== null) {
-    // The build has a home of its own, where Unity finds no license.
-    const link = join(run.home, ...(POSIX ? ["config", "unity3d", "Unity"] : ["AppData", "Local", "Unity"]), "licenses");
-    mkdirSync(dirname(link), { recursive: true });
-    symlinkSync(license, link, "junction");
-  }
-
   const game = gameName(text(at(player, "productName"))), file = join(run.output, `${game}${target.extension}`);
   const errors = new UnityErrors();
   run.phase("export");
@@ -241,7 +261,7 @@ async function build(run: EngineRun, { version, editor, license }: UnityInstalla
     "-batchmode", "-nographics", "-quit", "-projectPath", run.project,
     ...(profile === null ? ["-buildTarget", target.buildTarget, target.argument, file] : ["-activeBuildProfile", profile.path, "-build", file]),
     "-logFile", "-",
-  ], errors.line);
+  ], errors.line, license === null ? undefined : licensed(run, license));
   if (code !== 0) throw errors.failure(code);
   for (const name of readdirSync(run.output)) if (NOT_SHIPPED.test(name)) rmSync(join(run.output, name), { recursive: true });
   const problem = wrong(run.output, game, platform);
@@ -249,6 +269,8 @@ async function build(run: EngineRun, { version, editor, license }: UnityInstalla
   return { warnings: errors.scripts.size };
 }
 
-const paths = ({ editor }: UnityInstallation) => [[editor, "<editor>"], [dirname(editor), "<unity>"]] as const;
+const paths = ({ editor, license }: UnityInstallation) => [
+  [editor, "<editor>"], [dirname(editor), "<unity>"], ...(POSIX || license === null ? [] : [[userProfile(license), "<user>"] as const]),
+] as const;
 
 export const unity: EngineAdapter<UnityInstallation> = { developmentOnly: true, install, paths, hides, build };

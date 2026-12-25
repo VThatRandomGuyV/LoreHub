@@ -26,17 +26,17 @@ import type { WorkRoot } from "@lorehub/runner/work-root";
 import { BuildError } from "./adapter.ts";
 import { runCheckout } from "./checkout.ts";
 import { backoff, BuildCalls, claim, claimAnswer, StaleBuild } from "./client.ts";
-import { exchangeOf, RETIRED_EXCHANGE, type BuilderConfig } from "./config.ts";
+import { exchangeOf, isExchange, RETIRED_EXCHANGE, type BuilderConfig } from "./config.ts";
 import { PACKAGE, SOCKET, SOURCE } from "./frames.ts";
 import { BuildLog } from "./log.ts";
-import { removeTree } from "./processes.ts";
-import { EngineProcess } from "./sandbox.ts";
+import { removeTree, StillRuns } from "./processes.ts";
+import { EngineProcess, type ChildOptions } from "./sandbox.ts";
 
 /** Exit codes, as the report runner's (docs/runner.md): 2, 3 and 4 need an operator. */
 export const BUILDER_EXIT = { stopped: 0, failed: 1, usage: 2, refused: 3, operatorRequired: 4 } as const;
 export interface BuilderOutcome { code: typeof BUILDER_EXIT[keyof typeof BUILDER_EXIT]; reason: string }
 
-export interface BuilderOptions {
+export interface BuilderOptions extends ChildOptions {
   loreAccessToken?: string | null;
   /** Operator messages, one line each. Default: stderr. */
   log?: (line: string) => void;
@@ -74,7 +74,9 @@ export class Builder {
   readonly #client: RunnerClient;
   readonly #work: WorkRoot;
   readonly #options: BuilderOptions;
-  readonly #exchange: string;
+  #exchange: string;
+  /** Used exchange directories that could not be removed yet; each is logged once. */
+  readonly #stuck = new Set<string>();
   readonly #log: (line: string) => void;
   readonly #stop = new AbortController();
   #stopReason = "";
@@ -82,6 +84,8 @@ export class Builder {
   #trouble = "";
   /** Whether a build may have used the exchange directory. An earlier builder may have left one. */
   #used = true;
+  /** An engine, or one of the builder's own processes, that can't be ended, and why. */
+  #survivor: string | null = null;
 
   constructor(config: BuilderConfig, client: RunnerClient, work: WorkRoot, options: BuilderOptions = {}) {
     this.#config = config;
@@ -109,6 +113,7 @@ export class Builder {
         this.#renewExchange();
         engine = await this.#engine();
       } catch (e) {
+        if (e instanceof StillRuns) return this.#needsPerson(e.message);
         // Between two builds the engine's container restarts, which takes a moment and is no trouble.
         if (failures >= 3) this.#report(`not claiming builds: ${(e as Error).message}`);
         await this.#pause(backoff(failures++));
@@ -126,19 +131,36 @@ export class Builder {
       } finally {
         // Its container starts again once the connection ends, and should find the new directory then.
         if (this.#config.sandbox.kind === "socket") try { this.#renewExchange(); } catch { /* tried again, and reported, before the next build */ }
-        await engine.close();
+        const { running, left } = await engine.close();
+        if (running) this.#survivor ??= left;
+        // The next build can still run: it gets a directory of its own.
+        else if (left !== null) this.#log(`WARNING: ${left}. See docs/builds.md, "When a build can't be ended"`);
       }
+      if (this.#survivor !== null) return this.#needsPerson(this.#survivor);
     }
     return { code: BUILDER_EXIT.stopped, reason: this.#stopReason };
+  }
+
+  /** The end for a process that can't even be killed: with another build beside it, there would be two at a time. */
+  #needsPerson(why: string): BuilderOutcome {
+    return { code: BUILDER_EXIT.operatorRequired, reason: `${why}. End it, or restart the computer, and then start the builder again` };
   }
 
   /** Puts a new, empty exchange directory in the place of a used one, which keeps another name until its container is gone. */
   #renewExchange(): void {
     if (!this.#used) return;
+    const retired = () => `${exchangeOf(this.#config)}-${randomBytes(8).toString("hex")}`;
+    if (this.#config.sandbox.kind === "none") {
+      // Windows doesn't rename a directory that something still uses. Nothing needs the old name here, so that can't keep the next build waiting.
+      this.#exchange = retired();
+      mkdirSync(this.#exchange, { mode: 0o700 });
+      this.#used = false;
+      return;
+    }
     const next = `${this.#exchange}.new`;
     rmSync(next, { recursive: true, force: true });
     mkdirSync(next, { mode: 0o700 });
-    if (existsSync(this.#exchange)) renameSync(this.#exchange, `${this.#exchange}-${randomBytes(8).toString("hex")}`);
+    if (existsSync(this.#exchange)) renameSync(this.#exchange, retired());
     renameSync(next, this.#exchange);
     this.#used = false;
   }
@@ -147,17 +169,25 @@ export class Builder {
   async #engine(): Promise<EngineProcess> {
     const { sandbox, workRoot } = this.#config;
     const socket = (directory: string) => this.#options.socket ?? join(directory, SOCKET);
-    const retired = readdirSync(workRoot).filter(name => RETIRED_EXCHANGE.test(name)).map(name => join(workRoot, name));
+    const retired = readdirSync(workRoot).filter(name => (sandbox.kind === "none" ? isExchange(name) : RETIRED_EXCHANGE.test(name))).map(name => join(workRoot, name)).filter(path => path !== this.#exchange);
     let engine: EngineProcess;
     try {
-      engine = sandbox.kind === "socket" ? await EngineProcess.connect(socket(this.#exchange)) : await EngineProcess.start(sandbox.engines, this.#exchange, line => this.#log(line));
+      engine = sandbox.kind === "socket" ? await EngineProcess.connect(socket(this.#exchange)) : await EngineProcess.start(sandbox.engines, this.#exchange, line => this.#log(line), this.#options);
     } catch (e) {
       // One that was started before the directory was replaced waits in the old one: it ends, and starts again in the new one.
       if (sandbox.kind === "socket") for (const directory of retired) await EngineProcess.dismiss(socket(directory));
       throw e;
     }
-    // There is one engine process at a time, so nothing uses the old directories any more.
-    for (const directory of retired) await removeTree(directory).catch((e: unknown) => this.#log(`could not remove ${directory} (${(e as Error).message}); trying again after the next build`));
+    // No engine process uses the old directories any more. Programs that outlive theirs may: what they use stays, and is tried again.
+    for (const directory of retired) {
+      try {
+        await removeTree(directory);
+        this.#stuck.delete(directory);
+      } catch (e) {
+        if (!this.#stuck.has(directory)) this.#log(`could not remove all of ${directory} (${(e as Error).message}); trying again after each build`);
+        this.#stuck.add(directory);
+      }
+    }
     return engine;
   }
 
@@ -315,9 +345,10 @@ export class Builder {
         },
         accessToken: this.#options.loreAccessToken ?? null,
       }, {
-        signal, script: this.#options.checkoutScript,
+        signal, script: this.#options.checkoutScript, kill: this.#options.kill,
         onStart: pid => this.#work.recordWorker(work, pid),
         onOutput: text => this.#log(`build ${build.id}: the checkout printed:\n${text}`),
+        onLeft: left => this.#log(`WARNING: build ${build.id}'s checkout: ${left}`),
       });
       log(`Checked out ${files} files, ${mib(bytes)} MiB.`);
       // Windows refuses to move a directory while a scanner still has one of its files open.
@@ -330,8 +361,12 @@ export class Builder {
           await sleep(250, undefined, { signal });
         }
       }
+    } catch (e) {
+      if (e instanceof StillRuns) this.#survivor = e.message;
+      throw e;
     } finally {
-      const removed = await this.#work.remove(work);
+      // A checkout that still runs keeps its directory and the record of its pid: the next start looks at both.
+      const removed = this.#survivor === null ? await this.#work.remove(work) : { ok: true as const };
       if (!removed.ok) this.#log(`could not remove ${work.dir} (${removed.error}); it is removed at the next start`);
     }
   }

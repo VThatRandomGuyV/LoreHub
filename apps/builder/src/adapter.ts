@@ -33,8 +33,11 @@ export interface EngineRun {
   recipe: Recipe;
   phase(name: string): void;
   log(line: string): void;
-  /** Runs a program in the project's directory, with its output in the build's log, and returns its exit code. */
-  run(program: string, args: string[], onLine?: OnLine): Promise<number>;
+  /**
+   * Runs a program with its output in the build's log, and returns its exit code. It runs in the
+   * project's directory and with the build's own home, but for what `own` says.
+   */
+  run(program: string, args: string[], onLine?: OnLine, own?: { cwd?: string; env?: Record<string, string> }): Promise<number>;
 }
 
 /** One installed version of an engine. */

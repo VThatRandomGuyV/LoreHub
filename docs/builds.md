@@ -385,6 +385,8 @@ It serves one build, and ends when the builder closes the connection. It is the 
 
 **Every build gets a new exchange directory.** The builder renames the used one before it closes the connection and puts an empty one in its place. A container is bound to the directory that is there when it starts, so only one started after the build can answer in the new directory. Should a project still find a way to keep its container from ending, it sees the old directory only. The builder then claims no build and says so in its log, until `docker compose -f compose.builds.yaml restart engine` ends that container. The old directory is deleted once a new engine process has answered.
 
+With `"none"`, the builder tells the engine process where the new directory is, so the used one is not renamed: Windows refuses that while a program still uses it. What can't be deleted yet doesn't keep the builder from its next build. It says so once in its log and tries again after each build.
+
 The engine gets a home directory and a temporary directory of its own per build, and an environment with `PATH`, `LANG` and `TZ` only.
 
 What comes back over the socket is untrusted: anything but a well-formed message ends the connection and fails the build. The builder opens the package without following links and accepts only a regular file.
@@ -492,7 +494,7 @@ The first command builds with the project's own settings, the second with a buil
 
 | | |
 |---|---|
-| **Demonstrated** | Unity 6000.3.19f1 on Windows 11 with a Personal license, building for Windows x86-64 (Mono): with the project's settings, with a build profile, and with a profile that compresses the data. From a Lore revision to a package that was downloaded and started. Failed and cancelled builds, which left the packages before them. The projects were small and synthetic. |
+| **Demonstrated** | Unity 6000.3.19f1 on Windows 11 with a Personal license, building for Windows x86-64 (Mono): with the project's settings, with a build profile, and with a profile that compresses the data. From a Lore revision to a package that was downloaded and started. Failed and cancelled builds, which left the packages before them. [Builds beside an open editor](#beside-your-open-editor), whichever started first, that finished, were cancelled or reached the time limit. The projects were small and synthetic. |
 | **Experimental** | All of it. Not checked with a real editor: builds for Linux x86-64, other Unity 6 versions, and real game projects. The log of a Linux build says so. |
 | **Not supported** | The Web, macOS, mobile and server targets, IL2CPP, 32-bit and ARM, Unity before version 6, alpha, beta and China releases, signing, a project's own build scripts, Unity version upgrades. Owners of a repository can't set Unity up. Nothing is cached between builds. |
 | **Blocked** | Unity on a Linux builder, isolated or not: the Linux editor starts there without privileges or network and then stops, because it finds no license. Unity supports containers from 6000.7 on, with a floating license, which Unity Personal can't have. Whether a Personal license may be used for automatic builds at all is a question for Unity. |
@@ -515,7 +517,7 @@ The first command builds with the project's own settings, the second with a buil
    }
    ```
 
-   `experimental` must be `true`; it says that you have read this section. `license` is the directory where Unity Hub put your license. On Linux the editor is `…/Editor/Unity` and the directory `~/.config/unity3d/Unity/licenses`.
+   `experimental` must be `true`; it says that you have read this section. `license` is the directory where Unity Hub put your license. On Windows it is required, and must be `AppData/Local/Unity/licenses` of the user the builder runs as: it says which user's license Unity finds. On Linux the editor is `…/Editor/Unity` and the directory `~/.config/unity3d/Unity/licenses`.
 4. Configure a target. That is always the operator's command:
 
    ```sh
@@ -529,14 +531,27 @@ The first command builds with the project's own settings, the second with a buil
 
 A build in development mode is the project's code running as you. Editor scripts, packages and build callbacks in the repository all run. So whoever can push to the branch can:
 
-- **use, read, copy, change or delete your Unity license.** The build has a home directory of its own, and `license` makes your real licenses directory appear in it. It is a link, not a copy;
+- **use, read, copy, change or delete your Unity license.** Unity finds it where it always is: on Windows it is started with your real user directory, on Linux your licenses directory appears in the build's home as a link. LoreHub makes no copy;
 - do the same with everything else your user can reach: files, saved sign-ins, the network, the builder's token and its Lore token.
 
-**Leaving `license` out is no protection.** Unity runs one licensing process per user and shares it. A build without the entry was refused when it ran alone, and succeeded while another Unity of the same user was open. The code could also just open the directory.
+**Leaving `license` out is no protection.** On Windows, the builder then doesn't offer Unity. On Linux it does, and the build may still get a license while another Unity of the same user is open, as was seen on Windows: Unity runs one licensing process per user and shares it. The code could also just open the directory.
 
-What LoreHub does: it links the directory for a build and removes the link afterwards. It doesn't activate or return licenses, ask for a Unity account, or store or change anything of the license, and it doesn't imitate another machine. There is no setting for a license in the isolated setup, and Compose mounts none.
+What LoreHub does: it tells Unity where your license is, and nothing more. It doesn't activate or return licenses, ask for a Unity account, or store or change anything of the license, and it doesn't imitate another machine. There is no setting for a license in the isolated setup, and Compose mounts none.
 
 Which plan allows automatic builds is between you and Unity. A Unity seat is for one person on one computer at a time, so a builder on a second computer that works while you use the editor on the first may not be covered.
+
+### Beside your open editor
+
+You can open, use and close the Unity editor while the builder works, on Windows checked with both starting first. A build and your editor never have the same project open: the build has its own checkout.
+
+**They share Unity's licensing process.** Windows has one `Unity.Licensing.Client.exe` per user. Whichever Unity comes first starts it, and it ends by itself once no Unity uses it. So your editor may be using one that a build has started:
+
+- Ending a build, by a cancel, the time limit or a lost connection, spares this process, also when [something goes wrong](#when-a-build-cant-be-ended). Your editor keeps its connection to it.
+- A build starts it as your editor would: with your user directory, and outside the build's own directories. So it holds nothing that has to be deleted after the build, and finds your license also when the build is gone.
+
+Your own Unity settings are not a build's, though it knows your user directory: the package cache, the sign-ins to package registries, and the Git and .NET settings are in the build's home, as before. Other programs that look for your user directory, a project's own code included, find the real one.
+
+A compiler process that Unity starts (`VBCSCompiler`) can live on for a while after a build and keep a file of it. The rest of that build's directory is deleted at once, and this file after a later build.
 
 ### Where it can run
 
@@ -565,18 +580,33 @@ If Unity then fails, the first cause counts: no license (`engine_not_licensed`),
 
 **The log and the reason of a failure** leave out Unity's lines about the license and its lines with your computer's name and addresses, because everyone who can read the repository can read both. What the project's own code prints is not filtered beyond the [usual](#logs).
 
-**Unity writes outside the build's directories**, for example a lighting cache under `AppData/LocalLow/Unity` of your user. Builds therefore share it with each other and with your own editor.
+**Unity writes outside the build's directories**, for example a lighting cache under `AppData/LocalLow/Unity`, and on Windows its licensing log and some usage data in your user directory. Builds therefore share them with each other and with your own editor.
 
 ## Builder
 
 `apps/builder` claims one build at a time. It asks for work every 5 seconds, sends a heartbeat every 5 seconds while it builds, and holds a build for 60 seconds after its last heartbeat.
 
-- **Cancel and time limit**: the builder ends the connection, and with it the engine process. A cancel takes up to one heartbeat to arrive. A running build that was asked to stop, by `build cancel` or `build remove`, never succeeds: if its package has arrived by then, the API deletes it and the build ends as `cancelled`.
+- **Cancel and time limit**: the builder ends the connection, and with it the engine process and what that has started. Without isolation on Windows, this takes a few seconds, spares [Unity's licensing process](#beside-your-open-editor), and [can fail](#when-a-build-cant-be-ended). A cancel takes up to one heartbeat to arrive. A running build that was asked to stop, by `build cancel` or `build remove`, never succeeds: if its package has arrived by then, the API deletes it and the build ends as `cancelled`.
 - **The API restarts**: running builds keep their builder; it repeats its calls until the API answers.
 - **The builder stops** (SIGTERM, SIGINT, or its terminal closes) or dies: its build ends as `builder_lost` once the 60 seconds are over, and is queued again once. A killed builder leaves its lock, as the [report runner](runner.md#the-work-root-and-leftovers) does.
 - **Late answers change nothing**: a build belongs to the claim that holds its lease token.
 
 Exit codes are the report runner's: 0 stopped, 1 failed, 2 configuration, 3 refused (token, protocol version, or the work root is in use), 4 an operator must look.
+
+### When a build can't be ended
+
+This is about builders without isolation on Windows. A container ends with everything in it.
+
+To end a build, the builder has Windows PowerShell list what the build has started, and ends all of it except Unity's licensing process. If PowerShell is missing, forbidden, fails, or gives no answer within 15 seconds, nobody can tell which programs belong to the build. The builder then ends **only the engine itself** (Unity or Godot). It never ends the whole tree blindly, because that would take the license from your open editor.
+
+| The builder's log says | What it means | What to do |
+|---|---|---|
+| `WARNING: …`, saying that not all could be ended or that programs may still run. The reason is in it or in the line before. | The engine has ended, but programs it had started may still run, with your rights. The builder goes on: the next build has a directory of its own. | Look in Task Manager for programs of the build, and end them. Leave `Unity.Licensing.Client.exe` alone while a Unity editor is open. If it happens again, find out why PowerShell doesn't work. |
+| `exits: … could not be ended`, with exit code 4 | The engine itself (Unity or Godot), the engine process or the checkout still runs although Windows was told to end it. After a minute at most, the builder stops waiting for it, and it builds nothing beside it. | End it, or restart the computer. Then start the builder again. |
+
+The build itself ends as usual, as `cancelled` for example. Its directory is deleted once nothing uses it any more.
+
+Two things are never noticed: a program whose own parent had already ended when the build was stopped, and what a build leaves running after it has finished by itself.
 
 ## Builder configuration
 
@@ -586,14 +616,14 @@ Exit codes are the report runner's: 0 stopped, 1 failed, 2 configuration, 3 refu
 |---|---|---|
 | `api` | required | The API's builder listener, a loopback URL. |
 | `tokenFile` | required | The builder token, 0600. |
-| `workRoot` | required | The builder's own directory, 0700. The engine process shares `exchange/` in it, which the builder [replaces](#engine-process) after every build. |
+| `workRoot` | required | The builder's own directory, 0700. The engine process shares one directory in it, `exchange/` in a container, of which every build gets [a new one](#engine-process). |
 | `servers` | required | The Lore servers, `[{ "url": "lore://127.0.0.1:41337" }]`. The API sends a server's key, never a URL. |
 | `loreAccessTokenFile` | none | A Lore token that may read the repositories to build. |
 | `sandbox` | required | `{ "kind": "socket" }`: the engine process runs elsewhere and listens in `exchange/` (not on Windows). `{ "kind": "none", "engines": "engines.json" }`: the builder starts it, for development. |
 | `limits.maxCheckoutMiB`, `maxFiles` | 20480, 200000 | One revision. |
 | `limits.minFreeMiB` | 10240 | No build is claimed with less free disk space. A running build ends as `disk_full` below 1 GiB. |
 
-A builder on another machine reaches the API and Lore through SSH forwarding to its own loopback addresses; LoreHub never listens elsewhere.
+**The builder belongs on the API's machine.** LoreHub's builder listener is on that machine's loopback interface only, and it answers only requests for its own address and port. SSH can forward it, but not Lore: a checkout needs QUIC, which runs over UDP, and SSH does not forward UDP. A builder on another machine is therefore not supported yet.
 
 The API's side, in `lorehub.config.json`:
 
@@ -638,7 +668,7 @@ At its start the API removes files without a record. A package whose file is mis
 
 ## Logs
 
-The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>`, `<output>`, `<editor>` and `<templates>` instead of the builder's paths. Lines in which [Unity](#what-is-checked-first) names the license or the computer are left out, also of a failure's summary. The browser gets it as plain text that it may not interpret, also while the build runs. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
+The log of a build has LoreHub's steps with their times and the engine's own output. It is plain text without escape sequences, arrives about once a second, and shows `<project>`, `<output>`, `<editor>`, `<templates>` and, for Unity on Windows, `<user>` instead of the builder's paths. Lines in which [Unity](#what-is-checked-first) names the license or the computer are left out, also of a failure's summary. The browser gets it as plain text that it may not interpret, also while the build runs. At most 4 MiB are kept: a longer log keeps its beginning and its last 512 KiB, and says how much is missing. The logs of the newest 200 builds are kept.
 
 **Paths in the browser.** The builder only replaces the directories it knows, and builders from before the browser showed logs replaced fewer of them. So the API also hides every absolute path in what it sends to the browser, in logs and in failure summaries: `<hidden path>` stands for the path and the rest of its line. This covers records from before an upgrade and builders that were not upgraded, and doesn't depend on `builds.downloads`. Nothing stored is changed: `build log`, `build show` and the files give the operator everything.
 
@@ -715,6 +745,8 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 - Bind mounts have no size limit of their own: the free-space checks bound a build's disk use.
 - Real game projects have not been built yet, only synthetic ones.
 - Unity is [experimental](#unity): without isolation, for Windows checked with one version, without a cache, and with Mono only.
+- A builder must run on the API's machine ([why](#builder)).
+- Without isolation on Windows, programs of a stopped build can go on running. The builder says so when it [knows](#when-a-build-cant-be-ended).
 - What the browser shows of a log hides whatever looks like an absolute path, and only that ([Logs](#logs)).
 - A download can't be resumed, and access that is taken away doesn't end one that has started.
 - A build's record doesn't say which owner started it, nor a target who set it up; the API's log does.
@@ -731,8 +763,8 @@ A checkout of 1 GB with one 700 MB file took 9 to 12 s and 138 MiB of memory fro
 | `apps/api/test/build-pages.test.ts` | The browser's side: a failure after a success, the download and its checksum, proven and unproven history and its limit, a target that was changed, logs and summaries without local paths, downloads off, removed and missing packages, who may read and who may start, revocation; targets set up by owners, every refusal, and rights withdrawn while Lore is asked; versions of a revoked builder. |
 | `apps/web/test/ui/build-setup.test.tsx` | Refreshing the versions in an owner's form keeps the draft (`npm run test:web`). |
 | `apps/web/test/builds.test.ts` | The words for each state, and the requests an owner's buttons send. |
-| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages. |
-| `apps/builder/test/unity.test.ts` | The Unity adapter with Unity's real settings files and output: commands, build profiles, everything refused before Unity runs, the order of causes, the license link, the lines that neither the log nor a failure's summary has, what a complete game needs, and that only a development builder offers it. With a stand-in for the editor from end to end (not on Windows). |
-| `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, and a process that a build leaves behind (not on Windows). |
+| `apps/builder/test/engine.test.ts` | The Godot adapter with Godot's real output, the Web's templates, checks and HTML shells, packaging, messages; on Windows, that ending a build spares shared programs, also when PowerShell is missing, fails or gives no answer and when nothing can end the engine, and that a file in use doesn't stop the cleanup. |
+| `apps/builder/test/unity.test.ts` | The Unity adapter with Unity's real settings files and output: commands, build profiles, everything refused before Unity runs, the order of causes, how Unity finds the license, the lines that neither the log nor a failure's summary has, what a complete game needs, and that only a development builder offers it. With a stand-in for the editor from end to end (not on Windows). |
+| `apps/builder/test/builder.test.ts` | The builder against a real API with a scripted engine process: success, each failure, cancel, timeout, lost lease, stop, an exchange directory that is still in use, a build whose programs could not all be ended, an engine, an engine process or a checkout that can't be ended, and a process that a build leaves behind (not on Windows). |
 
 No test runs an engine or a Lore server. The real builds are listed under [Measurements](#measurements).

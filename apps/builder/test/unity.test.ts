@@ -63,20 +63,23 @@ const PROJECT = {
   "Assets/Scenes/Main.unity": "scene",
 };
 
+const LICENSES = "user/AppData/Local/Unity/licenses";
 interface Says { code?: number; lines?: string; outputs?: (game: string) => Record<string, string | Buffer>; module?: string; license?: boolean; prepare?: (project: string) => void }
 
 /** Builds a project with a Unity that prints `lines`, exits with `code` and, after 0, leaves `outputs`. */
 async function export_(t: T, files: Record<string, string>, recipe: object = {}, says: Says = {}) {
   const dir = tempDir(t), source = join(dir, "source"), output = join(dir, "output"), home = join(dir, "home"), editor = join(dir, "Editor", "Unity");
   write(source, { ".keep": "", ...files });
-  write(dir, { "Editor/Unity": "", [`Editor/Data/PlaybackEngines/${says.module ?? "windowsstandalonesupport/Variations/win64_player_nondevelopment_mono"}/x`]: "", "licenses/UnityEntitlementLicense.xml": "license" });
+  write(dir, { "Editor/Unity": "", [`Editor/Data/PlaybackEngines/${says.module ?? "windowsstandalonesupport/Variations/win64_player_nondevelopment_mono"}/x`]: "", [`${LICENSES}/UnityEntitlementLicense.xml`]: "license" });
   mkdirSync(output);
   const r = parseRecipe({ engine: "unity", engineVersion: VERSION, platform: "windows-x86_64", ...recipe }), extension = r.platform === "linux-x86_64" ? ".x86_64" : ".exe";
   says.prepare?.(join(source, r.projectDir));
   const commands: string[][] = [], logged: string[] = [];
+  let own: Parameters<EngineRun["run"]>[3];
   const run: EngineRun = {
     source, project: join(source, r.projectDir), output, home, recipe: r, phase: () => {}, log: line => void logged.push(line),
-    async run(_program, args, onLine) {
+    async run(_program, args, onLine, its) {
+      own = its;
       commands.push(args.map(a => a.replace(source, "<source>").replace(output, "<output>").replaceAll("\\", "/")));
       for (const line of (says.lines ?? "").split("\n")) onLine?.(line, "stdout");
       const game = args.find(a => a.startsWith(output))!.slice(output.length + 1, -extension.length);
@@ -87,8 +90,8 @@ async function export_(t: T, files: Record<string, string>, recipe: object = {},
       return says.code ?? 0;
     },
   };
-  const done = await unity.build(run, { engineBuild: VERSION, version: VERSION, editor, license: says.license ? join(dir, "licenses") : null } as never).catch((e: unknown) => e as BuildError);
-  return { dir, home, project: run.project, done, commands, logged, output: readdirSync(output).sort() };
+  const done = await unity.build(run, { engineBuild: VERSION, version: VERSION, editor, license: says.license ? join(dir, LICENSES) : null } as never).catch((e: unknown) => e as BuildError);
+  return { dir, home, project: run.project, done, own, commands, logged, output: readdirSync(output).sort() };
 }
 const failure = ({ done }: { done: unknown }) => (done instanceof BuildError ? `${done.code}: ${done.detail}` : done);
 
@@ -150,13 +153,18 @@ describe("Unity", () => {
     assert.match(String(failure(await export_(t, { "client/ProjectSettings/ProjectVersion.txt": "x" }))), /^project_not_found: .*in the repository root\. This revision has one in: client\.$/);
   });
 
-  test("a committed cache and lock are left out, and the license is only linked: it outlives the build", async t => {
+  test("a committed cache and lock are left out, and the license is never copied: it outlives the build", async t => {
     const built = await export_(t, { ...PROJECT, "Library/Bee/old.dll": "stale", "Temp/UnityLockfile": "" }, {}, { license: true });
     assert.deepEqual([built.done, existsSync(join(built.project, "Library")), existsSync(join(built.project, "Temp"))], [{ warnings: 0 }, false, false]);
-    const link = join(built.home, ...(POSIX ? ["config", "unity3d"] : ["AppData", "Local"]), "Unity", "licenses", "UnityEntitlementLicense.xml");
-    assert.equal(readFileSync(link, "utf8"), "license");
+    if (POSIX) assert.equal(readFileSync(join(built.home, "config", "unity3d", "Unity", "licenses", "UnityEntitlementLicense.xml"), "utf8"), "license");
+    else {
+      // Unity's licensing process can outlive the build and serve the user's open editor: nothing it starts with may be the build's.
+      assert.deepEqual([built.own?.cwd, built.own?.env?.USERPROFILE], [join(built.dir, "user/AppData/Local/Unity"), join(built.dir, "user")]);
+      for (const name of ["HOME", "UPM_CACHE_ROOT", "UPM_USER_CONFIG_FILE", "DOTNET_CLI_HOME"]) assert.ok(built.own?.env?.[name]?.startsWith(built.home), `${name} stays the build's`);
+      mkdirSync(built.home, { recursive: true });
+    }
     await removeTree(built.home); // as the builder removes a build's directories
-    assert.deepEqual([existsSync(built.home), readFileSync(join(built.dir, "licenses", "UnityEntitlementLicense.xml"), "utf8")], [false, "license"]);
+    assert.deepEqual([existsSync(built.home), readFileSync(join(built.dir, LICENSES, "UnityEntitlementLicense.xml"), "utf8")], [false, "license"]);
   });
 
   test("a failure names its first cause: the license, then packages, then scripts, then Unity's last words", async t => {
@@ -241,7 +249,10 @@ describe("where Unity may run", () => {
     await refused({ experimental: true }, /it needs "editor"/);
     await refused({ editor: "missing", experimental: true }, /there is no editor at/);
     await refused({ editor: process.execPath, license: "missing", experimental: true }, /no licenses directory at/);
-    await refused({ editor: process.execPath, experimental: true }, /does not run here/); // Node.js knows no -version
+    mkdirSync(join(dir, LICENSES), { recursive: true });
+    await refused({ editor: process.execPath, license: LICENSES, experimental: true }, /does not run here/); // Node.js knows no -version
+    // Anything else would give the licensing process that the user's open editor shares a wrong home.
+    if (!POSIX) for (const license of [undefined, "user"]) await refused({ editor: process.execPath, license, experimental: true }, /on Windows it needs "license", the folder AppData\/Local\/Unity\/licenses/);
     await refused({ editor: process.execPath, experimental: true }, /exact Unity 6 release/, "6000.3");
   });
 
