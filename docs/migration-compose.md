@@ -70,7 +70,7 @@ made at the API's first start; the old one stays with the source).
 Nothing here stops or changes the running installation.
 
 1. **The host** must meet the supported target: Ubuntu LTS, cgroup v2, linux/amd64, **one**
-   rootful Docker Engine with Compose v2 (for example Ubuntu's `docker.io`, `docker-compose-v2`,
+   rootful Docker Engine with Compose v2 or v5 (for example Ubuntu's `docker.io`, `docker-compose-v2`,
    `docker-buildx`), no snap `docker` ([operations-compose.md](operations-compose.md)). Also
    `jq`, `rsync`, `sqlite3`, `flock`, `tmux` and the `lore` command-line client.
 2. **The same LoreHub release.** Clone the checkout at the commit the systemd installation runs

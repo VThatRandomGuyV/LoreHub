@@ -71,6 +71,18 @@ test("F148: a service Compose lists no container for is reported as such, withou
   });
 });
 
+test("check_docker accepts Compose v2 and v5, the release after it, and nothing else", { skip: !POSIX }, () => {
+  withRoot(dir => {
+    const docker = `docker() { case "$1" in info) echo 'x86_64|2|[]' ;; compose) echo "$STUB_VERSION" ;; esac; }`;
+    for (const v of ["2.40.3", "v2.29.0", "5.8.1", "v5.0.0"]) assert.equal(run(dir, `${docker}\ncheck_docker`, { STUB_VERSION: v }).code, 0, v);
+    for (const v of ["1.29.2", "3.0.0", "25.0.0", ""]) {
+      const r = run(dir, `${docker}\ncheck_docker`, { STUB_VERSION: v });
+      assert.equal(r.code, 1, v);
+      assert.match(r.err, /Compose v2 or v5 is required/);
+    }
+  });
+});
+
 test("guard records: kept across a continuation in a new process, which takes the guard over", { skip: !POSIX }, () => {
   withRoot(dir => {
     const first = run(dir, "guard_take upgrade; gx_set old_id sha256:aa; gx_set backup /b/lorehub-1; gx_set backup /b/lorehub-2; STEP=8; STEP_NAME=x; guard_write 'failed at step 8: x'; GUARD_OWNED=0");
