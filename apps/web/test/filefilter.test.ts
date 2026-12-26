@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classifyFile } from "../src/lib/filetypes.ts";
-import { coverageGroup, filterCounts, filtersActive, hiddenBy, isListed, matchesQuery, NO_FILTERS, parseQuery, tally, toggled, without, type FilterRow, type Filters } from "../src/lib/filefilter.ts";
+import { coverageGroup, filterCounts, filtersActive, gapLine, hiddenBy, isListed, matchesQuery, NO_FILTERS, parseQuery, tally, toggled, without, type FilterRow, type Filters } from "../src/lib/filefilter.ts";
 import { fileTree, treeFolderId, type TreeNode } from "../src/lib/filetree.ts";
 import { navigationReady } from "../src/lib/reveal.ts";
 import { formattingOnly } from "../src/lib/sidecars.ts";
@@ -90,7 +90,18 @@ test("coverage groups come from the summary's gap reasons", () => {
   assert.equal(coverageGroup(null), null);
   assert.equal(coverageGroup("incomplete"), "incomplete");
   assert.equal(coverageGroup("failed"), "failed");
-  for (const gap of ["not_compared", "unsupported", "not_in_report", "contradicts"] as const) assert.equal(coverageGroup(gap), "not_compared");
+  assert.equal(coverageGroup("unsupported"), "unsupported");
+  assert.equal(coverageGroup("cut"), "cut");
+  for (const gap of ["not_compared", "not_in_report", "contradicts"] as const) assert.equal(coverageGroup(gap), "not_compared");
+});
+
+test("the line above the files counts the files whose changes may be missing, in plain words", () => {
+  assert.equal(gapLine([null, "incomplete", "incomplete"]), "2 files are only partly supported, so some changes may be missing below.");
+  assert.equal(
+    gapLine(["incomplete", "unsupported", "cut", "failed", "not_compared", null]),
+    "1 file is only partly supported, 1 file is not supported, 1 file has more changes than LoreHub lists and 2 files could not be compared, so some changes may be missing below.",
+  );
+  assert.equal(gapLine([null]), "Some changes may be missing below.", "a reason that belongs to no file");
 });
 
 test("a script among hundreds of noisy Godot changes: by name, by extension, or by type", () => {

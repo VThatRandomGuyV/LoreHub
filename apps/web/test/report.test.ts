@@ -9,8 +9,8 @@ import { ApiFailure, createApi } from "../src/lib/api.ts";
 import { IdentityMismatchError, RepositoryIdentities, SupersededError } from "../src/lib/identity.ts";
 import { createQueryClient, forgetRepository, queries } from "../src/lib/query-core.ts";
 import {
-  coverageIncomplete, coverageParts, entryKey, eventCountsNotice, generateCommand, graphsNotSent, groupEvents, incompleteReasons, INVALID_WORDING, limitsText, notStoredLines, opMarker, outcome, reconcile,
-  reportWarnings, textDiffSides, usedChanges, withoutFolderNotes, type Reconciled,
+  coverageIncomplete, coverageParts, entryKey, eventCountsNotice, generateCommand, graphsNotSent, groupEvents, incompleteReasons, INVALID_WORDING, limitsText, listedText, notStoredLines, opMarker, outcome, reconcile,
+  reportWarnings, sentence, textDiffSides, usedChanges, withoutFolderNotes, type Reconciled,
 } from "../src/lib/report.ts";
 import { available, changeOf, coded, diffed, event, gen, report, semantic } from "./report-data.ts";
 
@@ -223,14 +223,17 @@ test("a report against another baseline is not used at all", () => {
 
 // ---------------------------------------------------------------- wording
 
-test("every outcome is worded by its code", () => {
-  const text = (f: ReportFile) => outcome(f).text;
+/** An outcome as the page has it: the short words, then what it says on request. */
+const said = (f: ReportFile) => { const o = outcome(f); return o.detail === undefined ? o.text : `${o.text} | ${o.detail}`; };
+
+test("every outcome is worded by its code: a few plain words, and the exact reason on request", () => {
+  const text = said;
   const one = [event(1)];
   assert.equal(text(diffed("a", { events: one })), "1 change");
   assert.equal(text(diffed("a", { events: one, eventCount: 1200 })), "1,200 changes", "the stored count, not what was sent");
-  assert.equal(text(diffed("a")), "No semantic changes (bytes differ in data LoreHub does not compare)");
+  assert.equal(text(diffed("a")), "No semantic changes | The file's bytes differ, but only in data LoreHub does not compare.");
   assert.equal(text(diffed("a", { identical: true })), "No changes");
-  assert.equal(text(diffed("a", { identical: null })), "Compared; no change events were recorded");
+  assert.equal(text(diffed("a", { identical: null })), "0 changes listed | The file was compared, and no change events were recorded.");
   assert.equal(text(diffed("a", { status: "partial" })), "0 changes listed");
   assert.equal(text(diffed("a", { status: "partial", events: one, identical: true })), "1 change");
   // F092: changes the differ found but did not store count too.
@@ -239,40 +242,40 @@ test("every outcome is worded by its code", () => {
     added: "Added",
     removed: "Removed",
     unchanged: "Content unchanged",
-    no_handler: "Not compared: no semantic diff for this file type",
-    handler_unsupported: "Not compared: LoreHub does not support this file's format or type",
-    file_limit: "Not compared: over this report's file limit",
-    size_limit: "Not compared: larger than this report's size limit",
-    size_unknown: "Not compared: the file's size could not be determined, so it was not read",
-    download_limit: "Not compared: over this report's download budget",
-    read_failed: "Not compared: the content could not be read when the report was made",
-    no_content: "Not compared: the content could not be read when the report was made",
-    handler_threw: "Failed: the file could not be read as a supported Unreal package",
-    handler_error: "Failed: the file could not be read as a supported Unreal package",
-    malformed_output: "Failed: the stored result is malformed",
+    no_handler: "No semantic diff",
+    handler_unsupported: "Not supported | LoreHub does not support this file's format or type.",
+    file_limit: "Not compared | The revision has more changed files than this report's limit.",
+    size_limit: "Not compared | The file is larger than this report's size limit.",
+    size_unknown: "Not compared | The file's size could not be determined, so it was not read.",
+    download_limit: "Not compared | The file is over this report's download budget.",
+    read_failed: "Not compared | The content could not be read when the report was made.",
+    no_content: "Not compared | The content could not be read when the report was made.",
+    handler_threw: "Failed | The file could not be read as a supported Unreal package.",
+    handler_error: "Failed | The file could not be read as a supported Unreal package.",
+    malformed_output: "Failed | The stored result is malformed.",
   };
   for (const [code, words] of Object.entries(expected)) assert.equal(text(coded("a", code as ProcessingCode)), words, code);
   assert.equal(text(coded("a", "unchanged", { kind: "moved", previousPath: "old/a" })), "Moved from old/a, content unchanged");
   assert.equal(text(coded("a", "unchanged", { kind: "copied", previousPath: "old/a" })), "Copied from old/a, content unchanged");
   const same = coded("a", "handler_unsupported", { semantic: semantic({ status: "unsupported", identical: true }) });
-  assert.equal(text(same), "Not compared: LoreHub does not support this file's format or type (the two versions are identical)");
+  assert.equal(text(same), "Not supported | LoreHub does not support this file's format or type. The two versions are identical.");
 });
 
-test("#77: a file that could not be read says why, and what helps only where it does", () => {
+test("#77: a file that is not supported says on request why, and what helps only where it does", () => {
   const unread = (path: string, unreadable: SemanticDiff["unreadable"]) => coded(path, "handler_unsupported", { semantic: semantic({ status: "unsupported", unreadable }) });
-  const text = (path: string, unreadable: SemanticDiff["unreadable"]) => outcome(unread(path, unreadable)).text;
+  const text = (path: string, unreadable: SemanticDiff["unreadable"]) => said(unread(path, unreadable));
   const both = (code: UnreadableCode) => ({ before: code, after: code });
-  assert.equal(text("a.mat", both("unity_binary")), "Not compared: this Unity file is saved as binary. With Force Text, later changes can be compared.");
-  assert.equal(text("Scenes/LightingData.asset", both("unity_binary")), "Not compared: this Unity file is saved as binary. With Force Text, later changes can usually be compared.");
-  assert.equal(text("a.tscn", both("godot_3")), "Not compared: this file is in the Godot 3 format. LoreHub compares scenes and resources saved by Godot 4.");
-  assert.equal(text("a.uasset", both("unreal_before_5_4")), "Not compared: this asset was saved by an Unreal Engine version before 5.4. Saved again in 5.4 or newer, later changes can be compared.");
-  assert.equal(text("a.unity", both("unity_old_prefab")), "Not compared: this file uses Unity's prefab format from before 2018.3. Saved again in a newer Unity version, later changes can be compared.");
+  assert.equal(text("a.mat", both("unity_binary")), "Not supported | This Unity file is saved as binary. With Force Text, later changes can be compared.");
+  assert.equal(text("Scenes/LightingData.asset", both("unity_binary")), "Not supported | This Unity file is saved as binary. With Force Text, later changes can usually be compared.");
+  assert.equal(text("a.tscn", both("godot_3")), "Not supported | This file is in the Godot 3 format. LoreHub compares scenes and resources saved by Godot 4.");
+  assert.equal(text("a.uasset", both("unreal_before_5_4")), "Not supported | This asset was saved by an Unreal Engine version before 5.4. Saved again in 5.4 or newer, later changes can be compared.");
+  assert.equal(text("a.unity", both("unity_old_prefab")), "Not supported | This file uses Unity's prefab format from before 2018.3. Saved again in a newer Unity version, later changes can be compared.");
   // Only the previous version: nothing is left to do.
-  assert.equal(text("a.unity", { before: "unity_old_prefab" }), "Not compared: the previous version uses Unity's prefab format from before 2018.3. Later changes can be compared.");
-  assert.equal(text("a.mat", { before: "unity_binary" }), "Not compared: the previous version of this Unity file is saved as binary. Later changes can be compared.");
+  assert.equal(text("a.unity", { before: "unity_old_prefab" }), "Not supported | The previous version uses Unity's prefab format from before 2018.3. Later changes can be compared.");
+  assert.equal(text("a.mat", { before: "unity_binary" }), "Not supported | The previous version of this Unity file is saved as binary. Later changes can be compared.");
   // Both, for different reasons: the current version's counts. A reason without a code promises nothing.
-  assert.match(text("a.mat", { before: "unity_old_prefab", after: "unity_binary" }), /this Unity file is saved as binary/);
-  for (const u of [undefined, {}, both("other"), { before: "godot_3", after: "other" } as const]) assert.equal(text("a.tscn", u), "Not compared: LoreHub does not support this file's format or type");
+  assert.match(text("a.mat", { before: "unity_old_prefab", after: "unity_binary" }), /This Unity file is saved as binary/);
+  for (const u of [undefined, {}, both("other"), { before: "godot_3", after: "other" } as const]) assert.equal(text("a.tscn", u), "Not supported | LoreHub does not support this file's format or type.");
 
   const files = [
     unread("a.mat", both("unity_binary")), unread("b.mat", { after: "unity_binary" }), unread("c.unity", { before: "unity_old_prefab" }), unread("d.asset", undefined), coded("e.cs", "no_handler"),
@@ -294,6 +297,10 @@ test("#77: the client takes known reasons, and reads any other as a reason it ca
   assert.deepEqual(await read({ before: "godot_3" }), { before: "godot_3" });
   assert.deepEqual(await read({ before: "constructor", after: "a newer reason" }), { before: "other", after: "other" });
   assert.equal(await read(undefined), undefined);
+});
+
+test("a phrase becomes a sentence of its own, once", () => {
+  assert.deepEqual(["two files: read", "Done.", "really?", ""].map(sentence), ["Two files: read.", "Done.", "really?".replace("r", "R"), ""]);
 });
 
 test("limits never read as failures; only a complete comparison says that nothing changed", () => {
@@ -457,7 +464,7 @@ test("engine-neutral handlers: a godot-diff or unity-diff entry without events i
     assert.deepEqual([changed, same, differ, partial].map(f => outcome(f)), [
       { tone: "changes", text: "2 changes" },
       { tone: "none", text: "No changes" },
-      { tone: "none", text: "No semantic changes (bytes differ in data LoreHub does not compare)" },
+      { tone: "none", text: "No semantic changes", detail: "The file's bytes differ, but only in data LoreHub does not compare." },
       { tone: "changes", text: "1 change" },
     ], handler);
     // The "With semantic changes" filter and the headline take the same count.
@@ -467,9 +474,9 @@ test("engine-neutral handlers: a godot-diff or unity-diff entry without events i
     // Every change line was sent: nothing to say about missing events.
     assert.equal(eventCountsNotice(changed.semantic!), null, handler);
     assert.equal(eventCountsNotice(neutral(handler, "e", { summary: ["one"], eventCount: 2, eventsShown: 1 }).semantic!), "The page received 1 of 2 events; the stored report has 2.");
+    assert.deepEqual([listedText(changed.semantic!), listedText(neutral(handler, "e", { summary: ["one"], eventCount: 2, eventsShown: 1, eventsNotStored: 1000 }).semantic!)], [null, "1 of 1,002 changes are listed."], "in a few words");
     // A failure names no Unreal format for another engine's handler.
-    assert.equal(outcome(coded("f", "handler_error", { handler })).text, "Failed: the file could not be read by its handler");
-    assert.equal(outcome(coded("f", "handler_threw", { handler })).text, "Failed: the file could not be read by its handler");
+    for (const code of ["handler_error", "handler_threw"] as const) assert.equal(said(coded("f", code, { handler })), "Failed | The file could not be read by its handler.");
   }
 });
 

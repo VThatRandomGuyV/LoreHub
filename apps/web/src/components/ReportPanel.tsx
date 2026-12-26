@@ -11,11 +11,12 @@
 import { useState, type ReactNode } from "react";
 import type { ChangedPath, ReportProcessing, RevisionDetail } from "@lorehub/api-types";
 import { formatTime, shortHash } from "../lib/format.ts";
-import { generateCommand, INVALID_WORDING, limitsText, plural, reconcile, REPLACEABLE, reportWarnings, type Reconciled } from "../lib/report.ts";
+import { generateCommand, INVALID_WORDING, plural, reconcile, REPLACEABLE, reportWarnings, type Reconciled } from "../lib/report.ts";
 import { visibleMessage, visibleName } from "../lib/text.ts";
 import { endedText, isActiveState, progressText, stateText } from "../lib/processing.ts";
 import { useProcessingStatus, type ProcessingView, type useReport } from "../queries.ts";
 import { Button } from "@primer/react";
+import { Explained } from "./Explained.tsx";
 import { Box } from "./Layout.tsx";
 import { CappedList } from "./SemanticDetails.tsx";
 import { ErrorView, Loading } from "./States.tsx";
@@ -57,8 +58,9 @@ export interface ReportPanelProps {
 /**
  * The report's state in two parts (owner walkthrough, December 20: the page is the report; its
  * diagnostics are not). `panel`: a box only when something needs the reader (the report is being
- * made, missing, unusable, cut by its limits, or at odds with the details; real warnings; a reload
- * that failed), otherwise null. `control`: a small "Reload report" button, whose title says which
+ * made, missing, unusable or at odds with the details; real warnings; a reload that failed),
+ * otherwise null. Files left out by the report's limits, or a response cut short, are part of the
+ * page's one line about what may be missing (Revision.tsx). `control`: a small "Reload report" button, whose title says which
  * report this is, with what the last reload found beside it.
  */
 export function useReportPanel({ server, repo, detail, report, reconciled }: ReportPanelProps): { panel: ReactNode; control: ReactNode } {
@@ -129,11 +131,12 @@ export function useReportPanel({ server, repo, detail, report, reconciled }: Rep
     body = (
       <div role="note" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
         <p className="font-medium">The semantic report can't be used</p>
-        <p className="mt-1">{INVALID_WORDING[reconciled.reason]}</p>
-        <p className="mt-1">
-          The changed paths below are shown without summaries.
-          {!active && REPLACEABLE.has(reconciled.reason) && <> Generating the report again with <code className="font-mono">--replace</code> may help.</>}
-        </p>
+        <Explained
+          className="mt-1" about="the report"
+          details={<>{INVALID_WORDING[reconciled.reason]}{!active && REPLACEABLE.has(reconciled.reason) && <> Generating the report again with <code className="font-mono">--replace</code> may help.</>}</>}
+        >
+          The files below are listed without their semantic changes.
+        </Explained>
         <div className="mt-2">{reloadButton("Check again")}</div>
       </div>
     );
@@ -226,8 +229,9 @@ function JobNote({ job, view, report, loading, lookupFailed, action }: {
     if (!job.replacing || ended === null) return null;
     return (
       <div role="note" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
-        <p className="font-medium">{job.state === "cancelled" ? "Replacement cancelled" : "Replacement failed"}</p>
-        <p className="mt-1">{ended} This is the earlier report.</p>
+        <Explained details={ended} about="the replacement">
+          <span className="font-medium">{job.state === "cancelled" ? "Replacement cancelled" : "Replacement failed"}</span>. This is the earlier report.
+        </Explained>
       </div>
     );
   }
@@ -238,40 +242,47 @@ function JobNote({ job, view, report, loading, lookupFailed, action }: {
   }
   return (
     <div role="note" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
-      <p className="font-medium">{job.state === "cancelled" ? "Generating a report was cancelled" : "Generating a report failed"}</p>
-      <p className="mt-1">{ended}</p>
+      <Explained details={ended} about="the report's generation">
+        <span className="font-medium">{job.state === "cancelled" ? "Generating a report was cancelled" : "Generating a report failed"}</span>
+      </Explained>
     </div>
   );
 }
 
 /**
- * What the reader needs to know about a usable report, and nothing else: changes left out by its
- * limits, a response too long to send whole, the report's own warnings (other than those the
- * revision's details give too), and any mismatch with the details. Null when there is none: coverage,
- * the processor and the generation are in the reload button's title, and each file's box says how
- * it was compared.
+ * What the reader needs to know about a usable report, and nothing else: the report's own warnings
+ * (other than those the revision's details give too), and any mismatch with the details, each a short
+ * line with the rest on request. Null when there is none: the processor and the generation are in the
+ * reload button's title, each file's box says how it was compared, and what the report's limits
+ * left out is in the page's line about what may be missing.
  */
 function AvailableReport({ reconciled, detail }: { reconciled: Available; detail: RevisionDetail }): ReactNode {
   const { report, unmatched, disagreeing, absent } = reconciled;
   const mismatched = unmatched.length + disagreeing.length + absent.length > 0;
   const warnings = reportWarnings(report, detail);
-  if (report.coverage.limited === 0 && !report.limited && warnings.length === 0 && !mismatched) return null;
+  if (warnings.length === 0 && !mismatched) return null;
   return (
     <>
-      {report.coverage.limited > 0 && <p className="text-amber-950">{limitsText(report)}.</p>}
-      {report.limited && <p className="mt-1 text-amber-950">The report was too long to send whole. Some details are left out or shortened. Every file is still listed.</p>}
       {warnings.length > 0 && (
-        <div className="mt-2">
-          <p className="font-medium">Report warnings</p>
-          <CappedList items={warnings} noun="warning" className="list-disc pl-5 break-words" render={visibleMessage} initial={20} />
-        </div>
+        <Explained about="the report's warnings" details={<CappedList items={warnings} noun="warning" className="list-disc pl-5 break-words" render={visibleMessage} initial={20} />}>
+          The report has {plural(warnings.length, "warning")}.
+        </Explained>
       )}
       {mismatched && (
-        <div role="note" className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950">
-          <p className="font-medium">The report and this revision's details don't fully match. The changed paths below come from the details.</p>
-          <Paths title={`${plural(unmatched.length, "report entry", "report entries")} not among the changed paths (not used)`} entries={unmatched} />
-          <Paths title={`${plural(disagreeing.length, "changed path")} the report contradicts (no summary shown)`} entries={disagreeing} />
-          <Paths title={`${plural(absent.length, "changed path")} not in the report`} entries={absent} />
+        <div role="note" className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950 first:mt-0">
+          <Explained
+            about="the files that don't match"
+            details={(
+              <>
+                <p>The changed paths below come from the revision's details.</p>
+                <Paths title={`${plural(unmatched.length, "report entry", "report entries")} not among the changed paths (not used)`} entries={unmatched} />
+                <Paths title={`${plural(disagreeing.length, "changed path")} the report contradicts (no summary shown)`} entries={disagreeing} />
+                <Paths title={`${plural(absent.length, "changed path")} not in the report`} entries={absent} />
+              </>
+            )}
+          >
+            The report doesn't fully match this revision, so some files are listed without their changes.
+          </Explained>
         </div>
       )}
     </>
@@ -307,8 +318,11 @@ function MissingReport({ server, repo, detail, others, generating, action }: {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="font-medium">No semantic report for this revision</p>
-          {others.length === 1 && <p className="mt-1">A report from processor version {visibleName(others[0]!)} exists, but this version of LoreHub doesn't show it.</p>}
-          {others.length > 1 && <p className="mt-1">Reports from processor versions {others.map(visibleName).join(", ")} exist, but this version of LoreHub doesn't show them.</p>}
+          {others.length > 0 && (
+            <Explained className="mt-1" about="the other reports" details={`Made by processor ${others.length === 1 ? "version" : "versions"} ${others.map(visibleName).join(", ")}.`}>
+              Another version of LoreHub made a report, which can't be shown here.
+            </Explained>
+          )}
         </div>
         {action}
       </div>

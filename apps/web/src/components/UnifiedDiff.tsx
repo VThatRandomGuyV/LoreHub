@@ -123,14 +123,14 @@ export function TextRow({ op, text, cut, remark = null, trailing, below, indent 
 }
 
 /**
- * A change that can't be shown as values (data LoreHub does not decode): an amber note line, marked
- * `!`, never a pair of red and green lines.
+ * Changes that can't be shown as values (data LoreHub can't read): an amber note line, marked `!`,
+ * never a pair of red and green lines. The text itself says "not supported".
  */
 export function NoteRow({ text, trailing }: { text: string; trailing?: ReactNode }) {
   return (
     <div className="flex bg-chg-soft" data-line="note">
       <span className="w-6 shrink-0 bg-chg-soft text-center text-chg select-none">
-        <span aria-hidden="true">!</span><span className="sr-only">not decoded:</span>
+        <span aria-hidden="true">!</span>
       </span>
       <div className={`${TEXT_CELL} font-sans`}>
         {showSpaces(visibleMessage(text))}
@@ -171,7 +171,7 @@ export function GapRow() {
 /** A heading of a group of lines (Nodes, Settings, Repeated changes …), with the changes it holds. */
 export function CategoryRow({ text, count, title }: { text: string; count: number; title?: string }) {
   return (
-    <div className="border-y border-line bg-subtle" data-line="category" title={title}>
+    <div className="border-y border-line bg-subtle" data-line="category" title={title === undefined ? undefined : visibleName(title)}>
       <div className="max-w-[100cqw] px-2 py-1 font-sans text-xs font-semibold break-words text-fg">
         {visibleName(text)} <span className="font-normal text-muted">· {count.toLocaleString("en-US")}</span>
       </div>

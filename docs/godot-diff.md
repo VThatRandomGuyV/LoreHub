@@ -41,7 +41,7 @@ Statuses:
 - `unsupported`: a binary file or a Godot 3 file. For a scene or resource, `unreadable` gives the
   reason for each side that was not read, as a typed code (processor version 15, #77): `godot_3`
   (text format 1 or 2) or `other`. The page's words for each are in
-  [revision-report.md](revision-report.md#why-a-file-was-not-compared).
+  [revision-report.md](revision-report.md#why-a-file-is-not-supported).
 - `error`: malformed text, with the side and line. It never throws.
 
 Strings follow Godot's own reader (`VariantParser`, 4.6) for escapes. An escaped UTF-16 lead

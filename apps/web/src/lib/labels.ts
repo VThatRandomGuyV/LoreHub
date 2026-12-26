@@ -18,7 +18,7 @@
  */
 import type { RecordValue } from "@lorehub/api-types";
 
-/** Words of a CamelCase identifier: `LocalPosition` → `Local Position`, `UVSet` → `UV Set`. */
+/** Words of a CamelCase identifier: `LocalPosition` → `Local Position`, `UVSet` → `UV Set`, `CustomizedUVs` → `Customized UVs`. */
 function splitWords(s: string): string {
   let out = "";
   for (let i = 0; i < s.length; i++) {
@@ -30,8 +30,10 @@ function splitWords(s: string): string {
       // A digit ends no word: `Scale3D` stays whole, as `Vector3` does.
       const prevLower = prev >= "a" && prev <= "z";
       const prevUpper = prev >= "A" && prev <= "Z";
-      const nextLower = next !== undefined && next >= "a" && next <= "z";
-      if (prevLower || (prevUpper && nextLower)) out += " ";
+      const lower = (x: string | undefined) => x !== undefined && x >= "a" && x <= "z";
+      // The `s` of a plural belongs to the capitals before it: `UVs`, never `U Vs`.
+      const plural = next === "s" && !lower(s[i + 2]);
+      if (prevLower || (prevUpper && lower(next) && !plural)) out += " ";
     }
     out += c;
   }

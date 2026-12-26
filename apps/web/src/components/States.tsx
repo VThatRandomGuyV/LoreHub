@@ -6,8 +6,10 @@ import { ApiFailure, type FailureCode } from "../lib/api.ts";
 import { IdentityMismatchError, SupersededError } from "../lib/identity.ts";
 import { shortHash } from "../lib/format.ts";
 import { routes } from "../lib/routes.ts";
+import { sentence } from "../lib/report.ts";
 import { visibleName } from "../lib/text.ts";
 import { useStartOver } from "../queries.ts";
+import { Explained } from "./Explained.tsx";
 
 export function Loading({ label }: { label: string }) {
   return (
@@ -89,6 +91,12 @@ const HINTS: Partial<Record<FailureCode, string>> = {
   revision_not_trusted: "Owners can build what is in the history of the target's branch. An administrator can build any other revision.",
 };
 
+/** Codes whose message from the API is for whoever runs the servers: shown on request. Any other says what to do or change. */
+const TECHNICAL: ReadonlySet<FailureCode> = new Set<FailureCode>([
+  "identity_unavailable", "repository_not_found", "revision_not_found", "path_not_found", "busy", "lore_unavailable", "lore_error", "timeout",
+  "internal_error", "network", "invalid_response", "report_missing", "report_invalid", "report_replaced", "graph_view_missing",
+]);
+
 const RETRYABLE: ReadonlySet<FailureCode> = new Set<FailureCode>(["identity_unavailable", "busy", "timeout", "lore_unavailable", "lore_error", "network", "internal_error", "invalid_response"]);
 
 /** What the revision in an address may be: also said for one too short to look up (FullRevision). */
@@ -99,7 +107,7 @@ export function invalidAddress(message: string): ApiFailure {
   return new ApiFailure("bad_request", message, null);
 }
 
-/** An error from a query: its title, the API's message, and actions that fit the code. */
+/** An error from a query: its title, the API's message (on request when it is technical), and actions that fit the code. */
 export function ErrorView({ error, onRetry, children }: { error: unknown; onRetry?: () => void; children?: ReactNode }) {
   if (error instanceof IdentityMismatchError) return <IdentityMismatch error={error} />;
   if (error instanceof SupersededError) {
@@ -113,11 +121,16 @@ export function ErrorView({ error, onRetry, children }: { error: unknown; onRetr
   }
   const failure = error instanceof ApiFailure ? error : null;
   const code: FailureCode = failure?.code ?? "internal_error";
+  const message = failure ? visibleName(sentence(failure.message)) : "";
+  const technical = TECHNICAL.has(code);
+  // "Revision not found: revision not found" says nothing twice.
+  const more = technical && message !== "" && message.toLowerCase() !== `${TITLES[code].toLowerCase()}.`;
   return (
     <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
       <p className="font-medium">{TITLES[code]}</p>
-      {failure && <p className="mt-1 text-red-800">{failure.message}</p>}
+      {!technical && message !== "" && <p className="mt-1 text-red-800">{message}</p>}
       {HINTS[code] && <p className="mt-1 text-red-800">{HINTS[code]}</p>}
+      {more && <Explained className="mt-1 text-red-800" about="the error" details={message} />}
       {children}
       {onRetry && RETRYABLE.has(code) && (
         <Button size="small" onClick={onRetry} className="mt-2">Try again</Button>
@@ -144,11 +157,17 @@ export function IdentityMismatch({ error }: { error: IdentityMismatchError }) {
   return (
     <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
       <p className="font-medium">The repository changed while you were browsing</p>
-      <p className="mt-1">
-        “{visibleName(error.repo)}” on server “{visibleName(error.server)}” now has Lore repository id{" "}
-        <code className="font-mono">{shortHash(error.actual)}</code>, not <code className="font-mono">{shortHash(error.expected)}</code>.
-        It may have been deleted and recreated under the same name. Its new content is not shown next to what you browsed before.
-      </p>
+      <Explained
+        className="mt-1" about="the change"
+        details={(
+          <>
+            “{visibleName(error.repo)}” on server “{visibleName(error.server)}” now has Lore repository id{" "}
+            <code className="font-mono">{shortHash(error.actual)}</code>, not <code className="font-mono">{shortHash(error.expected)}</code>.
+          </>
+        )}
+      >
+        “{visibleName(error.repo)}” may have been deleted and made again under the same name. Its new content is not mixed with what you browsed before.
+      </Explained>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button size="small" variant="primary" onClick={startAgain}>Start over with the current repository</Button>
         <Button size="small" onClick={backToList}>Back to the repository list</Button>

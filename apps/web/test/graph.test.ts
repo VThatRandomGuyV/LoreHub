@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import type { GraphCoverage, GraphNodeView, GraphPinView, GraphSideView, GraphViewAnswer } from "@lorehub/api-types";
 import { FORMATTED_TEXT, friendlyName, GENERIC_CLASS, nodeClass, quote, sideToT3D, storedGuid, t3dGuid } from "../src/lib/t3d.ts";
 import {
-  breadcrumb, coverageText, defaultDrawn, eventsNotice, expectedDrawing, firstChange, focusWindow, layoutOf, navigate, omittedText, RENDER_CAP, rowTargets,
+  breadcrumb, coverageNote, coverageText, defaultDrawn, eventsNotice, expectedDrawing, firstChange, focusWindow, layoutOf, navigate, omittedText, RENDER_CAP, rowTargets,
   sideHighlights, wireKey,
 } from "../src/lib/graph.ts";
 import { createApi } from "../src/lib/api.ts";
@@ -170,7 +170,13 @@ test("coverage, omissions and event notices in words; breadcrumbs link stored an
   assert.equal(omittedText([]), null);
   assert.match(omittedText([{ reason: "max_views", count: 2 }, { reason: "withheld", count: 1 }])!, /^3 more graphs have .*2 the file has more graphs.*1 withheld/);
   assert.equal(eventsNotice(view()), null);
-  assert.match(eventsNotice({ eventsInGraph: 9, eventsShown: 4, eventsNotStored: 2, limited: true })!, /4 of 9 changes .* did not store 2 more changes/);
+  assert.equal(eventsNotice({ eventsInGraph: 9, eventsShown: 4, eventsNotStored: 2, limited: true }), "4 of 9 changes in this graph are listed; 2 more changes of this file are not listed anywhere.");
+  // On the page: nothing for a whole graph, else what is missing in a few words.
+  assert.equal(coverageNote(full(3)), null);
+  const part = { mode: "focused" as const, nodes: { total: 1200, stored: 1000 }, changed: { total: 5, stored: 5 }, layout: { total: 0, stored: 0 }, links: { total: 9, stored: 9, outside: 0 } };
+  assert.equal(coverageNote(part), "showing 1,000 of 1,200 nodes, the changed ones first");
+  assert.equal(coverageNote({ ...part, changed: { total: 5, stored: 3 } }), "2 changed nodes are not shown", "a change that is missing comes first");
+  assert.equal(coverageNote({ ...full(3), links: { total: 1, stored: 1, outside: 1 } }), "some of this graph is not shown");
 
   const machine = { id: G(1), name: "Locomotion", label: "AnimGraph > Locomotion", kind: "state_machine" as const, parent: { graph: G(0), node: G(9) }, complete: true, eligibility: "semantic" as const };
   const state = { ...machine, id: G(2), name: "Idle", label: "AnimGraph > Locomotion > Idle", kind: "state" as const, parent: { graph: G(1), node: G(8) } };

@@ -238,7 +238,7 @@ How they are stored and sent:
 `{ before?, after? }`, one typed code for each side that was not read. The codes are `unity_binary`,
 `unity_old_prefab`, `godot_3`, `unreal_before_5_4`, and `other` for every other reason
 (`UnreadableCode` in `packages/api-types`). The page's words for them are in
-[revision-report.md](revision-report.md#why-a-file-was-not-compared).
+[revision-report.md](revision-report.md#why-a-file-is-not-supported).
 
 From processor version 15 the handlers store the codes in their result. An older report holds only
 the handler's own fixed sentence (`reason`). The API compares it, whole and per side, with the

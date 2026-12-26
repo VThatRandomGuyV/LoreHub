@@ -32,6 +32,8 @@ const panel = async () => (await screen.findByRole("heading", { name: "Semantic 
 /** The row of a changed path: the list item with the link of that name. */
 const row = (path: string) => screen.getByRole("link", { name: path }).closest("li")!;
 const button = (within_: HTMLElement, name: RegExp | string) => within(within_).getByRole("button", { name });
+/** Opens everything that short messages say only on request. */
+const showDetails = (within_: HTMLElement) => { for (const b of within(within_).getAllByRole("button", { name: /^Show details/ })) fireEvent.click(b); };
 
 describe("panel states (criterion 21)", () => {
   test("loading: only the panel waits; the changed paths are there", async () => {
@@ -89,7 +91,9 @@ describe("panel states (criterion 21)", () => {
     renderApp(fake, page);
     const p = await panel();
     await within(p).findByText("No semantic report for this revision");
-    expect(p.textContent).toContain("Reports from processor versions 3, 2 exist");
+    expect(p.textContent).toContain("Another version of LoreHub made a report, which can't be shown here.");
+    showDetails(p);
+    expect(p.textContent).toContain("Made by processor versions 3, 2.");
     const command = within(p).getByLabelText("Command that generates the report").textContent!;
     expect(command).toBe(`npm run lore -- report --url lore://<host>:<port>/game --repository-id ${OLD_ID} --revision ${rev} --store <reports directory>`);
     expect(p.textContent).toContain("Lore server “s”");
@@ -136,8 +140,11 @@ describe("panel states (criterion 21)", () => {
     fake.setReport("game", rev, { invalid: reason as InvalidReason });
     renderApp(fake, page);
     const p = await panel();
-    await within(p).findByText(words);
-    expect(within(p).getByRole("note")).not.toBeNull();
+    await within(p).findByText("The semantic report can't be used");
+    expect(p.textContent).toContain("The files below are listed without their semantic changes.");
+    expect(p.textContent).not.toContain(words); // the exact reason only on request
+    showDetails(within(p).getByRole("note"));
+    expect(p.textContent).toContain(words);
     expect(button(p, "Check again")).not.toBeNull();
     expect(row("a.uasset").querySelector("[data-tone]")).toBeNull(); // paths without summaries
   });
@@ -147,7 +154,9 @@ describe("panel states (criterion 21)", () => {
     fake.setReport("game", rev, report("9".repeat(64), [diffed("a.uasset", { events: [event(1)] })]));
     renderApp(fake, page);
     const p = await panel();
-    await within(p).findByText("The report compared against a different revision.");
+    await within(p).findByText("The semantic report can't be used");
+    showDetails(within(p).getByRole("note"));
+    expect(p.textContent).toContain("The report compared against a different revision.");
     expect(row("a.uasset").querySelector("[data-tone]")).toBeNull();
     expect(document.body.textContent).not.toContain("Variable added");
   });
@@ -173,10 +182,33 @@ describe("panel states (criterion 21)", () => {
     expect(row("a.uasset")).not.toBeNull();
   });
 
-  test("a cut response says so", async () => {
+  test("a cut response says so: in plain words above the files, with the reason on request", async () => {
     const { fake, page } = sandbox([diffed("a.uasset")], { limited: true });
     renderApp(fake, page);
-    await within(await panel()).findByText(/too long to send whole/);
+    await screen.findByText("Some changes may be missing below.");
+    expect(document.body.textContent).not.toContain("too long to send whole");
+    fireEvent.click(screen.getByRole("button", { name: /^Show details\s*of what may be missing$/ }));
+    expect(document.body.textContent).toContain("The report was too long to send whole, so some details are left out or shortened.");
+  });
+
+  test("a file that is only partly supported says so in plain words; the exact reasons are shown on request, and hidden again", async () => {
+    const { fake, page } = sandbox([
+      diffed("a.uasset", { status: "partial", events: [event(1)], warnings: ["before: A.N1: pins: x not decoded"], limitations: [{ code: "undecoded_properties", count: 1 }] }),
+      coded("b.uasset", "handler_unsupported"),
+    ]);
+    renderApp(fake, page);
+    await screen.findByText("1 file is only partly supported and 1 file is not supported, so some changes may be missing below.");
+    const [partly, none] = [row("a.uasset"), row("b.uasset")];
+    expect(within(partly).getByText("Partly supported")).not.toBeNull();
+    expect(partly.textContent).toContain("Some changes in this file are not supported, so they may be missing here.");
+    expect(within(none).getByText("Not supported")).not.toBeNull();
+    for (const technical of ["not decoded", "could not be decoded", "uasset-diff", "format or type"]) expect(document.body.textContent).not.toContain(technical);
+    showDetails(partly);
+    for (const exact of ["Incomplete: some properties could not be decoded.", "pins: x not decoded", "Blueprint · read by uasset-diff"]) expect(partly.textContent).toContain(exact);
+    showDetails(none);
+    expect(none.textContent).toContain("LoreHub does not support this file's format or type.");
+    for (const b of within(partly).getAllByRole("button", { name: /^Hide details/ })) fireEvent.click(b);
+    expect(partly.textContent).not.toContain("not decoded");
   });
 });
 
@@ -207,32 +239,43 @@ describe("per-file summaries (criterion 21)", () => {
     const extra: ChangedPath = { path: "21.uasset", kind: "modified", contentChanged: true };
     const { fake, page, rev, base } = sandbox(files, {}, [...files.map(changeOf), extra]);
     renderApp(fake, page);
-    await within(await panel()).findByText(/generated/);
-    const label = (path: string) => row(path).querySelector("[data-tone]")!;
-    expect(files.map(f => [f.path.slice(0, 2), label(f.path).getAttribute("data-tone"), label(f.path).textContent])).toEqual([
-      ["01", "changes", "2 changes"],
-      ["02", "none", "No semantic changes (bytes differ in data LoreHub does not compare)"],
-      ["03", "none", "No changes"],
-      ["04", "partial", "1 change · incomplete"],
-      ["05", "partial", "0 changes · incomplete"],
-      ["06", "not-compared", "Not compared: no semantic diff for this file type"],
-      ["07", "not-compared", "Not compared: LoreHub does not support this file's format or type"],
-      ["08", "not-compared", "Not compared: over this report's file limit"],
-      ["09", "not-compared", "Not compared: larger than this report's size limit"],
-      ["10", "not-compared", "Not compared: the file's size could not be determined, so it was not read"],
-      ["11", "not-compared", "Not compared: the content could not be read when the report was made"],
-      ["12", "not-compared", "Not compared: the content could not be read when the report was made"],
-      ["13", "failed", "Failed: the file could not be read as a supported Unreal package"],
-      ["14", "failed", "Failed: the file could not be read as a supported Unreal package"],
-      ["15", "failed", "Failed: the stored result is malformed"],
-      ["16", "neutral", "Added"],
-      ["17", "neutral", "Removed"],
-      ["18", "neutral", "Moved from old/18.uasset, content unchanged"],
-      ["19", "neutral", "Copied from old/19.uasset, content unchanged"],
-      ["20", "neutral", "Compared; no change events were recorded"],
+    await screen.findByText("Not in the report");
+    const rows = new Map(files.map(f => [f.path, row(f.path)]));
+    // Each row's words before its buttons, then what it says on request.
+    expect(files.map(f => rows.get(f.path)!.textContent!.split("HistoryView file")[0])).toEqual([
+      "01.uassetBlueprint·Modified2 changes",
+      "02.uassetBlueprint·ModifiedNo semantic changes",
+      "03.uassetBlueprint·ModifiedNo changes",
+      "04.uassetBlueprint·Modified1 changePartly supported",
+      "05.uassetBlueprint·ModifiedNot supported",
+      "06.txtText·ModifiedNo semantic diff",
+      "07.uassetMaterial·ModifiedNot supported",
+      ...["08", "09", "10", "11", "12"].map(n => `${n}.uassetUnreal asset·ModifiedNot compared`),
+      ...["13", "14", "15"].map(n => `${n}.uassetUnreal asset·ModifiedFailed`),
+      "16.uassetUnreal asset·Added",
+      "17.uassetUnreal asset·Removed",
+      "old/18.uasset → 18.uassetUnreal asset·Moved·content unchanged",
+      "old/19.uasset → 19.uassetUnreal asset·Copied·content unchanged",
+      "20.uassetBlueprint·Modified0 changes listed",
     ]);
-    expect(label("21.uasset").textContent).toBe("Not in the report");
-    expect(row("04.uasset").textContent).toContain("graph not decoded"); // a partial result's warnings, without opening anything
+    expect(document.body.textContent).not.toContain("graph not decoded");
+    showDetails(document.body);
+    for (const [path, text] of [
+      ["02.uasset", "The file's bytes differ, but only in data LoreHub does not compare."],
+      ["04.uasset", "graph not decoded"],
+      ["05.uasset", "Incomplete: the report does not say which parts were left out."],
+      ["07.uasset", "LoreHub does not support this file's format or type."],
+      ["08.uasset", "The revision has more changed files than this report's limit."],
+      ["09.uasset", "The file is larger than this report's size limit."],
+      ["10.uasset", "The file's size could not be determined, so it was not read."],
+      ["11.uasset", "The content could not be read when the report was made."],
+      ["12.uasset", "The content could not be read when the report was made."],
+      ["13.uasset", "The file could not be read as a supported Unreal package."],
+      ["14.uasset", "The file could not be read as a supported Unreal package."],
+      ["15.uasset", "The stored result is malformed."],
+      ["20.uasset", "The file was compared, and no change events were recorded."],
+    ] as const) expect(rows.get(path)!.textContent).toContain(text);
+    expect(row("21.uasset").textContent).toContain("Not in the report");
     // Added files open at the revision, removed ones at the base.
     expect(screen.getByRole("link", { name: "16.uasset" }).getAttribute("href")).toContain(`/blob/${rev}?`);
     expect(screen.getByRole("link", { name: "17.uasset" }).getAttribute("href")).toContain(`/blob/${base}?`);
@@ -244,7 +287,9 @@ describe("per-file summaries (criterion 21)", () => {
     const { fake, page } = sandbox(files, {}, changes);
     renderApp(fake, page);
     const p = await panel();
-    await within(p).findByText(/don't fully match/);
+    await within(p).findByText(/doesn't fully match this revision/);
+    expect(p.textContent).not.toContain("not among the changed paths"); // only on request
+    showDetails(p);
     expect(p.textContent).toContain("2 report entries not among the changed paths (not used)");
     expect(p.textContent).toContain("2 changed paths not in the report");
     expect(screen.queryByText("ghost.uasset")).toBeNull(); // closed at first
@@ -254,15 +299,19 @@ describe("per-file summaries (criterion 21)", () => {
     expect(within(entries).getByText("moved: x → c.uasset")).not.toBeNull();
     expect(row("c.uasset").querySelector("[data-tone]")!.textContent).toBe("Not in the report");
     expect(document.body.textContent).not.toContain("V2");
-    expect(p.textContent).toContain("A short list is not proof");
   });
 
   test("an entry that contradicts the details is not shown, and says so", async () => {
     const files = [coded("a.uasset", "unchanged", { kind: "moved", previousPath: "x" })];
     const { fake, page } = sandbox(files, {}, [{ ...changeOf(files[0]!), contentChanged: true }]);
     renderApp(fake, page);
-    await within(await panel()).findByText(/1 changed path the report contradicts/);
-    expect(row("a.uasset").querySelector("[data-tone]")!.textContent).toBe("Not shown: the report contradicts this revision's details for this file");
+    const p = await panel();
+    showDetails(p);
+    expect(p.textContent).toContain("1 changed path the report contradicts (no summary shown)");
+    const r = row("a.uasset");
+    expect(r.querySelector("[data-tone]")!.textContent).toBe("Not shown");
+    showDetails(r);
+    expect(r.textContent).toContain("The report contradicts this revision's details for this file.");
   });
 
   test("a first revision without a base, and an empty report", async () => {
@@ -286,7 +335,7 @@ describe("events (criterion 24)", () => {
   const node = (n: number, id: string, name: string) => event(n, { kind: "node", graph: { id, name }, text: `Node added: V${n} (${name})` });
   const open = async (path: string) => {
     await screen.findByRole("link", { name: path });
-    await within(await panel()).findByText(/generated/);
+    await waitFor(() => expect(row(path).querySelector(".text-\\[13px\\]")).not.toBeNull()); // the report has arrived
     return row(path);
   };
 
@@ -312,9 +361,10 @@ describe("events (criterion 24)", () => {
     const { fake, page } = sandbox([diffed("a.uasset", { status: "partial", events: [event(1)], warnings })]);
     renderApp(fake, page);
     const r = await open("a.uasset");
+    expect(r.textContent).not.toContain("not decoded");
+    showDetails(r);
     const text = r.textContent!;
-    expect(text.indexOf("Variable added: V1")).toBeLessThan(text.indexOf("Parts of this asset could not be read"));
-    expect(text).toContain("4 notes");
+    expect(text.indexOf("Variable added: V1")).toBeLessThan(text.indexOf("Some changes in this file are not supported"));
     expect(text).toContain("pins: x not decoded · 2 objects, before and after");
     expect(text).toContain("a whole-file note");
     for (const w of warnings) expect(text).toContain(w); // the full list stays reachable
@@ -343,23 +393,23 @@ describe("events (criterion 24)", () => {
     const events = Array.from({ length: 350 }, (_, i) => event(i, i % 2 ? {} : { kind: "node", graph: { id: G1, name: "G" } }));
     const { fake, page } = sandbox([diffed("a.uasset", { events, eventCount: 5000, graphIds: [G1, G2] })], { limited: true });
     renderApp(fake, page);
-    await within(await panel()).findByText(/generated/);
-    expect(row("a.uasset").querySelector("[data-tone]")!.textContent).toBe("5,000 changes");
     const r = await open("a.uasset");
-    expect(within(r).getAllByText(/Variable added|Node added/).length).toBe(10);
+    expect(r.textContent).toContain("5,000 changes");
+    expect(r.textContent).toContain("350 of 5,000 changes are listed.");
+    expect(r.textContent).not.toContain("The page received"); // the exact numbers only on request
+    showDetails(r);
     expect(r.textContent).toContain("The page received 350 of 5000 events; the stored report has 5000.");
     expect(r.textContent).toContain("1 more graph has changes that are not shown here.");
-    fireEvent.click(button(r, /Show all 350 changes/));
+    fireEvent.click(button(r, /Show all 5,000 changes|Show all 350 changes/));
     expect(within(r).getAllByText(/Variable added|Node added/).length).toBe(350);
-    expect(r.textContent).toContain("The page received 350 of 5000 events");
   });
 
   test("no event was received: the count stays, and nothing reads as unchanged", async () => {
     const { fake, page } = sandbox([diffed("a.uasset", { events: [], eventCount: 40, graphIds: [G1], summary: ["a line"], assetClass: null })], { limited: true });
     renderApp(fake, page);
-    await within(await panel()).findByText(/generated/);
     const r = await open("a.uasset");
-    expect(r.textContent).toContain("40 changes");
+    expect(r.textContent).toContain("0 of 40 changes are listed.");
+    showDetails(r);
     expect(r.textContent).toContain("The page received 0 of 40 events");
     expect(r.textContent).not.toMatch(/no (semantic )?changes/i);
   });
@@ -382,9 +432,10 @@ describe("events (criterion 24)", () => {
     const shown = "a‹U+202E›b.uasset";
     const r = await open(shown);
     const visible = "‹U+202E›‹U+200B›" + html;
+    showDetails(document.body);
     for (const s of ["class", "warning", "op", "text", "graph"]) expect(r.textContent).toContain(s + visible);
     expect((await panel()).textContent).toContain("report warning" + visible);
-    expect((await panel()).textContent).toContain("processor vv" + visible);
+    expect(button(document.body, "Reload report").title).toContain("vv" + visible);
     expect(row("u.uasset").textContent).toContain("LoreHub does not support this file's format or type"); // #77: no text of the repository's
     expect(row("m.uasset").textContent).toContain("old" + visible);
     expect(document.querySelector("img")).toBeNull();
@@ -524,7 +575,7 @@ describe("visits and reloads (criterion 22)", () => {
       await waitFor(() => expect(status(p).textContent).not.toBe(""));
       return status(p).textContent;
     }
-    const UNUSABLE = "The report compared against a different revision.";
+    const UNUSABLE = "The semantic report can't be used";
 
     test("missing, then another baseline: still no usable report", async () => {
       const { fake, page, api, rev } = sandbox(FILES);

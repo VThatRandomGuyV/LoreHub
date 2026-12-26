@@ -225,7 +225,9 @@ Every page has loading, empty and error states.
 
 - **Error titles** come from the API's error codes, plus the client's own:
   `network` when the API is unreachable, `invalid_response`, and
-  `identity_mismatch`.
+  `identity_mismatch`. The API's own message follows the title when it says what to do or
+  names what is missing. One that is for whoever runs the servers (Lore's errors, a malformed
+  response) is under "Show details" (`TECHNICAL` in `src/components/States.tsx`).
 - **Recovery links:**
   - "Open it as a file" for `not_a_directory`;
   - "Open it as a folder" for `not_a_file`;
@@ -641,9 +643,10 @@ Unreal and none here.
   scroll.
 - **Layout only.** Moves and resizes are listed apart, as "Layout only (not counted as
   changes)".
-- **Coverage.** Each side's text is the route's coverage (focused views, changed and
-  layout-only counts, connections leading outside the view). The graph list states omitted
-  views by reason.
+- **Coverage.** A side that shows the whole graph says nothing. One that doesn't says so in a few
+  words ("2 changed nodes are not shown", `coverageNote`), and its details give the route's
+  coverage (focused views, changed and layout-only counts, connections leading outside the view).
+  The graph list says how many graphs can't be shown, with the reasons in its details.
 
 **State machines are listed, not drawn.** ueblueprint has no state-machine shapes. Drawn as
 Blueprint nodes, a machine's states and transitions overlap (checked on the

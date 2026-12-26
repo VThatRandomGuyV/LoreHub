@@ -138,7 +138,7 @@ test("summary: counts separate found, not stored and shown; a repeated change co
   const s = summarize(rowsOf([f]).rows, true);
   assert.equal(s.source.changes, 14);
   assert.equal(s.source.notStored, 10);
-  assert.deepEqual(s.gaps.items.map(g => [g.path, g.why]), [["level.tscn", "incomplete"]], "a file with changes but incomplete is still listed under coverage");
+  assert.deepEqual(s.gaps.items.map(g => [g.path, g.why]), [["level.tscn", "cut"]], "a file with changes but not all of them is still listed under coverage");
   assert.equal(s.changed.items[0]!.incomplete, true);
 });
 
